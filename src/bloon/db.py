@@ -1,0 +1,371 @@
+"""Database layer for bloon task management."""
+
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+# Schema version - increment when schema changes
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    project TEXT NOT NULL,
+    status TEXT DEFAULT 'open',
+    priority INTEGER DEFAULT 2,
+    due DATE,
+    defer DATE,
+    owner TEXT,
+    tags TEXT,
+    blocked_by TEXT,
+    parent_id TEXT,
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    completed_at DATETIME,
+    FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS task_refs (
+    task_id TEXT NOT NULL,
+    ref_type TEXT NOT NULL,
+    ref_value TEXT NOT NULL,
+    label TEXT,
+    PRIMARY KEY (task_id, ref_type, ref_value),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due);
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);
+"""
+
+
+def get_default_db_path() -> Path:
+    """Get default database path."""
+    data_dir = Path.home() / ".local" / "share" / "bloon"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return data_dir / "bloon.db"
+
+
+def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
+    """Get database connection with row factory."""
+    if db_path is None:
+        db_path = get_default_db_path()
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Initialize database schema."""
+    conn.executescript(SCHEMA)
+
+    # Check/set schema version
+    cursor = conn.execute("SELECT version FROM schema_version LIMIT 1")
+    row = cursor.fetchone()
+    if row is None:
+        conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+
+    conn.commit()
+
+
+def migrate_db(conn: sqlite3.Connection) -> None:
+    """Run any pending migrations."""
+    cursor = conn.execute("SELECT version FROM schema_version LIMIT 1")
+    row = cursor.fetchone()
+    current_version = row["version"] if row else 0
+
+    # Add migrations here as needed
+    # if current_version < 2:
+    #     conn.execute("ALTER TABLE tasks ADD COLUMN new_field TEXT")
+    #     conn.execute("UPDATE schema_version SET version = 2")
+
+    conn.commit()
+
+
+# Task CRUD operations
+
+def create_task(
+    conn: sqlite3.Connection,
+    id: str,
+    title: str,
+    project: str,
+    status: str = "open",
+    priority: int = 2,
+    due: Optional[str] = None,
+    defer: Optional[str] = None,
+    owner: Optional[str] = None,
+    tags: Optional[str] = None,
+    blocked_by: Optional[str] = None,
+    parent_id: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> dict:
+    """Create a new task."""
+    now = datetime.now().isoformat()
+
+    conn.execute(
+        """
+        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, now, now),
+    )
+    conn.commit()
+
+    return get_task(conn, id)
+
+
+def get_task(conn: sqlite3.Connection, id: str) -> Optional[dict]:
+    """Get a task by ID."""
+    cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def update_task(conn: sqlite3.Connection, id: str, **fields) -> Optional[dict]:
+    """Update task fields."""
+    if not fields:
+        return get_task(conn, id)
+
+    # Always update updated_at
+    fields["updated_at"] = datetime.now().isoformat()
+
+    # If completing, set completed_at
+    if fields.get("status") == "done":
+        fields["completed_at"] = datetime.now().isoformat()
+
+    set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
+    values = list(fields.values()) + [id]
+
+    conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+    conn.commit()
+
+    return get_task(conn, id)
+
+
+def delete_task(conn: sqlite3.Connection, id: str) -> bool:
+    """Delete a task."""
+    cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    project: Optional[str] = None,
+    status: Optional[str] = None,
+    owner: Optional[str] = None,
+    priority: Optional[int] = None,
+    parent_id: Optional[str] = None,
+    include_done: bool = False,
+    include_archived: bool = False,
+) -> list[dict]:
+    """List tasks with optional filters."""
+    conditions = []
+    params = []
+
+    if project:
+        conditions.append("project = ?")
+        params.append(project)
+
+    if status:
+        conditions.append("status = ?")
+        params.append(status)
+    elif not include_done and not include_archived:
+        conditions.append("status NOT IN ('done', 'archived')")
+    elif not include_archived:
+        conditions.append("status != 'archived'")
+
+    if owner:
+        conditions.append("owner = ?")
+        params.append(owner)
+
+    if priority is not None:
+        conditions.append("priority = ?")
+        params.append(priority)
+
+    if parent_id is not None:
+        conditions.append("parent_id = ?")
+        params.append(parent_id)
+
+    where = " AND ".join(conditions) if conditions else "1=1"
+
+    cursor = conn.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC, created_at ASC",
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_ready_tasks(
+    conn: sqlite3.Connection,
+    project: Optional[str] = None,
+    owner: Optional[str] = None,
+    tags: Optional[list[str]] = None,
+    due_within_days: Optional[int] = None,
+) -> list[dict]:
+    """Get tasks ready to work on (unblocked, not deferred, open, leaf tasks)."""
+    conditions = [
+        "status = 'open'",
+        "(blocked_by IS NULL OR blocked_by = '')",
+        "(defer IS NULL OR defer <= date('now'))",
+    ]
+    params = []
+
+    if project:
+        conditions.append("project = ?")
+        params.append(project)
+
+    if owner:
+        conditions.append("owner = ?")
+        params.append(owner)
+
+    if tags:
+        # Match any of the tags
+        tag_conditions = []
+        for tag in tags:
+            tag_conditions.append("(',' || tags || ',' LIKE ?)")
+            params.append(f"%,{tag},%")
+        conditions.append(f"({' OR '.join(tag_conditions)})")
+
+    if due_within_days is not None:
+        conditions.append("due IS NOT NULL AND due <= date('now', ?)")
+        params.append(f"+{due_within_days} days")
+
+    where = " AND ".join(conditions)
+
+    # Get all matching tasks
+    cursor = conn.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC, created_at ASC",
+        params,
+    )
+    tasks = [dict(row) for row in cursor.fetchall()]
+
+    # Filter to leaf tasks (no open children)
+    task_ids = {t["id"] for t in tasks}
+    parent_ids_with_open_children = set()
+
+    for task in tasks:
+        if task["parent_id"] and task["parent_id"] in task_ids:
+            parent_ids_with_open_children.add(task["parent_id"])
+
+    # Also check for parents with open children not in current result set
+    cursor = conn.execute(
+        "SELECT DISTINCT parent_id FROM tasks WHERE parent_id IS NOT NULL AND status = 'open'"
+    )
+    for row in cursor.fetchall():
+        parent_ids_with_open_children.add(row["parent_id"])
+
+    return [t for t in tasks if t["id"] not in parent_ids_with_open_children]
+
+
+def get_blocked_tasks(
+    conn: sqlite3.Connection,
+    project: Optional[str] = None,
+) -> list[dict]:
+    """Get blocked tasks."""
+    conditions = [
+        "status = 'open'",
+        "blocked_by IS NOT NULL",
+        "blocked_by != ''",
+    ]
+    params = []
+
+    if project:
+        conditions.append("project = ?")
+        params.append(project)
+
+    where = " AND ".join(conditions)
+
+    cursor = conn.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC",
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def search_tasks(
+    conn: sqlite3.Connection,
+    query: str,
+    project: Optional[str] = None,
+) -> list[dict]:
+    """Search tasks by title and notes."""
+    conditions = [
+        "(title LIKE ? OR notes LIKE ?)",
+    ]
+    params = [f"%{query}%", f"%{query}%"]
+
+    if project:
+        conditions.append("project = ?")
+        params.append(project)
+
+    where = " AND ".join(conditions)
+
+    cursor = conn.execute(
+        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, created_at DESC",
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_subtasks(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
+    """Get subtasks of a parent task."""
+    cursor = conn.execute(
+        "SELECT * FROM tasks WHERE parent_id = ? ORDER BY priority ASC, created_at ASC",
+        (parent_id,),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+# Reference CRUD operations
+
+def add_ref(
+    conn: sqlite3.Connection,
+    task_id: str,
+    ref_type: str,
+    ref_value: str,
+    label: Optional[str] = None,
+) -> None:
+    """Add a reference to a task."""
+    conn.execute(
+        "INSERT OR REPLACE INTO task_refs (task_id, ref_type, ref_value, label) VALUES (?, ?, ?, ?)",
+        (task_id, ref_type, ref_value, label),
+    )
+    conn.commit()
+
+
+def remove_ref(
+    conn: sqlite3.Connection,
+    task_id: str,
+    ref_type: str,
+    ref_value: str,
+) -> bool:
+    """Remove a reference from a task."""
+    cursor = conn.execute(
+        "DELETE FROM task_refs WHERE task_id = ? AND ref_type = ? AND ref_value = ?",
+        (task_id, ref_type, ref_value),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def get_refs(conn: sqlite3.Connection, task_id: str) -> list[dict]:
+    """Get all references for a task."""
+    cursor = conn.execute(
+        "SELECT * FROM task_refs WHERE task_id = ? ORDER BY ref_type, ref_value",
+        (task_id,),
+    )
+    return [dict(row) for row in cursor.fetchall()]

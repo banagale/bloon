@@ -1,8 +1,138 @@
 """Bloon CLI entry point."""
 
+import json
+import sys
+from datetime import datetime, timedelta
+from typing import Optional
+
 import click
+from rich.console import Console
+from rich.table import Table
 
 from bloon import __version__
+from bloon.config import get_db_path, get_default_owner, get_default_priority, init_config
+from bloon.db import (
+    add_ref,
+    create_task,
+    delete_task,
+    get_blocked_tasks,
+    get_connection,
+    get_ready_tasks,
+    get_refs,
+    get_subtasks,
+    get_task,
+    init_db,
+    list_tasks,
+    remove_ref,
+    search_tasks,
+    update_task,
+)
+from bloon.ids import generate_id, is_valid_id
+
+console = Console()
+
+
+def get_db():
+    """Get database connection, initializing if needed."""
+    db_path = get_db_path()
+    conn = get_connection(db_path)
+    init_db(conn)
+    return conn
+
+
+def parse_date(date_str: str) -> Optional[str]:
+    """Parse date string to ISO format.
+
+    Supports:
+    - ISO format: 2026-01-15
+    - Relative: +7d, +2w
+    - Keywords: today, tomorrow, monday, next monday
+    """
+    if not date_str:
+        return None
+
+    date_str = date_str.lower().strip()
+
+    # Relative dates
+    if date_str.startswith("+"):
+        num = int(date_str[1:-1])
+        unit = date_str[-1]
+        if unit == "d":
+            delta = timedelta(days=num)
+        elif unit == "w":
+            delta = timedelta(weeks=num)
+        else:
+            raise click.BadParameter(f"Unknown time unit: {unit}")
+        return (datetime.now() + delta).strftime("%Y-%m-%d")
+
+    # Keywords
+    today = datetime.now()
+    if date_str == "today":
+        return today.strftime("%Y-%m-%d")
+    elif date_str == "tomorrow":
+        return (today + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    # Try ISO format
+    try:
+        datetime.strptime(date_str, "%Y-%m-%d")
+        return date_str
+    except ValueError:
+        pass
+
+    raise click.BadParameter(f"Cannot parse date: {date_str}")
+
+
+def parse_due_within(due_within: str) -> int:
+    """Parse due-within string to days."""
+    if due_within.endswith("d"):
+        return int(due_within[:-1])
+    elif due_within.endswith("w"):
+        return int(due_within[:-1]) * 7
+    else:
+        return int(due_within)
+
+
+def format_date(date_str: Optional[str]) -> str:
+    """Format date for display."""
+    if not date_str:
+        return "-"
+    try:
+        dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
+        return dt.strftime("%b %d")
+    except (ValueError, TypeError):
+        return date_str[:10] if date_str else "-"
+
+
+def parse_ref(ref_str: str) -> tuple[str, str]:
+    """Parse ref string into (type, value)."""
+    if ":" not in ref_str:
+        raise click.BadParameter(f"Invalid ref format: {ref_str} (expected type:value)")
+    ref_type, ref_value = ref_str.split(":", 1)
+    return ref_type, ref_value
+
+
+def task_to_dict(task: dict, refs: Optional[list] = None) -> dict:
+    """Convert task to JSON-serializable dict."""
+    result = {
+        "id": task["id"],
+        "title": task["title"],
+        "project": task["project"],
+        "status": task["status"],
+        "priority": task["priority"],
+        "due": task["due"],
+        "defer": task["defer"],
+        "owner": task["owner"],
+        "tags": task["tags"].split(",") if task["tags"] else [],
+        "blocked_by": task["blocked_by"].split(",") if task["blocked_by"] else [],
+        "parent_id": task["parent_id"],
+        "notes": task["notes"],
+        "created_at": task["created_at"],
+        "updated_at": task["updated_at"],
+        "completed_at": task["completed_at"],
+    }
+    if refs is not None:
+        result["refs"] = [{"type": r["ref_type"], "value": r["ref_value"], "label": r["label"]} for r in refs]
+    return result
 
 
 @click.group()
@@ -15,25 +145,193 @@ def main():
 @main.command()
 @click.argument("title")
 @click.option("-p", "--project", required=True, help="Project name")
-@click.option("--due", help="Due date (YYYY-MM-DD or relative like +7d)")
+@click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
-@click.option("--priority", type=int, default=2, help="Priority 0-3 (0=highest)")
+@click.option("--priority", type=int, help="Priority 0-3 (0=highest)")
+@click.option("--owner", help="Task owner")
 @click.option("--tags", help="Comma-separated tags")
-@click.option("--ref", multiple=True, help="Reference (type:value)")
+@click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
+@click.option("--parent", help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
-def add(title, project, due, defer, priority, tags, ref, note):
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def add(title, project, due, defer, priority, owner, tags, refs, parent, note, json_output):
     """Add a new task."""
-    click.echo(f"TODO: Add task '{title}' to project '{project}'")
+    conn = get_db()
+
+    # Defaults
+    if priority is None:
+        priority = get_default_priority()
+    if owner is None:
+        owner = get_default_owner()
+
+    # Parse dates
+    due = parse_date(due) if due else None
+    defer = parse_date(defer) if defer else None
+
+    # Validate parent exists
+    if parent:
+        parent_task = get_task(conn, parent)
+        if not parent_task:
+            console.print(f"[red]Error: Parent task {parent} not found[/red]")
+            sys.exit(1)
+        # Inherit project from parent if not specified differently
+        if project == parent_task["project"]:
+            pass  # Same project, fine
+
+    # Generate ID and create
+    task_id = generate_id(title)
+    task = create_task(
+        conn,
+        id=task_id,
+        title=title,
+        project=project,
+        priority=priority,
+        due=due,
+        defer=defer,
+        owner=owner,
+        tags=tags,
+        parent_id=parent,
+        notes=note,
+    )
+
+    # Add refs
+    for ref_str in refs:
+        ref_type, ref_value = parse_ref(ref_str)
+        add_ref(conn, task_id, ref_type, ref_value)
+
+    if json_output:
+        task_refs = get_refs(conn, task_id)
+        click.echo(json.dumps(task_to_dict(task, task_refs), indent=2))
+    else:
+        console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+
+
+@main.command("list")
+@click.option("-p", "--project", help="Filter by project")
+@click.option("--status", help="Filter by status")
+@click.option("--owner", help="Filter by owner")
+@click.option("--priority", type=int, help="Filter by priority")
+@click.option("--all", "show_all", is_flag=True, help="Include done/archived")
+@click.option("--include-parents", is_flag=True, help="Show parent tasks")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("-q", "--quiet", is_flag=True, help="Only show IDs")
+@click.option("--count", is_flag=True, help="Only show count")
+def list_cmd(project, status, owner, priority, show_all, include_parents, json_output, quiet, count):
+    """List all tasks."""
+    conn = get_db()
+
+    tasks = list_tasks(
+        conn,
+        project=project,
+        status=status,
+        owner=owner,
+        priority=priority,
+        include_done=show_all,
+        include_archived=show_all,
+    )
+
+    # Filter out parents with children unless requested
+    if not include_parents:
+        parent_ids = {t["parent_id"] for t in tasks if t["parent_id"]}
+        tasks = [t for t in tasks if t["id"] not in parent_ids]
+
+    if count:
+        click.echo(len(tasks))
+        return
+
+    if quiet:
+        for task in tasks:
+            click.echo(task["id"])
+        return
+
+    if json_output:
+        output = [task_to_dict(t) for t in tasks]
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    if not tasks:
+        console.print("[dim]No tasks found[/dim]")
+        return
+
+    table = Table(show_header=True)
+    table.add_column("Project", style="cyan")
+    table.add_column("ID", style="green")
+    table.add_column("Title")
+    table.add_column("Due")
+    table.add_column("Pri")
+    table.add_column("Tags", style="dim")
+
+    for task in tasks:
+        table.add_row(
+            task["project"],
+            task["id"],
+            task["title"],
+            format_date(task["due"]),
+            f"P{task['priority']}",
+            task["tags"] or "-",
+        )
+
+    console.print(table)
 
 
 @main.command()
 @click.option("-p", "--project", help="Filter by project")
-@click.option("--due-within", help="Filter by due date (e.g., 7d)")
-@click.option("--tags", help="Filter by tags")
+@click.option("--owner", help="Filter by owner")
+@click.option("--tags", help="Filter by tags (comma-separated, matches any)")
+@click.option("--due-within", help="Filter by due date (e.g., 7d, 2w)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def ready(project, due_within, tags, json_output):
+@click.option("-q", "--quiet", is_flag=True, help="Only show IDs")
+@click.option("--count", is_flag=True, help="Only show count")
+def ready(project, owner, tags, due_within, json_output, quiet, count):
     """Show tasks ready to work on (unblocked, not deferred)."""
-    click.echo("TODO: Show ready tasks")
+    conn = get_db()
+
+    tag_list = tags.split(",") if tags else None
+    due_days = parse_due_within(due_within) if due_within else None
+
+    tasks = get_ready_tasks(
+        conn,
+        project=project,
+        owner=owner,
+        tags=tag_list,
+        due_within_days=due_days,
+    )
+
+    if count:
+        click.echo(len(tasks))
+        return
+
+    if quiet:
+        for task in tasks:
+            click.echo(task["id"])
+        return
+
+    if json_output:
+        output = [task_to_dict(t) for t in tasks]
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    if not tasks:
+        console.print("[dim]No ready tasks[/dim]")
+        return
+
+    table = Table(show_header=True)
+    table.add_column("Project", style="cyan")
+    table.add_column("ID", style="green")
+    table.add_column("Title")
+    table.add_column("Due")
+    table.add_column("Tags", style="dim")
+
+    for task in tasks:
+        table.add_row(
+            task["project"],
+            task["id"],
+            task["title"],
+            format_date(task["due"]),
+            task["tags"] or "-",
+        )
+
+    console.print(table)
 
 
 @main.command()
@@ -41,45 +339,373 @@ def ready(project, due_within, tags, json_output):
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def blocked(project, json_output):
     """Show blocked tasks."""
-    click.echo("TODO: Show blocked tasks")
+    conn = get_db()
+
+    tasks = get_blocked_tasks(conn, project=project)
+
+    if json_output:
+        output = [task_to_dict(t) for t in tasks]
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    if not tasks:
+        console.print("[dim]No blocked tasks[/dim]")
+        return
+
+    table = Table(show_header=True)
+    table.add_column("Project", style="cyan")
+    table.add_column("ID", style="green")
+    table.add_column("Title")
+    table.add_column("Blocked By", style="yellow")
+
+    for task in tasks:
+        # Resolve blocker names if they're task IDs
+        blockers = task["blocked_by"].split(",") if task["blocked_by"] else []
+        blocker_strs = []
+        for b in blockers:
+            b = b.strip()
+            if is_valid_id(b):
+                blocker_task = get_task(conn, b)
+                if blocker_task:
+                    blocker_strs.append(f"{b} ({blocker_task['title'][:20]})")
+                else:
+                    blocker_strs.append(b)
+            else:
+                blocker_strs.append(b)
+
+        table.add_row(
+            task["project"],
+            task["id"],
+            task["title"],
+            ", ".join(blocker_strs),
+        )
+
+    console.print(table)
 
 
-@main.command("list")
-@click.option("-p", "--project", help="Filter by project")
-@click.option("--status", help="Filter by status")
-@click.option("--all", "show_all", is_flag=True, help="Include done/archived")
+@main.command()
+@click.argument("task_id")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def list_tasks(project, status, show_all, json_output):
-    """List all tasks."""
-    click.echo("TODO: List tasks")
-
-
-@main.command()
-@click.argument("task_id")
-def show(task_id):
+def show(task_id, json_output):
     """Show task details."""
-    click.echo(f"TODO: Show task {task_id}")
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    refs = get_refs(conn, task_id)
+    subtasks = get_subtasks(conn, task_id)
+
+    if json_output:
+        output = task_to_dict(task, refs)
+        output["subtasks"] = [task_to_dict(s) for s in subtasks]
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    console.print(f"[bold]ID:[/bold]       {task['id']}")
+    console.print(f"[bold]Title:[/bold]    {task['title']}")
+    console.print(f"[bold]Project:[/bold]  {task['project']}")
+    console.print(f"[bold]Status:[/bold]   {task['status']}")
+    console.print(f"[bold]Priority:[/bold] P{task['priority']}")
+
+    if task["due"]:
+        console.print(f"[bold]Due:[/bold]      {format_date(task['due'])}")
+    if task["defer"]:
+        console.print(f"[bold]Defer:[/bold]    {format_date(task['defer'])}")
+    if task["owner"]:
+        console.print(f"[bold]Owner:[/bold]    {task['owner']}")
+    if task["tags"]:
+        console.print(f"[bold]Tags:[/bold]     {task['tags']}")
+    if task["blocked_by"]:
+        console.print(f"[bold]Blocked:[/bold]  {task['blocked_by']}")
+    if task["parent_id"]:
+        parent = get_task(conn, task["parent_id"])
+        parent_name = parent["title"] if parent else task["parent_id"]
+        console.print(f"[bold]Parent:[/bold]   {task['parent_id']} ({parent_name})")
+
+    if refs:
+        console.print("\n[bold]References:[/bold]")
+        for ref in refs:
+            label = f" ({ref['label']})" if ref["label"] else ""
+            console.print(f"  [{ref['ref_type']}] {ref['ref_value']}{label}")
+
+    if subtasks:
+        open_count = sum(1 for s in subtasks if s["status"] == "open")
+        done_count = sum(1 for s in subtasks if s["status"] == "done")
+        console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {done_count} done, {open_count} open")
+        for s in subtasks:
+            marker = "[x]" if s["status"] == "done" else "[ ]"
+            console.print(f"  {marker} {s['id']}  {s['title']}")
+
+    if task["notes"]:
+        console.print(f"\n[bold]Notes:[/bold]\n{task['notes']}")
 
 
 @main.command()
 @click.argument("task_id")
-@click.option("--status", help="New status")
+@click.option("--status", help="New status (open, in_progress, done, archived)")
 @click.option("--due", help="New due date")
+@click.option("--defer", help="New defer date")
 @click.option("--priority", type=int, help="New priority")
-@click.option("--tags", help="Replace tags")
+@click.option("--owner", help="New owner")
+@click.option("--tags", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
-def edit(task_id, status, due, priority, tags, add_tag, rm_tag):
+@click.option("--note", help="Replace notes")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, json_output):
     """Edit a task."""
-    click.echo(f"TODO: Edit task {task_id}")
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    updates = {}
+
+    if status:
+        updates["status"] = status
+    if due:
+        updates["due"] = parse_date(due)
+    if defer:
+        updates["defer"] = parse_date(defer)
+    if priority is not None:
+        updates["priority"] = priority
+    if owner:
+        updates["owner"] = owner
+    if note:
+        updates["notes"] = note
+
+    # Handle tags
+    if tags:
+        updates["tags"] = tags
+    elif add_tag:
+        current_tags = task["tags"].split(",") if task["tags"] else []
+        if add_tag not in current_tags:
+            current_tags.append(add_tag)
+        updates["tags"] = ",".join(current_tags)
+    elif rm_tag:
+        current_tags = task["tags"].split(",") if task["tags"] else []
+        current_tags = [t for t in current_tags if t != rm_tag]
+        updates["tags"] = ",".join(current_tags) if current_tags else None
+
+    if not updates:
+        console.print("[yellow]No changes specified[/yellow]")
+        return
+
+    updated = update_task(conn, task_id, **updates)
+
+    if json_output:
+        click.echo(json.dumps(task_to_dict(updated), indent=2))
+    else:
+        console.print(f"Updated [green]{task_id}[/green]")
 
 
 @main.command()
 @click.argument("task_id")
 @click.option("--note", help="Completion note")
-def done(task_id, note):
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def done(task_id, note, json_output):
     """Mark a task as done."""
-    click.echo(f"TODO: Complete task {task_id}")
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    updates = {"status": "done"}
+    if note:
+        existing_notes = task["notes"] or ""
+        if existing_notes:
+            updates["notes"] = f"{existing_notes}\n\n[Completed] {note}"
+        else:
+            updates["notes"] = f"[Completed] {note}"
+
+    updated = update_task(conn, task_id, **updates)
+
+    if json_output:
+        click.echo(json.dumps(task_to_dict(updated), indent=2))
+    else:
+        console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
+
+
+@main.command()
+@click.argument("task_id")
+def reopen(task_id):
+    """Reopen a completed task."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    update_task(conn, task_id, status="open", completed_at=None)
+    console.print(f"Reopened [green]{task_id}[/green]")
+
+
+@main.command()
+@click.argument("task_id")
+def archive(task_id):
+    """Archive a task (hide from normal queries)."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    update_task(conn, task_id, status="archived")
+    console.print(f"Archived [green]{task_id}[/green]")
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--force", is_flag=True, help="Skip confirmation")
+def delete(task_id, force):
+    """Delete a task permanently."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    if not force:
+        if not click.confirm(f"Delete task {task_id}: {task['title']}?"):
+            return
+
+    delete_task(conn, task_id)
+    console.print(f"Deleted [red]{task_id}[/red]")
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--by", required=True, help="Blocker (task ID or string)")
+def block(task_id, by):
+    """Block a task by another task or external dependency."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Add to blocked_by
+    current = task["blocked_by"].split(",") if task["blocked_by"] else []
+    if by not in current:
+        current.append(by)
+
+    update_task(conn, task_id, blocked_by=",".join(current))
+    console.print(f"[green]{task_id}[/green] blocked by [yellow]{by}[/yellow]")
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--from", "from_blocker", required=True, help="Blocker to remove")
+def unblock(task_id, from_blocker):
+    """Remove a blocker from a task."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    current = task["blocked_by"].split(",") if task["blocked_by"] else []
+    current = [b for b in current if b != from_blocker]
+
+    update_task(conn, task_id, blocked_by=",".join(current) if current else None)
+    console.print(f"[green]{task_id}[/green] unblocked from [yellow]{from_blocker}[/yellow]")
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--add", "add_ref_str", help="Add reference (type:value)")
+@click.option("--rm", "rm_ref_str", help="Remove reference (type:value)")
+def ref(task_id, add_ref_str, rm_ref_str):
+    """Manage task references."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    if add_ref_str:
+        ref_type, ref_value = parse_ref(add_ref_str)
+        add_ref(conn, task_id, ref_type, ref_value)
+        console.print(f"Added [{ref_type}] {ref_value} to [green]{task_id}[/green]")
+
+    elif rm_ref_str:
+        ref_type, ref_value = parse_ref(rm_ref_str)
+        if remove_ref(conn, task_id, ref_type, ref_value):
+            console.print(f"Removed [{ref_type}] {ref_value} from [green]{task_id}[/green]")
+        else:
+            console.print(f"[yellow]Reference not found[/yellow]")
+
+    else:
+        # List refs
+        refs = get_refs(conn, task_id)
+        if not refs:
+            console.print(f"[dim]No references for {task_id}[/dim]")
+            return
+
+        console.print(f"[bold]References for {task_id}:[/bold]")
+        for r in refs:
+            label = f" ({r['label']})" if r["label"] else ""
+            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}")
+
+
+@main.command()
+@click.argument("query")
+@click.option("-p", "--project", help="Filter by project")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def search(query, project, json_output):
+    """Search tasks by title and notes."""
+    conn = get_db()
+
+    tasks = search_tasks(conn, query, project=project)
+
+    if json_output:
+        output = [task_to_dict(t) for t in tasks]
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    if not tasks:
+        console.print(f"[dim]No tasks matching '{query}'[/dim]")
+        return
+
+    table = Table(show_header=True)
+    table.add_column("Project", style="cyan")
+    table.add_column("ID", style="green")
+    table.add_column("Title")
+    table.add_column("Status")
+
+    for task in tasks:
+        table.add_row(
+            task["project"],
+            task["id"],
+            task["title"],
+            task["status"],
+        )
+
+    console.print(table)
+
+
+@main.command()
+def init():
+    """Initialize bloon configuration."""
+    config_path = init_config()
+    console.print(f"Config initialized at [green]{config_path}[/green]")
+
+    # Also ensure DB is created
+    conn = get_db()
+    console.print(f"Database ready at [green]{get_db_path()}[/green]")
 
 
 if __name__ == "__main__":
