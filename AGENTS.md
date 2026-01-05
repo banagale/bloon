@@ -1,0 +1,60 @@
+# Bloon - Cross-Project Task Management CLI
+
+**File note:** `CLAUDE.md` is a symlink to this file (`AGENTS.md`). Always edit `AGENTS.md` directly.
+
+## Project Overview
+
+Bloon is a CLI-first cross-project task manager. It provides a unified view of tasks across multiple projects with support for due dates, dependencies, tags, and external references.
+
+**Core philosophy:**
+- Single global SQLite database (not per-repo like beads)
+- CLI-first with JSON output for AI integration
+- Tasks reference external docs, not replace them
+- No daemon, no sync complexity
+
+## Quick Commands
+
+```bash
+# Development
+uv run bloon --help           # Run via uv
+uv run pytest                 # Run tests
+
+# Installation (for local use)
+uv tool install -e .          # Install as CLI tool
+```
+
+## Architecture
+
+```
+~/.local/share/bloon/
+└── bloon.db                  # Global SQLite database
+
+~/.config/bloon/
+└── config.yaml               # Project registry and settings
+```
+
+**Design spec:** See `docs/design-spec.md` for full specification.
+
+## Code Style
+
+- Python 3.11+
+- Type hints everywhere
+- Black formatting, ruff linting
+- Click for CLI framework
+- SQLite via sqlite3 stdlib (no ORM)
+
+## Testing
+
+```bash
+uv run pytest                 # All tests
+uv run pytest -x              # Stop on first failure
+uv run pytest -k "test_add"   # Run specific tests
+```
+
+Tests use a temporary database, not the real one.
+
+## Commit Guidelines
+
+- Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`
+- Keep commits atomic
+- No AI attribution in commits
