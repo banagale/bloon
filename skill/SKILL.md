@@ -1,0 +1,461 @@
+---
+name: bloon
+description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, or says "what should I work on", "add a task", "mark done", "bloon".
+---
+
+# Bloon Task Management
+
+Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a local SQLite database with support for priorities, tags, subtasks, blocking, and external references.
+
+## Trigger Phrases
+
+- "what should I work on?"
+- "show my tasks"
+- "add a task for..."
+- "mark that as done"
+- "what's blocking..."
+- "bloon ready"
+- "check my P0s"
+
+## Preconditions
+
+1) Verify Bloon is installed:
+
+```bash
+command -v bloon || echo "BLOON_NOT_INSTALLED"
+```
+
+If not installed:
+> Bloon CLI not found.
+>
+> Install: `pip install bloon` or `uv pip install bloon`
+>
+> Project: ~/code/projects/bloon
+
+2) Verify project is configured:
+
+```bash
+bloon list -p PROJECT_NAME --count 2>/dev/null || echo "PROJECT_NOT_CONFIGURED"
+```
+
+If project not found, check:
+```bash
+# Check global config
+cat ~/.config/bloon/config.yaml
+
+# Or check if current repo has project-config.yaml (auto-discovered)
+cat project-config.yaml 2>/dev/null | grep -A2 "^repo:"
+```
+
+3) (Recommended) Session ID hook for provenance tracking:
+
+```bash
+~/code/projects/agent-setup/utils/hooks/setup-session-hook.sh --check
+```
+
+If not installed, run:
+```bash
+~/code/projects/agent-setup/utils/hooks/setup-session-hook.sh
+```
+
+This enables automatic session ID injection for task provenance (linking tasks back to conversations via Total Recall).
+
+## Core Commands
+
+### View ready tasks
+
+```bash
+bloon ready -p PROJECT              # Tasks ready to work on
+bloon ready -p PROJECT --json       # JSON output for parsing
+```
+
+### List by priority
+
+```bash
+bloon list -p PROJECT --priority 0  # P0 - critical
+bloon list -p PROJECT --priority 1  # P1 - high
+bloon list -p PROJECT --all         # Include done/archived
+```
+
+### Add a task
+
+```bash
+bloon add "Task title" -p PROJECT --priority 1 --tags feature,urgent
+```
+
+**Flag reference:**
+- `-p PROJECT` - Project name (required)
+- `--priority 0-3` - Priority level (0=critical, 3=low)
+- `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
+- `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
+- `--parent bl-xxxx` - Parent task ID for subtasks
+- `--note "Details"` - Additional notes
+
+### Session attribution (Total Recall integration)
+
+When creating tasks, include the session ID for future context retrieval:
+
+```bash
+bloon add "Task title" -p PROJECT --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
+```
+
+This enables:
+- Finding the conversation where a task was created via `/total-recall`
+- Understanding original context when working on a task later
+- Auditing which sessions created which tasks
+
+**Note:** `${CLAUDE_SESSION_ID}` is automatically substituted by Claude Code with the current session ID.
+
+### Complete a task
+
+```bash
+bloon done bl-xxxx --note "Merged in PR #123"
+```
+
+### Search tasks
+
+```bash
+bloon search "keyword" -p PROJECT
+```
+
+### Show task details
+
+```bash
+bloon show bl-xxxx
+bloon show bl-xxxx --json
+```
+
+### Edit a task
+
+```bash
+bloon edit bl-xxxx --priority 0 --tags urgent
+bloon edit bl-xxxx --add-tag blocked
+bloon edit bl-xxxx --note "Updated context"
+```
+
+### Blocking/dependencies
+
+```bash
+bloon block bl-xxxx --by bl-yyyy       # Block by another task
+bloon block bl-xxxx --by "PR review"   # Block by external dependency
+bloon unblock bl-xxxx --from bl-yyyy   # Remove blocker
+bloon blocked -p PROJECT               # Show blocked tasks
+```
+
+### References (external links)
+
+```bash
+bloon ref bl-xxxx --add linear:PROJ-123
+bloon ref bl-xxxx --add github:owner/repo#45
+bloon ref bl-xxxx --add markdown:docs/spec.md
+bloon ref bl-xxxx --rm linear:PROJ-123
+```
+
+## Workflows
+
+### Daily standup
+
+```bash
+# What's ready to work on?
+bloon ready -p PROJECT
+
+# What's blocked?
+bloon blocked -p PROJECT
+```
+
+### After completing work
+
+```bash
+# Mark task done with context
+bloon done bl-xxxx --note "Completed in commit abc123"
+
+# If task spawned follow-up work
+bloon add "Follow-up: address edge case" -p PROJECT --priority 2 --tags followup
+```
+
+### Triaging new work
+
+```bash
+# Add with appropriate priority
+bloon add "Bug: login fails on Safari" -p PROJECT --priority 1 --tags bug,auth
+
+# If blocked by something
+bloon block bl-NEW --by "waiting for API team"
+```
+
+### Bulk operations (manual workaround)
+
+Until bulk commands are implemented (see #BULK-ADD, #BULK-DONE in bloon project), use loops:
+
+```bash
+# Mark multiple done
+for id in bl-a1b2 bl-c3d4; do
+  bloon done $id --note "Batch completion"
+done
+
+# Add multiple tasks (current workaround)
+for task in "Task 1" "Task 2" "Task 3"; do
+  bloon add "$task" -p project --priority 2
+done
+```
+
+**Planned (v1.1):** `bloon add --bulk` from JSON/YAML stdin or file:
+```bash
+# Future syntax
+echo '[{"title": "Task 1"}, {"title": "Task 2"}]' | bloon add --bulk -p project
+```
+
+## JSON Output Patterns
+
+Use `--json` for programmatic access:
+
+```bash
+# Get task IDs for scripting
+bloon ready -p PROJECT --json | jq -r '.[].id'
+
+# Get P0 count
+bloon list -p PROJECT --priority 0 --json | jq 'length'
+
+# Find tasks by tag
+bloon list -p PROJECT --json | jq '[.[] | select(.tags | contains(["linux"]))]'
+```
+
+## Error Handling
+
+| Error | Cause | Resolution |
+|-------|-------|------------|
+| "No such project" | Project not in config | Add to `~/.config/bloon/config.yaml` or `project-config.yaml` |
+| "Task not found" | Invalid task ID | Use `bloon search` to find correct ID |
+| "No such option: --tag" | Wrong flag | Use `--tags` (plural) |
+| "No such option: --X" | Missing CLI feature | See "Suggesting Missing Features" below |
+
+### Suggesting Missing Features
+
+When a Bloon command fails due to a missing option that seems like a reasonable feature (common CLI patterns like `--limit`, `--format`, `--verbose`), suggest creating a Bloon task for it:
+
+```bash
+# If you tried: bloon list --limit 5
+# And got: Error: No such option: --limit
+# Suggest:
+bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,cli" \
+  --note "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
+```
+
+**When to suggest:**
+- The option follows common CLI conventions (--limit, --format, --dry-run, etc.)
+- The feature would be genuinely useful
+- No existing task covers it: `bloon search "option-name" -p bloon`
+
+**When NOT to suggest:**
+- Typos or user error (--tag vs --tags)
+- Already exists in backlog
+- Niche or one-off needs
+
+## Project Configuration
+
+Projects can be configured in two ways:
+
+### Option A: Global config (traditional)
+
+Edit `~/.config/bloon/config.yaml`:
+
+```yaml
+projects:
+  contextify:
+    path: ~/code/projects/contextify
+    description: macOS SwiftUI HUD
+  client:
+    path: ~/code/example
+    description: Consulting project
+
+defaults:
+  priority: 2
+  owner: username
+```
+
+### Option B: Per-repo config (recommended)
+
+Add to your repo's `project-config.yaml`:
+
+```yaml
+repo: my-project
+description: Brief description
+
+task:
+  type: bloon
+  default_priority: 1
+```
+
+When both exist, `project-config.yaml` settings take priority.
+
+## Setting Up a New Project
+
+### Method 1: Add project-config.yaml to repo (preferred)
+
+```yaml
+# project-config.yaml
+repo: my-new-project
+description: Brief description of the project
+
+task:
+  type: bloon
+```
+
+Then register the path in `~/.config/bloon/config.yaml`:
+
+```yaml
+projects:
+  my-new-project:
+    path: ~/code/projects/my-new-project
+```
+
+### Method 2: Config-only (no repo file)
+
+Edit `~/.config/bloon/config.yaml`:
+
+```yaml
+projects:
+  my-new-project:
+    path: ~/code/projects/my-new-project
+    description: Brief description of the project
+```
+
+### Verify setup
+
+```bash
+bloon list -p my-new-project --count
+# Should return: 0
+```
+
+### Add initial tasks
+
+```bash
+bloon add "First task" -p my-new-project --priority 1
+```
+
+## Migrating from TODOS.md
+
+When migrating an existing project from markdown-based task tracking:
+
+### Step 1: Analyze existing format
+
+Common patterns in TODOS.md:
+```markdown
+- [ ] #TASK-ID: Description
+- [x] #DONE-TASK: Completed item
+
+**Priority:** P0/P1/P2/P3
+```
+
+### Step 2: Identify changes since last sync
+
+If partially migrated, check git history:
+```bash
+git log --format="%h %ad %s" --date=short --after="YYYY-MM-DD" -- TODOS.md
+```
+
+### Step 3: Extract task changes
+
+Look for patterns in diffs:
+```bash
+git diff COMMIT..HEAD -- TODOS.md | grep -E "^[+-].*#[A-Z]"
+```
+
+This shows:
+- `+` lines = tasks added or changed
+- `-` lines = tasks removed or completed
+
+### Step 4: Reconcile with Bloon
+
+**For completed tasks:**
+```bash
+bloon search "TASK-ID" -p project
+bloon done bl-xxxx --note "Completed per TODOS.md"
+```
+
+**For new tasks:**
+```bash
+bloon add "#TASK-ID: Description" -p project --priority N --tags relevant,tags
+```
+
+**For priority changes:**
+```bash
+bloon edit bl-xxxx --priority N
+```
+
+### Step 5: Archive TODOS.md
+
+Once fully migrated:
+```bash
+mkdir -p build/notes/archive
+cp TODOS.md build/notes/archive/TODOS-archived-$(date +%Y-%m-%d).md
+```
+
+Replace TODOS.md with a stub pointing to Bloon (see contextify's TODOS.md for example).
+
+### Step 6: Update project docs
+
+Update AGENTS.md/CLAUDE.md to reference Bloon instead of TODOS.md.
+
+## Database Location
+
+- Default: `~/.local/share/bloon/bloon.db`
+- Custom: Set in config.yaml
+
+## Integration with /autopilot and /mission
+
+When using Bloon with workflow skills:
+
+### For /autopilot
+
+Pass Bloon task ID:
+```
+/autopilot bl-83ca
+```
+
+The autopilot skill reads task context via:
+```bash
+bloon show bl-83ca --json
+```
+
+### For /mission
+
+Add tasks to mission queue:
+```
+/mission queue add bl-83ca
+```
+
+Mark complete when merged:
+```
+/mission done bl-83ca
+```
+
+## Priority Levels
+
+| Priority | Meaning | When to use |
+|----------|---------|-------------|
+| P0 | Critical | Release blockers, production issues |
+| P1 | High | Important for quality, ship soon |
+| P2 | Medium | Nice to have, can defer |
+| P3 | Low | Future enhancements |
+
+## Tips for AI Sessions
+
+1. **Always specify project** - Use `-p PROJECT` to avoid ambiguity
+2. **Use --json for parsing** - Structured data is easier to process
+3. **Note completions** - Add context with `--note` for future reference
+4. **Check blocked first** - `bloon blocked` before starting new work
+5. **Tags over search** - Filter by tags is more reliable than keyword search
+
+## Version Info
+
+```bash
+bloon --version
+```
+
+Current: v0.1.0 (core functionality complete)
+
+## See Also
+
+- Improvements backlog: `~/code/projects/bloon/docs/CLI-IMPROVEMENTS.md`
+- Project README: `~/code/projects/bloon/README.md`

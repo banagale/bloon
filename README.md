@@ -174,6 +174,22 @@ Bloon auto-detects AI sessions from environment variables:
 
 Tasks created during AI sessions are tagged with the session ID for traceability.
 
+### Claude Code Skill
+
+A skill file is included for Claude Code users at `skill/SKILL.md`. Install it to enable natural language task management:
+
+```bash
+# Link the skill to Claude Code
+mkdir -p ~/.claude/skills
+ln -s /path/to/bloon/skill ~/.claude/skills/bloon
+```
+
+Once installed, Claude Code responds to natural prompts like:
+- "What should I work on?"
+- "Add a task for fixing the login bug"
+- "Mark that as done"
+- "What's blocking me?"
+
 ## Development
 
 ```bash
