@@ -1,6 +1,7 @@
 """Bloon CLI entry point."""
 
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 from typing import Optional
@@ -208,6 +209,16 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, d
         if project == parent_task["project"]:
             pass  # Same project, fine
 
+    # Auto-capture session ID if present
+    session_id = os.environ.get("CLAUDE_SESSION_ID")
+    task_notes = note
+    if session_id:
+        source_line = f"Source: session {session_id}"
+        if task_notes:
+            task_notes = f"{task_notes}\n\n{source_line}"
+        else:
+            task_notes = source_line
+
     # Generate ID and create
     task_id = generate_id(title)
     task = create_task(
@@ -221,7 +232,7 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, d
         owner=owner,
         tags=tags,
         parent_id=parent,
-        notes=note,
+        notes=task_notes,
         done_when=done_when,
     )
 
