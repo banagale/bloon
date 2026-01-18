@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     blocked_by TEXT,
     parent_id TEXT,
     notes TEXT,
+    session_id TEXT,
+    session_source TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
@@ -53,6 +55,8 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);
+CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_session_source ON tasks(session_source);
 """
 
 
@@ -76,16 +80,24 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     """Initialize database schema."""
-    conn.executescript(SCHEMA)
+    # First, create base tables (without indexes that depend on optional columns)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_version (
+            version INTEGER PRIMARY KEY
+        )
+    """)
 
-    # Check/set schema version
+    # Check current schema version
     cursor = conn.execute("SELECT version FROM schema_version LIMIT 1")
     row = cursor.fetchone()
     if row is None:
+        # Fresh database - run full schema
+        conn.executescript(SCHEMA)
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-
-    # Run any pending migrations
-    migrate_db(conn)
+    else:
+        # Existing database - run migrations first, then idempotent schema parts
+        migrate_db(conn)
+        conn.executescript(SCHEMA)
 
     conn.commit()
 
@@ -117,6 +129,19 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         """)
         conn.execute("UPDATE schema_version SET version = 3")
 
+    # Migration to v4: add session_id and session_source columns
+    if current_version < 4:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "session_id" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN session_id TEXT")
+        if "session_source" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN session_source TEXT")
+        # Add indexes
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session_source ON tasks(session_source)")
+        conn.execute("UPDATE schema_version SET version = 4")
+
     conn.commit()
 
 
@@ -137,16 +162,18 @@ def create_task(
     parent_id: Optional[str] = None,
     notes: Optional[str] = None,
     done_when: Optional[str] = None,
+    session_id: Optional[str] = None,
+    session_source: Optional[str] = None,
 ) -> dict:
     """Create a new task."""
     now = datetime.now().isoformat()
 
     conn.execute(
         """
-        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, now, now),
+        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, now, now),
     )
     conn.commit()
 
@@ -199,6 +226,8 @@ def list_tasks(
     parent_id: Optional[str] = None,
     include_done: bool = False,
     include_archived: bool = False,
+    session_id: Optional[str] = None,
+    session_source: Optional[str] = None,
 ) -> list[dict]:
     """List tasks with optional filters."""
     conditions = []
@@ -227,6 +256,14 @@ def list_tasks(
     if parent_id is not None:
         conditions.append("parent_id = ?")
         params.append(parent_id)
+
+    if session_id:
+        conditions.append("session_id = ?")
+        params.append(session_id)
+
+    if session_source:
+        conditions.append("session_source = ?")
+        params.append(session_source)
 
     where = " AND ".join(conditions) if conditions else "1=1"
 

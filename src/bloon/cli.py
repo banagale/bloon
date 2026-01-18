@@ -222,6 +222,29 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
     console.print(f"[dim]Registered project '{project_name}' with prefix '{use_prefix}-'[/dim]")
 
 
+def detect_session_info() -> tuple[Optional[str], Optional[str]]:
+    """Detect session ID and source from environment variables.
+
+    Returns (session_id, session_source) tuple.
+    Checks for: CLAUDE_SESSION_ID, CODEX_SESSION_ID, GEMINI_SESSION_ID, etc.
+    """
+    # Map of env var to source name
+    session_env_vars = {
+        "CLAUDE_SESSION_ID": "claude",
+        "CODEX_SESSION_ID": "codex",
+        "GEMINI_SESSION_ID": "gemini",
+        "CURSOR_SESSION_ID": "cursor",
+        "COPILOT_SESSION_ID": "copilot",
+    }
+
+    for env_var, source in session_env_vars.items():
+        session_id = os.environ.get(env_var)
+        if session_id:
+            return session_id, source
+
+    return None, None
+
+
 @main.command()
 @click.argument("title")
 @click.option("-p", "--project", required=True, help="Project name")
@@ -263,15 +286,8 @@ def add(title, project, prefix, due, defer, priority, owner, tags, refs, parent,
         if project == parent_task["project"]:
             pass  # Same project, fine
 
-    # Auto-capture session ID if present
-    session_id = os.environ.get("CLAUDE_SESSION_ID")
-    task_notes = note
-    if session_id:
-        source_line = f"Source: session {session_id}"
-        if task_notes:
-            task_notes = f"{task_notes}\n\n{source_line}"
-        else:
-            task_notes = source_line
+    # Auto-capture session info from environment
+    session_id, session_source = detect_session_info()
 
     # Generate sequential ID for project
     task_id = get_next_task_id(conn, project)
@@ -286,8 +302,10 @@ def add(title, project, prefix, due, defer, priority, owner, tags, refs, parent,
         owner=owner,
         tags=tags,
         parent_id=parent,
-        notes=task_notes,
+        notes=note,
         done_when=done_when,
+        session_id=session_id,
+        session_source=session_source,
     )
 
     # Add refs
@@ -373,15 +391,8 @@ def bulk_add(project, prefix, json_output):
                     failed.append((i, f"parent {parent} not found"))
                     continue
 
-            # Auto-capture session ID if present
-            session_id = os.environ.get("CLAUDE_SESSION_ID")
-            task_notes = note
-            if session_id:
-                source_line = f"Source: session {session_id}"
-                if task_notes:
-                    task_notes = f"{task_notes}\n\n{source_line}"
-                else:
-                    task_notes = source_line
+            # Auto-capture session info from environment
+            session_id, session_source = detect_session_info()
 
             # Create task with sequential ID
             task_id = get_next_task_id(conn, project)
@@ -396,8 +407,10 @@ def bulk_add(project, prefix, json_output):
                 owner=owner,
                 tags=tags,
                 parent_id=parent,
-                notes=task_notes,
+                notes=note,
                 done_when=done_when,
+                session_id=session_id,
+                session_source=session_source,
             )
             created_ids.append(task_id)
 
@@ -436,11 +449,13 @@ def bulk_add(project, prefix, json_output):
 @click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
+@click.option("--session", help="Filter by session ID")
+@click.option("--source", help="Filter by session source (claude, codex, gemini, etc.)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def list_cmd(project, status, owner, priority, parent_filter, recursive, show_all, include_parents, json_output, quiet, count, limit):
+def list_cmd(project, status, owner, priority, parent_filter, recursive, show_all, include_parents, session, source, json_output, quiet, count, limit):
     """List all tasks."""
     conn = get_db()
 
@@ -465,6 +480,8 @@ def list_cmd(project, status, owner, priority, parent_filter, recursive, show_al
         parent_id=parent_filter if parent_filter and not recursive else None,
         include_done=show_all,
         include_archived=show_all,
+        session_id=session,
+        session_source=source,
     )
 
     # If recursive, get all descendants
@@ -687,6 +704,11 @@ def show(task_id, json_output):
         console.print(f"[bold]Parent:[/bold]   {task['parent_id']} ({parent_name})")
     if task.get("done_when"):
         console.print(f"[bold]Done when:[/bold] {task['done_when']}")
+
+    # Session provenance
+    if task.get("session_id"):
+        source = task.get("session_source", "unknown")
+        console.print(f"[bold]Session:[/bold]  {task['session_id']} [dim]({source})[/dim]")
 
     if refs:
         console.print("\n[bold]References:[/bold]")
