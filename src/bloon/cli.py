@@ -33,7 +33,7 @@ from bloon.db import (
     search_tasks,
     update_task,
 )
-from bloon.ids import generate_id, is_valid_id
+from bloon.ids import is_valid_id
 
 console = Console()
 
@@ -177,9 +177,52 @@ def main():
     pass
 
 
+def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
+    """Ensure a project exists, prompting for prefix if needed."""
+    existing = get_project(conn, project_name)
+    if existing:
+        return  # Already exists
+
+    # Generate default prefix (first 2 chars)
+    default_prefix = project_name[:2].lower()
+
+    # Check if default is available, find alternative if not
+    if prefix_exists(conn, default_prefix):
+        for i in range(1, 100):
+            alt = f"{default_prefix[0]}{i}"
+            if not prefix_exists(conn, alt):
+                default_prefix = alt
+                break
+
+    # Use provided prefix or prompt
+    if prefix:
+        use_prefix = prefix.lower()
+    else:
+        use_prefix = click.prompt(
+            f"New project '{project_name}'. Choose prefix",
+            default=default_prefix
+        )
+        use_prefix = use_prefix.lower()
+
+    # Validate prefix not in use
+    if prefix_exists(conn, use_prefix):
+        existing_proj = None
+        for p in list_projects(conn):
+            if p["prefix"] == use_prefix:
+                existing_proj = p["name"]
+                break
+        console.print(f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]")
+        sys.exit(1)
+
+    # Create project
+    create_project(conn, project_name, use_prefix)
+    console.print(f"[dim]Registered project '{project_name}' with prefix '{use_prefix}-'[/dim]")
+
+
 @main.command()
 @click.argument("title")
 @click.option("-p", "--project", required=True, help="Project name")
+@click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
 @click.option("--priority", type=int, help="Priority 0-3 (0=highest)")
@@ -190,9 +233,12 @@ def main():
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def add(title, project, due, defer, priority, owner, tags, refs, parent, note, done_when, json_output):
+def add(title, project, prefix, due, defer, priority, owner, tags, refs, parent, note, done_when, json_output):
     """Add a new task."""
     conn = get_db()
+
+    # Ensure project is registered (prompts for prefix if new)
+    ensure_project_exists(conn, project, prefix)
 
     # Defaults
     if priority is None:
@@ -224,8 +270,8 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, d
         else:
             task_notes = source_line
 
-    # Generate ID and create
-    task_id = generate_id(title)
+    # Generate sequential ID for project
+    task_id = get_next_task_id(conn, project)
     task = create_task(
         conn,
         id=task_id,
@@ -255,8 +301,9 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, d
 
 @main.command("bulk-add")
 @click.option("-p", "--project", required=True, help="Project name")
+@click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
-def bulk_add(project, json_output):
+def bulk_add(project, prefix, json_output):
     """Add multiple tasks from stdin (JSON array).
 
     Reads JSON from stdin with format:
@@ -268,6 +315,9 @@ def bulk_add(project, json_output):
     import yaml  # Support YAML as well
 
     conn = get_db()
+
+    # Ensure project is registered (prompts for prefix if new)
+    ensure_project_exists(conn, project, prefix)
 
     # Read from stdin
     stdin_data = sys.stdin.read().strip()
@@ -330,8 +380,8 @@ def bulk_add(project, json_output):
                 else:
                     task_notes = source_line
 
-            # Create task
-            task_id = generate_id(title)
+            # Create task with sequential ID
+            task_id = get_next_task_id(conn, project)
             create_task(
                 conn,
                 id=task_id,
