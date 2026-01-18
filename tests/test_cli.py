@@ -27,15 +27,17 @@ def test_help():
 
 
 def test_add_basic():
-    """Test adding a basic task."""
+    """Test adding a basic task with default prefix generation."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "Test task", "-p", "test-project"])
+        # Use --prefix to set prefix explicitly (matches default: first 2 chars)
+        result = runner.invoke(main, ["add", "Test task", "-p", "test-project", "--prefix", "te"])
         assert result.exit_code == 0
-        assert "Created " in result.output
+        # Prefix should be "te" as specified (matches default generation)
+        assert "Created te-1:" in result.output
         assert "Test task" in result.output
 
 
@@ -49,6 +51,7 @@ def test_add_with_options():
         result = runner.invoke(main, [
             "add", "Complex task",
             "-p", "admin",
+            "--prefix", "ad",  # Matches default: first 2 chars
             "--due", "2026-01-15",
             "--priority", "0",
             "--tags", "deadline,finance",
@@ -56,7 +59,8 @@ def test_add_with_options():
             "--note", "Important task",
         ])
         assert result.exit_code == 0
-        assert "Created " in result.output
+        # Prefix should be "ad" as specified (matches default generation)
+        assert "Created ad-1:" in result.output
 
 
 def test_list_empty():

@@ -49,7 +49,16 @@ def load_config() -> dict:
 
 
 def get_db_path() -> Path:
-    """Get database path from config."""
+    """Get database path from config or BLOON_DB_PATH env var."""
+    import os
+
+    # Environment variable takes precedence (for testing)
+    env_path = os.environ.get("BLOON_DB_PATH")
+    if env_path:
+        path = Path(env_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
     config = load_config()
     path_str = config["database"]["path"]
 
