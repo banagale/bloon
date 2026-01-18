@@ -14,16 +14,21 @@ from bloon import __version__
 from bloon.config import get_db_path, get_default_owner, get_default_priority, init_config
 from bloon.db import (
     add_ref,
+    create_project,
     create_task,
     delete_task,
     get_blocked_tasks,
     get_connection,
+    get_next_task_id,
+    get_project,
     get_ready_tasks,
     get_refs,
     get_subtasks,
     get_task,
     init_db,
+    list_projects,
     list_tasks,
+    prefix_exists,
     remove_ref,
     search_tasks,
     update_task,
@@ -1041,6 +1046,101 @@ def audit(project, json_output):
     # Exit 1 if issues found
     if issues:
         sys.exit(1)
+
+
+@main.group()
+def project():
+    """Manage projects."""
+    pass
+
+
+@project.command("add")
+@click.argument("name")
+@click.option("--prefix", help="Project prefix for task IDs (default: first 2 chars)")
+def project_add(name, prefix):
+    """Register a new project with a prefix for task IDs.
+
+    The prefix is used to generate memorable task IDs like pd-1, bl-2.
+    Each project must have a unique prefix.
+    """
+    conn = get_db()
+
+    # Check if project already exists
+    existing = get_project(conn, name)
+    if existing:
+        console.print(f"[yellow]Project '{name}' already exists with prefix '{existing['prefix']}'[/yellow]")
+        return
+
+    # Generate default prefix (first 2 chars)
+    default_prefix = name[:2].lower()
+
+    # If prefix not provided, prompt for it
+    if not prefix:
+        # Check if default is available
+        if prefix_exists(conn, default_prefix):
+            # Find an available alternative
+            for i in range(1, 100):
+                alt = f"{default_prefix[0]}{i}"
+                if not prefix_exists(conn, alt):
+                    default_prefix = alt
+                    break
+
+        prefix = click.prompt(f"Project prefix", default=default_prefix)
+
+    prefix = prefix.lower()
+
+    # Validate prefix not in use
+    if prefix_exists(conn, prefix):
+        existing_proj = None
+        for p in list_projects(conn):
+            if p["prefix"] == prefix:
+                existing_proj = p["name"]
+                break
+        console.print(f"[red]Error: Prefix '{prefix}' already used by project '{existing_proj}'[/red]")
+        sys.exit(1)
+
+    # Create project
+    create_project(conn, name, prefix)
+    console.print(f"Created project [green]{name}[/green] with prefix [cyan]{prefix}-[/cyan]")
+
+
+@project.command("list")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def project_list(json_output):
+    """List all registered projects."""
+    conn = get_db()
+
+    projects = list_projects(conn)
+
+    if json_output:
+        click.echo(json.dumps(projects, indent=2))
+        return
+
+    if not projects:
+        console.print("[dim]No projects registered[/dim]")
+        console.print("Use 'bloon project add <name>' to register a project")
+        return
+
+    # Get task counts per project
+    table = Table(show_header=True)
+    table.add_column("Project", style="cyan")
+    table.add_column("Prefix", style="green")
+    table.add_column("Next ID")
+    table.add_column("Tasks", justify="right")
+
+    for proj in projects:
+        # Count tasks for this project
+        tasks = list_tasks(conn, project=proj["name"], include_done=True, include_archived=True)
+        task_count = len(tasks)
+
+        table.add_row(
+            proj["name"],
+            f"{proj['prefix']}-",
+            f"{proj['prefix']}-{proj['next_seq']}",
+            str(task_count),
+        )
+
+    console.print(table)
 
 
 @main.command()
