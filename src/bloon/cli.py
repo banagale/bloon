@@ -809,6 +809,109 @@ def search(query, project, json_output, quiet, limit):
 
 
 @main.command()
+@click.option("-p", "--project", required=True, help="Project to audit")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON (for CI integration)")
+def audit(project, json_output):
+    """Audit tasks for quality issues.
+
+    Checks for:
+    - Tasks missing done_when criteria
+    - Tasks with empty notes
+    - Stale tasks (no update in 30+ days)
+
+    Exit code 0 if clean, 1 if issues found.
+    """
+    conn = get_db()
+
+    # Get all open tasks for project
+    tasks = list_tasks(
+        conn,
+        project=project,
+        include_done=False,
+        include_archived=False,
+    )
+
+    issues = []
+    now = datetime.now()
+    stale_threshold = timedelta(days=30)
+
+    for task in tasks:
+        task_issues = []
+
+        # Check for missing done_when
+        if not task.get("done_when"):
+            task_issues.append("missing_done_when")
+
+        # Check for empty notes
+        if not task.get("notes"):
+            task_issues.append("empty_notes")
+
+        # Check for stale tasks (no update in 30+ days)
+        if task.get("updated_at"):
+            try:
+                updated = datetime.fromisoformat(task["updated_at"].replace("Z", "+00:00"))
+                if now - updated > stale_threshold:
+                    task_issues.append("stale")
+            except (ValueError, TypeError):
+                pass
+
+        if task_issues:
+            issues.append({
+                "id": task["id"],
+                "title": task["title"],
+                "issues": task_issues,
+            })
+
+    if json_output:
+        output = {
+            "project": project,
+            "total_tasks": len(tasks),
+            "tasks_with_issues": len(issues),
+            "issues": issues,
+            "clean": len(issues) == 0,
+        }
+        click.echo(json.dumps(output, indent=2))
+    else:
+        if not issues:
+            console.print(f"[green]Audit passed for {project}[/green] ({len(tasks)} tasks checked)")
+        else:
+            console.print(f"[yellow]Audit found issues in {project}[/yellow] ({len(issues)}/{len(tasks)} tasks)")
+            console.print()
+
+            # Group by issue type for summary
+            missing_done_when = [i for i in issues if "missing_done_when" in i["issues"]]
+            empty_notes = [i for i in issues if "empty_notes" in i["issues"]]
+            stale = [i for i in issues if "stale" in i["issues"]]
+
+            if missing_done_when:
+                console.print(f"[bold]Missing done_when ({len(missing_done_when)}):[/bold]")
+                for i in missing_done_when[:5]:
+                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                if len(missing_done_when) > 5:
+                    console.print(f"  ... and {len(missing_done_when) - 5} more")
+                console.print()
+
+            if empty_notes:
+                console.print(f"[bold]Empty notes ({len(empty_notes)}):[/bold]")
+                for i in empty_notes[:5]:
+                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                if len(empty_notes) > 5:
+                    console.print(f"  ... and {len(empty_notes) - 5} more")
+                console.print()
+
+            if stale:
+                console.print(f"[bold]Stale tasks - no update in 30+ days ({len(stale)}):[/bold]")
+                for i in stale[:5]:
+                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                if len(stale) > 5:
+                    console.print(f"  ... and {len(stale) - 5} more")
+
+    # Exit 1 if issues found
+    if issues:
+        sys.exit(1)
+
+
+@main.command()
 def init():
     """Initialize bloon configuration."""
     config_path = init_config()
