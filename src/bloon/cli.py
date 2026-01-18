@@ -523,7 +523,8 @@ def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, no
 @click.argument("task_id")
 @click.option("--note", help="Completion note")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def done(task_id, note, json_output):
+@click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
+def done(task_id, note, json_output, dry_run):
     """Mark a task as done."""
     conn = get_db()
 
@@ -531,6 +532,10 @@ def done(task_id, note, json_output):
     if not task:
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
+
+    if dry_run:
+        console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
+        return
 
     updates = {"status": "done"}
     if note:
@@ -581,7 +586,8 @@ def archive(task_id):
 @main.command()
 @click.argument("task_id")
 @click.option("--force", is_flag=True, help="Skip confirmation")
-def delete(task_id, force):
+@click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
+def delete(task_id, force, dry_run):
     """Delete a task permanently."""
     conn = get_db()
 
@@ -589,6 +595,10 @@ def delete(task_id, force):
     if not task:
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
+
+    if dry_run:
+        console.print(f"Would delete [red]{task_id}[/red]: {task['title']}")
+        return
 
     if not force:
         if not click.confirm(f"Delete task {task_id}: {task['title']}?"):
