@@ -2,6 +2,29 @@
 
 Cross-project task management CLI for developers. Track tasks across multiple projects with hierarchical organization, blocking dependencies, activity history, and AI session integration.
 
+```
+                              +------------------+
+                              |      Bloon       |
+                              |   Task Manager   |
+                              +--------+---------+
+                                       |
+          +----------------------------+----------------------------+
+          |                            |                            |
++---------v---------+       +----------v----------+      +----------v----------+
+|   Project: app    |       |  Project: backend   |      |  Project: infra     |
+|   Prefix: ap-     |       |  Prefix: be-        |      |  Prefix: if-        |
++-------------------+       +---------------------+      +---------------------+
+| ap-1 Add login    |       | be-1 API endpoints  |      | if-1 Setup CI       |
+| ap-2 Fix nav bug  |       | be-2 Auth service   |      | if-2 Deploy script  |
++-------------------+       +---------------------+      +---------------------+
+          ^                           ^                            ^
+          |                           |                            |
+   Claude Code              Claude Code / Codex              Claude Code
+   Session A                    Session B                     Session C
+```
+
+Bloon provides a unified view across all your AI-assisted coding sessions, tracking which tasks were created or completed in each session.
+
 ## Features
 
 - **Multi-project support** - Manage tasks across projects with unique prefixes (e.g., `bl-1`, `pd-42`)
