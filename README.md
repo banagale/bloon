@@ -1,29 +1,163 @@
 # Bloon
 
-Cross-project task management CLI.
+Cross-project task management CLI for developers. Track tasks across multiple projects with hierarchical organization, blocking dependencies, activity history, and AI session integration.
+
+## Features
+
+- **Multi-project support** - Manage tasks across projects with unique prefixes (e.g., `bl-1`, `pd-42`)
+- **Hierarchical tasks** - Parent/child relationships with subtask tracking
+- **Task relationships** - Link tasks: blocks, duplicates, relates-to, spawned-from
+- **Activity history** - Comments and event audit trail per task
+- **Git integration** - Auto-captures commit/branch when completing tasks
+- **AI session tracking** - Records which Claude/Codex session created each task
+- **Ready queue** - Shows unblocked, non-deferred tasks ready to work on
 
 ## Installation
 
 ```bash
+# Using uv (recommended)
+uv tool install bloon
+
+# From source
+git clone https://github.com/banagale/bloon.git
+cd bloon
 uv tool install -e .
 ```
 
-## Usage
+## Quick Start
 
 ```bash
-bloon add "Task title" -p project_name
+# Register a project
+bloon project add myproject --prefix mp
+
+# Add tasks
+bloon add "Implement login flow" -p myproject --priority 1
+bloon add "Add tests" -p myproject --parent mp-1
+
+# See what's ready to work on
 bloon ready
-bloon ready -p admin --due-within 7d
-bloon blocked
-bloon done bl-a1b2
+
+# Complete a task (auto-captures git context)
+bloon done mp-1 --note "Shipped in PR #42"
 ```
+
+## Commands
+
+### Task Management
+
+```bash
+bloon add "Title" -p PROJECT        # Create task
+bloon show TASK_ID                  # View task details
+bloon edit TASK_ID --priority 0     # Update task
+bloon done TASK_ID                  # Complete task
+bloon done TASK_ID --wontfix        # Close as not planned
+bloon done TASK_ID --duplicate-of X # Close as duplicate
+bloon reopen TASK_ID                # Reopen completed task
+bloon archive TASK_ID               # Archive task
+```
+
+### Querying
+
+```bash
+bloon ready                         # Unblocked tasks ready to work
+bloon ready -p PROJECT              # Filter by project
+bloon ready --tags urgent           # Filter by tags
+bloon list                          # All open tasks
+bloon list --status done            # Completed tasks
+bloon blocked                       # Tasks with blockers
+bloon search "keyword"              # Search titles and notes
+bloon tree -p PROJECT               # Hierarchical view
+bloon stats -p PROJECT              # Project health metrics
+```
+
+### Comments & Activity
+
+```bash
+bloon comment TASK_ID "message"     # Add comment
+bloon comment TASK_ID --list        # View comments
+bloon log TASK_ID                   # Activity history
+bloon log TASK_ID --limit 10        # Last 10 events
+```
+
+### Task Relationships
+
+```bash
+bloon link A blocks B               # A blocks B
+bloon link A relates-to B           # Related tasks
+bloon link A duplicates B           # A duplicates B
+bloon unlink A blocks B             # Remove link
+```
+
+### Blocking
+
+```bash
+bloon block TASK_ID --by "reason"   # Block by external reason
+bloon unblock TASK_ID --from "..."  # Remove external blocker
+```
+
+### Projects
+
+```bash
+bloon project list                  # List projects
+bloon project add NAME --prefix XX  # Register project
+bloon project migrate               # Migrate task IDs after prefix change
+```
+
+### Bulk Operations
+
+```bash
+bloon bulk-add -p PROJECT << EOF
+Task one
+Task two
+Task three
+EOF
+```
+
+## Priority Levels
+
+| Priority | Meaning |
+|----------|---------|
+| P0 | Critical - drop everything |
+| P1 | High - do this week |
+| P2 | Medium - default |
+| P3 | Low - when time permits |
+
+## Configuration
+
+Config file: `~/.config/bloon/config.toml`
+
+```toml
+[defaults]
+project = "myproject"
+owner = "yourname"
+priority = 2
+
+[database]
+path = "~/.local/share/bloon/bloon.db"
+```
+
+## AI Integration
+
+Bloon auto-detects AI sessions from environment variables:
+
+| Variable | Source |
+|----------|--------|
+| `CLAUDE_SESSION_ID` | Claude Code |
+| `CODEX_SESSION_ID` | Codex |
+| `GEMINI_SESSION_ID` | Gemini |
+
+Tasks created during AI sessions are tagged with the session ID for traceability.
 
 ## Development
 
 ```bash
+git clone https://github.com/banagale/bloon.git
+cd bloon
 uv sync
 uv run bloon --help
 uv run pytest
 ```
 
-See `docs/design-spec.md` for full specification.
+## License
+
+MIT
