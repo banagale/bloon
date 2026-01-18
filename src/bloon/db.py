@@ -553,6 +553,42 @@ def get_refs(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
+def search_by_ref(
+    conn: sqlite3.Connection,
+    ref_pattern: str,
+    project: Optional[str] = None,
+) -> list[dict]:
+    """Find tasks by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ').
+
+    Supports partial matching - 'linear:PROJ' will match 'linear:PROJ-9008'.
+    """
+    # Build the ref string pattern for LIKE matching
+    like_pattern = f"%{ref_pattern}%"
+
+    conditions = [
+        "(ref_type || ':' || ref_value) LIKE ?",
+    ]
+    params = [like_pattern]
+
+    if project:
+        conditions.append("t.project = ?")
+        params.append(project)
+
+    where = " AND ".join(conditions)
+
+    cursor = conn.execute(
+        f"""
+        SELECT DISTINCT t.*
+        FROM tasks t
+        JOIN task_refs r ON t.id = r.task_id
+        WHERE {where}
+        ORDER BY t.priority ASC, t.created_at DESC
+        """,
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
 # Project CRUD operations
 
 def create_project(

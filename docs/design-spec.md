@@ -94,6 +94,57 @@ Developers working across multiple projects face:
 - Parking lot docs (`notes/*-parking-lot.md`) stay as planning artifacts
 - Bloon refs point to Linear tickets and parking lot docs
 
+### Shadow Tickets
+**Role:** Private notes layer for external issue trackers
+
+Shadow tickets allow Bloon to act as a private companion to client-visible issue trackers like Linear or GitHub Issues. This is useful when you need to track research, investigation notes, or context that should not be visible to clients or teammates.
+
+**Data model:** Shadow tickets use the existing `task_refs` table with refs like `linear:PROJ-XXX` or `github:org/repo#123`. No special schema is required.
+
+**Workflow:**
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                     External Issue Tracker                          │
+│                     (Linear, GitHub, etc.)                          │
+│                                                                     │
+│   PROJ-9008: Implement widget endpoint                        │
+│   - Public description                                              │
+│   - Client-visible comments                                         │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │
+                               │ ref: linear:PROJ-9008
+                               ▼
+┌─────────────────────────────────────────────────────────────────────┐
+│                         Bloon Shadow                                │
+│                                                                     │
+│   pd-1: PROJ-9008 shadow                                          │
+│   - Private research notes                                          │
+│   - Investigation comments                                          │
+│   - Questions for self                                              │
+│   - Activity log                                                    │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+**Example:** Client/product project with PROJ team
+
+```bash
+# Create shadow for a Linear ticket
+bloon shadow PROJ-9008 -p product
+# Created pd-1: PROJ-9008 shadow [product]
+
+# Add private research notes
+bloon comment pd-1 "Research: widget approach looks promising"
+bloon comment pd-1 "Rate limit concern: check batch endpoint limits"
+bloon comment pd-1 "Ask PM: is 500ms latency acceptable?"
+
+# When switching AI sessions, get full context
+bloon context pd-1 --json
+# Returns task details, all comments, activity log, and the Linear ref
+```
+
+The shadow ticket workflow keeps sensitive notes local while maintaining traceability to the original issue via the ref.
+
 ---
 
 ## Data Model

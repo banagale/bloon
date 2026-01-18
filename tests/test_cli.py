@@ -7,6 +7,7 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from bloon.cli import main
+from bloon.config import get_project_for_linear_team
 from bloon.db import (
     get_connection,
     init_db,
@@ -17,9 +18,11 @@ from bloon.db import (
     add_event,
     get_events,
     add_link,
+    add_ref,
     remove_link,
     get_links,
     is_blocked_by_task,
+    search_by_ref,
     update_task,
     create_project,
     update_task_id,
@@ -235,6 +238,171 @@ def test_search():
     assert "Something else" not in result.output
 
 
+def test_search_by_ref():
+    """Test search by ref functionality."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with a ref
+        result = runner.invoke(main, [
+            "add", "Linear Issue Task",
+            "-p", "test",
+            "--prefix", "te",
+            "--ref", "linear:PROJ-9008"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create another task without ref
+        result = runner.invoke(main, ["add", "Other task", "-p", "test"])
+        assert result.exit_code == 0
+
+        # Search by exact ref
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ-9008"])
+        assert result.exit_code == 0
+        assert "Linear Issue Task" in result.output
+        assert "Other task" not in result.output
+
+        # Search by partial ref (just prefix and partial value)
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ"])
+        assert result.exit_code == 0
+        assert "Linear Issue Task" in result.output
+
+        # Search by ref type only
+        result = runner.invoke(main, ["search", "--ref", "linear:"])
+        assert result.exit_code == 0
+        assert "Linear Issue Task" in result.output
+
+
+def test_search_by_ref_json():
+    """Test search by ref with JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with ref
+        result = runner.invoke(main, [
+            "add", "JSON Ref Task",
+            "-p", "test",
+            "--prefix", "te",
+            "--ref", "github:banagale/bloon#42"
+        ])
+        assert result.exit_code == 0
+
+        # Search by ref with JSON output
+        result = runner.invoke(main, ["search", "--ref", "github:", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+        assert len(data) == 1
+        assert data[0]["title"] == "JSON Ref Task"
+
+
+def test_search_by_ref_quiet():
+    """Test search by ref with quiet output (IDs only)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with ref
+        result = runner.invoke(main, [
+            "add", "Quiet Ref Task",
+            "-p", "test",
+            "--prefix", "te",
+            "--ref", "url:https://docs.example.com"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Search by ref with quiet output
+        result = runner.invoke(main, ["search", "--ref", "url:", "-q"])
+        assert result.exit_code == 0
+        assert task_id in result.output
+        # Quiet mode should not show title
+        assert "Quiet Ref Task" not in result.output
+
+
+def test_search_by_ref_with_project_filter():
+    """Test search by ref with project filter."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks in different projects with same ref type
+        result = runner.invoke(main, [
+            "add", "Project A Task",
+            "-p", "projecta",
+            "--prefix", "pa",
+            "--ref", "linear:PROJ-100"
+        ])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, [
+            "add", "Project B Task",
+            "-p", "projectb",
+            "--prefix", "pb",
+            "--ref", "linear:PROJ-200"
+        ])
+        assert result.exit_code == 0
+
+        # Search with project filter
+        result = runner.invoke(main, ["search", "--ref", "linear:", "-p", "projecta"])
+        assert result.exit_code == 0
+        assert "Project A Task" in result.output
+        assert "Project B Task" not in result.output
+
+
+def test_search_by_ref_no_match():
+    """Test search by ref with no matches."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a task without the ref we'll search for
+        result = runner.invoke(main, [
+            "add", "Some Task",
+            "-p", "test",
+            "--prefix", "te"
+        ])
+        assert result.exit_code == 0
+
+        # Search for non-existent ref
+        result = runner.invoke(main, ["search", "--ref", "jira:TICKET-999"])
+        assert result.exit_code == 0
+        assert "No tasks matching" in result.output
+
+
+def test_search_error_both_query_and_ref():
+    """Test search errors when both QUERY and --ref are provided."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["search", "query", "--ref", "linear:PROJ"])
+        assert result.exit_code == 1
+        assert "Cannot use both" in result.output
+
+
+def test_search_error_no_query_or_ref():
+    """Test search errors when neither QUERY nor --ref is provided."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["search"])
+        assert result.exit_code == 1
+        assert "Must provide either" in result.output
+
+
 def test_refs():
     """Test reference management."""
     runner = CliRunner()
@@ -325,6 +493,52 @@ def test_add_and_get_comments():
         assert comments[0]["body"] == "First comment"
         assert comments[1]["body"] == "Second comment"
         assert comments[0]["task_id"] == "te-1"
+
+
+def test_search_by_ref_db():
+    """Test search_by_ref function directly."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create project and tasks
+        create_project(conn, "test", "te")
+        create_project(conn, "other", "ot")
+
+        create_task(conn, "te-1", "Task with Linear ref", "test")
+        add_ref(conn, "te-1", "linear", "PROJ-9008")
+
+        create_task(conn, "te-2", "Task with GitHub ref", "test")
+        add_ref(conn, "te-2", "github", "banagale/bloon#42")
+
+        create_task(conn, "ot-1", "Other project task", "other")
+        add_ref(conn, "ot-1", "linear", "PROJ-3000")
+
+        # Search by exact match
+        results = search_by_ref(conn, "linear:PROJ-9008")
+        assert len(results) == 1
+        assert results[0]["title"] == "Task with Linear ref"
+
+        # Search by partial match
+        results = search_by_ref(conn, "linear:PROJ")
+        assert len(results) == 2
+        titles = {r["title"] for r in results}
+        assert "Task with Linear ref" in titles
+        assert "Other project task" in titles
+
+        # Search by ref type only
+        results = search_by_ref(conn, "linear:")
+        assert len(results) == 2
+
+        # Search with project filter
+        results = search_by_ref(conn, "linear:", project="test")
+        assert len(results) == 1
+        assert results[0]["title"] == "Task with Linear ref"
+
+        # Search for non-existent ref
+        results = search_by_ref(conn, "jira:")
+        assert len(results) == 0
 
 
 def test_add_and_get_events():
@@ -984,3 +1198,473 @@ def test_link_invalid_type():
         result = runner.invoke(main, ["link", task1, "invalid-type", task2])
         assert result.exit_code == 1
         assert "Invalid link type" in result.output
+
+
+# =============================================================================
+# Shadow Command Tests
+# =============================================================================
+
+
+def test_cli_shadow_with_title():
+    """Test shadow command with explicit title (no linearis lookup)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create shadow task with explicit title
+        result = runner.invoke(main, [
+            "shadow", "PROJ-9008",
+            "-p", "product",
+            "--prefix", "gh",
+            "-t", "Shadow: Test Linear Issue"
+        ])
+        assert result.exit_code == 0
+        assert "Created pd-1:" in result.output
+        assert "Shadow: Test Linear Issue" in result.output
+        assert "linear:PROJ-9008" in result.output
+
+        # Verify task was created with correct ref
+        task_id = _extract_task_id(result.output)
+        result = runner.invoke(main, ["show", task_id])
+        assert "Shadow: Test Linear Issue" in result.output
+        assert "PROJ-9008" in result.output
+
+
+def test_cli_shadow_with_note():
+    """Test shadow command with --note option."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, [
+            "shadow", "PROJ-9999",
+            "-p", "client",
+            "--prefix", "op",
+            "-t", "Shadow: Note Test",
+            "--note", "This is my shadow note"
+        ])
+        assert result.exit_code == 0
+
+        # Verify note was saved
+        task_id = _extract_task_id(result.output)
+        result = runner.invoke(main, ["show", task_id])
+        assert "This is my shadow note" in result.output
+
+
+def test_cli_shadow_json_output():
+    """Test shadow command with --json output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, [
+            "shadow", "PROJ-1234",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: JSON Test",
+            "--json"
+        ])
+        assert result.exit_code == 0
+
+        # Output may contain project registration message before JSON
+        # Find the JSON block starting with "{"
+        json_start = result.output.find("{")
+        assert json_start >= 0, "No JSON object found in output"
+        data = json.loads(result.output[json_start:])
+        assert data["title"] == "Shadow: JSON Test"
+        assert data["project"] == "test"
+        assert len(data["refs"]) == 1
+        assert data["refs"][0]["type"] == "linear"
+        assert data["refs"][0]["value"] == "PROJ-1234"
+
+
+def test_cli_shadow_no_project_no_mapping():
+    """Test that shadow command without -p fails with helpful message when no team mapping exists."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["shadow", "PROJ-123", "-t", "Test"])
+        assert result.exit_code != 0
+        # Should suggest how to configure the mapping
+        assert "No project found with Linear team 'PROJ'" in result.output
+        assert "task:" in result.output
+        assert "external:" in result.output
+        assert "linear:" in result.output
+
+
+def test_cli_shadow_no_title_no_linearis():
+    """Test shadow command fails gracefully when linearis not available."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        # Create an environment where linearis doesn't exist
+        runner.env = {"BLOON_DB_PATH": str(db_path), "PATH": ""}
+
+        result = runner.invoke(main, [
+            "shadow", "PROJ-9999",
+            "-p", "test",
+            "--prefix", "te"
+        ])
+        # Should fail because linearis is not found
+        assert result.exit_code == 1
+        assert "linearis" in result.output.lower() or "not found" in result.output.lower()
+
+
+def test_cli_shadow_auto_detect_project():
+    """Test shadow command auto-detects project from Linear team mapping."""
+    import os
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+
+        # Create a project directory with project-config.yaml
+        project_dir = Path(tmpdir) / "myproject"
+        project_dir.mkdir()
+        config_file = project_dir / "project-config.yaml"
+        config_file.write_text(yaml.dump({
+            "repo": "myproject",
+            "task": {
+                "type": "bloon",
+                "external": {
+                    "linear": {
+                        "team": "PROJ"
+                    }
+                }
+            }
+        }))
+
+        # Create bloon config pointing to the project
+        config_dir = Path(tmpdir) / ".config" / "bloon"
+        config_dir.mkdir(parents=True)
+        bloon_config = config_dir / "config.yaml"
+        bloon_config.write_text(yaml.dump({
+            "projects": {
+                "myproject": {
+                    "path": str(project_dir)
+                }
+            },
+            "database": {
+                "path": str(db_path)
+            }
+        }))
+
+        # Set HOME to tmpdir so bloon finds our config
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "HOME": str(tmpdir),
+        }
+
+        # First, register the project with a prefix
+        result = runner.invoke(main, ["project", "add", "myproject", "--prefix", "mp"])
+        assert result.exit_code == 0
+
+        # Create shadow task without -p flag - should auto-detect
+        result = runner.invoke(main, [
+            "shadow", "PROJ-9008",
+            "-t", "Auto-detected project test"
+        ])
+        assert result.exit_code == 0
+        assert "Created mp-1:" in result.output
+        assert "Auto-detected project test" in result.output
+        assert "linear:PROJ-9008" in result.output
+
+
+def test_cli_shadow_invalid_linear_id_format():
+    """Test shadow command rejects invalid Linear ID format."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # No dash in ID
+        result = runner.invoke(main, ["shadow", "PROJ2082", "-t", "Test"])
+        assert result.exit_code != 0
+        assert "Invalid Linear ID format" in result.output
+
+
+# =============================================================================
+# Context Command Tests
+# =============================================================================
+
+
+def test_cli_context_json():
+    """Test context command with JSON output (default)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with some context
+        result = runner.invoke(main, [
+            "add", "Context test task",
+            "-p", "test",
+            "--prefix", "te",
+            "--note", "This is a task note",
+            "--done-when", "Tests pass"
+        ])
+        task_id = _extract_task_id(result.output)
+
+        # Add a comment
+        runner.invoke(main, ["comment", task_id, "A helpful comment"])
+
+        # Get context
+        result = runner.invoke(main, ["context", task_id])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert "task" in data
+        assert "comments" in data
+        assert "refs" in data
+        assert "external" in data
+
+        assert data["task"]["id"] == task_id
+        assert data["task"]["title"] == "Context test task"
+        assert data["task"]["notes"] == "This is a task note"
+        assert data["task"]["done_when"] == "Tests pass"
+
+        assert len(data["comments"]) == 1
+        assert data["comments"][0]["body"] == "A helpful comment"
+
+
+def test_cli_context_markdown():
+    """Test context command with markdown output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, [
+            "add", "Markdown context test",
+            "-p", "test",
+            "--prefix", "te",
+            "--note", "Task notes here",
+            "--done-when", "Feature complete"
+        ])
+        task_id = _extract_task_id(result.output)
+
+        # Add comment
+        runner.invoke(main, ["comment", task_id, "Comment for markdown"])
+
+        # Get context as markdown
+        result = runner.invoke(main, ["context", task_id, "--markdown"])
+        assert result.exit_code == 0
+
+        # Verify markdown structure
+        assert f"# Task: {task_id}" in result.output
+        assert "**Title:** Markdown context test" in result.output
+        assert "**Status:** open" in result.output
+        assert "## Notes" in result.output
+        assert "Task notes here" in result.output
+        assert "**Done when:** Feature complete" in result.output
+        assert "## Comments" in result.output
+        assert "Comment for markdown" in result.output
+
+
+def test_cli_context_with_refs():
+    """Test context command includes refs."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with ref
+        result = runner.invoke(main, [
+            "add", "Ref context test",
+            "-p", "test",
+            "--prefix", "te",
+            "--ref", "doc:/path/to/spec.md"
+        ])
+        task_id = _extract_task_id(result.output)
+
+        # Get context
+        result = runner.invoke(main, ["context", task_id])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert len(data["refs"]) == 1
+        assert data["refs"][0]["type"] == "doc"
+        assert data["refs"][0]["value"] == "/path/to/spec.md"
+
+
+def test_cli_context_not_found():
+    """Test context command with non-existent task."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["context", "nonexistent-123"])
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+
+def test_cli_context_with_linear_ref_no_linearis():
+    """Test context command handles missing linearis gracefully."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        # Create environment without linearis
+        runner.env = {"BLOON_DB_PATH": str(db_path), "PATH": ""}
+
+        # Create task with linear ref
+        result = runner.invoke(main, [
+            "add", "Linear ref test",
+            "-p", "test",
+            "--prefix", "te",
+            "--ref", "linear:PROJ-999"
+        ])
+        task_id = _extract_task_id(result.output)
+
+        # Get context - should not fail, but should include error
+        result = runner.invoke(main, ["context", task_id])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert "linear:PROJ-999" in data["external"]
+        assert "error" in data["external"]["linear:PROJ-999"]
+
+
+def test_cli_project_list_json_includes_linear_config():
+    """Test project list --json includes linear configuration from project-config.yaml."""
+    import os
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+
+        # Create a project directory with project-config.yaml
+        project_dir = Path(tmpdir) / "testproj"
+        project_dir.mkdir()
+        config_file = project_dir / "project-config.yaml"
+        config_file.write_text(yaml.dump({
+            "repo": "testproj",
+            "task": {
+                "type": "bloon",
+                "external": {
+                    "linear": {
+                        "team": "GAMMA"
+                    }
+                }
+            }
+        }))
+
+        # Create bloon config pointing to the project
+        config_dir = Path(tmpdir) / ".config" / "bloon"
+        config_dir.mkdir(parents=True)
+        bloon_config = config_dir / "config.yaml"
+        bloon_config.write_text(yaml.dump({
+            "projects": {
+                "testproj": {
+                    "path": str(project_dir)
+                }
+            },
+            "database": {
+                "path": str(db_path)
+            }
+        }))
+
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "HOME": str(tmpdir),
+        }
+
+        # Register the project
+        result = runner.invoke(main, ["project", "add", "testproj", "--prefix", "tp"])
+        assert result.exit_code == 0
+
+        # List projects as JSON
+        result = runner.invoke(main, ["project", "list", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["name"] == "testproj"
+        assert "external" in data[0]
+        assert data[0]["external"]["linear"]["team"] == "GAMMA"
+
+
+def test_get_project_for_linear_team():
+    """Test get_project_for_linear_team function directly."""
+    import os
+    import yaml
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Create project directories with project-config.yaml
+        proj_a_dir = Path(tmpdir) / "project-a"
+        proj_a_dir.mkdir()
+        (proj_a_dir / "project-config.yaml").write_text(yaml.dump({
+            "repo": "project-a",
+            "task": {
+                "external": {
+                    "linear": {"team": "ALPHA"}
+                }
+            }
+        }))
+
+        proj_b_dir = Path(tmpdir) / "project-b"
+        proj_b_dir.mkdir()
+        (proj_b_dir / "project-config.yaml").write_text(yaml.dump({
+            "repo": "project-b",
+            "task": {
+                "external": {
+                    "linear": {"team": "BETA"}
+                }
+            }
+        }))
+
+        # Project without linear config
+        proj_c_dir = Path(tmpdir) / "project-c"
+        proj_c_dir.mkdir()
+        (proj_c_dir / "project-config.yaml").write_text(yaml.dump({
+            "repo": "project-c",
+            "task": {"type": "bloon"}
+        }))
+
+        # Create bloon config
+        config_dir = Path(tmpdir) / ".config" / "bloon"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.yaml").write_text(yaml.dump({
+            "projects": {
+                "project-a": {"path": str(proj_a_dir)},
+                "project-b": {"path": str(proj_b_dir)},
+                "project-c": {"path": str(proj_c_dir)},
+            }
+        }))
+
+        # Save and set HOME
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(tmpdir)
+
+        try:
+            # Test finding project by team
+            result = get_project_for_linear_team("ALPHA")
+            assert result == "project-a"
+
+            result = get_project_for_linear_team("BETA")
+            assert result == "project-b"
+
+            # Test case-insensitive
+            result = get_project_for_linear_team("alpha")
+            assert result == "project-a"
+
+            # Test non-existent team
+            result = get_project_for_linear_team("GAMMA")
+            assert result is None
+
+            # Project without linear config shouldn't match
+            result = get_project_for_linear_team("project-c")
+            assert result is None
+        finally:
+            if old_home:
+                os.environ["HOME"] = old_home
+            else:
+                del os.environ["HOME"]

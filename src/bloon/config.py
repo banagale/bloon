@@ -226,6 +226,10 @@ def get_project_settings(project_name: str) -> dict:
                     if "tags_prefix" in task_config:
                         defaults["task"]["tags_prefix"] = task_config["tags_prefix"]
 
+                    # Parse external integrations (e.g., linear team mapping)
+                    if "external" in task_config:
+                        defaults["task"]["external"] = task_config["external"]
+
     return defaults
 
 
@@ -240,6 +244,55 @@ def get_project_from_cwd() -> Optional[str]:
     if config_path:
         project_config = load_project_config(config_path)
         return project_config.get("repo")
+
+    return None
+
+
+def get_project_for_linear_team(team: str) -> Optional[str]:
+    """Find project name that has this Linear team configured.
+
+    Scans all registered projects' project-config.yaml files looking for
+    task.external.linear.team that matches the given team prefix.
+
+    Args:
+        team: Linear team prefix (e.g., "PROJ")
+
+    Returns:
+        Project name if found, None otherwise
+    """
+    projects = get_projects()
+
+    for project_name, project_info in projects.items():
+        if not isinstance(project_info, dict):
+            continue
+
+        project_path = project_info.get("path")
+        if not project_path:
+            continue
+
+        # Try to load project-config.yaml from project path
+        config_path = Path(project_path).expanduser() / "project-config.yaml"
+        if not config_path.exists():
+            continue
+
+        project_config = load_project_config(config_path)
+
+        # Check for task.external.linear.team
+        task_config = project_config.get("task", {})
+        if not isinstance(task_config, dict):
+            continue
+
+        external_config = task_config.get("external", {})
+        if not isinstance(external_config, dict):
+            continue
+
+        linear_config = external_config.get("linear", {})
+        if not isinstance(linear_config, dict):
+            continue
+
+        linear_team = linear_config.get("team")
+        if linear_team and linear_team.upper() == team.upper():
+            return project_name
 
     return None
 

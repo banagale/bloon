@@ -206,6 +206,26 @@ Once installed, Claude Code responds to natural prompts like:
 - "Mark that as done"
 - "What's blocking me?"
 
+## External Issue Tracker Integration
+
+Bloon can serve as a private notes layer for external issue trackers like Linear or GitHub Issues. This is useful when you need to track research, notes, or context that should not be visible in client-facing systems.
+
+**Use case:** You are working on a client project tracked in Linear. You want to capture private research notes, questions for yourself, or investigation details that should not clutter the client-visible ticket.
+
+```bash
+# Create a shadow ticket linked to a Linear issue
+bloon shadow PROJ-9008 -p product
+
+# Add private notes that stay local
+bloon comment pd-1 "Research: consider widget approach"
+bloon comment pd-1 "TODO: check if rate limiting applies to batch endpoint"
+
+# Get combined context for AI handoff
+bloon context pd-1 --json
+```
+
+The shadow ticket maintains a `linear:PROJ-9008` reference, so you can always trace back to the original issue. Your private notes, comments, and activity log remain in Bloon only.
+
 ## Development
 
 ```bash

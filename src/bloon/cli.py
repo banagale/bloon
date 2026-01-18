@@ -12,7 +12,15 @@ from rich.table import Table
 from rich.tree import Tree
 
 from bloon import __version__
-from bloon.config import get_db_path, get_default_owner, get_default_priority, init_config
+from bloon.config import (
+    get_db_path,
+    get_default_owner,
+    get_default_priority,
+    get_project_for_linear_team,
+    get_project_settings,
+    get_projects,
+    init_config,
+)
 from bloon.db import (
     add_comment,
     add_event,
@@ -40,6 +48,7 @@ from bloon.db import (
     prefix_exists,
     remove_link,
     remove_ref,
+    search_by_ref,
     search_tasks,
     set_project_next_seq,
     update_task,
@@ -1316,16 +1325,36 @@ def unlink(source_id, link_type, target_id):
 
 
 @main.command()
-@click.argument("query")
+@click.argument("query", required=False)
 @click.option("-p", "--project", help="Filter by project")
+@click.option("--ref", "ref_pattern", help="Search by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ')")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def search(query, project, json_output, quiet, limit):
-    """Search tasks by title and notes."""
+def search(query, project, ref_pattern, json_output, quiet, limit):
+    """Search tasks by title and notes, or by ref pattern.
+
+    Use --ref to find tasks by their external references (e.g., 'linear:PROJ-9008').
+    Partial matching is supported (e.g., 'linear:PROJ' matches 'linear:PROJ-9008').
+    """
     conn = get_db()
 
-    tasks = search_tasks(conn, query, project=project)
+    # Validate that either query or --ref is provided, but not both
+    if ref_pattern and query:
+        console.print("[red]Error: Cannot use both QUERY and --ref at the same time[/red]")
+        sys.exit(1)
+
+    if not ref_pattern and not query:
+        console.print("[red]Error: Must provide either QUERY or --ref[/red]")
+        sys.exit(1)
+
+    # Search by ref or by title/notes
+    if ref_pattern:
+        tasks = search_by_ref(conn, ref_pattern, project=project)
+        search_desc = f"ref '{ref_pattern}'"
+    else:
+        tasks = search_tasks(conn, query, project=project)
+        search_desc = f"'{query}'"
 
     # Apply limit if specified
     if limit > 0:
@@ -1342,7 +1371,7 @@ def search(query, project, json_output, quiet, limit):
         return
 
     if not tasks:
-        console.print(f"[dim]No tasks matching '{query}'[/dim]")
+        console.print(f"[dim]No tasks matching {search_desc}[/dim]")
         return
 
     table = Table(show_header=True)
@@ -1530,7 +1559,16 @@ def project_list(json_output):
     projects = list_projects(conn)
 
     if json_output:
-        click.echo(json.dumps(projects, indent=2))
+        # Enhance with project settings including linear config
+        enhanced_projects = []
+        for proj in projects:
+            proj_data = dict(proj)
+            settings = get_project_settings(proj["name"])
+            # Include external config (e.g., linear team mapping) if present
+            if settings.get("task", {}).get("external"):
+                proj_data["external"] = settings["task"]["external"]
+            enhanced_projects.append(proj_data)
+        click.echo(json.dumps(enhanced_projects, indent=2))
         return
 
     if not projects:
@@ -1873,6 +1911,294 @@ def init():
     # Also ensure DB is created
     conn = get_db()
     console.print(f"Database ready at [green]{get_db_path()}[/green]")
+
+
+def fetch_linear_issue(identifier: str) -> dict:
+    """Fetch a Linear issue using the linearis CLI.
+
+    Returns a dict with issue data or error information.
+    """
+    try:
+        result = subprocess.run(
+            ["linearis", "issues", "read", identifier],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if result.returncode == 0:
+            return json.loads(result.stdout)
+        else:
+            return {"error": result.stderr.strip() or f"linearis exited with code {result.returncode}"}
+    except subprocess.TimeoutExpired:
+        return {"error": "linearis command timed out"}
+    except FileNotFoundError:
+        return {"error": "linearis CLI not found"}
+    except json.JSONDecodeError as e:
+        return {"error": f"Failed to parse linearis output: {e}"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
+@click.option("--markdown", "markdown_output", is_flag=True, help="Output as Markdown for AI consumption")
+def context(task_id, json_output, markdown_output):
+    """Aggregate all context for a task including external issues.
+
+    Fetches task details, comments, refs, and linked external issues (Linear).
+    Useful for AI agents that need full context before working on a task.
+    """
+    conn = get_db()
+
+    # Get task
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Get comments and refs
+    comments = get_comments(conn, task_id)
+    refs = get_refs(conn, task_id)
+
+    # Fetch external issues for linear refs
+    external = {}
+    for ref in refs:
+        if ref["ref_type"] == "linear":
+            linear_id = ref["ref_value"]
+            key = f"linear:{linear_id}"
+            external[key] = fetch_linear_issue(linear_id)
+
+    if markdown_output:
+        # Output as markdown
+        output_lines = []
+
+        # Task section
+        output_lines.append(f"# Task: {task['id']}")
+        output_lines.append("")
+        output_lines.append(f"**Title:** {task['title']}")
+        output_lines.append(f"**Project:** {task['project']}")
+        output_lines.append(f"**Status:** {task['status']}")
+        output_lines.append(f"**Priority:** P{task['priority']}")
+
+        if task["due"]:
+            output_lines.append(f"**Due:** {task['due']}")
+        if task["defer"]:
+            output_lines.append(f"**Defer until:** {task['defer']}")
+        if task["owner"]:
+            output_lines.append(f"**Owner:** {task['owner']}")
+        if task["tags"]:
+            output_lines.append(f"**Tags:** {task['tags']}")
+        if task["blocked_by"]:
+            output_lines.append(f"**Blocked by:** {task['blocked_by']}")
+        if task["parent_id"]:
+            output_lines.append(f"**Parent:** {task['parent_id']}")
+        if task.get("done_when"):
+            output_lines.append(f"**Done when:** {task['done_when']}")
+
+        # Notes section
+        if task["notes"]:
+            output_lines.append("")
+            output_lines.append("## Notes")
+            output_lines.append("")
+            output_lines.append(task["notes"])
+
+        # References section
+        if refs:
+            output_lines.append("")
+            output_lines.append("## References")
+            output_lines.append("")
+            for ref in refs:
+                label = f" ({ref['label']})" if ref["label"] else ""
+                output_lines.append(f"- [{ref['ref_type']}] {ref['ref_value']}{label}")
+
+        # Comments section
+        if comments:
+            output_lines.append("")
+            output_lines.append("## Comments")
+            output_lines.append("")
+            for c in comments:
+                created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
+                output_lines.append(f"**[{created}]**")
+                output_lines.append(c["body"])
+                output_lines.append("")
+
+        # External issues section
+        if external:
+            output_lines.append("")
+            output_lines.append("## External Issues")
+
+            for key, issue_data in external.items():
+                output_lines.append("")
+                output_lines.append(f"### {key}")
+                output_lines.append("")
+
+                if "error" in issue_data:
+                    output_lines.append(f"*Error fetching issue: {issue_data['error']}*")
+                else:
+                    if issue_data.get("identifier"):
+                        output_lines.append(f"**Identifier:** {issue_data['identifier']}")
+                    if issue_data.get("title"):
+                        output_lines.append(f"**Title:** {issue_data['title']}")
+                    if issue_data.get("state"):
+                        state = issue_data["state"]
+                        if isinstance(state, dict):
+                            output_lines.append(f"**State:** {state.get('name', state)}")
+                        else:
+                            output_lines.append(f"**State:** {state}")
+                    if issue_data.get("priority"):
+                        output_lines.append(f"**Priority:** {issue_data['priority']}")
+
+                    if issue_data.get("description"):
+                        output_lines.append("")
+                        output_lines.append("**Description:**")
+                        output_lines.append("")
+                        output_lines.append(issue_data["description"])
+
+                    if issue_data.get("comments"):
+                        output_lines.append("")
+                        output_lines.append("**Comments:**")
+                        output_lines.append("")
+                        for comment in issue_data["comments"]:
+                            if isinstance(comment, dict):
+                                body = comment.get("body", str(comment))
+                                created = comment.get("createdAt", "")[:16].replace("T", " ") if comment.get("createdAt") else ""
+                                if created:
+                                    output_lines.append(f"- [{created}] {body}")
+                                else:
+                                    output_lines.append(f"- {body}")
+                            else:
+                                output_lines.append(f"- {comment}")
+
+        click.echo("\n".join(output_lines))
+    else:
+        # Output as JSON (default)
+        output = {
+            "task": task_to_dict(task, refs),
+            "comments": [
+                {
+                    "id": c["id"],
+                    "body": c["body"],
+                    "created_at": c["created_at"],
+                }
+                for c in comments
+            ],
+            "refs": [
+                {
+                    "type": r["ref_type"],
+                    "value": r["ref_value"],
+                    "label": r["label"],
+                }
+                for r in refs
+            ],
+            "external": external,
+        }
+        click.echo(json.dumps(output, indent=2))
+
+
+@main.command()
+@click.argument("linear_id")  # e.g., PROJ-9008
+@click.option("-p", "--project", help="Project name (auto-detected from Linear team if not provided)")
+@click.option("--prefix", help="Project prefix (only used if project is new)")
+@click.option("-t", "--title", help="Override title (default: fetched from Linear)")
+@click.option("--note", help="Initial notes")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def shadow(linear_id, project, prefix, title, note, json_output):
+    """Create a shadow task linked to a Linear issue.
+
+    Convenience command to create tasks that track Linear issues.
+    If no title is provided, it will be fetched from Linear via linearis.
+    If no project is specified, it will be auto-detected from the Linear team
+    prefix (e.g., PROJ from PROJ-9008) using project-config.yaml mappings.
+
+    Example:
+        bloon shadow PROJ-9008 -p product "Optional notes"
+        bloon shadow PROJ-9008  # auto-detect project from PROJ team mapping
+    """
+    conn = get_db()
+
+    # Auto-detect project from Linear team if not provided
+    if not project:
+        # Extract team prefix from linear_id (e.g., "PROJ" from "PROJ-9008")
+        if "-" not in linear_id:
+            console.print(f"[red]Error: Invalid Linear ID format '{linear_id}'. Expected format: TEAM-123[/red]")
+            sys.exit(1)
+
+        team_prefix = linear_id.split("-")[0].upper()
+        project = get_project_for_linear_team(team_prefix)
+
+        if not project:
+            console.print(f"[red]Error: No project found with Linear team '{team_prefix}'[/red]")
+            console.print(f"[dim]To configure a project for this team, add to project-config.yaml:[/dim]")
+            console.print(f"[dim]  task:[/dim]")
+            console.print(f"[dim]    external:[/dim]")
+            console.print(f"[dim]      linear:[/dim]")
+            console.print(f"[dim]        team: {team_prefix}[/dim]")
+            sys.exit(1)
+
+    # Ensure project is registered (prompts for prefix if new)
+    ensure_project_exists(conn, project, prefix)
+
+    # Fetch title from Linear if not provided
+    if not title:
+        try:
+            result = subprocess.run(
+                ["linearis", "issues", "read", linear_id],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.returncode != 0:
+                console.print(f"[red]Error fetching Linear issue: {result.stderr.strip()}[/red]")
+                sys.exit(1)
+
+            import json as json_module
+            issue_data = json_module.loads(result.stdout)
+            linear_title = issue_data.get("title", "")
+            if not linear_title:
+                console.print(f"[red]Error: Could not get title from Linear issue {linear_id}[/red]")
+                sys.exit(1)
+            title = f"Shadow: {linear_title}"
+        except subprocess.TimeoutExpired:
+            console.print(f"[red]Error: Timeout fetching Linear issue {linear_id}[/red]")
+            sys.exit(1)
+        except FileNotFoundError:
+            console.print(f"[red]Error: linearis CLI not found. Install it or provide --title[/red]")
+            sys.exit(1)
+        except json.JSONDecodeError:
+            console.print(f"[red]Error: Could not parse Linear response for {linear_id}[/red]")
+            sys.exit(1)
+
+    # Get defaults
+    priority = get_default_priority()
+    owner = get_default_owner()
+
+    # Auto-capture session info from environment
+    session_id, session_source = detect_session_info()
+
+    # Generate sequential ID for project
+    task_id = get_next_task_id(conn, project)
+    task = create_task(
+        conn,
+        id=task_id,
+        title=title,
+        project=project,
+        priority=priority,
+        owner=owner,
+        notes=note,
+        session_id=session_id,
+        session_source=session_source,
+    )
+
+    # Add linear ref
+    add_ref(conn, task_id, "linear", linear_id)
+
+    if json_output:
+        task_refs = get_refs(conn, task_id)
+        click.echo(json.dumps(task_to_dict(task, task_refs), indent=2))
+    else:
+        console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+        console.print(f"  Linked to [cyan]linear:{linear_id}[/cyan]")
 
 
 if __name__ == "__main__":
