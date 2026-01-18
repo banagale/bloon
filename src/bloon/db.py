@@ -463,3 +463,43 @@ def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
     """Check if a prefix is already in use."""
     cursor = conn.execute("SELECT 1 FROM projects WHERE prefix = ?", (prefix,))
     return cursor.fetchone() is not None
+
+
+def get_distinct_projects_from_tasks(conn: sqlite3.Connection) -> list[str]:
+    """Get all distinct project names from tasks table."""
+    cursor = conn.execute("SELECT DISTINCT project FROM tasks ORDER BY project")
+    return [row["project"] for row in cursor.fetchall()]
+
+
+def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+    """Update a task's ID and all references to it."""
+    # Temporarily disable foreign keys for this operation
+    conn.execute("PRAGMA foreign_keys = OFF")
+
+    # Update parent_id references FIRST (before changing the task ID)
+    conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
+
+    # Update blocked_by references (comma-separated list)
+    cursor = conn.execute("SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",))
+    rows = cursor.fetchall()  # Fetch all before modifying
+    for row in rows:
+        blocked_list = row["blocked_by"].split(",")
+        updated_list = [new_id if b.strip() == old_id else b for b in blocked_list]
+        conn.execute("UPDATE tasks SET blocked_by = ? WHERE id = ?", (",".join(updated_list), row["id"]))
+
+    # Update task_refs
+    conn.execute("UPDATE task_refs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update the task itself
+    conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
+
+    # Re-enable foreign keys
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    conn.commit()
+
+
+def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: int) -> None:
+    """Set the next_seq value for a project."""
+    conn.execute("UPDATE projects SET next_seq = ? WHERE name = ?", (next_seq, project_name))
+    conn.commit()

@@ -19,6 +19,7 @@ from bloon.db import (
     delete_task,
     get_blocked_tasks,
     get_connection,
+    get_distinct_projects_from_tasks,
     get_next_task_id,
     get_project,
     get_ready_tasks,
@@ -31,7 +32,9 @@ from bloon.db import (
     prefix_exists,
     remove_ref,
     search_tasks,
+    set_project_next_seq,
     update_task,
+    update_task_id,
 )
 from bloon.ids import is_valid_id
 
@@ -1191,6 +1194,133 @@ def project_list(json_output):
         )
 
     console.print(table)
+
+
+@project.command("migrate")
+@click.option("--dry-run", is_flag=True, help="Show what would happen without making changes")
+def project_migrate(dry_run):
+    """Migrate existing tasks to use new sequential IDs.
+
+    This command:
+    1. Finds all projects with tasks that aren't registered
+    2. Prompts for a prefix for each unregistered project
+    3. Reassigns task IDs from bl-xxxx to {prefix}-N format
+    4. Updates all parent_id and blocked_by references
+    """
+    conn = get_db()
+
+    # Find all projects with tasks
+    task_projects = get_distinct_projects_from_tasks(conn)
+    registered_projects = {p["name"] for p in list_projects(conn)}
+
+    # Find unregistered projects
+    unregistered = [p for p in task_projects if p not in registered_projects]
+
+    if not unregistered and not registered_projects:
+        console.print("[dim]No tasks to migrate[/dim]")
+        return
+
+    # Step 1: Register any unregistered projects
+    if unregistered:
+        console.print(f"[bold]Found {len(unregistered)} unregistered project(s):[/bold]")
+        for proj_name in unregistered:
+            tasks = list_tasks(conn, project=proj_name, include_done=True, include_archived=True)
+            console.print(f"  {proj_name}: {len(tasks)} tasks")
+
+        console.print()
+
+        if not dry_run:
+            for proj_name in unregistered:
+                default_prefix = proj_name[:2].lower()
+                # Find available prefix
+                if prefix_exists(conn, default_prefix):
+                    for i in range(1, 100):
+                        alt = f"{default_prefix[0]}{i}"
+                        if not prefix_exists(conn, alt):
+                            default_prefix = alt
+                            break
+
+                prefix = click.prompt(f"Prefix for '{proj_name}'", default=default_prefix)
+                prefix = prefix.lower()
+
+                if prefix_exists(conn, prefix):
+                    console.print(f"[red]Prefix '{prefix}' already in use, skipping {proj_name}[/red]")
+                    continue
+
+                create_project(conn, proj_name, prefix)
+                console.print(f"  Registered [green]{proj_name}[/green] with prefix [cyan]{prefix}-[/cyan]")
+        else:
+            console.print("[dim]Dry run: would prompt for prefixes[/dim]")
+
+    # Step 2: Migrate task IDs for all registered projects
+    console.print()
+    console.print("[bold]Migrating task IDs...[/bold]")
+
+    # Refresh project list after registration
+    all_projects = list_projects(conn)
+
+    total_migrated = 0
+    for proj in all_projects:
+        proj_name = proj["name"]
+        prefix = proj["prefix"]
+
+        # Get all tasks for this project, sorted by created_at for stable ordering
+        tasks = list_tasks(conn, project=proj_name, include_done=True, include_archived=True)
+
+        # Sort by created_at to maintain chronological order
+        tasks.sort(key=lambda t: t["created_at"] or "")
+
+        # Find tasks that need migration (don't already have the new format)
+        tasks_to_migrate = []
+        for task in tasks:
+            task_id = task["id"]
+            # Check if already in new format: {prefix}-{number}
+            if task_id.startswith(f"{prefix}-"):
+                try:
+                    int(task_id[len(prefix) + 1:])
+                    continue  # Already migrated
+                except ValueError:
+                    pass
+            tasks_to_migrate.append(task)
+
+        if not tasks_to_migrate:
+            continue
+
+        console.print(f"  {proj_name}: {len(tasks_to_migrate)} tasks to migrate")
+
+        if dry_run:
+            for i, task in enumerate(tasks_to_migrate[:5], 1):
+                new_id = f"{prefix}-{i}"
+                console.print(f"    {task['id']} -> {new_id}")
+            if len(tasks_to_migrate) > 5:
+                console.print(f"    ... and {len(tasks_to_migrate) - 5} more")
+            continue
+
+        # Perform migration
+        # First pass: rename to temporary IDs to avoid conflicts
+        temp_ids = {}
+        for task in tasks_to_migrate:
+            temp_id = f"__temp__{task['id']}"
+            update_task_id(conn, task["id"], temp_id)
+            temp_ids[temp_id] = task
+
+        # Second pass: assign sequential IDs
+        seq = 1
+        for temp_id, task in temp_ids.items():
+            new_id = f"{prefix}-{seq}"
+            update_task_id(conn, temp_id, new_id)
+            seq += 1
+            total_migrated += 1
+
+        # Update project's next_seq
+        set_project_next_seq(conn, proj_name, seq)
+
+    if dry_run:
+        console.print()
+        console.print("[yellow]Dry run complete. Run without --dry-run to apply changes.[/yellow]")
+    else:
+        console.print()
+        console.print(f"[green]Migration complete. {total_migrated} tasks updated.[/green]")
 
 
 @main.command()
