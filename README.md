@@ -2,6 +2,22 @@
 
 Cross-project task management tool designed for AIs and humans to manage a few to many personal and professional projects via CLI.
 
+## Why Bloon?
+
+**TODOS.md doesn't scale.** As projects grow, markdown task lists become unwieldy, consume AI context tokens, and lack structure for filtering or querying.
+
+**AI sessions start fresh.** Each new Claude/Codex session has no memory of what tasks exist, what's blocked, or what was completed yesterday.
+
+**Multiple projects, no single view.** When juggling 3-10 projects, there's no unified way to see "what's the most important thing across everything?"
+
+**Completion context vanishes.** Checking off a markdown checkbox doesn't capture when, why, or what commit shipped the fix.
+
+**Dependencies live in your head.** Flat lists can't express "deploy script blocks CI setup" or "these three tasks are duplicates."
+
+Bloon fixes these by providing a lightweight SQLite database with CLI access, designed for both human and AI operation.
+
+## Features
+
 It provides the capabilities you'd expect from any task management system:
 
 - **Priorities** - P0 critical through P3 low
