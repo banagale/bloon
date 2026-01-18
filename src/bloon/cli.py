@@ -730,6 +730,7 @@ def show(task_id, json_output):
 
 @main.command()
 @click.argument("task_id")
+@click.option("--title", help="New title")
 @click.option("--status", help="New status (open, in_progress, done, archived)")
 @click.option("--due", help="New due date")
 @click.option("--defer", help="New defer date")
@@ -741,7 +742,7 @@ def show(task_id, json_output):
 @click.option("--note", help="Replace notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, done_when, json_output):
+def edit(task_id, title, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, done_when, json_output):
     """Edit a task."""
     conn = get_db()
 
@@ -752,6 +753,8 @@ def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, no
 
     updates = {}
 
+    if title:
+        updates["title"] = title
     if status:
         updates["status"] = status
     if due:
