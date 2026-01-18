@@ -6,11 +6,18 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    name TEXT PRIMARY KEY,
+    prefix TEXT NOT NULL UNIQUE,
+    next_seq INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -97,6 +104,18 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         if "done_when" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN done_when TEXT")
         conn.execute("UPDATE schema_version SET version = 2")
+
+    # Migration to v3: add projects table
+    if current_version < 3:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                name TEXT PRIMARY KEY,
+                prefix TEXT NOT NULL UNIQUE,
+                next_seq INTEGER DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        conn.execute("UPDATE schema_version SET version = 3")
 
     conn.commit()
 
@@ -377,3 +396,70 @@ def get_refs(conn: sqlite3.Connection, task_id: str) -> list[dict]:
         (task_id,),
     )
     return [dict(row) for row in cursor.fetchall()]
+
+
+# Project CRUD operations
+
+def create_project(
+    conn: sqlite3.Connection,
+    name: str,
+    prefix: str,
+) -> dict:
+    """Create a new project with a unique prefix."""
+    now = datetime.now().isoformat()
+    conn.execute(
+        "INSERT INTO projects (name, prefix, next_seq, created_at) VALUES (?, ?, 1, ?)",
+        (name, prefix, now),
+    )
+    conn.commit()
+    return get_project(conn, name)
+
+
+def get_project(conn: sqlite3.Connection, name: str) -> Optional[dict]:
+    """Get a project by name."""
+    cursor = conn.execute("SELECT * FROM projects WHERE name = ?", (name,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def get_project_by_prefix(conn: sqlite3.Connection, prefix: str) -> Optional[dict]:
+    """Get a project by prefix."""
+    cursor = conn.execute("SELECT * FROM projects WHERE prefix = ?", (prefix,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def list_projects(conn: sqlite3.Connection) -> list[dict]:
+    """List all projects."""
+    cursor = conn.execute("SELECT * FROM projects ORDER BY name")
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
+    """Get next task ID for a project and increment the counter atomically."""
+    project = get_project(conn, project_name)
+    if not project:
+        raise ValueError(f"Project {project_name} not registered")
+
+    prefix = project["prefix"]
+    seq = project["next_seq"]
+    task_id = f"{prefix}-{seq}"
+
+    # Increment counter
+    conn.execute(
+        "UPDATE projects SET next_seq = next_seq + 1 WHERE name = ?",
+        (project_name,),
+    )
+    conn.commit()
+
+    return task_id
+
+
+def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
+    """Check if a prefix is already in use."""
+    cursor = conn.execute("SELECT 1 FROM projects WHERE prefix = ?", (prefix,))
+    return cursor.fetchone() is not None
