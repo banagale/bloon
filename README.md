@@ -1,6 +1,21 @@
 # Bloon
 
-Cross-project task management tool designed for operation by AI using CLI. Track tasks across multiple projects with hierarchical organization, blocking dependencies, activity history, and session traceability.
+Cross-project task management tool designed for AIs and humans to manage a few to many personal and professional projects via CLI.
+
+It provides the capabilities you'd expect from any task management system:
+
+- **Priorities** - P0 critical through P3 low
+- **Due dates & deferrals** - Schedule and snooze tasks
+- **Hierarchies** - Parent tasks with subtasks
+- **Blocking** - Track dependencies between tasks
+- **Search** - Find tasks by keyword
+
+Plus features designed for AI-assisted development:
+
+- **Session tracking** - Know which Claude/Codex session created each task
+- **Git integration** - Auto-capture commit and branch when completing tasks
+- **Comments & activity log** - Append-only history for context across sessions
+- **Task relationships** - Link related, blocking, or duplicate tasks
 
 ```
                               +------------------+
@@ -22,18 +37,6 @@ Cross-project task management tool designed for operation by AI using CLI. Track
    Claude Code              Claude Code / Codex              Claude Code
    Session A                    Session B                     Session C
 ```
-
-Bloon provides a unified view across all your AI-assisted coding sessions, tracking which tasks were created or completed in each session.
-
-## Features
-
-- **Multi-project support** - Manage tasks across projects with unique prefixes (e.g., `bl-1`, `pd-42`)
-- **Hierarchical tasks** - Parent/child relationships with subtask tracking
-- **Task relationships** - Link tasks: blocks, duplicates, relates-to, spawned-from
-- **Activity history** - Comments and event audit trail per task
-- **Git integration** - Auto-captures commit/branch when completing tasks
-- **AI session tracking** - Records which Claude/Codex session created each task
-- **Ready queue** - Shows unblocked, non-deferred tasks ready to work on
 
 ## Installation
 
