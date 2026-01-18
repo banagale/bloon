@@ -99,6 +99,7 @@ def init_config() -> Path:
 # Bloon configuration
 
 # Project registry (optional - if empty, any project name is allowed)
+# Projects can also be auto-discovered from project-config.yaml in repos
 projects:
   # example:
   #   path: ~/code/projects/example
@@ -120,3 +121,147 @@ database:
         f.write(example_config)
 
     return config_path
+
+
+# ─────────────────────────────────────────────────────────────────
+# Project Config (project-config.yaml) Support
+# ─────────────────────────────────────────────────────────────────
+
+
+def find_project_config(start_path: Path) -> Optional[Path]:
+    """Find project-config.yaml by walking up from start_path.
+
+    Returns the path to project-config.yaml if found, None otherwise.
+    """
+    current = start_path.resolve()
+
+    # Walk up to root
+    while current != current.parent:
+        config_path = current / "project-config.yaml"
+        if config_path.exists():
+            return config_path
+        current = current.parent
+
+    return None
+
+
+def load_project_config(config_path: Path) -> dict:
+    """Load and parse a project-config.yaml file.
+
+    Returns empty dict if file doesn't exist or is invalid.
+    """
+    if not config_path.exists():
+        return {}
+
+    try:
+        with open(config_path) as f:
+            data = yaml.safe_load(f) or {}
+        return data
+    except Exception:
+        return {}
+
+
+def get_project_settings(project_name: str) -> dict:
+    """Get settings for a project, merging config.yaml and project-config.yaml.
+
+    Priority:
+    1. project-config.yaml in repo (if path known and file exists)
+    2. config.yaml projects section
+    3. Defaults
+
+    Returns a dict with:
+    - path: project path (if known)
+    - description: project description
+    - task: task settings (type, default_priority, etc.)
+    """
+    projects = get_projects()
+    defaults = {
+        "path": None,
+        "description": None,
+        "task": {
+            "type": "bloon",
+            "default_priority": get_default_priority(),
+            "require_validation": False,
+            "tags_prefix": "",
+        },
+    }
+
+    # Start with config.yaml settings
+    if project_name in projects:
+        project_info = projects[project_name]
+        if isinstance(project_info, dict):
+            defaults["path"] = project_info.get("path")
+            defaults["description"] = project_info.get("description")
+
+    # Try to load project-config.yaml from project path
+    if defaults["path"]:
+        project_path = Path(defaults["path"]).expanduser()
+        config_path = project_path / "project-config.yaml"
+
+        if config_path.exists():
+            project_config = load_project_config(config_path)
+
+            # Override with project-config.yaml settings
+            if "description" in project_config:
+                defaults["description"] = project_config["description"]
+
+            if "task" in project_config:
+                task_config = project_config["task"]
+                if isinstance(task_config, dict):
+                    if "type" in task_config:
+                        defaults["task"]["type"] = task_config["type"]
+                    if "default_priority" in task_config:
+                        defaults["task"]["default_priority"] = task_config["default_priority"]
+                    if "require_validation" in task_config:
+                        defaults["task"]["require_validation"] = task_config["require_validation"]
+                    if "tags_prefix" in task_config:
+                        defaults["task"]["tags_prefix"] = task_config["tags_prefix"]
+
+    return defaults
+
+
+def get_project_from_cwd() -> Optional[str]:
+    """Try to determine project name from current working directory.
+
+    Looks for project-config.yaml and reads the 'repo' field.
+    """
+    cwd = Path.cwd()
+    config_path = find_project_config(cwd)
+
+    if config_path:
+        project_config = load_project_config(config_path)
+        return project_config.get("repo")
+
+    return None
+
+
+def discover_projects_from_paths(scan_paths: list[str]) -> dict:
+    """Scan directories for projects with project-config.yaml.
+
+    Returns a dict of project_name -> {path, description, ...}
+    """
+    discovered = {}
+
+    for scan_path in scan_paths:
+        base_path = Path(scan_path).expanduser()
+        if not base_path.exists():
+            continue
+
+        # Look for project-config.yaml in immediate subdirectories
+        for child in base_path.iterdir():
+            if not child.is_dir():
+                continue
+
+            config_path = child / "project-config.yaml"
+            if config_path.exists():
+                project_config = load_project_config(config_path)
+                project_name = project_config.get("repo")
+
+                if project_name and project_name not in discovered:
+                    discovered[project_name] = {
+                        "path": str(child),
+                        "description": project_config.get("description"),
+                        "source": "auto-discovered",
+                    }
+
+    return discovered
