@@ -111,6 +111,34 @@ def parse_ref(ref_str: str) -> tuple[str, str]:
     return ref_type, ref_value
 
 
+def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dict]:
+    """Get all descendant tasks of a parent (recursive).
+
+    Uses the all_tasks list to find descendants efficiently.
+    """
+    # Build a lookup by parent_id
+    children_by_parent = {}
+    for task in all_tasks:
+        pid = task.get("parent_id")
+        if pid:
+            if pid not in children_by_parent:
+                children_by_parent[pid] = []
+            children_by_parent[pid].append(task)
+
+    # Recursively collect all descendants
+    result = []
+    to_process = [parent_id]
+
+    while to_process:
+        current_parent = to_process.pop()
+        children = children_by_parent.get(current_parent, [])
+        for child in children:
+            result.append(child)
+            to_process.append(child["id"])
+
+    return result
+
+
 def task_to_dict(task: dict, refs: Optional[list] = None) -> dict:
     """Convert task to JSON-serializable dict."""
     result = {
@@ -211,15 +239,29 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, j
 @click.option("--status", help="Filter by status")
 @click.option("--owner", help="Filter by owner")
 @click.option("--priority", type=int, help="Filter by priority")
+@click.option("--parent", "parent_filter", help="Filter by parent task ID (direct children only)")
+@click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def list_cmd(project, status, owner, priority, show_all, include_parents, json_output, quiet, count, limit):
+def list_cmd(project, status, owner, priority, parent_filter, recursive, show_all, include_parents, json_output, quiet, count, limit):
     """List all tasks."""
     conn = get_db()
+
+    # Validate --recursive requires --parent
+    if recursive and not parent_filter:
+        console.print("[red]Error: --recursive requires --parent[/red]")
+        sys.exit(1)
+
+    # Validate parent exists if specified
+    if parent_filter:
+        parent_task = get_task(conn, parent_filter)
+        if not parent_task:
+            console.print(f"[red]Error: Parent task {parent_filter} not found[/red]")
+            sys.exit(1)
 
     tasks = list_tasks(
         conn,
@@ -227,9 +269,14 @@ def list_cmd(project, status, owner, priority, show_all, include_parents, json_o
         status=status,
         owner=owner,
         priority=priority,
+        parent_id=parent_filter if parent_filter and not recursive else None,
         include_done=show_all,
         include_archived=show_all,
     )
+
+    # If recursive, get all descendants
+    if parent_filter and recursive:
+        tasks = get_all_descendants(conn, parent_filter, tasks)
 
     # Filter out parents with children unless requested
     if not include_parents:
