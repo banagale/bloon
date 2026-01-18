@@ -526,37 +526,51 @@ def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, no
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_ids", nargs=-1, required=True)
 @click.option("--note", help="Completion note")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
-def done(task_id, note, json_output, dry_run):
-    """Mark a task as done."""
+def done(task_ids, note, json_output, dry_run):
+    """Mark one or more tasks as done."""
     conn = get_db()
 
-    task = get_task(conn, task_id)
-    if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+    succeeded = []
+    failed = []
 
-    if dry_run:
-        console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
-        return
+    for task_id in task_ids:
+        task = get_task(conn, task_id)
+        if not task:
+            failed.append((task_id, "not found"))
+            continue
 
-    updates = {"status": "done"}
-    if note:
-        existing_notes = task["notes"] or ""
-        if existing_notes:
-            updates["notes"] = f"{existing_notes}\n\n[Completed] {note}"
+        if dry_run:
+            console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
+            succeeded.append(task_id)
+            continue
+
+        updates = {"status": "done"}
+        if note:
+            existing_notes = task["notes"] or ""
+            if existing_notes:
+                updates["notes"] = f"{existing_notes}\n\n[Completed] {note}"
+            else:
+                updates["notes"] = f"[Completed] {note}"
+
+        updated = update_task(conn, task_id, **updates)
+
+        if json_output:
+            click.echo(json.dumps(task_to_dict(updated), indent=2))
         else:
-            updates["notes"] = f"[Completed] {note}"
+            console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
+        succeeded.append(task_id)
 
-    updated = update_task(conn, task_id, **updates)
+    # Report failures
+    for task_id, reason in failed:
+        console.print(f"[red]Failed {task_id}: {reason}[/red]")
 
-    if json_output:
-        click.echo(json.dumps(task_to_dict(updated), indent=2))
-    else:
-        console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
+    # Exit with error if any failed
+    if failed:
+        sys.exit(1)
 
 
 @main.command()
