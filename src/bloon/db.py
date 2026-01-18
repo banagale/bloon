@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     done_when TEXT,
     session_id TEXT,
     session_source TEXT,
+    state_reason TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
@@ -51,6 +52,34 @@ CREATE TABLE IF NOT EXISTS task_refs (
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS task_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS task_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    metadata TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS task_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_task_id TEXT NOT NULL,
+    target_task_id TEXT NOT NULL,
+    link_type TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (source_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (target_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    UNIQUE(source_task_id, target_task_id, link_type)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due);
@@ -58,6 +87,12 @@ CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);
 CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_session_source ON tasks(session_source);
+CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_type ON task_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_links_source ON task_links(source_task_id);
+CREATE INDEX IF NOT EXISTS idx_links_target ON task_links(target_task_id);
+CREATE INDEX IF NOT EXISTS idx_links_type ON task_links(link_type);
 """
 
 
@@ -142,6 +177,79 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session_source ON tasks(session_source)")
         conn.execute("UPDATE schema_version SET version = 4")
+
+    # Migration to v5: add task_comments, task_events, task_links tables and state_reason column
+    if current_version < 5:
+        # Add state_reason column to tasks
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "state_reason" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN state_reason TEXT")
+
+        # Create task_comments table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_comments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_comments_task ON task_comments(task_id)")
+
+        # Create task_events table (with conditional JSON1 check)
+        # Probe for JSON1 extension availability
+        has_json1 = False
+        try:
+            conn.execute("SELECT json_valid('{}')")
+            has_json1 = True
+        except sqlite3.OperationalError:
+            pass
+
+        if has_json1:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    metadata TEXT CHECK(metadata IS NULL OR json_valid(metadata)),
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                )
+            """)
+        else:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    metadata TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                )
+            """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_type ON task_events(event_type)")
+
+        # Create task_links table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_task_id TEXT NOT NULL,
+                target_task_id TEXT NOT NULL,
+                link_type TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (source_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (target_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                UNIQUE(source_task_id, target_task_id, link_type)
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_links_source ON task_links(source_task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_links_target ON task_links(target_task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_links_type ON task_links(link_type)")
+
+        conn.execute("UPDATE schema_version SET version = 5")
 
     conn.commit()
 
@@ -528,6 +636,16 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     # Update task_refs
     conn.execute("UPDATE task_refs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
+    # Update task_comments
+    conn.execute("UPDATE task_comments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_events
+    conn.execute("UPDATE task_events SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_links (both source and target)
+    conn.execute("UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?", (new_id, old_id))
+    conn.execute("UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?", (new_id, old_id))
+
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
 
@@ -541,3 +659,186 @@ def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: 
     """Set the next_seq value for a project."""
     conn.execute("UPDATE projects SET next_seq = ? WHERE name = ?", (next_seq, project_name))
     conn.commit()
+
+
+# Comment CRUD operations
+
+def add_comment(conn: sqlite3.Connection, task_id: str, body: str) -> int:
+    """Add a comment to a task and emit a comment_added event.
+
+    Returns the comment ID.
+    """
+    cursor = conn.execute(
+        "INSERT INTO task_comments (task_id, body) VALUES (?, ?)",
+        (task_id, body),
+    )
+    comment_id = cursor.lastrowid
+
+    # Emit event for audit trail
+    add_event(conn, task_id, "comment_added", {"comment_id": comment_id})
+
+    conn.commit()
+    return comment_id
+
+
+def get_comments(conn: sqlite3.Connection, task_id: str) -> list[dict]:
+    """Get all comments for a task, ordered by creation time."""
+    cursor = conn.execute(
+        "SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC",
+        (task_id,),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+# Event CRUD operations
+
+def add_event(
+    conn: sqlite3.Connection,
+    task_id: str,
+    event_type: str,
+    metadata: Optional[dict] = None,
+) -> int:
+    """Add an event to the audit trail.
+
+    Returns the event ID.
+    """
+    import json as json_module
+
+    metadata_json = json_module.dumps(metadata) if metadata else None
+    cursor = conn.execute(
+        "INSERT INTO task_events (task_id, event_type, metadata) VALUES (?, ?, ?)",
+        (task_id, event_type, metadata_json),
+    )
+    # Note: Don't commit here - let caller control transaction
+    return cursor.lastrowid
+
+
+def get_events(
+    conn: sqlite3.Connection,
+    task_id: str,
+    limit: int = 50,
+) -> list[dict]:
+    """Get events for a task, most recent first."""
+    import json as json_module
+
+    cursor = conn.execute(
+        "SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
+        (task_id, limit),
+    )
+    results = []
+    for row in cursor.fetchall():
+        event = dict(row)
+        # Parse metadata JSON if present
+        if event.get("metadata"):
+            try:
+                event["metadata"] = json_module.loads(event["metadata"])
+            except json_module.JSONDecodeError:
+                pass  # Keep as string if not valid JSON
+        results.append(event)
+    return results
+
+
+# Link CRUD operations
+
+VALID_LINK_TYPES = {"blocks", "duplicates", "relates_to", "spawned_from"}
+
+
+def add_link(
+    conn: sqlite3.Connection,
+    source_id: str,
+    link_type: str,
+    target_id: str,
+) -> int:
+    """Add a link between tasks.
+
+    For 'relates_to' links, canonicalizes by sorting IDs to ensure uniqueness.
+
+    Returns the link ID.
+    """
+    if link_type not in VALID_LINK_TYPES:
+        raise ValueError(f"Invalid link type: {link_type}. Must be one of: {VALID_LINK_TYPES}")
+
+    # Canonicalize relates_to links by sorting IDs
+    if link_type == "relates_to" and source_id > target_id:
+        source_id, target_id = target_id, source_id
+
+    cursor = conn.execute(
+        "INSERT INTO task_links (source_task_id, target_task_id, link_type) VALUES (?, ?, ?)",
+        (source_id, target_id, link_type),
+    )
+    link_id = cursor.lastrowid
+
+    # Emit event for audit trail
+    add_event(conn, source_id, "link_added", {
+        "link_type": link_type,
+        "target_id": target_id,
+    })
+
+    conn.commit()
+    return link_id
+
+
+def remove_link(
+    conn: sqlite3.Connection,
+    source_id: str,
+    link_type: str,
+    target_id: str,
+) -> bool:
+    """Remove a link between tasks.
+
+    For 'relates_to' links, tries both orderings.
+
+    Returns True if a link was removed.
+    """
+    # Canonicalize relates_to links by sorting IDs
+    if link_type == "relates_to" and source_id > target_id:
+        source_id, target_id = target_id, source_id
+
+    cursor = conn.execute(
+        "DELETE FROM task_links WHERE source_task_id = ? AND target_task_id = ? AND link_type = ?",
+        (source_id, target_id, link_type),
+    )
+
+    if cursor.rowcount > 0:
+        # Emit event for audit trail
+        add_event(conn, source_id, "link_removed", {
+            "link_type": link_type,
+            "target_id": target_id,
+        })
+        conn.commit()
+        return True
+
+    return False
+
+
+def get_links(conn: sqlite3.Connection, task_id: str) -> list[dict]:
+    """Get all links for a task (both as source and target)."""
+    cursor = conn.execute(
+        """
+        SELECT * FROM task_links
+        WHERE source_task_id = ? OR target_task_id = ?
+        ORDER BY created_at ASC
+        """,
+        (task_id, task_id),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Check if task is blocked by another open task via task_links.
+
+    Returns True if there's a 'blocks' link where this task is the target
+    and the blocking task is still open.
+    """
+    cursor = conn.execute(
+        """
+        SELECT 1 FROM task_links tl
+        JOIN tasks t ON tl.source_task_id = t.id
+        WHERE tl.target_task_id = ?
+          AND tl.link_type = 'blocks'
+          AND t.status = 'open'
+        LIMIT 1
+        """,
+        (task_id,),
+    )
+    return cursor.fetchone() is not None
