@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -77,6 +77,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     if row is None:
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
 
+    # Run any pending migrations
+    migrate_db(conn)
+
     conn.commit()
 
 
@@ -86,10 +89,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
     row = cursor.fetchone()
     current_version = row["version"] if row else 0
 
-    # Add migrations here as needed
-    # if current_version < 2:
-    #     conn.execute("ALTER TABLE tasks ADD COLUMN new_field TEXT")
-    #     conn.execute("UPDATE schema_version SET version = 2")
+    # Migration to v2: add done_when column
+    if current_version < 2:
+        # Check if column already exists (in case of partial migration)
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "done_when" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN done_when TEXT")
+        conn.execute("UPDATE schema_version SET version = 2")
 
     conn.commit()
 
@@ -110,16 +117,17 @@ def create_task(
     blocked_by: Optional[str] = None,
     parent_id: Optional[str] = None,
     notes: Optional[str] = None,
+    done_when: Optional[str] = None,
 ) -> dict:
     """Create a new task."""
     now = datetime.now().isoformat()
 
     conn.execute(
         """
-        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, now, now),
+        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, now, now),
     )
     conn.commit()
 

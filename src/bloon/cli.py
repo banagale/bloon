@@ -154,6 +154,7 @@ def task_to_dict(task: dict, refs: Optional[list] = None) -> dict:
         "blocked_by": task["blocked_by"].split(",") if task["blocked_by"] else [],
         "parent_id": task["parent_id"],
         "notes": task["notes"],
+        "done_when": task.get("done_when"),
         "created_at": task["created_at"],
         "updated_at": task["updated_at"],
         "completed_at": task["completed_at"],
@@ -181,8 +182,9 @@ def main():
 @click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
 @click.option("--parent", help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
+@click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def add(title, project, due, defer, priority, owner, tags, refs, parent, note, json_output):
+def add(title, project, due, defer, priority, owner, tags, refs, parent, note, done_when, json_output):
     """Add a new task."""
     conn = get_db()
 
@@ -220,6 +222,7 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, j
         tags=tags,
         parent_id=parent,
         notes=note,
+        done_when=done_when,
     )
 
     # Add refs
@@ -492,6 +495,8 @@ def show(task_id, json_output):
         parent = get_task(conn, task["parent_id"])
         parent_name = parent["title"] if parent else task["parent_id"]
         console.print(f"[bold]Parent:[/bold]   {task['parent_id']} ({parent_name})")
+    if task.get("done_when"):
+        console.print(f"[bold]Done when:[/bold] {task['done_when']}")
 
     if refs:
         console.print("\n[bold]References:[/bold]")
@@ -522,8 +527,9 @@ def show(task_id, json_output):
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
 @click.option("--note", help="Replace notes")
+@click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, json_output):
+def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, done_when, json_output):
     """Edit a task."""
     conn = get_db()
 
@@ -546,6 +552,8 @@ def edit(task_id, status, due, defer, priority, owner, tags, add_tag, rm_tag, no
         updates["owner"] = owner
     if note:
         updates["notes"] = note
+    if done_when:
+        updates["done_when"] = done_when
 
     # Handle tags
     if tags:
