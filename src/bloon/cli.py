@@ -248,6 +248,127 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, d
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
 
 
+@main.command("bulk-add")
+@click.option("-p", "--project", required=True, help="Project name")
+@click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
+def bulk_add(project, json_output):
+    """Add multiple tasks from stdin (JSON array).
+
+    Reads JSON from stdin with format:
+    [{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]
+
+    Supported fields: title (required), priority, due, defer, owner, tags,
+    parent, note, done_when
+    """
+    import yaml  # Support YAML as well
+
+    conn = get_db()
+
+    # Read from stdin
+    stdin_data = sys.stdin.read().strip()
+    if not stdin_data:
+        console.print("[red]Error: No input provided on stdin[/red]")
+        sys.exit(1)
+
+    # Try to parse as JSON first, then YAML
+    try:
+        tasks_data = json.loads(stdin_data)
+    except json.JSONDecodeError:
+        try:
+            tasks_data = yaml.safe_load(stdin_data)
+        except Exception as e:
+            console.print(f"[red]Error: Failed to parse input as JSON or YAML: {e}[/red]")
+            sys.exit(1)
+
+    if not isinstance(tasks_data, list):
+        console.print("[red]Error: Input must be a JSON/YAML array of task objects[/red]")
+        sys.exit(1)
+
+    created_ids = []
+    failed = []
+
+    for i, task_data in enumerate(tasks_data):
+        if not isinstance(task_data, dict):
+            failed.append((i, "not a valid object"))
+            continue
+
+        title = task_data.get("title")
+        if not title:
+            failed.append((i, "missing title"))
+            continue
+
+        try:
+            # Get fields with defaults
+            priority = task_data.get("priority", get_default_priority())
+            owner = task_data.get("owner", get_default_owner())
+            due = parse_date(task_data.get("due")) if task_data.get("due") else None
+            defer = parse_date(task_data.get("defer")) if task_data.get("defer") else None
+            tags = task_data.get("tags")
+            parent = task_data.get("parent")
+            note = task_data.get("note")
+            done_when = task_data.get("done_when")
+
+            # Validate parent exists
+            if parent:
+                parent_task = get_task(conn, parent)
+                if not parent_task:
+                    failed.append((i, f"parent {parent} not found"))
+                    continue
+
+            # Auto-capture session ID if present
+            session_id = os.environ.get("CLAUDE_SESSION_ID")
+            task_notes = note
+            if session_id:
+                source_line = f"Source: session {session_id}"
+                if task_notes:
+                    task_notes = f"{task_notes}\n\n{source_line}"
+                else:
+                    task_notes = source_line
+
+            # Create task
+            task_id = generate_id(title)
+            create_task(
+                conn,
+                id=task_id,
+                title=title,
+                project=project,
+                priority=priority,
+                due=due,
+                defer=defer,
+                owner=owner,
+                tags=tags,
+                parent_id=parent,
+                notes=task_notes,
+                done_when=done_when,
+            )
+            created_ids.append(task_id)
+
+        except Exception as e:
+            failed.append((i, str(e)))
+
+    if json_output:
+        output = {
+            "created": created_ids,
+            "failed": [{"index": i, "reason": r} for i, r in failed],
+            "total_created": len(created_ids),
+            "total_failed": len(failed),
+        }
+        click.echo(json.dumps(output, indent=2))
+    else:
+        if created_ids:
+            console.print(f"[green]Created {len(created_ids)} tasks:[/green]")
+            for task_id in created_ids:
+                console.print(f"  {task_id}")
+
+        if failed:
+            console.print(f"[red]Failed {len(failed)} tasks:[/red]")
+            for i, reason in failed:
+                console.print(f"  index {i}: {reason}")
+
+    if failed:
+        sys.exit(1)
+
+
 @main.command("list")
 @click.option("-p", "--project", help="Filter by project")
 @click.option("--status", help="Filter by status")
