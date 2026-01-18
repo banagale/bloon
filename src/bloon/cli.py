@@ -214,7 +214,7 @@ def add(title, project, due, defer, priority, owner, tags, refs, parent, note, j
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-@click.option("-q", "--quiet", is_flag=True, help="Only show IDs")
+@click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 def list_cmd(project, status, owner, priority, show_all, include_parents, json_output, quiet, count, limit):
@@ -285,7 +285,7 @@ def list_cmd(project, status, owner, priority, show_all, include_parents, json_o
 @click.option("--tags", help="Filter by tags (comma-separated, matches any)")
 @click.option("--due-within", help="Filter by due date (e.g., 7d, 2w)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-@click.option("-q", "--quiet", is_flag=True, help="Only show IDs")
+@click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
@@ -347,8 +347,9 @@ def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
 @main.command()
 @click.option("-p", "--project", help="Filter by project")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def blocked(project, json_output, limit):
+def blocked(project, json_output, quiet, limit):
     """Show blocked tasks."""
     conn = get_db()
 
@@ -357,6 +358,11 @@ def blocked(project, json_output, limit):
     # Apply limit if specified
     if limit > 0:
         tasks = tasks[:limit]
+
+    if quiet:
+        for task in tasks:
+            click.echo(task["id"])
+        return
 
     if json_output:
         output = [task_to_dict(t) for t in tasks]
@@ -690,8 +696,9 @@ def ref(task_id, add_ref_str, rm_ref_str):
 @click.argument("query")
 @click.option("-p", "--project", help="Filter by project")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def search(query, project, json_output, limit):
+def search(query, project, json_output, quiet, limit):
     """Search tasks by title and notes."""
     conn = get_db()
 
@@ -700,6 +707,11 @@ def search(query, project, json_output, limit):
     # Apply limit if specified
     if limit > 0:
         tasks = tasks[:limit]
+
+    if quiet:
+        for task in tasks:
+            click.echo(task["id"])
+        return
 
     if json_output:
         output = [task_to_dict(t) for t in tasks]
