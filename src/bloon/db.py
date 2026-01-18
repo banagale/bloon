@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     blocked_by TEXT,
     parent_id TEXT,
     notes TEXT,
+    done_when TEXT,
     session_id TEXT,
     session_source TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
