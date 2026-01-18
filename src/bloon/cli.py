@@ -1424,6 +1424,109 @@ def tree(project, show_all):
 
 
 @main.command()
+@click.option("-p", "--project", help="Filter by project (default: all projects)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def stats(project, json_output):
+    """Show project health metrics and statistics."""
+    conn = get_db()
+
+    # Get all tasks for analysis
+    all_tasks = list_tasks(
+        conn,
+        project=project,
+        include_done=True,
+        include_archived=True,
+    )
+
+    if not all_tasks:
+        console.print("[dim]No tasks found[/dim]")
+        return
+
+    # Calculate metrics
+    total = len(all_tasks)
+    by_status = {"open": 0, "in_progress": 0, "done": 0, "archived": 0}
+    by_priority = {0: 0, 1: 0, 2: 0, 3: 0}
+    blocked = 0
+    overdue = 0
+    with_session = 0
+
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    for task in all_tasks:
+        status = task.get("status", "open")
+        by_status[status] = by_status.get(status, 0) + 1
+
+        priority = task.get("priority", 2)
+        by_priority[priority] = by_priority.get(priority, 0) + 1
+
+        if task.get("blocked_by"):
+            blocked += 1
+
+        if task.get("due") and task["due"] < today and status not in ("done", "archived"):
+            overdue += 1
+
+        if task.get("session_id"):
+            with_session += 1
+
+    # Calculate completion rate (done / (total - archived))
+    active_total = total - by_status.get("archived", 0)
+    completion_rate = (by_status.get("done", 0) / active_total * 100) if active_total > 0 else 0
+
+    if json_output:
+        output = {
+            "total": total,
+            "by_status": by_status,
+            "by_priority": {f"P{k}": v for k, v in by_priority.items()},
+            "blocked": blocked,
+            "overdue": overdue,
+            "with_session": with_session,
+            "completion_rate": round(completion_rate, 1),
+        }
+        if project:
+            output["project"] = project
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    # Pretty print
+    title = f"Stats for [bold]{project}[/bold]" if project else "[bold]All Projects Stats[/bold]"
+    console.print(title)
+    console.print()
+
+    # Status breakdown
+    console.print("[bold]By Status:[/bold]")
+    console.print(f"  Open:        {by_status.get('open', 0):4d}")
+    console.print(f"  In Progress: {by_status.get('in_progress', 0):4d}")
+    console.print(f"  Done:        {by_status.get('done', 0):4d}")
+    console.print(f"  Archived:    {by_status.get('archived', 0):4d}")
+    console.print(f"  [dim]Total:       {total:4d}[/dim]")
+    console.print()
+
+    # Priority breakdown
+    console.print("[bold]By Priority:[/bold]")
+    console.print(f"  [red]P0 (Critical):[/red] {by_priority.get(0, 0):4d}")
+    console.print(f"  [yellow]P1 (High):[/yellow]     {by_priority.get(1, 0):4d}")
+    console.print(f"  P2 (Normal):   {by_priority.get(2, 0):4d}")
+    console.print(f"  [dim]P3 (Low):[/dim]      {by_priority.get(3, 0):4d}")
+    console.print()
+
+    # Health indicators
+    console.print("[bold]Health:[/bold]")
+    console.print(f"  Completion:  {completion_rate:.1f}%")
+
+    if overdue > 0:
+        console.print(f"  [red]Overdue:     {overdue:4d}[/red]")
+    else:
+        console.print(f"  Overdue:     {overdue:4d}")
+
+    if blocked > 0:
+        console.print(f"  [yellow]Blocked:     {blocked:4d}[/yellow]")
+    else:
+        console.print(f"  Blocked:     {blocked:4d}")
+
+    console.print(f"  [dim]With Session:{with_session:4d}[/dim]")
+
+
+@main.command()
 def init():
     """Initialize bloon configuration."""
     config_path = init_config()
