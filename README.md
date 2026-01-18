@@ -1,6 +1,6 @@
 # Bloon
 
-Cross-project task management CLI for developers. Track tasks across multiple projects with hierarchical organization, blocking dependencies, activity history, and AI session integration.
+Cross-project task management tool designed for operation by AI using CLI. Track tasks across multiple projects with hierarchical organization, blocking dependencies, activity history, and session traceability.
 
 ```
                               +------------------+
