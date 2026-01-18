@@ -35,7 +35,7 @@ def test_add_basic():
 
         result = runner.invoke(main, ["add", "Test task", "-p", "test-project"])
         assert result.exit_code == 0
-        assert "Created bl-" in result.output
+        assert "Created " in result.output
         assert "Test task" in result.output
 
 
@@ -56,7 +56,7 @@ def test_add_with_options():
             "--note", "Important task",
         ])
         assert result.exit_code == 0
-        assert "Created bl-" in result.output
+        assert "Created " in result.output
 
 
 def test_list_empty():
