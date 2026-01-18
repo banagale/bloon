@@ -14,13 +14,19 @@ from rich.tree import Tree
 from bloon import __version__
 from bloon.config import get_db_path, get_default_owner, get_default_priority, init_config
 from bloon.db import (
+    add_comment,
+    add_event,
+    add_link,
     add_ref,
     create_project,
     create_task,
     delete_task,
     get_blocked_tasks,
+    get_comments,
     get_connection,
     get_distinct_projects_from_tasks,
+    get_events,
+    get_links,
     get_next_task_id,
     get_project,
     get_ready_tasks,
@@ -28,18 +34,38 @@ from bloon.db import (
     get_subtasks,
     get_task,
     init_db,
+    is_blocked_by_task,
     list_projects,
     list_tasks,
     prefix_exists,
+    remove_link,
     remove_ref,
     search_tasks,
     set_project_next_seq,
     update_task,
     update_task_id,
+    VALID_LINK_TYPES,
 )
 from bloon.ids import is_valid_id
+import subprocess
 
 console = Console()
+
+
+def get_git_context() -> Optional[dict]:
+    """Get current git commit and branch, or None if not in git repo."""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL
+        ).decode().strip()
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            stderr=subprocess.DEVNULL
+        ).decode().strip()
+        return {"commit": commit, "branch": branch}
+    except Exception:
+        return None
 
 
 def get_db():
@@ -676,10 +702,12 @@ def show(task_id, json_output):
 
     refs = get_refs(conn, task_id)
     subtasks = get_subtasks(conn, task_id)
+    links = get_links(conn, task_id)
 
     if json_output:
         output = task_to_dict(task, refs)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
+        output["links"] = links
         click.echo(json.dumps(output, indent=2))
         return
 
@@ -710,6 +738,58 @@ def show(task_id, json_output):
     if task.get("session_id"):
         source = task.get("session_source", "unknown")
         console.print(f"[bold]Session:[/bold]  {task['session_id']} [dim]({source})[/dim]")
+
+    # Display links grouped by type and direction
+    if links:
+        console.print("\n[bold]Links:[/bold]")
+
+        # Group links by type and direction
+        blocks = []
+        blocked_by = []
+        duplicates = []
+        duplicated_by = []
+        relates_to = []
+        spawned_from = []
+        spawned = []
+
+        for link in links:
+            lt = link["link_type"]
+            source = link["source_task_id"]
+            target = link["target_task_id"]
+
+            if lt == "blocks":
+                if source == task_id:
+                    blocks.append(target)
+                else:
+                    blocked_by.append(source)
+            elif lt == "duplicates":
+                if source == task_id:
+                    duplicates.append(target)
+                else:
+                    duplicated_by.append(source)
+            elif lt == "relates_to":
+                other = target if source == task_id else source
+                relates_to.append(other)
+            elif lt == "spawned_from":
+                if source == task_id:
+                    spawned_from.append(target)
+                else:
+                    spawned.append(source)
+
+        if blocks:
+            console.print(f"  blocks: {', '.join(blocks)}")
+        if blocked_by:
+            console.print(f"  blocked by: {', '.join(blocked_by)}")
+        if duplicates:
+            console.print(f"  duplicates: {', '.join(duplicates)}")
+        if duplicated_by:
+            console.print(f"  duplicated by: {', '.join(duplicated_by)}")
+        if relates_to:
+            console.print(f"  relates to: {', '.join(relates_to)}")
+        if spawned_from:
+            console.print(f"  spawned from: {', '.join(spawned_from)}")
+        if spawned:
+            console.print(f"  spawned: {', '.join(spawned)}")
 
     if refs:
         console.print("\n[bold]References:[/bold]")
@@ -798,12 +878,18 @@ def edit(task_id, title, status, due, defer, priority, owner, tags, add_tag, rm_
 
 @main.command()
 @click.argument("task_ids", nargs=-1, required=True)
-@click.option("--note", help="Completion note")
+@click.option("--note", help="Completion note (creates a comment)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
-def done(task_ids, note, json_output, dry_run):
+@click.option("--no-git", is_flag=True, help="Disable git context capture")
+@click.option("--wontfix", is_flag=True, help="Mark as closed (won't fix)")
+@click.option("--duplicate-of", help="Mark as duplicate of another task")
+def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
     """Mark one or more tasks as done."""
     conn = get_db()
+
+    # Capture git context once for all tasks
+    git_context = None if no_git else get_git_context()
 
     succeeded = []
     failed = []
@@ -820,19 +906,57 @@ def done(task_ids, note, json_output, dry_run):
             continue
 
         updates = {"status": "done"}
+
+        # Determine state_reason
+        if wontfix:
+            updates["state_reason"] = "not_planned"
+        elif duplicate_of:
+            updates["state_reason"] = "duplicate"
+        else:
+            updates["state_reason"] = "completed"
+
+        # Handle duplicate link
+        if duplicate_of:
+            dup_task = get_task(conn, duplicate_of)
+            if not dup_task:
+                failed.append((task_id, f"duplicate target {duplicate_of} not found"))
+                continue
+            try:
+                add_link(conn, task_id, "duplicates", duplicate_of)
+            except Exception:
+                pass  # Link may already exist
+
+        # Add completion note as a comment
         if note:
-            existing_notes = task["notes"] or ""
-            if existing_notes:
-                updates["notes"] = f"{existing_notes}\n\n[Completed] {note}"
-            else:
-                updates["notes"] = f"[Completed] {note}"
+            add_comment(conn, task_id, note)
 
         updated = update_task(conn, task_id, **updates)
 
+        # Emit closed event with metadata
+        event_metadata = {"reason": updates["state_reason"]}
+        if git_context:
+            event_metadata["commit"] = git_context["commit"]
+            event_metadata["branch"] = git_context["branch"]
+        if duplicate_of:
+            event_metadata["duplicate_of"] = duplicate_of
+
+        add_event(conn, task_id, "closed", event_metadata)
+        conn.commit()
+
         if json_output:
-            click.echo(json.dumps(task_to_dict(updated), indent=2))
+            output = task_to_dict(updated)
+            if git_context:
+                output["git_context"] = git_context
+            click.echo(json.dumps(output, indent=2))
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
+            if git_context:
+                console.print(f"  Commit: {git_context['commit']} ({git_context['branch']})")
+            if note:
+                console.print(f"  Added comment: \"{note}\"")
+            if duplicate_of:
+                console.print(f"  Duplicate of: {duplicate_of}")
+
         succeeded.append(task_id)
 
     # Report failures
@@ -975,6 +1099,220 @@ def ref(task_id, add_ref_str, rm_ref_str):
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
             console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}")
+
+
+@main.command()
+@click.argument("task_id")
+@click.argument("message", required=False)
+@click.option("--list", "list_comments", is_flag=True, help="List comments for task")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def comment(task_id, message, list_comments, json_output):
+    """Add or list comments on a task."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    if list_comments:
+        # List comments
+        comments = get_comments(conn, task_id)
+
+        if json_output:
+            output = [
+                {
+                    "id": c["id"],
+                    "body": c["body"],
+                    "created_at": c["created_at"],
+                }
+                for c in comments
+            ]
+            click.echo(json.dumps(output, indent=2))
+            return
+
+        if not comments:
+            console.print(f"[dim]No comments for {task_id}[/dim]")
+            return
+
+        console.print(f"[bold]# Comments for {task_id}[/bold]")
+        for c in comments:
+            # Format date nicely
+            created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
+            console.print(f"[dim][{created}][/dim] {c['body']}")
+    else:
+        # Add comment
+        if not message:
+            console.print("[red]Error: MESSAGE required when adding a comment[/red]")
+            sys.exit(1)
+
+        comment_id = add_comment(conn, task_id, message)
+
+        if json_output:
+            click.echo(json.dumps({"id": comment_id, "task_id": task_id, "body": message}))
+        else:
+            console.print(f"Added comment to [green]{task_id}[/green]")
+
+
+@main.command()
+@click.argument("task_id")
+@click.option("--limit", type=int, default=50, help="Number of items (default: 50)")
+@click.option("--all", "show_all", is_flag=True, help="Show all items (no limit)")
+@click.option("--since", help="Filter by date (YYYY-MM-DD)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def log(task_id, limit, show_all, since, json_output):
+    """Show activity history for a task (comments + events)."""
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Get comments and events
+    if show_all:
+        limit = 10000  # Effectively unlimited
+
+    comments = get_comments(conn, task_id)
+    events = get_events(conn, task_id, limit=limit)
+
+    # Combine and sort by created_at
+    activity = []
+
+    for c in comments:
+        activity.append({
+            "type": "comment",
+            "created_at": c["created_at"],
+            "body": c["body"],
+        })
+
+    for e in events:
+        activity.append({
+            "type": "event",
+            "event_type": e["event_type"],
+            "created_at": e["created_at"],
+            "metadata": e.get("metadata", {}),
+        })
+
+    # Sort by created_at descending
+    activity.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+
+    # Filter by since date if provided
+    if since:
+        activity = [a for a in activity if a.get("created_at", "")[:10] >= since]
+
+    # Apply limit
+    activity = activity[:limit]
+
+    if json_output:
+        click.echo(json.dumps(activity, indent=2))
+        return
+
+    if not activity:
+        console.print(f"[dim]No activity for {task_id}[/dim]")
+        return
+
+    console.print(f"[bold]# {task_id}: Activity (last {len(activity)})[/bold]")
+    console.print()
+
+    for a in activity:
+        created = a.get("created_at", "")[:16].replace("T", " ") if a.get("created_at") else ""
+
+        if a["type"] == "comment":
+            body = a["body"][:50] + "..." if len(a["body"]) > 50 else a["body"]
+            console.print(f"{created}  [cyan]comment[/cyan]    \"{body}\"")
+        else:
+            event_type = a.get("event_type", "unknown")
+            metadata = a.get("metadata", {})
+
+            # Format based on event type
+            if event_type == "link_added":
+                detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+            elif event_type == "link_removed":
+                detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+            elif event_type == "comment_added":
+                detail = f"comment #{metadata.get('comment_id', '')}"
+            elif event_type == "closed":
+                reason = metadata.get("reason", "")
+                commit = metadata.get("commit", "")
+                branch = metadata.get("branch", "")
+                if commit:
+                    detail = f"{reason} ({commit} on {branch})"
+                else:
+                    detail = reason
+            else:
+                detail = json.dumps(metadata) if metadata else ""
+
+            console.print(f"{created}  [yellow]{event_type}[/yellow]  {detail}")
+
+
+@main.command()
+@click.argument("source_id")
+@click.argument("link_type")
+@click.argument("target_id")
+def link(source_id, link_type, target_id):
+    """Create a link between two tasks.
+
+    Link types: blocks, duplicates, relates-to, spawned-from
+    """
+    conn = get_db()
+
+    # Validate source task exists
+    source_task = get_task(conn, source_id)
+    if not source_task:
+        console.print(f"[red]Task {source_id} not found[/red]")
+        sys.exit(1)
+
+    # Validate target task exists
+    target_task = get_task(conn, target_id)
+    if not target_task:
+        console.print(f"[red]Task {target_id} not found[/red]")
+        sys.exit(1)
+
+    # Normalize link type (relates-to -> relates_to)
+    normalized_type = link_type.replace("-", "_")
+
+    if normalized_type not in VALID_LINK_TYPES:
+        valid = ", ".join(sorted(VALID_LINK_TYPES))
+        console.print(f"[red]Invalid link type: {link_type}. Valid types: {valid}[/red]")
+        sys.exit(1)
+
+    try:
+        add_link(conn, source_id, normalized_type, target_id)
+        # Display with original format
+        display_type = link_type.replace("_", " ").replace("-", " ")
+        console.print(f"Linked: [green]{source_id}[/green] {display_type} [green]{target_id}[/green]")
+    except Exception as e:
+        if "UNIQUE constraint failed" in str(e):
+            console.print(f"[yellow]Link already exists[/yellow]")
+        else:
+            console.print(f"[red]Error: {e}[/red]")
+            sys.exit(1)
+
+
+@main.command()
+@click.argument("source_id")
+@click.argument("link_type")
+@click.argument("target_id")
+def unlink(source_id, link_type, target_id):
+    """Remove a link between two tasks."""
+    conn = get_db()
+
+    # Normalize link type (relates-to -> relates_to)
+    normalized_type = link_type.replace("-", "_")
+
+    if normalized_type not in VALID_LINK_TYPES:
+        valid = ", ".join(sorted(VALID_LINK_TYPES))
+        console.print(f"[red]Invalid link type: {link_type}. Valid types: {valid}[/red]")
+        sys.exit(1)
+
+    removed = remove_link(conn, source_id, normalized_type, target_id)
+
+    if removed:
+        display_type = link_type.replace("_", " ").replace("-", " ")
+        console.print(f"Unlinked: [green]{source_id}[/green] no longer {display_type} [green]{target_id}[/green]")
+    else:
+        console.print(f"[yellow]Link not found[/yellow]")
 
 
 @main.command()

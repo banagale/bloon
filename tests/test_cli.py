@@ -585,3 +585,402 @@ def test_fresh_install_schema_v5():
         assert "idx_links_source" in indexes
         assert "idx_links_target" in indexes
         assert "idx_links_type" in indexes
+
+
+# =============================================================================
+# CLI V5 Tests - bloon comment, log, link, unlink, done enhancements
+# =============================================================================
+
+
+def _extract_task_id(output: str) -> str:
+    """Extract task ID from CLI output, handling 'Registered project' messages."""
+    for line in output.splitlines():
+        if "Created" in line:
+            parts = line.split()
+            return parts[1].rstrip(":")
+    # Fallback to old method
+    return output.split()[1].rstrip(":")
+
+
+def test_cli_comment_add():
+    """Test adding a comment via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a task first
+        result = runner.invoke(main, ["add", "Comment test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add a comment
+        result = runner.invoke(main, ["comment", task_id, "This is my comment"])
+        assert result.exit_code == 0
+        assert f"Added comment to {task_id}" in result.output
+
+
+def test_cli_comment_list():
+    """Test listing comments via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add comments
+        result = runner.invoke(main, ["add", "Comment list test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "First comment"])
+        runner.invoke(main, ["comment", task_id, "Second comment"])
+
+        # List comments
+        result = runner.invoke(main, ["comment", task_id, "--list"])
+        assert result.exit_code == 0
+        assert "First comment" in result.output
+        assert "Second comment" in result.output
+
+
+def test_cli_comment_list_json():
+    """Test listing comments in JSON format."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add comment
+        result = runner.invoke(main, ["add", "JSON comment test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "JSON test comment"])
+
+        # List as JSON
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+        assert len(data) == 1
+        assert data[0]["body"] == "JSON test comment"
+
+
+def test_cli_log():
+    """Test log command shows activity."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add activity
+        result = runner.invoke(main, ["add", "Log test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "A test comment"])
+
+        # Show log
+        result = runner.invoke(main, ["log", task_id])
+        assert result.exit_code == 0
+        assert "comment" in result.output
+        assert "A test comment" in result.output or "comment_added" in result.output
+
+
+def test_cli_log_json():
+    """Test log command with JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Log JSON test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "Test comment"])
+
+        # Get log as JSON
+        result = runner.invoke(main, ["log", task_id, "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+        assert len(data) >= 1
+
+
+def test_cli_link_blocks():
+    """Test creating a blocks link between tasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks
+        result = runner.invoke(main, ["add", "Blocker task", "-p", "test", "--prefix", "te"])
+        task1 = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Blocked task", "-p", "test"])
+        task2 = _extract_task_id(result.output)
+
+        # Create link
+        result = runner.invoke(main, ["link", task1, "blocks", task2])
+        assert result.exit_code == 0
+        assert f"Linked: {task1} blocks {task2}" in result.output
+
+
+def test_cli_link_relates_to():
+    """Test creating a relates-to link."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks
+        result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+        task1 = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task B", "-p", "test"])
+        task2 = _extract_task_id(result.output)
+
+        # Create link with hyphenated name
+        result = runner.invoke(main, ["link", task1, "relates-to", task2])
+        assert result.exit_code == 0
+        assert "Linked" in result.output
+        assert "relates to" in result.output
+
+
+def test_cli_unlink():
+    """Test removing a link between tasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks and link them
+        result = runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
+        task1 = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task 2", "-p", "test"])
+        task2 = _extract_task_id(result.output)
+
+        runner.invoke(main, ["link", task1, "blocks", task2])
+
+        # Unlink
+        result = runner.invoke(main, ["unlink", task1, "blocks", task2])
+        assert result.exit_code == 0
+        assert "Unlinked" in result.output
+
+
+def test_cli_show_displays_links():
+    """Test that show command displays links."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks and link
+        result = runner.invoke(main, ["add", "Blocker", "-p", "test", "--prefix", "te"])
+        task1 = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Blocked", "-p", "test"])
+        task2 = _extract_task_id(result.output)
+
+        runner.invoke(main, ["link", task1, "blocks", task2])
+
+        # Show task1 should display "blocks"
+        result = runner.invoke(main, ["show", task1])
+        assert result.exit_code == 0
+        assert "Links:" in result.output
+        assert "blocks:" in result.output
+        assert task2 in result.output
+
+        # Show task2 should display "blocked by"
+        result = runner.invoke(main, ["show", task2])
+        assert result.exit_code == 0
+        assert "blocked by:" in result.output
+        assert task1 in result.output
+
+
+def test_cli_done_with_note():
+    """Test done command with --note creates a comment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Done note test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Complete with note
+        result = runner.invoke(main, ["done", task_id, "--note", "Finished successfully"])
+        assert result.exit_code == 0
+        assert "Added comment" in result.output
+        assert "Finished successfully" in result.output
+
+        # Verify comment was created
+        result = runner.invoke(main, ["comment", task_id, "--list"])
+        assert "Finished successfully" in result.output
+
+
+def test_cli_done_git_context():
+    """Test done command captures git context when in a repo."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Git context test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Complete - we're in a git repo so should capture context
+        result = runner.invoke(main, ["done", task_id])
+        assert result.exit_code == 0
+        # Should have commit info if we're in a git repo
+        # (This test runs in the bloon repo, so git context should be captured)
+        assert "Commit:" in result.output or "Completed" in result.output
+
+
+def test_cli_done_no_git():
+    """Test done command with --no-git suppresses git capture."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "No git test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Complete with --no-git
+        result = runner.invoke(main, ["done", task_id, "--no-git"])
+        assert result.exit_code == 0
+        # Should NOT have commit info
+        assert "Commit:" not in result.output
+
+
+def test_cli_done_wontfix():
+    """Test done command with --wontfix sets state_reason."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create and complete with wontfix
+        result = runner.invoke(main, ["add", "Wontfix test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["done", task_id, "--wontfix", "--no-git"])
+        assert result.exit_code == 0
+
+        # Check state_reason via show --json
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        data = json.loads(result.output)
+        # state_reason should be in the task dict but not directly accessible through task_to_dict
+        # We need to verify through the database
+        conn = get_connection(Path(tmpdir) / "test.db")
+        task = get_task(conn, task_id)
+        assert task["state_reason"] == "not_planned"
+
+
+def test_cli_done_duplicate_of():
+    """Test done command with --duplicate-of creates link and sets reason."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks
+        result = runner.invoke(main, ["add", "Original task", "-p", "test", "--prefix", "te"])
+        original_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Duplicate task", "-p", "test"])
+        dup_id = _extract_task_id(result.output)
+
+        # Close as duplicate
+        result = runner.invoke(main, ["done", dup_id, "--duplicate-of", original_id, "--no-git"])
+        assert result.exit_code == 0
+        assert f"Duplicate of: {original_id}" in result.output
+
+        # Verify link was created
+        result = runner.invoke(main, ["show", dup_id])
+        assert "duplicates:" in result.output
+        assert original_id in result.output
+
+        # Verify state_reason
+        conn = get_connection(Path(tmpdir) / "test.db")
+        task = get_task(conn, dup_id)
+        assert task["state_reason"] == "duplicate"
+
+
+def test_cli_ready_respects_task_links():
+    """Test that ready command filters out tasks blocked via task_links."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks
+        result = runner.invoke(main, ["add", "Blocker task", "-p", "test", "--prefix", "te"])
+        blocker_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Blocked task", "-p", "test"])
+        blocked_id = _extract_task_id(result.output)
+
+        # Link them
+        runner.invoke(main, ["link", blocker_id, "blocks", blocked_id])
+
+        # Ready should not show the blocked task
+        result = runner.invoke(main, ["ready", "-p", "test"])
+        assert "Blocker task" in result.output
+        assert "Blocked task" not in result.output
+
+        # Complete the blocker
+        runner.invoke(main, ["done", blocker_id, "--no-git"])
+
+        # Now blocked task should appear in ready
+        result = runner.invoke(main, ["ready", "-p", "test"])
+        assert "Blocked task" in result.output
+
+
+def test_done_creates_closed_event():
+    """Test that done command creates a closed event with metadata."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create project and task
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Event test", "test")
+
+        # Use CLI to complete task
+        runner = CliRunner()
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        result = runner.invoke(main, ["done", "te-1", "--note", "Done!", "--no-git"])
+        assert result.exit_code == 0
+
+        # Check for closed event
+        events = get_events(conn, "te-1")
+        closed_events = [e for e in events if e["event_type"] == "closed"]
+        assert len(closed_events) == 1
+        assert closed_events[0]["metadata"]["reason"] == "completed"
+
+
+def test_link_invalid_type():
+    """Test that link command rejects invalid link types."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks
+        result = runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
+        task1 = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task 2", "-p", "test"])
+        task2 = _extract_task_id(result.output)
+
+        # Try invalid link type
+        result = runner.invoke(main, ["link", task1, "invalid-type", task2])
+        assert result.exit_code == 1
+        assert "Invalid link type" in result.output

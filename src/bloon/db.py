@@ -442,7 +442,16 @@ def get_ready_tasks(
     for row in cursor.fetchall():
         parent_ids_with_open_children.add(row["parent_id"])
 
-    return [t for t in tasks if t["id"] not in parent_ids_with_open_children]
+    # Filter out tasks blocked via task_links
+    ready_tasks = []
+    for t in tasks:
+        if t["id"] in parent_ids_with_open_children:
+            continue
+        if is_blocked_by_task(conn, t["id"]):
+            continue
+        ready_tasks.append(t)
+
+    return ready_tasks
 
 
 def get_blocked_tasks(
