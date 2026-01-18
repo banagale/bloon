@@ -9,6 +9,7 @@ from typing import Optional
 import click
 from rich.console import Console
 from rich.table import Table
+from rich.tree import Tree
 
 from bloon import __version__
 from bloon.config import get_db_path, get_default_owner, get_default_priority, init_config
@@ -1346,6 +1347,80 @@ def project_migrate(dry_run):
     else:
         console.print()
         console.print(f"[green]Migration complete. {total_migrated} tasks updated.[/green]")
+
+
+@main.command()
+@click.option("-p", "--project", help="Filter by project")
+@click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
+def tree(project, show_all):
+    """Display tasks in a tree hierarchy."""
+    conn = get_db()
+
+    # Get all tasks (we need to build the tree ourselves)
+    tasks = list_tasks(
+        conn,
+        project=project,
+        include_done=show_all,
+        include_archived=show_all,
+    )
+
+    if not tasks:
+        console.print("[dim]No tasks found[/dim]")
+        return
+
+    # Build task lookup and find roots
+    task_map = {t["id"]: t for t in tasks}
+    children_map = {}  # parent_id -> list of children
+    roots = []
+
+    for task in tasks:
+        parent_id = task.get("parent_id")
+        if parent_id and parent_id in task_map:
+            if parent_id not in children_map:
+                children_map[parent_id] = []
+            children_map[parent_id].append(task)
+        else:
+            roots.append(task)
+
+    # Sort roots and children by priority, then by id
+    def sort_key(t):
+        return (t["priority"], t["id"])
+
+    roots.sort(key=sort_key)
+    for children in children_map.values():
+        children.sort(key=sort_key)
+
+    # Build tree for each project
+    projects = {}
+    for task in roots:
+        proj = task["project"]
+        if proj not in projects:
+            projects[proj] = []
+        projects[proj].append(task)
+
+    def add_task_to_tree(tree_node, task, depth=0):
+        """Recursively add task and its children to tree."""
+        status_icon = "[green]✓[/green]" if task["status"] == "done" else "[dim]○[/dim]"
+        priority_color = {0: "red", 1: "yellow", 2: "white", 3: "dim"}.get(task["priority"], "white")
+
+        label = f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] {task['title']}"
+        if task["tags"]:
+            label += f" [dim][{task['tags']}][/dim]"
+
+        child_node = tree_node.add(label)
+
+        # Add children
+        if task["id"] in children_map:
+            for child in children_map[task["id"]]:
+                add_task_to_tree(child_node, child, depth + 1)
+
+    # Create tree for each project
+    for proj_name in sorted(projects.keys()):
+        proj_tree = Tree(f"[bold blue]{proj_name}[/bold blue]")
+        for task in projects[proj_name]:
+            add_task_to_tree(proj_tree, task)
+        console.print(proj_tree)
+        console.print()
 
 
 @main.command()
