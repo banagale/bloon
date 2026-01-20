@@ -229,6 +229,13 @@ database:
   path: ~/.local/share/bloon/bloon.db
   # Alternative for cloud sync:
   # path: ~/Dropbox/bloon/bloon.db
+
+# Attachments settings (optional)
+attachments:
+  # Files directory for large attachments. Defaults to <db_dir>/files
+  # files_dir: ~/Dropbox/bloon/files  # Override if needed
+  # Size threshold in bytes. Files >= this size stored externally.
+  # threshold: 524288  # 512KB default, configurable in future versions
 ```
 
 ---
@@ -703,13 +710,37 @@ Both can coexist on the same task.
 2. **Large files (>= 512KB):** Stored in managed directory, path recorded in DB
 3. **Deduplication:** Files are content-addressed by SHA-256 hash; same file attached to multiple tasks is stored once
 
+**Files directory location:**
+
+The `files/` directory is **relative to the database location** by default:
+
 ```
-~/.local/share/bloon/
+files_dir = db_path.parent / "files"
+```
+
+This ensures attachments travel with the database during cloud sync. Examples:
+
+| Database Path | Files Directory |
+|---------------|-----------------|
+| `~/.local/share/bloon/bloon.db` | `~/.local/share/bloon/files/` |
+| `~/Dropbox/bloon/bloon.db` | `~/Dropbox/bloon/files/` |
+
+Override via config if needed (not recommended):
+```yaml
+attachments:
+  files_dir: ~/custom/path/files
+```
+
+**Directory structure:**
+```
+<db_dir>/
 ├── bloon.db              # SQLite database (includes small file BLOBs)
-└── files/                # Large file storage
+└── files/                # Large file storage (same parent as DB)
     ├── a1b2c3d4...       # Files named by hash (no extension)
     └── e5f6g7h8...
 ```
+
+**Threshold configurability:** The 512KB threshold is hardcoded for v1.1 but the implementation should accept it as a parameter, enabling future config override without code changes.
 
 ### Data Model
 
@@ -721,8 +752,20 @@ CREATE TABLE attachments (
     external_path TEXT,              -- Relative path in files/ dir (NULL if inline)
     size INTEGER NOT NULL,           -- File size in bytes
     mime_type TEXT,                  -- MIME type (image/png, application/pdf, etc.)
-    original_name TEXT,              -- Original filename for display/export
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- Enforce exactly one storage mode: either DB blob or external file
+    CHECK (
+        (content IS NOT NULL AND external_path IS NULL)
+        OR
+        (content IS NULL AND external_path IS NOT NULL)
+    ),
+    CHECK (size >= 0),
+    -- external_path must be valid SHA-256 hex (64 chars, no traversal)
+    CHECK (external_path IS NULL OR (
+        length(external_path) = 64 AND
+        external_path NOT LIKE '%/%' AND
+        external_path NOT LIKE '%\%'
+    ))
 );
 
 -- Many-to-many: tasks to attachments
@@ -730,6 +773,8 @@ CREATE TABLE task_attachments (
     task_id TEXT NOT NULL,
     hash TEXT NOT NULL,
     label TEXT,                      -- Optional per-task label for this attachment
+    original_name TEXT,              -- Original filename (per-attachment-instance)
+    mime_type TEXT,                  -- MIME type (per-attachment-instance)
     added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (task_id, hash),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -740,23 +785,41 @@ CREATE INDEX idx_task_attachments_task ON task_attachments(task_id);
 CREATE INDEX idx_task_attachments_hash ON task_attachments(hash);
 ```
 
+**Schema notes:**
+- `original_name` and `mime_type` are in `task_attachments`, not `attachments`, because the same content may be attached with different names (e.g., `receipt.pdf` and `invoice-copy.pdf` are identical but named differently per task)
+- CHECK constraints ensure data integrity: exactly one storage mode, non-negative size, and safe external paths
+- `external_path` must be hash-only (no slashes) to prevent directory traversal attacks during GC
+
 ### Attachment Flow
 
 ```
 User: bloon attach bl-a1b2 ~/Downloads/receipt.pdf
 
-1. Read file, compute SHA-256 hash
+1. Stream-read file, compute SHA-256 hash (chunked, not all in RAM)
 2. Check if hash exists in attachments table
    → Yes: Skip to step 4 (deduplication)
    → No: Continue to step 3
 3. Store file:
    - If size < 512KB: Store bytes in `content` column
    - If size >= 512KB:
-     - Copy to ~/.local/share/bloon/files/<hash>
-     - Store relative path in `external_path`
-   - Record size, mime_type, original_name
-4. Insert row into task_attachments (task_id, hash, label)
-5. Emit attachment_added event for audit trail
+     a. Write to files/<hash>.tmp.<pid> (temporary file)
+     b. Stream copy content (chunked)
+     c. Rename to files/<hash> (atomic on same filesystem)
+     d. Store hash as `external_path` (just the hash, no directory)
+   - Record size in attachments table
+4. Insert row into task_attachments (task_id, hash, label, original_name, mime_type)
+5. Update task's updated_at timestamp
+6. Handle dedupe race: if PK conflict on insert, treat as success
+
+Implementation notes:
+- Hash computation must be streaming (chunked reads) to handle large files
+- External file writes use temp file + atomic rename to prevent corruption
+- If atomic rename fails (destination exists from race), delete temp file and proceed
+  (content is identical by hash definition)
+- If concurrent attach operations race on same hash, one wins the insert,
+  both succeed in linking to the attachment
+- Re-attaching same file to same task: treat as UPDATE (allows changing label/name),
+  not error. PK conflict triggers upsert behavior.
 ```
 
 ### CLI Commands
@@ -765,21 +828,34 @@ User: bloon attach bl-a1b2 ~/Downloads/receipt.pdf
 # Attach a file to a task
 bloon attach bl-a1b2 ./receipt.pdf
 bloon attach bl-a1b2 ./screenshot.png --label "Error state"
+bloon attach bl-a1b2 ./receipt.pdf --move        # Delete source after copying
+bloon attach bl-a1b2 --stdin --name data.json    # Read from stdin
+bloon attach bl-a1b2 ./file --type image/png     # Override MIME detection
 
 # List attachments on a task
 bloon attachments bl-a1b2
 bloon attachments bl-a1b2 --json
+bloon attachments --all                          # List all attachments across tasks
+bloon attachments bl-a1b2 --short                # Hash prefix, name, size only
 
 # Detach (unlink) - keeps blob if used by other tasks
-bloon detach bl-a1b2 a1b2c3d4    # By hash prefix
+bloon detach bl-a1b2 a1b2c3d4    # By hash prefix (min 4 chars)
+# Error if prefix is ambiguous: "prefix matches N attachments; provide more chars"
 
 # Export attachment to file
-bloon export-attachment a1b2c3d4 ~/Desktop/
-bloon export-attachment a1b2c3d4 ~/Desktop/renamed.pdf
+bloon export-attachment a1b2c3d4 ~/Desktop/renamed.pdf   # Explicit filename
+bloon export-attachment a1b2c3d4 ~/Desktop/ --task bl-a1b2  # Use original_name from specific task
+bloon export-attachment a1b2c3d4 ~/Desktop/ --force      # Overwrite if exists
+# Note: Since original_name is per-task, export to directory requires --task flag
+# Error if multiple names exist: "hash has names: receipt.pdf, invoice.pdf; use --task or explicit filename"
 
 # Garbage collection - remove orphaned blobs
 bloon gc --attachments
 bloon gc --attachments --dry-run
+
+# Verify attachment integrity
+bloon verify --attachments                       # Check all external files exist
+bloon verify --attachments --json                # Machine-readable output
 ```
 
 ### User Feedback on Storage Location
@@ -809,6 +885,7 @@ $ bloon attachments bl-a1b2 --json
     "size": 245678,
     "mime_type": "application/pdf",
     "storage": "database",
+    "status": "ok",
     "added_at": "2026-01-19T15:30:00"
   },
   {
@@ -818,10 +895,26 @@ $ bloon attachments bl-a1b2 --json
     "size": 1048576,
     "mime_type": "image/png",
     "storage": "external",
+    "status": "ok",
     "added_at": "2026-01-19T15:31:00"
   }
 ]
 ```
+
+**Status field values:**
+- `ok` - Attachment is accessible
+- `missing` - External file is missing from disk (deleted outside bloon)
+
+### Missing External File Behavior
+
+When an external file is deleted outside of bloon:
+
+1. **Listing (`bloon attachments`):** Shows `status: missing` in JSON, displays warning in human output
+2. **Export (`bloon export-attachment`):** Fails with clear error: "attachment file missing from disk; expected: <path>"
+3. **Show (`bloon show`):** Displays attachment with "(missing)" indicator
+4. **GC (`bloon gc --attachments`):** Removes orphaned DB rows even if external file already deleted; reports it
+
+Use `bloon verify --attachments` to check all external files exist. This is useful after syncing DB to a new machine.
 
 ### Integration with `bloon show`
 
@@ -841,30 +934,67 @@ Refs:
   [linear] PROJ-123
 ```
 
+**JSON output (`bloon show --json`)** includes attachments inline:
+
+```json
+{
+  "id": "bl-a1b2",
+  "title": "Fix login bug",
+  "project": "myproject",
+  "status": "open",
+  "attachments": [
+    {
+      "hash": "a1b2c3d4...",
+      "original_name": "receipt.pdf",
+      "label": null,
+      "size": 245678,
+      "mime_type": "application/pdf",
+      "storage": "database",
+      "status": "ok"
+    }
+  ],
+  "refs": [...]
+}
+```
+
+This enables AI agents to see attachments when querying task details.
+
 ### Migration (Schema v6)
 
 ```python
 # Migration to v6: add attachments tables
 if current_version < 6:
-    # Create attachments table
+    # Create attachments table with CHECK constraints
     conn.execute("""
         CREATE TABLE IF NOT EXISTS attachments (
             hash TEXT PRIMARY KEY,
             content BLOB,
             external_path TEXT,
             size INTEGER NOT NULL,
-            mime_type TEXT,
-            original_name TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            CHECK (
+                (content IS NOT NULL AND external_path IS NULL)
+                OR
+                (content IS NULL AND external_path IS NOT NULL)
+            ),
+            CHECK (size >= 0),
+            CHECK (external_path IS NULL OR (
+                length(external_path) = 64 AND
+                external_path NOT LIKE '%/%' AND
+                external_path NOT LIKE '%\%'
+            ))
         )
     """)
 
     # Create task_attachments junction table
+    # Note: original_name and mime_type are per-instance, not per-hash
     conn.execute("""
         CREATE TABLE IF NOT EXISTS task_attachments (
             task_id TEXT NOT NULL,
             hash TEXT NOT NULL,
             label TEXT,
+            original_name TEXT,
+            mime_type TEXT,
             added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (task_id, hash),
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -876,12 +1006,36 @@ if current_version < 6:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash)")
 
-    # Create files directory
-    files_dir = Path.home() / ".local" / "share" / "bloon" / "files"
+    # Create files directory relative to database location
+    files_dir = db_path.parent / "files"
     files_dir.mkdir(parents=True, exist_ok=True)
 
     conn.execute("UPDATE schema_version SET version = 6")
 ```
+
+### Garbage Collection
+
+Orphan detection query:
+
+```sql
+SELECT a.hash, a.external_path
+FROM attachments a
+LEFT JOIN task_attachments ta ON ta.hash = a.hash
+WHERE ta.hash IS NULL;
+```
+
+GC safety rules:
+1. Only delete attachments with zero task_attachments references
+2. Validate external_path is hash-only before deleting (no directory traversal)
+3. If external file is already missing, still remove DB row and report it
+4. Verify file resolves under files_dir before deletion
+
+### Task Deletion Behavior
+
+When a task is deleted (`bloon delete`):
+- `task_attachments` rows are removed via ON DELETE CASCADE
+- Attachment blobs are **retained** until GC runs
+- This is intentional: allows "undo" scenarios and prevents accidental data loss
 
 ### Test Plan
 
@@ -974,18 +1128,43 @@ Before releasing attachments feature:
 
 - [ ] Small file (< 512KB) stored in DB BLOB
 - [ ] Large file (>= 512KB) stored in files/ directory
+- [ ] Files directory created relative to DB location
 - [ ] Duplicate file deduplicated (same hash)
 - [ ] Detach removes task_attachments row but keeps blob
 - [ ] GC removes orphaned blobs and external files
+- [ ] GC handles already-deleted external files gracefully
 - [ ] Export recreates original file correctly
+- [ ] Export --force overwrites existing files
 - [ ] JSON output includes all attachment metadata
 - [ ] `bloon show` displays attachments section
+- [ ] `bloon show --json` includes attachments inline
 - [ ] Hash prefix lookup works (minimum 4 chars)
+- [ ] Ambiguous hash prefix returns clear error
 - [ ] MIME type detection works for common types
+- [ ] --type flag overrides MIME detection
+- [ ] --move flag deletes source after attach
+- [ ] --stdin flag reads from stdin
 - [ ] Migration from v5 to v6 succeeds on existing DB
 - [ ] Files directory created if missing
 - [ ] Proper error on non-existent file
 - [ ] Proper error on non-existent task
+- [ ] Missing external file shows status: missing
+- [ ] bloon verify --attachments detects missing files
+- [ ] Task updated_at updated when attachments change
+- [ ] Atomic external writes (temp file + rename)
+- [ ] Rename race handling (delete temp if dest exists)
+- [ ] Streaming hash computation (no full file in RAM)
+- [ ] Re-attach same file updates label (upsert behavior)
+- [ ] Export requires --task or explicit filename when multiple names exist
+- [ ] external_path CHECK enforces length=64
+
+### Backup Considerations
+
+**DB-only backup limitation:** If you back up only the database file without the `files/` directory, external attachments will be missing. The database will show `status: missing` for those attachments.
+
+**Recommended backup:** Back up the entire database directory (including `files/` subdirectory) to preserve all attachments.
+
+**Future consideration:** A `bloon export --bundle` command could create a self-contained archive of database plus all external files.
 
 ---
 
@@ -1008,12 +1187,13 @@ Before releasing attachments feature:
 ### v1.1 - Attachments
 
 - [ ] Attachments schema (v6 migration)
-- [ ] `bloon attach` command
-- [ ] `bloon attachments` command
-- [ ] `bloon detach` command
-- [ ] `bloon export-attachment` command
+- [ ] `bloon attach` command (with --move, --stdin, --type flags)
+- [ ] `bloon attachments` command (with --all, --short flags)
+- [ ] `bloon detach` command (with ambiguous prefix error handling)
+- [ ] `bloon export-attachment` command (with --force flag)
 - [ ] `bloon gc --attachments` garbage collection
-- [ ] Integration with `bloon show`
+- [ ] `bloon verify --attachments` integrity check
+- [ ] Integration with `bloon show` and `bloon show --json`
 - [ ] Skill update for natural language attach
 
 ### v2.0 - Import/Export
