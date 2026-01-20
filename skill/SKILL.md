@@ -183,26 +183,33 @@ bloon add "Bug: login fails on Safari" -p PROJECT --priority 1 --tags bug,auth
 bloon block bl-NEW --by "waiting for API team"
 ```
 
-### Bulk operations (manual workaround)
+### Bulk operations
 
-Until bulk commands are implemented (see #BULK-ADD, #BULK-DONE in bloon project), use loops:
+**PREFER bulk-add when creating multiple tasks** - it's faster and cleaner than sequential calls.
 
 ```bash
-# Mark multiple done
+# Add multiple tasks at once (preferred)
+echo '[
+  {"title": "Task 1", "priority": 1, "tags": "tag1,tag2"},
+  {"title": "Task 2", "priority": 2, "parent": "bl-xxxx"},
+  {"title": "Task 3", "note": "Details here"}
+]' | bloon bulk-add -p PROJECT
+
+# Supported fields: title (required), priority, due, defer, owner, tags, parent, note, done_when
+```
+
+**Use bulk-add for:**
+- Creating umbrella issues with subtasks
+- Breaking down epics into multiple tasks
+- Migrating from other systems
+
+**Fallback to loops** only for operations bulk-add doesn't support:
+
+```bash
+# Mark multiple done (no bulk-done yet)
 for id in bl-a1b2 bl-c3d4; do
   bloon done $id --note "Batch completion"
 done
-
-# Add multiple tasks (current workaround)
-for task in "Task 1" "Task 2" "Task 3"; do
-  bloon add "$task" -p project --priority 2
-done
-```
-
-**Planned (v1.1):** `bloon add --bulk` from JSON/YAML stdin or file:
-```bash
-# Future syntax
-echo '[{"title": "Task 1"}, {"title": "Task 2"}]' | bloon add --bulk -p project
 ```
 
 ## JSON Output Patterns
@@ -429,6 +436,80 @@ Mark complete when merged:
 ```
 /mission done bl-83ca
 ```
+
+## Shadow Tickets for External Issue Trackers
+
+Shadow tickets let you maintain a private notes layer for issues that live in external systems (Linear, GitHub Issues, Jira). The external system remains the source of truth for the issue itself, while Bloon holds your private context.
+
+### When to Use Shadow Tickets
+
+- **Private research notes** - Investigation findings you don't want in the public issue
+- **Internal tooling references** - Links to internal docs, runbooks, or related Bloon tasks
+- **AI session context** - Notes from Claude sessions working on the issue
+- **Implementation recommendations** - Approaches to discuss before committing to the issue
+
+### Creating Shadow Tickets
+
+```bash
+# Create shadow for a Linear issue
+bloon shadow PROJ-XXX -p product
+
+# Shadow with initial notes
+bloon shadow PROJ-XXX -p product --note "Initial investigation notes"
+
+# Shadow a GitHub issue
+bloon shadow owner/repo#123 -p project-name
+```
+
+### Working with Shadow Tickets
+
+```bash
+# Find shadow by external reference
+bloon search --ref linear:PROJ-XXX
+
+# Get combined context (Bloon notes + external issue data)
+bloon context pd-1 --json
+
+# Add private notes to shadow
+bloon comment pd-1 "Found root cause in auth.py:234"
+
+# Link additional references
+bloon ref pd-1 --add markdown:docs/auth-notes.md
+```
+
+### Workflow for /autopilot Handoff
+
+When given an external issue (e.g., Linear PROJ-XXX) to work on:
+
+```bash
+# 1. Check for existing shadow ticket
+bloon search --ref linear:PROJ-XXX
+
+# 2. If none exists, create one
+bloon shadow PROJ-XXX -p product
+
+# 3. Load full context (combines Bloon + external)
+bloon context gh-N --json
+
+# 4. Use combined context for implementation
+# The JSON includes both Bloon notes and Linear issue details
+```
+
+### Shadow Ticket vs Regular Task
+
+| Aspect | Shadow Ticket | Regular Task |
+|--------|--------------|--------------|
+| Source of truth | External system | Bloon |
+| Completion | Mark done in external system | `bloon done` |
+| Visibility | Private to you | Private to you |
+| Use case | Augment external issues | Track independent work |
+
+### Tips
+
+1. **Don't duplicate** - Shadow tickets augment, not replace external issues
+2. **Session attribution** - Include `${CLAUDE_SESSION_ID}` in notes for Total Recall
+3. **Search by ref** - Use `--ref` to quickly find shadows for external issues
+4. **Context command** - `bloon context` merges Bloon + external for full picture
 
 ## Priority Levels
 
