@@ -1,6 +1,6 @@
 ---
 name: bloon
-description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, or says "what should I work on", "add a task", "mark done", "bloon".
+description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, attachments, or says "what should I work on", "add a task", "mark done", "attach file to issue", "bloon".
 ---
 
 # Bloon Task Management
@@ -16,6 +16,8 @@ Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a 
 - "what's blocking..."
 - "bloon ready"
 - "check my P0s"
+- "attach [file] to the task/issue"
+- "add screenshot to bl-xxxx"
 
 ## Preconditions
 
@@ -149,6 +151,41 @@ bloon ref bl-xxxx --add linear:PROJ-123
 bloon ref bl-xxxx --add github:owner/repo#45
 bloon ref bl-xxxx --add markdown:docs/spec.md
 bloon ref bl-xxxx --rm linear:PROJ-123
+```
+
+### Attachments (stored files)
+
+Attachments are files bloon stores directly (unlike refs which are pointers).
+
+```bash
+bloon attach bl-xxxx ./screenshot.png
+bloon attach bl-xxxx ./receipt.pdf --label "Q4 expense"
+bloon attachments bl-xxxx              # List attachments
+bloon attachments bl-xxxx --json       # JSON output
+bloon detach bl-xxxx a1b2c3d4          # Remove by hash prefix
+bloon export-attachment a1b2 ~/Desktop/ # Export to file
+```
+
+**Storage behavior:**
+- Files < 512KB: Stored in SQLite database
+- Files >= 512KB: Stored in `~/.local/share/bloon/files/`
+- Duplicate files are deduplicated by content hash
+
+**Natural language triggers:**
+- "attach this file to the task"
+- "add screenshot to bl-xxxx"
+- "attach receipt.pdf to the issue"
+
+When attaching, the CLI reports where the file was stored:
+```
+Attached receipt.pdf to bl-a1b2 (stored in database, 128KB)
+Attached large-doc.pdf to bl-a1b2 (stored in ~/.local/share/bloon/files/, 2.3MB)
+```
+
+**Cleanup orphaned attachments:**
+```bash
+bloon gc --attachments           # Remove unreferenced files
+bloon gc --attachments --dry-run # Preview what would be removed
 ```
 
 ## Workflows
