@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
+
+# Attachment storage threshold (512KB)
+ATTACHMENT_THRESHOLD = 524288
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -93,6 +96,40 @@ CREATE INDEX IF NOT EXISTS idx_events_type ON task_events(event_type);
 CREATE INDEX IF NOT EXISTS idx_links_source ON task_links(source_task_id);
 CREATE INDEX IF NOT EXISTS idx_links_target ON task_links(target_task_id);
 CREATE INDEX IF NOT EXISTS idx_links_type ON task_links(link_type);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    hash TEXT PRIMARY KEY,
+    content BLOB,
+    external_path TEXT,
+    size INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    CHECK (
+        (content IS NOT NULL AND external_path IS NULL)
+        OR
+        (content IS NULL AND external_path IS NOT NULL)
+    ),
+    CHECK (size >= 0),
+    CHECK (external_path IS NULL OR (
+        length(external_path) = 64 AND
+        external_path NOT LIKE '%/%' AND
+        external_path NOT LIKE '%\\%'
+    ))
+);
+
+CREATE TABLE IF NOT EXISTS task_attachments (
+    task_id TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    label TEXT,
+    original_name TEXT,
+    mime_type TEXT,
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (task_id, hash),
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (hash) REFERENCES attachments(hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id);
+CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash);
 """
 
 
@@ -250,6 +287,55 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_links_type ON task_links(link_type)")
 
         conn.execute("UPDATE schema_version SET version = 5")
+
+    # Migration to v6: add attachments tables
+    if current_version < 6:
+        # Create attachments table with CHECK constraints
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS attachments (
+                hash TEXT PRIMARY KEY,
+                content BLOB,
+                external_path TEXT,
+                size INTEGER NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                CHECK (
+                    (content IS NOT NULL AND external_path IS NULL)
+                    OR
+                    (content IS NULL AND external_path IS NOT NULL)
+                ),
+                CHECK (size >= 0),
+                CHECK (external_path IS NULL OR (
+                    length(external_path) = 64 AND
+                    external_path NOT LIKE '%/%' AND
+                    external_path NOT LIKE '%\\%'
+                ))
+            )
+        """)
+
+        # Create task_attachments junction table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_attachments (
+                task_id TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                label TEXT,
+                original_name TEXT,
+                mime_type TEXT,
+                added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (task_id, hash),
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (hash) REFERENCES attachments(hash)
+            )
+        """)
+
+        # Create indexes
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash)")
+
+        # Create files directory relative to database location
+        # Get db_path from connection - need to handle this in the calling code
+        # The files directory will be created by get_files_dir() when needed
+
+        conn.execute("UPDATE schema_version SET version = 6")
 
     conn.commit()
 
@@ -887,3 +973,540 @@ def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
         (task_id,),
     )
     return cursor.fetchone() is not None
+
+
+# =============================================================================
+# Attachment CRUD operations
+# =============================================================================
+
+
+def get_files_dir(db_path: Path) -> Path:
+    """Get the files directory for external attachment storage.
+
+    The files directory is relative to the database location.
+    """
+    files_dir = db_path.parent / "files"
+    files_dir.mkdir(parents=True, exist_ok=True)
+    return files_dir
+
+
+def compute_file_hash(file_path: Path) -> str:
+    """Compute SHA-256 hash of a file using streaming reads.
+
+    This avoids loading the entire file into memory.
+    """
+    import hashlib
+
+    sha256 = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while chunk := f.read(65536):  # 64KB chunks
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
+
+def compute_bytes_hash(data: bytes) -> str:
+    """Compute SHA-256 hash of bytes."""
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def detect_mime_type(file_path: Path) -> Optional[str]:
+    """Detect MIME type of a file.
+
+    Returns None if detection fails.
+    """
+    import mimetypes
+
+    mime_type, _ = mimetypes.guess_type(str(file_path))
+    return mime_type
+
+
+def attachment_exists(conn: sqlite3.Connection, file_hash: str) -> bool:
+    """Check if an attachment with the given hash exists."""
+    cursor = conn.execute(
+        "SELECT 1 FROM attachments WHERE hash = ?",
+        (file_hash,),
+    )
+    return cursor.fetchone() is not None
+
+
+def add_attachment(
+    conn: sqlite3.Connection,
+    file_path: Path,
+    db_path: Path,
+    threshold: int = ATTACHMENT_THRESHOLD,
+) -> tuple[str, int, bool]:
+    """Store a file as an attachment.
+
+    Args:
+        conn: Database connection
+        file_path: Path to the file to attach
+        db_path: Path to the database (for determining files directory)
+        threshold: Size threshold for external storage (default 512KB)
+
+    Returns:
+        Tuple of (hash, size, is_new) where is_new is True if the attachment
+        was newly created (not deduplicated).
+    """
+    import os
+    import tempfile
+    import shutil
+
+    # Get file size
+    file_size = file_path.stat().st_size
+
+    # Compute hash (streaming)
+    file_hash = compute_file_hash(file_path)
+
+    # Check if already exists (deduplication)
+    if attachment_exists(conn, file_hash):
+        return file_hash, file_size, False
+
+    # Store based on size
+    if file_size < threshold:
+        # Store in database BLOB
+        with open(file_path, "rb") as f:
+            content = f.read()
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, content, file_size),
+        )
+    else:
+        # Store in external files directory
+        files_dir = get_files_dir(db_path)
+
+        # Atomic write: temp file + rename
+        temp_fd, temp_path = tempfile.mkstemp(dir=files_dir, prefix=f"{file_hash}.tmp.")
+        try:
+            # Copy file content
+            with os.fdopen(temp_fd, "wb") as temp_file:
+                with open(file_path, "rb") as src_file:
+                    shutil.copyfileobj(src_file, temp_file)
+
+            # Atomic rename
+            dest_path = files_dir / file_hash
+            try:
+                os.rename(temp_path, dest_path)
+            except OSError:
+                # Destination exists (race condition) - content is identical
+                os.unlink(temp_path)
+
+        except Exception:
+            # Clean up temp file on error
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
+
+        conn.execute(
+            "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
+            (file_hash, file_hash, file_size),
+        )
+
+    conn.commit()
+    return file_hash, file_size, True
+
+
+def add_attachment_from_bytes(
+    conn: sqlite3.Connection,
+    data: bytes,
+    db_path: Path,
+    threshold: int = ATTACHMENT_THRESHOLD,
+) -> tuple[str, int, bool]:
+    """Store bytes as an attachment.
+
+    Args:
+        conn: Database connection
+        data: Bytes to store
+        db_path: Path to the database (for determining files directory)
+        threshold: Size threshold for external storage (default 512KB)
+
+    Returns:
+        Tuple of (hash, size, is_new) where is_new is True if the attachment
+        was newly created (not deduplicated).
+    """
+    import os
+    import tempfile
+
+    file_size = len(data)
+    file_hash = compute_bytes_hash(data)
+
+    # Check if already exists (deduplication)
+    if attachment_exists(conn, file_hash):
+        return file_hash, file_size, False
+
+    # Store based on size
+    if file_size < threshold:
+        # Store in database BLOB
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, data, file_size),
+        )
+    else:
+        # Store in external files directory
+        files_dir = get_files_dir(db_path)
+
+        # Atomic write: temp file + rename
+        temp_fd, temp_path = tempfile.mkstemp(dir=files_dir, prefix=f"{file_hash}.tmp.")
+        try:
+            with os.fdopen(temp_fd, "wb") as temp_file:
+                temp_file.write(data)
+
+            # Atomic rename
+            dest_path = files_dir / file_hash
+            try:
+                os.rename(temp_path, dest_path)
+            except OSError:
+                # Destination exists (race condition) - content is identical
+                os.unlink(temp_path)
+
+        except Exception:
+            # Clean up temp file on error
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
+
+        conn.execute(
+            "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
+            (file_hash, file_hash, file_size),
+        )
+
+    conn.commit()
+    return file_hash, file_size, True
+
+
+def get_attachment(conn: sqlite3.Connection, file_hash: str) -> Optional[dict]:
+    """Get attachment metadata by hash."""
+    cursor = conn.execute(
+        "SELECT * FROM attachments WHERE hash = ?",
+        (file_hash,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def get_attachment_content(
+    conn: sqlite3.Connection,
+    file_hash: str,
+    db_path: Path,
+) -> Optional[bytes]:
+    """Get the content of an attachment.
+
+    Returns None if attachment doesn't exist or external file is missing.
+    """
+    attachment = get_attachment(conn, file_hash)
+    if attachment is None:
+        return None
+
+    if attachment["content"] is not None:
+        return attachment["content"]
+
+    # External file
+    files_dir = get_files_dir(db_path)
+    file_path = files_dir / attachment["external_path"]
+    if not file_path.exists():
+        return None
+
+    with open(file_path, "rb") as f:
+        return f.read()
+
+
+def link_attachment(
+    conn: sqlite3.Connection,
+    task_id: str,
+    file_hash: str,
+    label: Optional[str] = None,
+    original_name: Optional[str] = None,
+    mime_type: Optional[str] = None,
+) -> None:
+    """Link an attachment to a task.
+
+    Uses upsert behavior - if the link already exists, updates the metadata.
+    Also updates the task's updated_at timestamp.
+    """
+    now = datetime.now().isoformat()
+
+    # Upsert: INSERT OR REPLACE
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO task_attachments
+        (task_id, hash, label, original_name, mime_type, added_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (task_id, file_hash, label, original_name, mime_type, now),
+    )
+
+    # Update task's updated_at
+    conn.execute(
+        "UPDATE tasks SET updated_at = ? WHERE id = ?",
+        (now, task_id),
+    )
+
+    conn.commit()
+
+
+def unlink_attachment(
+    conn: sqlite3.Connection,
+    task_id: str,
+    file_hash: str,
+) -> bool:
+    """Remove the link between a task and an attachment.
+
+    Does NOT delete the attachment itself - use gc for that.
+
+    Returns True if a link was removed.
+    """
+    cursor = conn.execute(
+        "DELETE FROM task_attachments WHERE task_id = ? AND hash = ?",
+        (task_id, file_hash),
+    )
+    if cursor.rowcount > 0:
+        # Update task's updated_at
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE id = ?",
+            (datetime.now().isoformat(), task_id),
+        )
+        conn.commit()
+        return True
+    return False
+
+
+def get_task_attachments(
+    conn: sqlite3.Connection,
+    task_id: str,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Get all attachments for a task.
+
+    If db_path is provided, includes status (ok/missing) for external files.
+    """
+    cursor = conn.execute(
+        """
+        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        FROM task_attachments ta
+        JOIN attachments a ON ta.hash = a.hash
+        WHERE ta.task_id = ?
+        ORDER BY ta.added_at ASC
+        """,
+        (task_id,),
+    )
+
+    results = []
+    for row in cursor.fetchall():
+        attachment = dict(row)
+
+        # Determine storage type
+        if attachment["content"] is not None:
+            attachment["storage"] = "database"
+        else:
+            attachment["storage"] = "external"
+
+        # Determine status
+        if attachment["storage"] == "database":
+            attachment["status"] = "ok"
+        elif db_path is not None:
+            files_dir = get_files_dir(db_path)
+            file_path = files_dir / attachment["external_path"]
+            attachment["status"] = "ok" if file_path.exists() else "missing"
+        else:
+            attachment["status"] = "unknown"
+
+        # Remove content blob from result (don't return actual bytes)
+        del attachment["content"]
+
+        results.append(attachment)
+
+    return results
+
+
+def get_all_attachments(
+    conn: sqlite3.Connection,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """Get all attachments across all tasks."""
+    cursor = conn.execute(
+        """
+        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        FROM task_attachments ta
+        JOIN attachments a ON ta.hash = a.hash
+        ORDER BY ta.added_at DESC
+        """
+    )
+
+    results = []
+    for row in cursor.fetchall():
+        attachment = dict(row)
+
+        # Determine storage type
+        if attachment["content"] is not None:
+            attachment["storage"] = "database"
+        else:
+            attachment["storage"] = "external"
+
+        # Determine status
+        if attachment["storage"] == "database":
+            attachment["status"] = "ok"
+        elif db_path is not None:
+            files_dir = get_files_dir(db_path)
+            file_path = files_dir / attachment["external_path"]
+            attachment["status"] = "ok" if file_path.exists() else "missing"
+        else:
+            attachment["status"] = "unknown"
+
+        # Remove content blob from result (don't return actual bytes)
+        del attachment["content"]
+
+        results.append(attachment)
+
+    return results
+
+
+def get_orphaned_attachments(conn: sqlite3.Connection) -> list[dict]:
+    """Get attachments with no task references (for garbage collection)."""
+    cursor = conn.execute(
+        """
+        SELECT a.*
+        FROM attachments a
+        LEFT JOIN task_attachments ta ON ta.hash = a.hash
+        WHERE ta.hash IS NULL
+        """
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def delete_attachment(
+    conn: sqlite3.Connection,
+    file_hash: str,
+    db_path: Path,
+) -> bool:
+    """Delete an attachment and its external file if applicable.
+
+    WARNING: This does not check for task references. Use get_orphaned_attachments
+    to find safe-to-delete attachments.
+
+    Returns True if attachment was deleted.
+    """
+    attachment = get_attachment(conn, file_hash)
+    if attachment is None:
+        return False
+
+    # Delete external file if exists
+    if attachment["external_path"]:
+        # Validate path is hash-only (no traversal)
+        if "/" in attachment["external_path"] or "\\" in attachment["external_path"]:
+            raise ValueError(f"Invalid external_path: {attachment['external_path']}")
+
+        files_dir = get_files_dir(db_path)
+        file_path = files_dir / attachment["external_path"]
+
+        # Verify file is under files_dir
+        try:
+            file_path.resolve().relative_to(files_dir.resolve())
+        except ValueError:
+            raise ValueError(f"Path traversal detected: {attachment['external_path']}")
+
+        if file_path.exists():
+            file_path.unlink()
+
+    # Delete from database
+    conn.execute("DELETE FROM attachments WHERE hash = ?", (file_hash,))
+    conn.commit()
+    return True
+
+
+def lookup_attachment_by_prefix(
+    conn: sqlite3.Connection,
+    prefix: str,
+    min_length: int = 4,
+) -> tuple[Optional[str], Optional[str]]:
+    """Look up an attachment by hash prefix.
+
+    Args:
+        conn: Database connection
+        prefix: Hash prefix (minimum 4 characters)
+        min_length: Minimum prefix length (default 4)
+
+    Returns:
+        Tuple of (hash, error_message). If found, hash is set and error is None.
+        If ambiguous or not found, hash is None and error is set.
+    """
+    if len(prefix) < min_length:
+        return None, f"hash prefix must be at least {min_length} characters"
+
+    cursor = conn.execute(
+        "SELECT hash FROM attachments WHERE hash LIKE ?",
+        (f"{prefix}%",),
+    )
+    rows = cursor.fetchall()
+
+    if len(rows) == 0:
+        return None, f"no attachment found with prefix '{prefix}'"
+    elif len(rows) == 1:
+        return rows[0]["hash"], None
+    else:
+        return None, f"prefix '{prefix}' matches {len(rows)} attachments; provide more characters"
+
+
+def verify_attachments(
+    conn: sqlite3.Connection,
+    db_path: Path,
+) -> list[dict]:
+    """Verify all external attachments exist on disk.
+
+    Returns list of missing attachments with their metadata.
+    """
+    cursor = conn.execute(
+        "SELECT * FROM attachments WHERE external_path IS NOT NULL"
+    )
+
+    missing = []
+    files_dir = get_files_dir(db_path)
+
+    for row in cursor.fetchall():
+        attachment = dict(row)
+        file_path = files_dir / attachment["external_path"]
+        if not file_path.exists():
+            missing.append(attachment)
+
+    return missing
+
+
+def gc_attachments(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    dry_run: bool = False,
+) -> list[dict]:
+    """Garbage collect orphaned attachments.
+
+    Removes attachments with no task references.
+
+    Args:
+        conn: Database connection
+        db_path: Path to database (for files directory)
+        dry_run: If True, report what would be deleted without deleting
+
+    Returns:
+        List of deleted (or would-be-deleted) attachments.
+    """
+    orphaned = get_orphaned_attachments(conn)
+
+    if dry_run:
+        return orphaned
+
+    deleted = []
+    for attachment in orphaned:
+        try:
+            delete_attachment(conn, attachment["hash"], db_path)
+            deleted.append(attachment)
+        except Exception as e:
+            # Log but continue with other attachments
+            attachment["error"] = str(e)
+            deleted.append(attachment)
+
+    return deleted

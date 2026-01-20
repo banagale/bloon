@@ -762,8 +762,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v5():
-    """Test that fresh install creates all v5 tables correctly."""
+def test_fresh_install_schema_v6():
+    """Test that fresh install creates all v6 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -772,7 +772,7 @@ def test_fresh_install_schema_v5():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 5
+        assert version == 6
 
         # Check all tables exist
         cursor = conn.execute(
@@ -782,6 +782,8 @@ def test_fresh_install_schema_v5():
         assert "task_comments" in tables
         assert "task_events" in tables
         assert "task_links" in tables
+        assert "attachments" in tables
+        assert "task_attachments" in tables
 
         # Check state_reason column exists in tasks
         cursor = conn.execute("PRAGMA table_info(tasks)")
@@ -799,6 +801,8 @@ def test_fresh_install_schema_v5():
         assert "idx_links_source" in indexes
         assert "idx_links_target" in indexes
         assert "idx_links_type" in indexes
+        assert "idx_task_attachments_task" in indexes
+        assert "idx_task_attachments_hash" in indexes
 
 
 # =============================================================================

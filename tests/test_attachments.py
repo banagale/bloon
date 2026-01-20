@@ -1,0 +1,917 @@
+"""Tests for bloon attachment functionality."""
+
+import json
+import tempfile
+from pathlib import Path
+
+from click.testing import CliRunner
+
+from bloon.cli import main
+from bloon.db import (
+    add_attachment,
+    add_attachment_from_bytes,
+    attachment_exists,
+    compute_bytes_hash,
+    compute_file_hash,
+    create_project,
+    create_task,
+    delete_attachment,
+    gc_attachments,
+    get_attachment,
+    get_attachment_content,
+    get_connection,
+    get_files_dir,
+    get_orphaned_attachments,
+    get_task_attachments,
+    init_db,
+    link_attachment,
+    lookup_attachment_by_prefix,
+    unlink_attachment,
+    verify_attachments,
+    ATTACHMENT_THRESHOLD,
+)
+
+
+def _extract_task_id(output: str) -> str:
+    """Extract task ID from CLI output."""
+    for line in output.splitlines():
+        if "Created" in line:
+            parts = line.split()
+            return parts[1].rstrip(":")
+    return output.split()[1].rstrip(":")
+
+
+# =============================================================================
+# Unit Tests - Database Layer
+# =============================================================================
+
+
+def test_compute_file_hash():
+    """Test streaming file hash computation."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        test_file = Path(tmpdir) / "test.txt"
+        test_file.write_bytes(b"Hello, World!")
+
+        file_hash = compute_file_hash(test_file)
+
+        # SHA-256 of "Hello, World!"
+        expected = "dffd6021bb2bd5b0af676290809ec3a53191dd81c7f70a4b28688a362182986f"
+        assert file_hash == expected
+
+
+def test_compute_bytes_hash():
+    """Test bytes hash computation."""
+    data = b"Hello, World!"
+    hash_result = compute_bytes_hash(data)
+
+    expected = "dffd6021bb2bd5b0af676290809ec3a53191dd81c7f70a4b28688a362182986f"
+    assert hash_result == expected
+
+
+def test_attach_small_file_stored_in_db():
+    """Files under 512KB should be stored in the content BLOB."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create a small test file (100 bytes)
+        test_file = Path(tmpdir) / "small.txt"
+        test_file.write_bytes(b"x" * 100)
+
+        # Attach
+        file_hash, file_size, is_new = add_attachment(conn, test_file, db_path)
+
+        assert is_new is True
+        assert file_size == 100
+
+        # Verify stored in DB
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["content"] is not None
+        assert attachment["external_path"] is None
+        assert attachment["size"] == 100
+
+
+def test_attach_large_file_stored_externally():
+    """Files >= 512KB should be stored in files/ directory."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create a large test file (just over threshold)
+        test_file = Path(tmpdir) / "large.bin"
+        test_file.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 1))
+
+        # Attach
+        file_hash, file_size, is_new = add_attachment(conn, test_file, db_path)
+
+        assert is_new is True
+        assert file_size == ATTACHMENT_THRESHOLD + 1
+
+        # Verify stored externally
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["content"] is None
+        assert attachment["external_path"] == file_hash
+
+        # Verify file exists on disk
+        files_dir = get_files_dir(db_path)
+        external_file = files_dir / file_hash
+        assert external_file.exists()
+        assert external_file.stat().st_size == file_size
+
+
+def test_attach_deduplication():
+    """Same file attached to multiple tasks should be stored once."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Task A", "test")
+        create_task(conn, "te-2", "Task B", "test")
+
+        # Create test file
+        test_file = Path(tmpdir) / "shared.txt"
+        test_file.write_bytes(b"shared content")
+
+        # Attach to task A
+        hash1, size1, is_new1 = add_attachment(conn, test_file, db_path)
+        link_attachment(conn, "te-1", hash1, original_name="shared.txt")
+
+        assert is_new1 is True
+
+        # Attach same file to task B
+        hash2, size2, is_new2 = add_attachment(conn, test_file, db_path)
+        link_attachment(conn, "te-2", hash2, original_name="shared.txt")
+
+        assert is_new2 is False  # Deduplicated
+        assert hash1 == hash2
+
+        # Only one row in attachments table
+        cursor = conn.execute("SELECT COUNT(*) FROM attachments")
+        count = cursor.fetchone()[0]
+        assert count == 1
+
+        # Two rows in task_attachments
+        cursor = conn.execute("SELECT COUNT(*) FROM task_attachments")
+        count = cursor.fetchone()[0]
+        assert count == 2
+
+
+def test_detach_keeps_blob_if_used_elsewhere():
+    """Detaching should not delete blob if other tasks use it."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Task A", "test")
+        create_task(conn, "te-2", "Task B", "test")
+
+        # Create and attach file to both tasks
+        test_file = Path(tmpdir) / "shared.txt"
+        test_file.write_bytes(b"shared content")
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+        link_attachment(conn, "te-1", file_hash, original_name="shared.txt")
+        link_attachment(conn, "te-2", file_hash, original_name="shared.txt")
+
+        # Detach from task A
+        unlink_attachment(conn, "te-1", file_hash)
+
+        # Attachment should still exist (used by B)
+        assert attachment_exists(conn, file_hash)
+
+        # Still linked to task B
+        atts_b = get_task_attachments(conn, "te-2")
+        assert len(atts_b) == 1
+
+
+def test_detach_last_reference_keeps_blob():
+    """Detaching last reference should keep blob until gc."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Task A", "test")
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "solo.txt"
+        test_file.write_bytes(b"solo content")
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+        link_attachment(conn, "te-1", file_hash, original_name="solo.txt")
+
+        # Detach
+        unlink_attachment(conn, "te-1", file_hash)
+
+        # Attachment should still exist (orphaned)
+        assert attachment_exists(conn, file_hash)
+
+        # Run gc
+        deleted = gc_attachments(conn, db_path)
+        assert len(deleted) == 1
+
+        # Now it's gone
+        assert not attachment_exists(conn, file_hash)
+
+
+def test_gc_removes_orphaned_blobs():
+    """Garbage collection should remove unreferenced attachments."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create an orphaned attachment directly
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            ("abc123" + "0" * 58, b"orphan content", 14),
+        )
+        conn.commit()
+
+        # Verify it's orphaned
+        orphaned = get_orphaned_attachments(conn)
+        assert len(orphaned) == 1
+
+        # Run gc
+        deleted = gc_attachments(conn, db_path)
+        assert len(deleted) == 1
+
+        # Verify deleted
+        assert not attachment_exists(conn, "abc123" + "0" * 58)
+
+
+def test_gc_removes_external_file():
+    """GC should delete external files for large orphaned attachments."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create large file
+        test_file = Path(tmpdir) / "large.bin"
+        test_file.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 1))
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+
+        # Verify external file exists
+        files_dir = get_files_dir(db_path)
+        external_file = files_dir / file_hash
+        assert external_file.exists()
+
+        # GC should remove it
+        deleted = gc_attachments(conn, db_path)
+        assert len(deleted) == 1
+        assert not external_file.exists()
+
+
+def test_export_attachment():
+    """Should export attachment to specified path."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "original.txt"
+        original_content = b"export me"
+        test_file.write_bytes(original_content)
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+
+        # Export
+        content = get_attachment_content(conn, file_hash, db_path)
+        assert content == original_content
+
+
+def test_hash_prefix_lookup():
+    """Should find attachment by hash prefix."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create attachment
+        test_file = Path(tmpdir) / "lookup.txt"
+        test_file.write_bytes(b"lookup test")
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+
+        # Look up by prefix (first 8 chars)
+        found_hash, error = lookup_attachment_by_prefix(conn, file_hash[:8])
+        assert error is None
+        assert found_hash == file_hash
+
+        # Look up by 4 chars (minimum)
+        found_hash, error = lookup_attachment_by_prefix(conn, file_hash[:4])
+        assert error is None
+        assert found_hash == file_hash
+
+
+def test_hash_prefix_ambiguous():
+    """Should error on ambiguous prefix."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create two attachments with same first 4 chars (unlikely but possible)
+        # For this test, we'll insert directly with known hashes
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            ("aaaa" + "1" * 60, b"content1", 8),
+        )
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            ("aaaa" + "2" * 60, b"content2", 8),
+        )
+        conn.commit()
+
+        # Look up by ambiguous prefix
+        found_hash, error = lookup_attachment_by_prefix(conn, "aaaa")
+        assert found_hash is None
+        assert "matches 2 attachments" in error
+
+
+def test_hash_prefix_not_found():
+    """Should error on non-existent prefix."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        found_hash, error = lookup_attachment_by_prefix(conn, "nonexistent")
+        assert found_hash is None
+        assert "no attachment found" in error
+
+
+def test_hash_prefix_too_short():
+    """Should error on prefix shorter than minimum."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        found_hash, error = lookup_attachment_by_prefix(conn, "abc")
+        assert found_hash is None
+        assert "at least 4 characters" in error
+
+
+def test_verify_attachments_all_ok():
+    """verify_attachments should return empty when all files exist."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create large file (external storage)
+        test_file = Path(tmpdir) / "large.bin"
+        test_file.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 1))
+
+        add_attachment(conn, test_file, db_path)
+
+        # Verify
+        missing = verify_attachments(conn, db_path)
+        assert len(missing) == 0
+
+
+def test_verify_attachments_missing():
+    """verify_attachments should detect missing external files."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create large file
+        test_file = Path(tmpdir) / "large.bin"
+        test_file.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 1))
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+
+        # Delete the external file
+        files_dir = get_files_dir(db_path)
+        (files_dir / file_hash).unlink()
+
+        # Verify should detect missing
+        missing = verify_attachments(conn, db_path)
+        assert len(missing) == 1
+        assert missing[0]["hash"] == file_hash
+
+
+def test_attachment_from_bytes():
+    """Test adding attachment from bytes."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"bytes content"
+        file_hash, size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert size == len(data)
+
+        # Verify content
+        content = get_attachment_content(conn, file_hash, db_path)
+        assert content == data
+
+
+def test_link_attachment_upsert():
+    """Re-linking same attachment should update metadata."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Task A", "test")
+
+        # Create attachment
+        test_file = Path(tmpdir) / "upsert.txt"
+        test_file.write_bytes(b"upsert test")
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+
+        # Link with initial label
+        link_attachment(conn, "te-1", file_hash, label="initial", original_name="v1.txt")
+
+        # Get attachment
+        atts = get_task_attachments(conn, "te-1")
+        assert len(atts) == 1
+        assert atts[0]["label"] == "initial"
+        assert atts[0]["original_name"] == "v1.txt"
+
+        # Re-link with updated label (upsert)
+        link_attachment(conn, "te-1", file_hash, label="updated", original_name="v2.txt")
+
+        # Should still be 1 attachment, with updated values
+        atts = get_task_attachments(conn, "te-1")
+        assert len(atts) == 1
+        assert atts[0]["label"] == "updated"
+        assert atts[0]["original_name"] == "v2.txt"
+
+
+# =============================================================================
+# CLI Integration Tests
+# =============================================================================
+
+
+def test_cli_attach_small_file():
+    """Test attaching a small file via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Attach test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "small.txt"
+        test_file.write_text("small file content")
+
+        # Attach
+        result = runner.invoke(main, ["attach", task_id, str(test_file)])
+        assert result.exit_code == 0
+        assert "Attached" in result.output
+        assert "small.txt" in result.output
+        assert "database" in result.output
+
+
+def test_cli_attach_with_label():
+    """Test attaching with a label."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Label test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "labeled.txt"
+        test_file.write_text("labeled content")
+
+        # Attach with label
+        result = runner.invoke(main, ["attach", task_id, str(test_file), "--label", "My Label"])
+        assert result.exit_code == 0
+
+        # Verify via attachments command
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["label"] == "My Label"
+
+
+def test_cli_attach_stdin():
+    """Test attaching from stdin."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Stdin test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Attach from stdin
+        result = runner.invoke(
+            main,
+            ["attach", task_id, "--stdin", "--name", "stdin.txt"],
+            input="content from stdin",
+        )
+        assert result.exit_code == 0
+        assert "stdin.txt" in result.output
+
+
+def test_cli_attach_move():
+    """Test attaching with --move deletes source file."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Move test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "tomove.txt"
+        test_file.write_text("move me")
+
+        # Attach with --move
+        result = runner.invoke(main, ["attach", task_id, str(test_file), "--move"])
+        assert result.exit_code == 0
+
+        # Source file should be deleted
+        assert not test_file.exists()
+
+
+def test_cli_attachments_list():
+    """Test listing attachments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach files
+        result = runner.invoke(main, ["add", "List test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file1 = Path(tmpdir) / "file1.txt"
+        test_file1.write_text("content 1")
+        test_file2 = Path(tmpdir) / "file2.txt"
+        test_file2.write_text("content 2")
+
+        runner.invoke(main, ["attach", task_id, str(test_file1)])
+        runner.invoke(main, ["attach", task_id, str(test_file2)])
+
+        # List
+        result = runner.invoke(main, ["attachments", task_id])
+        assert result.exit_code == 0
+        assert "file1.txt" in result.output
+        assert "file2.txt" in result.output
+
+
+def test_cli_attachments_json():
+    """Test listing attachments as JSON."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "json.txt"
+        test_file.write_text("json content")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # List as JSON
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+        assert len(data) == 1
+        assert data[0]["original_name"] == "json.txt"
+        assert data[0]["status"] == "ok"
+
+
+def test_cli_attachments_all():
+    """Test listing all attachments across tasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two tasks with attachments
+        result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+        task_a = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task B", "-p", "test"])
+        task_b = _extract_task_id(result.output)
+
+        test_file1 = Path(tmpdir) / "fileA.txt"
+        test_file1.write_text("A content")
+        test_file2 = Path(tmpdir) / "fileB.txt"
+        test_file2.write_text("B content")
+
+        runner.invoke(main, ["attach", task_a, str(test_file1)])
+        runner.invoke(main, ["attach", task_b, str(test_file2)])
+
+        # List all
+        result = runner.invoke(main, ["attachments", "--all"])
+        assert result.exit_code == 0
+        assert "fileA.txt" in result.output
+        assert "fileB.txt" in result.output
+
+
+def test_cli_detach():
+    """Test detaching an attachment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Detach test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "detach.txt"
+        test_file.write_text("detach me")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Get hash prefix
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        hash_prefix = data[0]["hash"][:8]
+
+        # Detach
+        result = runner.invoke(main, ["detach", task_id, hash_prefix])
+        assert result.exit_code == 0
+        assert "Detached" in result.output
+
+        # Verify detached
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        assert len(data) == 0
+
+
+def test_cli_export_attachment():
+    """Test exporting an attachment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Export test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "export.txt"
+        original_content = "export me"
+        test_file.write_text(original_content)
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Get hash prefix
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        hash_prefix = data[0]["hash"][:8]
+
+        # Export
+        export_path = Path(tmpdir) / "exported.txt"
+        result = runner.invoke(main, ["export-attachment", hash_prefix, str(export_path)])
+        assert result.exit_code == 0
+        assert "Exported" in result.output
+
+        # Verify content
+        assert export_path.read_text() == original_content
+
+
+def test_cli_export_to_directory():
+    """Test exporting to a directory uses original name."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Export dir test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "original_name.txt"
+        test_file.write_text("content")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Get hash prefix
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        hash_prefix = data[0]["hash"][:8]
+
+        # Export to directory
+        export_dir = Path(tmpdir) / "exports"
+        export_dir.mkdir()
+        result = runner.invoke(main, ["export-attachment", hash_prefix, str(export_dir), "--task", task_id])
+        assert result.exit_code == 0
+
+        # Verify file created with original name
+        expected_file = export_dir / "original_name.txt"
+        assert expected_file.exists()
+
+
+def test_cli_gc_attachments():
+    """Test garbage collection via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "GC test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "gc.txt"
+        test_file.write_text("gc me")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Get hash and detach
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        hash_prefix = data[0]["hash"][:8]
+
+        runner.invoke(main, ["detach", task_id, hash_prefix])
+
+        # GC dry run
+        result = runner.invoke(main, ["gc", "--attachments", "--dry-run"])
+        assert result.exit_code == 0
+        assert "Would delete" in result.output
+
+        # GC for real
+        result = runner.invoke(main, ["gc", "--attachments"])
+        assert result.exit_code == 0
+        assert "Deleted" in result.output
+
+
+def test_cli_verify_attachments():
+    """Test verify command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Verify with no attachments
+        result = runner.invoke(main, ["verify", "--attachments"])
+        assert result.exit_code == 0
+        assert "verified OK" in result.output
+
+
+def test_cli_show_includes_attachments():
+    """Test that show command displays attachments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Show attach test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "showme.txt"
+        test_file.write_text("show me content")
+
+        runner.invoke(main, ["attach", task_id, str(test_file), "--label", "Screenshot"])
+
+        # Show should include attachments
+        result = runner.invoke(main, ["show", task_id])
+        assert result.exit_code == 0
+        assert "Attachments" in result.output
+        assert "showme.txt" in result.output
+        assert "Screenshot" in result.output
+
+
+def test_cli_show_json_includes_attachments():
+    """Test that show --json includes attachments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Show JSON test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "jsonshow.txt"
+        test_file.write_text("json show content")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Show as JSON should include attachments
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert "attachments" in data
+        assert len(data["attachments"]) == 1
+        assert data["attachments"][0]["original_name"] == "jsonshow.txt"
+
+
+def test_cli_attach_type_override():
+    """Test overriding MIME type with --type."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Type test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Create file with no extension
+        test_file = Path(tmpdir) / "noext"
+        test_file.write_text("some content")
+
+        # Attach with explicit type
+        result = runner.invoke(main, ["attach", task_id, str(test_file), "--type", "text/plain"])
+        assert result.exit_code == 0
+
+        # Verify type
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        assert data[0]["mime_type"] == "text/plain"
+
+
+def test_task_delete_leaves_orphan():
+    """Deleting a task should orphan its attachments (for gc later)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Delete test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "orphan.txt"
+        test_file.write_text("will be orphaned")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # Get hash
+        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        data = json.loads(result.output)
+        file_hash = data[0]["hash"]
+
+        # Delete task
+        result = runner.invoke(main, ["delete", task_id, "--force"])
+        assert result.exit_code == 0
+
+        # Attachment should still exist (orphaned)
+        conn = get_connection(db_path)
+        assert attachment_exists(conn, file_hash)
+
+        # GC should find and remove it
+        result = runner.invoke(main, ["gc", "--attachments"])
+        assert "Deleted" in result.output
+
+
+def test_cli_attachments_short():
+    """Test --short flag for attachments list."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Short test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "short.txt"
+        test_file.write_text("short content")
+
+        runner.invoke(main, ["attach", task_id, str(test_file)])
+
+        # List with --short
+        result = runner.invoke(main, ["attachments", task_id, "--short"])
+        assert result.exit_code == 0
+        assert "short.txt" in result.output
+        # Should be more compact - no table headers
+        assert "Hash" not in result.output
