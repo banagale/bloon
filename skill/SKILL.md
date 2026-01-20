@@ -62,6 +62,29 @@ If not installed, run:
 
 This enables automatic session ID injection for task provenance (linking tasks back to conversations via Total Recall).
 
+## Quick Reference
+
+**List available projects:**
+```bash
+bloon project list
+```
+
+**Add a task (project required, priority is integer 0-3):**
+```bash
+bloon add "Task title" -p projectname --priority 1
+```
+
+**Complete example with project, priority, and note:**
+```bash
+bloon add "Fix login button alignment" -p client --priority 1 --note "Noticed during QA review"
+```
+
+**Priority scale (integer, not strings):**
+- `--priority 0` = Critical (P0)
+- `--priority 1` = High (P1)
+- `--priority 2` = Medium (P2, default)
+- `--priority 3` = Low (P3)
+
 ## Core Commands
 
 ### View ready tasks
@@ -294,6 +317,19 @@ bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,
 - Typos or user error (--tag vs --tags)
 - Already exists in backlog
 - Niche or one-off needs
+
+### Logging Failed Invocations (bl-53)
+
+**Every failed bloon invocation by the AI should be logged as a comment on bl-53** with context. This accumulates real-world examples of what aliases/options users naturally try.
+
+```bash
+# After a failed invocation, add context to bl-53
+bloon comment bl-53 "Tried: bloon add 'Task' --priority medium
+Error: Invalid value for '--priority': 'medium' is not a valid integer
+Context: Natural language priority felt intuitive"
+```
+
+This helps prioritize which aliases to implement based on actual usage patterns rather than guessing.
 
 ## Project Configuration
 
