@@ -80,14 +80,20 @@ console = Console()
 def get_git_context() -> Optional[dict]:
     """Get current git commit and branch, or None if not in git repo."""
     try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL
-        ).decode().strip()
-        branch = subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            stderr=subprocess.DEVNULL
-        ).decode().strip()
+        commit = (
+            subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL
+            )
+            .decode()
+            .strip()
+        )
+        branch = (
+            subprocess.check_output(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"], stderr=subprocess.DEVNULL
+            )
+            .decode()
+            .strip()
+        )
         return {"commit": commit, "branch": branch}
     except Exception:
         return None
@@ -200,7 +206,12 @@ def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dic
     return result
 
 
-def task_to_dict(task: dict, refs: Optional[list] = None, attachments: Optional[list] = None) -> dict:
+def task_to_dict(
+    task: dict,
+    refs: Optional[list] = None,
+    attachments: Optional[list] = None,
+    comments: Optional[list] = None,
+) -> dict:
     """Convert task to JSON-serializable dict."""
     result = {
         "id": task["id"],
@@ -221,7 +232,9 @@ def task_to_dict(task: dict, refs: Optional[list] = None, attachments: Optional[
         "completed_at": task["completed_at"],
     }
     if refs is not None:
-        result["refs"] = [{"type": r["ref_type"], "value": r["ref_value"], "label": r["label"]} for r in refs]
+        result["refs"] = [
+            {"type": r["ref_type"], "value": r["ref_value"], "label": r["label"]} for r in refs
+        ]
     if attachments is not None:
         result["attachments"] = [
             {
@@ -235,6 +248,15 @@ def task_to_dict(task: dict, refs: Optional[list] = None, attachments: Optional[
                 "added_at": a.get("added_at"),
             }
             for a in attachments
+        ]
+    if comments is not None:
+        result["comments"] = [
+            {
+                "id": c["id"],
+                "body": c["body"],
+                "created_at": c["created_at"],
+            }
+            for c in comments
         ]
     return result
 
@@ -280,8 +302,7 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
         use_prefix = prefix.lower()
     else:
         use_prefix = click.prompt(
-            f"New project '{project_name}'. Choose prefix",
-            default=default_prefix
+            f"New project '{project_name}'. Choose prefix", default=default_prefix
         )
         use_prefix = use_prefix.lower()
 
@@ -292,7 +313,9 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
             if p["prefix"] == use_prefix:
                 existing_proj = p["name"]
                 break
-        console.print(f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]")
+        console.print(
+            f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]"
+        )
         sys.exit(1)
 
     # Create project
@@ -337,7 +360,21 @@ def detect_session_info() -> tuple[Optional[str], Optional[str]]:
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def add(title, project, prefix, due, defer, priority, owner, tags, refs, parent, note, done_when, json_output):
+def add(
+    title,
+    project,
+    prefix,
+    due,
+    defer,
+    priority,
+    owner,
+    tags,
+    refs,
+    parent,
+    note,
+    done_when,
+    json_output,
+):
     """Add a new task."""
     conn = get_db()
 
@@ -533,7 +570,22 @@ def bulk_add(project, prefix, json_output):
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def list_cmd(project, status, owner, priority, parent_filter, recursive, show_all, include_parents, session, source, json_output, quiet, count, limit):
+def list_cmd(
+    project,
+    status,
+    owner,
+    priority,
+    parent_filter,
+    recursive,
+    show_all,
+    include_parents,
+    session,
+    source,
+    json_output,
+    quiet,
+    count,
+    limit,
+):
     """List all tasks."""
     conn = get_db()
 
@@ -742,7 +794,8 @@ def blocked(project, json_output, quiet, limit):
 @main.command()
 @click.argument("task_id")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def show(task_id, json_output):
+@click.option("--full", is_flag=True, help="Show full comment bodies (not truncated)")
+def show(task_id, json_output, full):
     """Show task details."""
     conn = get_db()
     db_path = get_db_path()
@@ -756,9 +809,10 @@ def show(task_id, json_output):
     subtasks = get_subtasks(conn, task_id)
     links = get_links(conn, task_id)
     attachments = get_task_attachments(conn, task_id, db_path)
+    comments = get_comments(conn, task_id)
 
     if json_output:
-        output = task_to_dict(task, refs, attachments)
+        output = task_to_dict(task, refs, attachments, comments)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
         click.echo(json.dumps(output, indent=2))
@@ -865,13 +919,35 @@ def show(task_id, json_output):
     if subtasks:
         open_count = sum(1 for s in subtasks if s["status"] == "open")
         done_count = sum(1 for s in subtasks if s["status"] == "done")
-        console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {done_count} done, {open_count} open")
+        console.print(
+            f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {done_count} done, {open_count} open"
+        )
         for s in subtasks:
             marker = "[x]" if s["status"] == "done" else "[ ]"
             console.print(f"  {marker} {s['id']}  {s['title']}")
 
     if task["notes"]:
         console.print(f"\n[bold]Notes:[/bold]\n{task['notes']}")
+
+    # Display comments
+    if comments:
+        comment_count = len(comments)
+        display_comments = comments if full else comments[:3]
+
+        console.print(f"\n[bold]Comments ({comment_count}):[/bold]")
+        for c in display_comments:
+            created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
+            if full:
+                # Show full comment body
+                body = c["body"]
+            else:
+                # Truncate long comments in console view
+                body = c["body"][:100] + "..." if len(c["body"]) > 100 else c["body"]
+            console.print(f"  [dim][{created}][/dim] {body}")
+
+        if not full and comment_count > 3:
+            hidden = comment_count - 3
+            console.print(f"  [dim]... and {hidden} more (use --full to see all)[/dim]")
 
 
 @main.command()
@@ -888,7 +964,21 @@ def show(task_id, json_output):
 @click.option("--note", help="Replace notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def edit(task_id, title, status, due, defer, priority, owner, tags, add_tag, rm_tag, note, done_when, json_output):
+def edit(
+    task_id,
+    title,
+    status,
+    due,
+    defer,
+    priority,
+    owner,
+    tags,
+    add_tag,
+    rm_tag,
+    note,
+    done_when,
+    json_output,
+):
     """Edit a task."""
     conn = get_db()
 
@@ -1018,7 +1108,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             if git_context:
                 console.print(f"  Commit: {git_context['commit']} ({git_context['branch']})")
             if note:
-                console.print(f"  Added comment: \"{note}\"")
+                console.print(f'  Added comment: "{note}"')
             if duplicate_of:
                 console.print(f"  Duplicate of: {duplicate_of}")
 
@@ -1245,19 +1335,23 @@ def log(task_id, limit, show_all, since, json_output):
     activity = []
 
     for c in comments:
-        activity.append({
-            "type": "comment",
-            "created_at": c["created_at"],
-            "body": c["body"],
-        })
+        activity.append(
+            {
+                "type": "comment",
+                "created_at": c["created_at"],
+                "body": c["body"],
+            }
+        )
 
     for e in events:
-        activity.append({
-            "type": "event",
-            "event_type": e["event_type"],
-            "created_at": e["created_at"],
-            "metadata": e.get("metadata", {}),
-        })
+        activity.append(
+            {
+                "type": "event",
+                "event_type": e["event_type"],
+                "created_at": e["created_at"],
+                "metadata": e.get("metadata", {}),
+            }
+        )
 
     # Sort by created_at descending
     activity.sort(key=lambda x: x.get("created_at", ""), reverse=True)
@@ -1285,7 +1379,7 @@ def log(task_id, limit, show_all, since, json_output):
 
         if a["type"] == "comment":
             body = a["body"][:50] + "..." if len(a["body"]) > 50 else a["body"]
-            console.print(f"{created}  [cyan]comment[/cyan]    \"{body}\"")
+            console.print(f'{created}  [cyan]comment[/cyan]    "{body}"')
         else:
             event_type = a.get("event_type", "unknown")
             metadata = a.get("metadata", {})
@@ -1346,7 +1440,9 @@ def link(source_id, link_type, target_id):
         add_link(conn, source_id, normalized_type, target_id)
         # Display with original format
         display_type = link_type.replace("_", " ").replace("-", " ")
-        console.print(f"Linked: [green]{source_id}[/green] {display_type} [green]{target_id}[/green]")
+        console.print(
+            f"Linked: [green]{source_id}[/green] {display_type} [green]{target_id}[/green]"
+        )
     except Exception as e:
         if "UNIQUE constraint failed" in str(e):
             console.print(f"[yellow]Link already exists[/yellow]")
@@ -1375,7 +1471,9 @@ def unlink(source_id, link_type, target_id):
 
     if removed:
         display_type = link_type.replace("_", " ").replace("-", " ")
-        console.print(f"Unlinked: [green]{source_id}[/green] no longer {display_type} [green]{target_id}[/green]")
+        console.print(
+            f"Unlinked: [green]{source_id}[/green] no longer {display_type} [green]{target_id}[/green]"
+        )
     else:
         console.print(f"[yellow]Link not found[/yellow]")
 
@@ -1383,7 +1481,11 @@ def unlink(source_id, link_type, target_id):
 @main.command()
 @click.argument("query", required=False)
 @click.option("-p", "--project", help="Filter by project")
-@click.option("--ref", "ref_pattern", help="Search by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ')")
+@click.option(
+    "--ref",
+    "ref_pattern",
+    help="Search by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ')",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
@@ -1495,11 +1597,13 @@ def audit(project, json_output):
                 pass
 
         if task_issues:
-            issues.append({
-                "id": task["id"],
-                "title": task["title"],
-                "issues": task_issues,
-            })
+            issues.append(
+                {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "issues": task_issues,
+                }
+            )
 
     if json_output:
         output = {
@@ -1514,7 +1618,9 @@ def audit(project, json_output):
         if not issues:
             console.print(f"[green]Audit passed for {project}[/green] ({len(tasks)} tasks checked)")
         else:
-            console.print(f"[yellow]Audit found issues in {project}[/yellow] ({len(issues)}/{len(tasks)} tasks)")
+            console.print(
+                f"[yellow]Audit found issues in {project}[/yellow] ({len(issues)}/{len(tasks)} tasks)"
+            )
             console.print()
 
             # Group by issue type for summary
@@ -1570,7 +1676,9 @@ def project_add(name, prefix):
     # Check if project already exists
     existing = get_project(conn, name)
     if existing:
-        console.print(f"[yellow]Project '{name}' already exists with prefix '{existing['prefix']}'[/yellow]")
+        console.print(
+            f"[yellow]Project '{name}' already exists with prefix '{existing['prefix']}'[/yellow]"
+        )
         return
 
     # Generate default prefix (first 2 chars)
@@ -1598,7 +1706,9 @@ def project_add(name, prefix):
             if p["prefix"] == prefix:
                 existing_proj = p["name"]
                 break
-        console.print(f"[red]Error: Prefix '{prefix}' already used by project '{existing_proj}'[/red]")
+        console.print(
+            f"[red]Error: Prefix '{prefix}' already used by project '{existing_proj}'[/red]"
+        )
         sys.exit(1)
 
     # Create project
@@ -1702,11 +1812,15 @@ def project_migrate(dry_run):
                 prefix = prefix.lower()
 
                 if prefix_exists(conn, prefix):
-                    console.print(f"[red]Prefix '{prefix}' already in use, skipping {proj_name}[/red]")
+                    console.print(
+                        f"[red]Prefix '{prefix}' already in use, skipping {proj_name}[/red]"
+                    )
                     continue
 
                 create_project(conn, proj_name, prefix)
-                console.print(f"  Registered [green]{proj_name}[/green] with prefix [cyan]{prefix}-[/cyan]")
+                console.print(
+                    f"  Registered [green]{proj_name}[/green] with prefix [cyan]{prefix}-[/cyan]"
+                )
         else:
             console.print("[dim]Dry run: would prompt for prefixes[/dim]")
 
@@ -1735,7 +1849,7 @@ def project_migrate(dry_run):
             # Check if already in new format: {prefix}-{number}
             if task_id.startswith(f"{prefix}-"):
                 try:
-                    int(task_id[len(prefix) + 1:])
+                    int(task_id[len(prefix) + 1 :])
                     continue  # Already migrated
                 except ValueError:
                     pass
@@ -1833,7 +1947,9 @@ def tree(project, show_all):
     def add_task_to_tree(tree_node, task, depth=0):
         """Recursively add task and its children to tree."""
         status_icon = "[green]✓[/green]" if task["status"] == "done" else "[dim]○[/dim]"
-        priority_color = {0: "red", 1: "yellow", 2: "white", 3: "dim"}.get(task["priority"], "white")
+        priority_color = {0: "red", 1: "yellow", 2: "white", 3: "dim"}.get(
+            task["priority"], "white"
+        )
 
         label = f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] {task['title']}"
         if task["tags"]:
@@ -2020,10 +2136,12 @@ def attach(task_id, file, label, move, from_stdin, name, mime_type):
             if not mime_type:
                 # Try to detect from name
                 from pathlib import Path
+
                 mime_type = detect_mime_type(Path(name))
         else:
             # Read from file
             from pathlib import Path
+
             file_path = Path(file)
             file_hash, file_size, is_new = add_attachment(conn, file_path, db_path)
             original_name = name or file_path.name
@@ -2036,6 +2154,7 @@ def attach(task_id, file, label, move, from_stdin, name, mime_type):
         # Delete source if --move was used
         if move and file:
             from pathlib import Path
+
             Path(file).unlink()
 
         # Output feedback
@@ -2049,7 +2168,9 @@ def attach(task_id, file, label, move, from_stdin, name, mime_type):
         else:
             storage_msg = "deduplicated, already stored"
 
-        console.print(f"Attached [green]{original_name}[/green] to [green]{task_id}[/green] ({storage_msg})")
+        console.print(
+            f"Attached [green]{original_name}[/green] to [green]{task_id}[/green] ({storage_msg})"
+        )
 
     except Exception as e:
         console.print(f"[red]Error attaching file: {e}[/red]")
@@ -2134,14 +2255,18 @@ def attachments(task_id, json_output, show_all, short):
         ]
         if show_all:
             row.append(att.get("task_id") or "-")
-        row.extend([
-            att.get("original_name") or "-",
-            att.get("label") or "-",
-            format_size(att["size"]),
-            att.get("mime_type") or "-",
-            att.get("storage", "unknown"),
-            f"[{status_style}]{att.get('status', 'unknown')}[/{status_style}]" if status_style else att.get("status", "unknown"),
-        ])
+        row.extend(
+            [
+                att.get("original_name") or "-",
+                att.get("label") or "-",
+                format_size(att["size"]),
+                att.get("mime_type") or "-",
+                att.get("storage", "unknown"),
+                f"[{status_style}]{att.get('status', 'unknown')}[/{status_style}]"
+                if status_style
+                else att.get("status", "unknown"),
+            ]
+        )
         table.add_row(*row)
 
     console.print(table)
@@ -2208,11 +2333,14 @@ def export_attachment(hash_prefix, dest, task_id, force):
         else:
             files_dir = get_files_dir(db_path)
             expected_path = files_dir / attachment["external_path"]
-            console.print(f"[red]Attachment file missing from disk; expected: {expected_path}[/red]")
+            console.print(
+                f"[red]Attachment file missing from disk; expected: {expected_path}[/red]"
+            )
         sys.exit(1)
 
     # Determine destination path
     from pathlib import Path
+
     dest_path = Path(dest)
 
     if dest_path.is_dir():
@@ -2237,12 +2365,16 @@ def export_attachment(hash_prefix, dest, task_id, force):
             names = [r["original_name"] for r in cursor.fetchall()]
 
             if len(names) == 0:
-                console.print("[red]No original name recorded for this attachment; provide explicit filename[/red]")
+                console.print(
+                    "[red]No original name recorded for this attachment; provide explicit filename[/red]"
+                )
                 sys.exit(1)
             elif len(names) == 1:
                 original_name = names[0]
             else:
-                console.print(f"[red]Attachment has multiple names: {', '.join(names)}; use --task or explicit filename[/red]")
+                console.print(
+                    f"[red]Attachment has multiple names: {', '.join(names)}; use --task or explicit filename[/red]"
+                )
                 sys.exit(1)
 
         dest_path = dest_path / original_name
@@ -2258,7 +2390,12 @@ def export_attachment(hash_prefix, dest, task_id, force):
 
 
 @main.command()
-@click.option("--attachments", "gc_attachments_flag", is_flag=True, help="Garbage collect orphaned attachments")
+@click.option(
+    "--attachments",
+    "gc_attachments_flag",
+    is_flag=True,
+    help="Garbage collect orphaned attachments",
+)
 @click.option("--dry-run", is_flag=True, help="Show what would be deleted without deleting")
 def gc(gc_attachments_flag, dry_run):
     """Garbage collect orphaned data.
@@ -2266,7 +2403,9 @@ def gc(gc_attachments_flag, dry_run):
     Use --attachments to remove attachments with no task references.
     """
     if not gc_attachments_flag:
-        console.print("[yellow]No action specified. Use --attachments to garbage collect attachments.[/yellow]")
+        console.print(
+            "[yellow]No action specified. Use --attachments to garbage collect attachments.[/yellow]"
+        )
         return
 
     conn = get_db()
@@ -2291,7 +2430,12 @@ def gc(gc_attachments_flag, dry_run):
 
 
 @main.command()
-@click.option("--attachments", "verify_attachments_flag", is_flag=True, help="Verify external attachment files exist")
+@click.option(
+    "--attachments",
+    "verify_attachments_flag",
+    is_flag=True,
+    help="Verify external attachment files exist",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def verify(verify_attachments_flag, json_output):
     """Verify data integrity.
@@ -2299,7 +2443,9 @@ def verify(verify_attachments_flag, json_output):
     Use --attachments to check that all external attachment files exist on disk.
     """
     if not verify_attachments_flag:
-        console.print("[yellow]No action specified. Use --attachments to verify attachment files.[/yellow]")
+        console.print(
+            "[yellow]No action specified. Use --attachments to verify attachment files.[/yellow]"
+        )
         return
 
     conn = get_db()
@@ -2351,7 +2497,9 @@ def fetch_linear_issue(identifier: str) -> dict:
         if result.returncode == 0:
             return json.loads(result.stdout)
         else:
-            return {"error": result.stderr.strip() or f"linearis exited with code {result.returncode}"}
+            return {
+                "error": result.stderr.strip() or f"linearis exited with code {result.returncode}"
+            }
     except subprocess.TimeoutExpired:
         return {"error": "linearis command timed out"}
     except FileNotFoundError:
@@ -2365,7 +2513,9 @@ def fetch_linear_issue(identifier: str) -> dict:
 @main.command()
 @click.argument("task_id")
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
-@click.option("--markdown", "markdown_output", is_flag=True, help="Output as Markdown for AI consumption")
+@click.option(
+    "--markdown", "markdown_output", is_flag=True, help="Output as Markdown for AI consumption"
+)
 def context(task_id, json_output, markdown_output):
     """Aggregate all context for a task including external issues.
 
@@ -2485,7 +2635,11 @@ def context(task_id, json_output, markdown_output):
                         for comment in issue_data["comments"]:
                             if isinstance(comment, dict):
                                 body = comment.get("body", str(comment))
-                                created = comment.get("createdAt", "")[:16].replace("T", " ") if comment.get("createdAt") else ""
+                                created = (
+                                    comment.get("createdAt", "")[:16].replace("T", " ")
+                                    if comment.get("createdAt")
+                                    else ""
+                                )
                                 if created:
                                     output_lines.append(f"- [{created}] {body}")
                                 else:
@@ -2521,7 +2675,9 @@ def context(task_id, json_output, markdown_output):
 
 @main.command()
 @click.argument("linear_id")  # e.g., PROJ-9008
-@click.option("-p", "--project", help="Project name (auto-detected from Linear team if not provided)")
+@click.option(
+    "-p", "--project", help="Project name (auto-detected from Linear team if not provided)"
+)
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
 @click.option("--note", help="Initial notes")
@@ -2544,7 +2700,9 @@ def shadow(linear_id, project, prefix, title, note, json_output):
     if not project:
         # Extract team prefix from linear_id (e.g., "PROJ" from "PROJ-9008")
         if "-" not in linear_id:
-            console.print(f"[red]Error: Invalid Linear ID format '{linear_id}'. Expected format: TEAM-123[/red]")
+            console.print(
+                f"[red]Error: Invalid Linear ID format '{linear_id}'. Expected format: TEAM-123[/red]"
+            )
             sys.exit(1)
 
         team_prefix = linear_id.split("-")[0].upper()
@@ -2552,7 +2710,9 @@ def shadow(linear_id, project, prefix, title, note, json_output):
 
         if not project:
             console.print(f"[red]Error: No project found with Linear team '{team_prefix}'[/red]")
-            console.print(f"[dim]To configure a project for this team, add to project-config.yaml:[/dim]")
+            console.print(
+                f"[dim]To configure a project for this team, add to project-config.yaml:[/dim]"
+            )
             console.print(f"[dim]  task:[/dim]")
             console.print(f"[dim]    external:[/dim]")
             console.print(f"[dim]      linear:[/dim]")
@@ -2576,17 +2736,22 @@ def shadow(linear_id, project, prefix, title, note, json_output):
                 sys.exit(1)
 
             import json as json_module
+
             issue_data = json_module.loads(result.stdout)
             linear_title = issue_data.get("title", "")
             if not linear_title:
-                console.print(f"[red]Error: Could not get title from Linear issue {linear_id}[/red]")
+                console.print(
+                    f"[red]Error: Could not get title from Linear issue {linear_id}[/red]"
+                )
                 sys.exit(1)
             title = f"Shadow: {linear_title}"
         except subprocess.TimeoutExpired:
             console.print(f"[red]Error: Timeout fetching Linear issue {linear_id}[/red]")
             sys.exit(1)
         except FileNotFoundError:
-            console.print(f"[red]Error: linearis CLI not found. Install it or provide --title[/red]")
+            console.print(
+                f"[red]Error: linearis CLI not found. Install it or provide --title[/red]"
+            )
             sys.exit(1)
         except json.JSONDecodeError:
             console.print(f"[red]Error: Could not parse Linear response for {linear_id}[/red]")

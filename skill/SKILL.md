@@ -146,8 +146,9 @@ bloon search "keyword" -p PROJECT
 ### Show task details
 
 ```bash
-bloon show bl-xxxx
-bloon show bl-xxxx --json
+bloon show bl-xxxx              # Task details with comment preview
+bloon show bl-xxxx --full       # Full comment bodies (not truncated)
+bloon show bl-xxxx --json       # JSON output (always includes full comments)
 ```
 
 ### Edit a task
@@ -583,6 +584,15 @@ bloon context gh-N --json
 2. **Session attribution** - Include `${CLAUDE_SESSION_ID}` in notes for Total Recall
 3. **Search by ref** - Use `--ref` to quickly find shadows for external issues
 4. **Context command** - `bloon context` merges Bloon + external for full picture
+
+## Comments in Show Output
+
+Comments now appear in `bloon show` output:
+- **Console mode:** Shows first 3 comments, bodies truncated to 100 chars
+- **Console with `--full`:** Shows all comments with full bodies
+- **JSON mode:** Always includes all comments with full bodies
+
+For formatted comment history, use `bloon comment TASK --list`.
 
 ## Priority Levels
 
