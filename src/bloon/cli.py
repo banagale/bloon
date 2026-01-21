@@ -1050,6 +1050,7 @@ def show(task_id, json_output, full):
 @click.option("--rm-tag", help="Remove a tag")
 @click.option("--note", help="Replace notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option("--parent", help="Set parent task (use empty string to remove)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def edit(
     task_id,
@@ -1064,6 +1065,7 @@ def edit(
     rm_tag,
     note,
     done_when,
+    parent,
     json_output,
 ):
     """Edit a task."""
@@ -1092,6 +1094,23 @@ def edit(
         updates["notes"] = note
     if done_when:
         updates["done_when"] = done_when
+
+    # Handle parent (reparenting)
+    if parent is not None:
+        if parent == "":
+            # Remove parent (make top-level)
+            updates["parent_id"] = None
+        else:
+            # Validate parent exists
+            parent_task = get_task(conn, parent)
+            if not parent_task:
+                console.print(f"[red]Parent task {parent} not found[/red]")
+                sys.exit(1)
+            # Prevent self-parenting
+            if parent == task_id:
+                console.print("[red]Task cannot be its own parent[/red]")
+                sys.exit(1)
+            updates["parent_id"] = parent
 
     # Handle tags
     if tags:
