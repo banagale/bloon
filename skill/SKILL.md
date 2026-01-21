@@ -168,6 +168,38 @@ bloon unblock bl-xxxx --from bl-yyyy   # Remove blocker
 bloon blocked -p PROJECT               # Show blocked tasks
 ```
 
+**IMPORTANT: Use the `blocked_by` field correctly**
+
+AI agents often write blocker information incorrectly in notes/status text instead of using the `blocked_by` field. This breaks dependency tracking.
+
+**Incorrect (don't do this):**
+```bash
+# This stores the blocker as text, not as a trackable dependency
+bloon edit pd-10 --note "BLOCKED - waiting for pd-9"
+bloon edit bl-a1b2 --add-tag blocked --note "Can't proceed until API is ready"
+```
+
+**Correct (do this):**
+```bash
+# This creates a proper dependency that Bloon can track
+bloon block pd-10 --by pd-9              # pd-10 is blocked by pd-9
+bloon block bl-a1b2 --by "API endpoint"  # Block by external dependency
+
+# Then optionally add context in notes
+bloon comment pd-10 "Waiting for auth refactor in pd-9 before proceeding"
+```
+
+**When to use `blocked_by` vs notes:**
+- **Use `blocked_by`** for hard dependencies - task literally cannot start until blocker is resolved
+- **Use notes/comments** for soft context - background info, related work, recommendations
+- **Use both** when you need trackable blocking + additional context
+
+**Benefits of using `blocked_by` correctly:**
+- `bloon blocked -p PROJECT` shows all blocked tasks automatically
+- `bloon ready -p PROJECT` excludes blocked tasks from ready queue
+- Dependency chains are visible and trackable
+- Unblocking is automatic when blocker task is completed
+
 ### References (external links)
 
 ```bash
