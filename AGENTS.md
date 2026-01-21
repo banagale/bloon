@@ -12,6 +12,14 @@ Bloon is a CLI-first cross-project task manager. It provides a unified view of t
 - Tasks reference external docs, not replace them
 - No daemon, no sync complexity
 
+**CLI design principle: Be flexible on syntax, strict on semantics.**
+
+AI agents are primary users of bloon. The CLI accepts common variations:
+- Priority: `1`, `p1`, `P1`, `high`, `urgent` all valid
+- Commands: `projects` → `project list`, `tasks` → `list`
+
+But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
+
 ## Quick Commands
 
 ```bash

@@ -66,24 +66,32 @@ This enables automatic session ID injection for task provenance (linking tasks b
 
 **List available projects:**
 ```bash
-bloon project list
+bloon project list    # canonical form
+bloon projects        # alias (also works)
 ```
 
-**Add a task (project required, priority is integer 0-3):**
+**Add a task (project required):**
 ```bash
 bloon add "Task title" -p projectname --priority 1
+bloon add "Task title" -p projectname --priority p1   # also valid
+bloon add "Task title" -p projectname --priority high # also valid
 ```
+
+**Priority formats (all equivalent):**
+- `0`, `p0`, `P0`, `urgent` → P0 (highest)
+- `1`, `p1`, `P1`, `high` → P1
+- `2`, `p2`, `P2`, `medium`, `normal` → P2
+- `3`, `p3`, `P3`, `low`, `lowest` → P3
+
+**Command aliases:**
+- `bloon projects` → `bloon project list`
+- `bloon tasks` → `bloon list`
+- `bloon ls` → `bloon list`
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add "Fix login button alignment" -p client --priority 1 --note "Noticed during QA review"
+bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed during QA review"
 ```
-
-**Priority scale (integer, not strings):**
-- `--priority 0` = Critical (P0)
-- `--priority 1` = High (P1)
-- `--priority 2` = Medium (P2, default)
-- `--priority 3` = Low (P3)
 
 ## Core Commands
 

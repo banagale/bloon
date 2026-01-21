@@ -77,6 +77,63 @@ import subprocess
 console = Console()
 
 
+class PriorityType(click.ParamType):
+    """Custom Click type that accepts flexible priority formats.
+
+    Accepts: 0-3, p0-p3, P0-P3, high/medium/low/lowest, urgent/normal
+    Normalizes to integer 0-3 (0=highest priority).
+    """
+
+    name = "priority"
+
+    PRIORITY_MAP = {
+        # Direct integers
+        "0": 0,
+        "1": 1,
+        "2": 2,
+        "3": 3,
+        # P-prefixed (common AI pattern)
+        "p0": 0,
+        "p1": 1,
+        "p2": 2,
+        "p3": 3,
+        # Word forms
+        "urgent": 0,
+        "high": 1,
+        "medium": 2,
+        "normal": 2,
+        "low": 3,
+        "lowest": 3,
+    }
+
+    def convert(self, value, param, ctx):
+        if value is None:
+            return None
+        if isinstance(value, int):
+            if 0 <= value <= 3:
+                return value
+            self.fail(f"Priority must be 0-3, got {value}", param, ctx)
+
+        normalized = str(value).lower().strip()
+        if normalized in self.PRIORITY_MAP:
+            return self.PRIORITY_MAP[normalized]
+
+        # Try parsing as int directly
+        try:
+            int_val = int(normalized)
+            if 0 <= int_val <= 3:
+                return int_val
+            self.fail(f"Priority must be 0-3, got {int_val}", param, ctx)
+        except ValueError:
+            pass
+
+        valid = "0-3, p0-p3, high, medium, low, urgent"
+        self.fail(f"Invalid priority '{value}'. Valid: {valid}", param, ctx)
+
+
+PRIORITY = PriorityType()
+
+
 def get_git_context() -> Optional[dict]:
     """Get current git commit and branch, or None if not in git repo."""
     try:
@@ -273,7 +330,37 @@ def format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
 
 
-@click.group()
+class AliasedGroup(click.Group):
+    """Click group that supports command aliases for AI-friendly usage."""
+
+    ALIASES = {
+        "projects": "project list",
+        "tasks": "list",
+        "ls": "list",
+    }
+
+    def get_command(self, ctx, cmd_name):
+        # Check for direct command first
+        cmd = click.Group.get_command(self, ctx, cmd_name)
+        if cmd is not None:
+            return cmd
+
+        # Check aliases
+        if cmd_name in self.ALIASES:
+            alias_target = self.ALIASES[cmd_name]
+            # Handle multi-word aliases like "project list"
+            if " " in alias_target:
+                # Return a command that invokes the subcommand
+                parts = alias_target.split()
+                subcmd = click.Group.get_command(self, ctx, parts[0])
+                if subcmd and hasattr(subcmd, "get_command"):
+                    return subcmd.get_command(ctx, parts[1])
+            return click.Group.get_command(self, ctx, alias_target)
+
+        return None
+
+
+@click.group(cls=AliasedGroup)
 @click.version_option(version=__version__)
 def main():
     """Bloon - Cross-project task management CLI."""
@@ -352,7 +439,7 @@ def detect_session_info() -> tuple[Optional[str], Optional[str]]:
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
-@click.option("--priority", type=int, help="Priority 0-3 (0=highest)")
+@click.option("--priority", type=PRIORITY, help="Priority (0-3, p1, high, urgent)")
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
 @click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
@@ -559,7 +646,7 @@ def bulk_add(project, prefix, json_output):
 @click.option("-p", "--project", help="Filter by project")
 @click.option("--status", help="Filter by status")
 @click.option("--owner", help="Filter by owner")
-@click.option("--priority", type=int, help="Filter by priority")
+@click.option("--priority", type=PRIORITY, help="Filter by priority (0-3, p1, high)")
 @click.option("--parent", "parent_filter", help="Filter by parent task ID (direct children only)")
 @click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
@@ -956,7 +1043,7 @@ def show(task_id, json_output, full):
 @click.option("--status", help="New status (open, in_progress, done, archived)")
 @click.option("--due", help="New due date")
 @click.option("--defer", help="New defer date")
-@click.option("--priority", type=int, help="New priority")
+@click.option("--priority", type=PRIORITY, help="New priority (0-3, p1, high)")
 @click.option("--owner", help="New owner")
 @click.option("--tags", "--tag", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
