@@ -165,6 +165,8 @@ bloon show bl-xxxx --json       # JSON output (always includes full comments)
 bloon edit bl-xxxx --priority 0 --tags urgent
 bloon edit bl-xxxx --add-tag blocked
 bloon edit bl-xxxx --note "Updated context"
+bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
+bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 ```
 
 ### Blocking/dependencies
