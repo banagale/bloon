@@ -134,6 +134,24 @@ class PriorityType(click.ParamType):
 PRIORITY = PriorityType()
 
 
+class TaskIdType(click.ParamType):
+    """Custom Click type that normalizes task IDs to lowercase.
+
+    Task IDs are stored lowercase (e.g., bl-53) but users may type
+    BL-53, Bl-53, etc. This accepts any case.
+    """
+
+    name = "task_id"
+
+    def convert(self, value, param, ctx):
+        if value is None:
+            return None
+        return str(value).lower().strip()
+
+
+TASK_ID = TaskIdType()
+
+
 def get_git_context() -> Optional[dict]:
     """Get current git commit and branch, or None if not in git repo."""
     try:
@@ -443,7 +461,7 @@ def detect_session_info() -> tuple[Optional[str], Optional[str]]:
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
 @click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
-@click.option("--parent", help="Parent task ID for subtasks")
+@click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -647,7 +665,7 @@ def bulk_add(project, prefix, json_output):
 @click.option("--status", help="Filter by status")
 @click.option("--owner", help="Filter by owner")
 @click.option("--priority", type=PRIORITY, help="Filter by priority (0-3, p1, high)")
-@click.option("--parent", "parent_filter", help="Filter by parent task ID (direct children only)")
+@click.option("--parent", "parent_filter", type=TASK_ID, help="Filter by parent task ID (direct children only)")
 @click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
@@ -879,7 +897,7 @@ def blocked(project, json_output, quiet, limit):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--full", is_flag=True, help="Show full comment bodies (not truncated)")
 def show(task_id, json_output, full):
@@ -1038,7 +1056,7 @@ def show(task_id, json_output, full):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--title", help="New title")
 @click.option("--status", help="New status (open, in_progress, done, archived)")
 @click.option("--due", help="New due date")
@@ -1050,7 +1068,7 @@ def show(task_id, json_output, full):
 @click.option("--rm-tag", help="Remove a tag")
 @click.option("--note", help="Replace notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
-@click.option("--parent", help="Set parent task (use empty string to remove)")
+@click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def edit(
     task_id,
@@ -1138,7 +1156,7 @@ def edit(
 
 
 @main.command()
-@click.argument("task_ids", nargs=-1, required=True)
+@click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
 @click.option("--note", help="Completion note (creates a comment)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
@@ -1230,7 +1248,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def reopen(task_id):
     """Reopen a completed task."""
     conn = get_db()
@@ -1245,7 +1263,7 @@ def reopen(task_id):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 def archive(task_id):
     """Archive a task (hide from normal queries)."""
     conn = get_db()
@@ -1260,7 +1278,7 @@ def archive(task_id):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--force", is_flag=True, help="Skip confirmation")
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
 def delete(task_id, force, dry_run):
@@ -1285,7 +1303,7 @@ def delete(task_id, force, dry_run):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--by", required=True, help="Blocker (task ID or string)")
 def block(task_id, by):
     """Block a task by another task or external dependency."""
@@ -1306,7 +1324,7 @@ def block(task_id, by):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--from", "from_blocker", required=True, help="Blocker to remove")
 def unblock(task_id, from_blocker):
     """Remove a blocker from a task."""
@@ -1325,7 +1343,7 @@ def unblock(task_id, from_blocker):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--add", "add_ref_str", help="Add reference (type:value)")
 @click.option("--rm", "rm_ref_str", help="Remove reference (type:value)")
 def ref(task_id, add_ref_str, rm_ref_str):
@@ -1363,7 +1381,7 @@ def ref(task_id, add_ref_str, rm_ref_str):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.argument("message", required=False)
 @click.option("--list", "list_comments", is_flag=True, help="List comments for task")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -1416,7 +1434,7 @@ def comment(task_id, message, list_comments, json_output):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--limit", type=int, default=50, help="Number of items (default: 50)")
 @click.option("--all", "show_all", is_flag=True, help="Show all items (no limit)")
 @click.option("--since", help="Filter by date (YYYY-MM-DD)")
@@ -1512,9 +1530,9 @@ def log(task_id, limit, show_all, since, json_output):
 
 
 @main.command()
-@click.argument("source_id")
+@click.argument("source_id", type=TASK_ID)
 @click.argument("link_type")
-@click.argument("target_id")
+@click.argument("target_id", type=TASK_ID)
 def link(source_id, link_type, target_id):
     """Create a link between two tasks.
 
@@ -1558,9 +1576,9 @@ def link(source_id, link_type, target_id):
 
 
 @main.command()
-@click.argument("source_id")
+@click.argument("source_id", type=TASK_ID)
 @click.argument("link_type")
-@click.argument("target_id")
+@click.argument("target_id", type=TASK_ID)
 def unlink(source_id, link_type, target_id):
     """Remove a link between two tasks."""
     conn = get_db()
@@ -2197,7 +2215,7 @@ def init():
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
 @click.option("--move", is_flag=True, help="Delete source file after attaching")
@@ -2284,7 +2302,7 @@ def attach(task_id, file, label, move, from_stdin, name, mime_type):
 
 
 @main.command()
-@click.argument("task_id", required=False)
+@click.argument("task_id", required=False, type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--all", "show_all", is_flag=True, help="List all attachments across tasks")
 @click.option("--short", is_flag=True, help="Show hash prefix, name, and size only")
@@ -2379,7 +2397,7 @@ def attachments(task_id, json_output, show_all, short):
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.argument("hash_prefix")
 def detach(task_id, hash_prefix):
     """Detach (unlink) an attachment from a task.
@@ -2411,7 +2429,7 @@ def detach(task_id, hash_prefix):
 @main.command("export-attachment")
 @click.argument("hash_prefix")
 @click.argument("dest", type=click.Path())
-@click.option("--task", "task_id", help="Task ID (for original_name lookup when dest is directory)")
+@click.option("--task", "task_id", type=TASK_ID, help="Task ID (for original_name lookup when dest is directory)")
 @click.option("--force", is_flag=True, help="Overwrite existing file")
 def export_attachment(hash_prefix, dest, task_id, force):
     """Export an attachment to a file.
@@ -2617,7 +2635,7 @@ def fetch_linear_issue(identifier: str) -> dict:
 
 
 @main.command()
-@click.argument("task_id")
+@click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
 @click.option(
     "--markdown", "markdown_output", is_flag=True, help="Output as Markdown for AI consumption"
