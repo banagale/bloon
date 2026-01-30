@@ -104,6 +104,8 @@ class PriorityType(click.ParamType):
         "normal": 2,
         "low": 3,
         "lowest": 3,
+        "none": 3,
+        "backlog": 3,
     }
 
     def convert(self, value, param, ctx):
@@ -671,6 +673,7 @@ def bulk_add(project, prefix, json_output):
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
 @click.option("--session", help="Filter by session ID")
 @click.option("--source", help="Filter by session source (claude, codex, gemini, etc.)")
+@click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
@@ -686,12 +689,16 @@ def list_cmd(
     include_parents,
     session,
     source,
+    has_attachments,
     json_output,
     quiet,
     count,
     limit,
 ):
-    """List all tasks."""
+    """List all tasks.
+
+    Use --has-attachments to show only tasks with attached files.
+    """
     conn = get_db()
 
     # Validate --recursive requires --parent
@@ -717,6 +724,7 @@ def list_cmd(
         include_archived=show_all,
         session_id=session,
         session_source=source,
+        has_attachments=has_attachments,
     )
 
     # If recursive, get all descendants
@@ -1394,8 +1402,8 @@ def comment(task_id, message, list_comments, json_output):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    if list_comments:
-        # List comments
+    if list_comments or not message:
+        # List comments (default when no message provided)
         comments = get_comments(conn, task_id)
 
         if json_output:
@@ -1421,9 +1429,6 @@ def comment(task_id, message, list_comments, json_output):
             console.print(f"[dim][{created}][/dim] {c['body']}")
     else:
         # Add comment
-        if not message:
-            console.print("[red]Error: MESSAGE required when adding a comment[/red]")
-            sys.exit(1)
 
         comment_id = add_comment(conn, task_id, message)
 
@@ -1610,14 +1615,18 @@ def unlink(source_id, link_type, target_id):
     "ref_pattern",
     help="Search by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ')",
 )
+@click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def search(query, project, ref_pattern, json_output, quiet, limit):
+def search(query, project, ref_pattern, has_attachments, json_output, quiet, limit):
     """Search tasks by title and notes, or by ref pattern.
 
     Use --ref to find tasks by their external references (e.g., 'linear:PROJ-9008').
     Partial matching is supported (e.g., 'linear:PROJ' matches 'linear:PROJ-9008').
+
+    Use --has-attachments alone to list all tasks with attached files, or combine
+    with QUERY/--ref to filter results to only tasks with attachments.
     """
     conn = get_db()
 
@@ -1626,17 +1635,28 @@ def search(query, project, ref_pattern, json_output, quiet, limit):
         console.print("[red]Error: Cannot use both QUERY and --ref at the same time[/red]")
         sys.exit(1)
 
-    if not ref_pattern and not query:
-        console.print("[red]Error: Must provide either QUERY or --ref[/red]")
+    if not ref_pattern and not query and not has_attachments:
+        console.print("[red]Error: Must provide QUERY, --ref, or --has-attachments[/red]")
         sys.exit(1)
 
     # Search by ref or by title/notes
     if ref_pattern:
         tasks = search_by_ref(conn, ref_pattern, project=project)
         search_desc = f"ref '{ref_pattern}'"
-    else:
-        tasks = search_tasks(conn, query, project=project)
+    elif query:
+        tasks = search_tasks(conn, query, project=project, has_attachments=has_attachments)
         search_desc = f"'{query}'"
+    else:
+        # has_attachments only
+        tasks = list_tasks(conn, project=project, has_attachments=True)
+        search_desc = "tasks with attachments"
+
+    # Filter by attachments for ref search (not handled in search_by_ref)
+    if ref_pattern and has_attachments:
+        task_ids_with_attachments = {
+            row[0] for row in conn.execute("SELECT task_id FROM task_attachments")
+        }
+        tasks = [t for t in tasks if t["id"] in task_ids_with_attachments]
 
     # Apply limit if specified
     if limit > 0:
