@@ -4,10 +4,6 @@
 
 # Bloon
 
-<p align="center">
-  <img src="assets/hero.png" width="400" alt="Bloon crew">
-</p>
-
 Cross-project task management for humans and AIs. Manage a handful or a hundred personal and professional projects from the command line.
 
 ## Why Bloon?
@@ -265,6 +261,10 @@ bloon context pd-1 --json
 ```
 
 The shadow ticket maintains a `linear:PROJ-9008` reference, so you can always trace back to the original issue. Your private notes, comments, and activity log remain in Bloon only.
+
+<p align="center">
+  <img src="assets/hero.png" width="400" alt="Bloon crew">
+</p>
 
 ## Development
 
