@@ -9,22 +9,27 @@ from click.testing import CliRunner
 from bloon.cli import main
 from bloon.config import get_project_for_linear_team
 from bloon.db import (
-    get_connection,
-    init_db,
-    create_task,
-    get_task,
+    add_attachment_from_bytes,
     add_comment,
-    get_comments,
     add_event,
-    get_events,
     add_link,
     add_ref,
-    remove_link,
+    create_project,
+    create_task,
+    get_comments,
+    get_connection,
+    get_events,
     get_links,
+    get_refs,
+    get_task,
+    get_task_attachments,
+    init_db,
     is_blocked_by_task,
+    link_attachment,
+    move_task,
+    remove_link,
     search_by_ref,
     update_task,
-    create_project,
     update_task_id,
     VALID_LINK_TYPES,
 )
@@ -392,7 +397,7 @@ def test_search_error_both_query_and_ref():
 
 
 def test_search_error_no_query_or_ref():
-    """Test search errors when neither QUERY nor --ref is provided."""
+    """Test search errors when neither QUERY nor --ref nor --has-attachments is provided."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -400,7 +405,7 @@ def test_search_error_no_query_or_ref():
 
         result = runner.invoke(main, ["search"])
         assert result.exit_code == 1
-        assert "Must provide either" in result.output
+        assert "Must provide QUERY, --ref, or --has-attachments" in result.output
 
 
 def test_refs():
@@ -762,8 +767,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v6():
-    """Test that fresh install creates all v6 tables correctly."""
+def test_fresh_install_schema_v7():
+    """Test that fresh install creates all v7 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -772,7 +777,7 @@ def test_fresh_install_schema_v6():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 6
+        assert version == 7
 
         # Check all tables exist
         cursor = conn.execute(
@@ -1672,3 +1677,757 @@ def test_get_project_for_linear_team():
                 os.environ["HOME"] = old_home
             else:
                 del os.environ["HOME"]
+
+
+# =============================================================================
+# Reference Description Tests (bl-54)
+# =============================================================================
+
+
+def test_add_ref_with_description():
+    """Can add ref with description using pipe separator."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Ref desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with description
+        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"])
+        assert result.exit_code == 0
+        assert "https://docs.example.com" in result.output
+        assert "API design document" in result.output
+
+        # Verify description is stored
+        result = runner.invoke(main, ["ref", task_id])
+        assert "API design document" in result.output
+
+
+def test_add_ref_without_description():
+    """Adding ref without description still works."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Ref no desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref without description
+        result = runner.invoke(main, ["ref", task_id, "--add", "linear:PROJ-123"])
+        assert result.exit_code == 0
+        assert "PROJ-123" in result.output
+        assert task_id in result.output
+
+        # Verify ref is stored
+        result = runner.invoke(main, ["ref", task_id])
+        assert "PROJ-123" in result.output
+
+
+def test_update_ref_description():
+    """Re-adding same ref updates description."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Update ref desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with initial description
+        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Original description"])
+        assert result.exit_code == 0
+
+        # Update with new description
+        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Updated description"])
+        assert result.exit_code == 0
+        assert "Updated description" in result.output
+
+        # Verify new description is stored
+        result = runner.invoke(main, ["ref", task_id])
+        assert "Updated description" in result.output
+
+
+def test_show_displays_description():
+    """bloon show displays ref descriptions."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with description
+        runner.invoke(main, ["ref", task_id, "--add", "markdown:docs/spec.md|Original specification"])
+
+        # Show should include description
+        result = runner.invoke(main, ["show", task_id])
+        assert result.exit_code == 0
+        assert "Original specification" in result.output
+
+
+def test_refs_json_includes_description():
+    """JSON output includes description field."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with ref
+        result = runner.invoke(main, ["add", "JSON desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with description
+        runner.invoke(main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"])
+
+        # Get JSON output
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert "refs" in data
+        assert len(data["refs"]) == 1
+        assert data["refs"][0]["type"] == "url"
+        assert data["refs"][0]["value"] == "https://docs.example.com"
+        assert data["refs"][0]["description"] == "API design document"
+
+
+def test_description_with_special_chars():
+    """Description can contain special characters."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Special chars test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with special characters in description
+        desc = "Design doc with special chars: @#$%^&*()[]{}!?"
+        result = runner.invoke(main, ["ref", task_id, "--add", f"url:https://example.com|{desc}"])
+        assert result.exit_code == 0
+
+        # Verify description is preserved
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        data = json.loads(result.output)
+        assert data["refs"][0]["description"] == desc
+
+
+def test_description_with_pipe_character():
+    """Description containing pipe character is preserved (split on first pipe only)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Pipe char test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with pipe character in description
+        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Description with | pipe | chars"])
+        assert result.exit_code == 0
+
+        # Verify description with pipes is preserved
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        data = json.loads(result.output)
+        assert data["refs"][0]["description"] == "Description with | pipe | chars"
+
+
+def test_empty_description_after_pipe():
+    """Empty string after pipe results in empty description, not null."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Empty desc test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Add ref with empty description (pipe but nothing after)
+        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|"])
+        assert result.exit_code == 0
+
+        # Verify empty description is stored
+        result = runner.invoke(main, ["show", task_id, "--json"])
+        data = json.loads(result.output)
+        assert data["refs"][0]["description"] == ""
+
+
+# =============================================================================
+# Move Command Tests (bl-65)
+# =============================================================================
+
+
+def test_move_task_basic():
+    """Moving a task changes its project and ID prefix."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create source task
+        result = runner.invoke(main, ["add", "Moveable task", "-p", "source", "--prefix", "sr"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+        assert task_id == "sr-1"
+
+        # Create target project
+        result = runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        assert result.exit_code == 0
+
+        # Move the task
+        result = runner.invoke(main, ["move", "sr-1", "--to", "target"])
+        assert result.exit_code == 0
+        assert "Moved sr-1 to tg-1" in result.output
+
+        # Verify old task is gone
+        result = runner.invoke(main, ["show", "sr-1"])
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+        # Verify new task exists with correct project
+        result = runner.invoke(main, ["show", "tg-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["project"] == "target"
+        assert data["title"] == "Moveable task"
+
+
+def test_move_task_with_subtasks():
+    """Moving a parent task moves all subtasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and subtasks
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "source", "--parent", parent_id])
+        subtask1_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "source", "--parent", parent_id])
+        subtask2_id = _extract_task_id(result.output)
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move parent (should move subtasks too)
+        result = runner.invoke(main, ["move", parent_id, "--to", "target"])
+        assert result.exit_code == 0
+        assert "Moved subtasks:" in result.output
+
+        # Verify all old IDs are gone
+        for old_id in [parent_id, subtask1_id, subtask2_id]:
+            result = runner.invoke(main, ["show", old_id])
+            assert result.exit_code == 1
+
+        # Verify new parent has subtasks
+        result = runner.invoke(main, ["show", "tg-1", "--json"])
+        data = json.loads(result.output)
+        assert len(data["subtasks"]) == 2
+
+
+def test_move_task_preserves_refs():
+    """References are preserved after move."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with ref
+        result = runner.invoke(main, [
+            "add", "Task with ref", "-p", "source", "--prefix", "sr",
+            "--ref", "linear:PROJ-123"
+        ])
+        task_id = _extract_task_id(result.output)
+
+        # Create target and move
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        result = runner.invoke(main, ["move", task_id, "--to", "target"])
+        assert result.exit_code == 0
+
+        # Verify ref is preserved
+        result = runner.invoke(main, ["show", "tg-1", "--json"])
+        data = json.loads(result.output)
+        assert len(data["refs"]) == 1
+        assert data["refs"][0]["type"] == "linear"
+        assert data["refs"][0]["value"] == "PROJ-123"
+
+
+def test_move_task_preserves_comments():
+    """Comments are preserved after move."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Task with comment", "-p", "source", "--prefix", "sr"])
+        task_id = _extract_task_id(result.output)
+
+        # Add comment
+        runner.invoke(main, ["comment", task_id, "Important note"])
+
+        # Create target and move
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        result = runner.invoke(main, ["move", task_id, "--to", "target"])
+        assert result.exit_code == 0
+
+        # Verify comment is preserved
+        result = runner.invoke(main, ["show", "tg-1", "--json"])
+        data = json.loads(result.output)
+        assert len(data["comments"]) == 1
+        assert data["comments"][0]["body"] == "Important note"
+
+
+def test_move_task_preserves_attachments():
+    """Attachments are preserved after move."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create projects
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+
+        # Create task with attachment
+        create_task(conn, "sr-1", "Task with attachment", "source")
+
+        # Add attachment
+        file_hash, _, _ = add_attachment_from_bytes(conn, b"test content", db_path)
+        link_attachment(conn, "sr-1", file_hash, label="test file", original_name="test.txt")
+
+        # Verify attachment before move
+        attachments_before = get_task_attachments(conn, "sr-1", db_path)
+        assert len(attachments_before) == 1
+
+        # Move task
+        moved = move_task(conn, "sr-1", "target", "tg")
+        assert moved == [("sr-1", "tg-1")]
+
+        # Verify attachment is preserved on new task
+        attachments_after = get_task_attachments(conn, "tg-1", db_path)
+        assert len(attachments_after) == 1
+        assert attachments_after[0]["label"] == "test file"
+
+
+def test_move_task_preserves_links():
+    """Task links (blocks, relates-to) are preserved after move."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create projects
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+        create_project(conn, "other", "ot")
+
+        # Create tasks
+        create_task(conn, "sr-1", "Blocker task", "source")
+        create_task(conn, "ot-1", "Other project task", "other")
+
+        # Create link: sr-1 blocks ot-1
+        add_link(conn, "sr-1", "blocks", "ot-1")
+
+        # Move sr-1 to target
+        moved = move_task(conn, "sr-1", "target", "tg")
+        assert moved == [("sr-1", "tg-1")]
+
+        # Verify link is preserved (now tg-1 blocks ot-1)
+        links = get_links(conn, "tg-1")
+        assert len(links) == 1
+        assert links[0]["source_task_id"] == "tg-1"
+        assert links[0]["target_task_id"] == "ot-1"
+        assert links[0]["link_type"] == "blocks"
+
+
+def test_move_task_updates_blocked_by():
+    """blocked_by references are updated when moving."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create projects
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+
+        # Create tasks with blocked_by relationship
+        create_task(conn, "sr-1", "Blocker", "source")
+        create_task(conn, "sr-2", "Blocked task", "source", blocked_by="sr-1")
+
+        # Move the blocker task
+        moved = move_task(conn, "sr-1", "target", "tg")
+        assert moved == [("sr-1", "tg-1")]
+
+        # Verify blocked_by is updated
+        blocked_task = get_task(conn, "sr-2")
+        assert blocked_task["blocked_by"] == "tg-1"
+
+
+def test_move_to_nonexistent_project():
+    """Moving to unknown project fails clearly."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Test task", "-p", "source", "--prefix", "sr"])
+        task_id = _extract_task_id(result.output)
+
+        # Try to move to non-existent project
+        result = runner.invoke(main, ["move", task_id, "--to", "nonexistent"])
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+
+def test_move_deeply_nested_subtasks():
+    """Moving task with 5+ levels of subtasks works (iterative, not recursive)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create projects
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+
+        # Create deeply nested task hierarchy: sr-1 -> sr-2 -> sr-3 -> sr-4 -> sr-5 -> sr-6
+        create_task(conn, "sr-1", "Level 0", "source")
+        create_task(conn, "sr-2", "Level 1", "source", parent_id="sr-1")
+        create_task(conn, "sr-3", "Level 2", "source", parent_id="sr-2")
+        create_task(conn, "sr-4", "Level 3", "source", parent_id="sr-3")
+        create_task(conn, "sr-5", "Level 4", "source", parent_id="sr-4")
+        create_task(conn, "sr-6", "Level 5", "source", parent_id="sr-5")
+
+        # Move the root task
+        moved = move_task(conn, "sr-1", "target", "tg")
+
+        # All 6 tasks should be moved
+        assert len(moved) == 6
+
+        # Verify hierarchy is preserved
+        tg1 = get_task(conn, "tg-1")
+        assert tg1["parent_id"] is None
+
+        tg2 = get_task(conn, "tg-2")
+        assert tg2["parent_id"] == "tg-1"
+
+        tg6 = get_task(conn, "tg-6")
+        assert tg6["parent_id"] == "tg-5"
+
+
+def test_move_json_output():
+    """Move command with --json outputs correct format."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with subtask
+        result = runner.invoke(main, ["add", "Parent", "-p", "source", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+        result = runner.invoke(main, ["add", "Child", "-p", "source", "--parent", parent_id])
+
+        # Create target and move with JSON output
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        result = runner.invoke(main, ["move", parent_id, "--to", "target", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert data["project"] == "target"
+        assert len(data["moved"]) == 2
+        assert data["moved"][0]["old_id"] == "sr-1"
+        assert data["moved"][0]["new_id"] == "tg-1"
+
+
+# =============================================================================
+# Export Formats Tests (bl-20)
+# =============================================================================
+
+
+def test_list_format_markdown():
+    """--format markdown produces valid markdown with checkboxes."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks
+        result = runner.invoke(main, ["add", "Task one", "-p", "test", "--prefix", "te", "--priority", "1"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["add", "Task two", "-p", "test", "--priority", "2", "--tags", "feature,urgent"])
+        assert result.exit_code == 0
+
+        # Export as markdown
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "markdown"])
+        assert result.exit_code == 0
+
+        # Verify markdown structure
+        assert "# Tasks: test" in result.output
+        assert "## Open" in result.output
+        assert "- [ ] **te-1**" in result.output
+        assert "- [ ] **te-2**" in result.output
+        assert "P1" in result.output
+        assert "P2" in result.output
+        assert "Tags: feature,urgent" in result.output
+
+
+def test_list_format_csv():
+    """--format csv produces valid CSV with headers."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "CSV task", "-p", "test", "--prefix", "te", "--priority", "1"])
+        assert result.exit_code == 0
+
+        # Export as CSV
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "csv"])
+        assert result.exit_code == 0
+
+        # Verify CSV structure
+        lines = result.output.strip().split("\n")
+        assert len(lines) >= 2  # Header + at least 1 data row
+        header = lines[0]
+        assert "id" in header
+        assert "title" in header
+        assert "project" in header
+        assert "status" in header
+        assert "priority" in header
+
+        # Check data row
+        assert "te-1" in lines[1]
+        assert "CSV task" in lines[1]
+        assert "test" in lines[1]
+
+
+def test_list_format_csv_escapes_commas():
+    """CSV properly escapes fields containing commas."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with comma in title
+        result = runner.invoke(main, ["add", "Task with, comma, in title", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Export as CSV
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "csv"])
+        assert result.exit_code == 0
+
+        # The title should be quoted due to commas
+        assert '"Task with, comma, in title"' in result.output
+
+
+def test_list_format_csv_multiline_notes():
+    """CSV handles multi-line notes correctly."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with multi-line note
+        result = runner.invoke(main, [
+            "add", "Multi-line note task",
+            "-p", "test",
+            "--prefix", "te",
+            "--note", "Line one\nLine two\nLine three"
+        ])
+        assert result.exit_code == 0
+
+        # Export as CSV
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "csv"])
+        assert result.exit_code == 0
+
+        # Multi-line content should be properly quoted
+        # CSV module handles this by quoting fields with newlines
+        assert "Line one" in result.output
+
+
+def test_list_format_json_alias():
+    """--format json works same as --json."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Export with --format json
+        result1 = runner.invoke(main, ["list", "-p", "test", "--format", "json"])
+        assert result1.exit_code == 0
+
+        # Export with --json
+        result2 = runner.invoke(main, ["list", "-p", "test", "--json"])
+        assert result2.exit_code == 0
+
+        # Both should produce valid JSON with same structure
+        data1 = json.loads(result1.output)
+        data2 = json.loads(result2.output)
+        assert len(data1) == len(data2)
+        assert data1[0]["id"] == data2[0]["id"]
+
+
+def test_list_format_md_alias():
+    """--format md is alias for markdown."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Markdown test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Export with --format md
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "md"])
+        assert result.exit_code == 0
+
+        # Should produce markdown output
+        assert "# Tasks: test" in result.output
+        assert "- [ ]" in result.output
+
+
+def test_format_and_json_mutex():
+    """--format and --json are mutually exclusive."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Try to use both flags
+        result = runner.invoke(main, ["list", "--format", "csv", "--json"])
+        assert result.exit_code == 1
+        assert "mutually exclusive" in result.output
+
+
+def test_markdown_groups_by_status():
+    """Markdown output groups tasks by status."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks with different statuses
+        result = runner.invoke(main, ["add", "Open task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["add", "Done task", "-p", "test"])
+        assert result.exit_code == 0
+        done_task_id = _extract_task_id(result.output)
+
+        # Mark one as done
+        result = runner.invoke(main, ["done", done_task_id, "--no-git"])
+        assert result.exit_code == 0
+
+        # Export with --all to include done tasks
+        result = runner.invoke(main, ["list", "-p", "test", "--all", "--format", "markdown"])
+        assert result.exit_code == 0
+
+        # Verify status sections
+        assert "## Open" in result.output
+        assert "## Done" in result.output
+        # Checkboxes should differ by status
+        assert "- [ ]" in result.output  # Open
+        assert "- [x]" in result.output  # Done
+
+
+def test_markdown_special_chars_in_title():
+    """Markdown handles special characters in title."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with special characters
+        result = runner.invoke(main, [
+            "add", "Task with #hashtag and *asterisks* and [brackets]",
+            "-p", "test", "--prefix", "te"
+        ])
+        assert result.exit_code == 0
+
+        # Export as markdown
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "markdown"])
+        assert result.exit_code == 0
+
+        # Title should be present (we don't escape, just include as-is)
+        assert "#hashtag" in result.output
+        assert "*asterisks*" in result.output
+        assert "[brackets]" in result.output
+
+
+def test_export_empty_result():
+    """Export with no matching tasks produces valid empty output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Export empty project as markdown
+        result = runner.invoke(main, ["list", "-p", "nonexistent", "--format", "markdown"])
+        assert result.exit_code == 0
+        assert "No tasks found" in result.output
+
+        # Export empty project as CSV (should have header only)
+        result = runner.invoke(main, ["list", "-p", "nonexistent", "--format", "csv"])
+        assert result.exit_code == 0
+        lines = result.output.strip().split("\n")
+        assert len(lines) == 1  # Header only
+        assert "id" in lines[0]
+
+        # Export empty project as JSON
+        result = runner.invoke(main, ["list", "-p", "nonexistent", "--format", "json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data == []
+
+
+def test_markdown_special_chars_in_title():
+    """Markdown handles # and other special chars in title."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with special markdown characters in title
+        result = runner.invoke(
+            main, ["add", "Fix #123 bug & update *README*", "-p", "test", "--prefix", "te"]
+        )
+        assert result.exit_code == 0
+
+        # Export as markdown
+        result = runner.invoke(main, ["list", "-p", "test", "--format", "markdown"])
+        assert result.exit_code == 0
+        # Title should be preserved (bold formatting wraps it)
+        assert "#123" in result.output
+        assert "*README*" in result.output

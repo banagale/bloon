@@ -108,6 +108,7 @@ bloon ready -p PROJECT --json       # JSON output for parsing
 bloon list -p PROJECT --priority 0  # P0 - critical
 bloon list -p PROJECT --priority 1  # P1 - high
 bloon list -p PROJECT --all         # Include done/archived
+bloon list --has-attachments        # Only tasks with attachments
 ```
 
 ### Add a task
@@ -149,6 +150,8 @@ bloon done bl-xxxx --note "Merged in PR #123"
 
 ```bash
 bloon search "keyword" -p PROJECT
+bloon search --has-attachments      # All tasks with attachments
+bloon search "keyword" --has-attachments  # Search + filter by attachments
 ```
 
 ### Show task details
@@ -167,6 +170,7 @@ bloon edit bl-xxxx --add-tag blocked
 bloon edit bl-xxxx --note "Updated context"
 bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
 bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
+bloon move bl-xxxx --to otherproject   # Move to different project (ID changes)
 ```
 
 ### Blocking/dependencies
@@ -213,9 +217,15 @@ bloon comment pd-10 "Waiting for auth refactor in pd-9 before proceeding"
 ### References (external links)
 
 ```bash
-bloon ref bl-xxxx --add linear:PROJ-123
+# Add ref with description (helps AI understand without fetching)
+bloon ref bl-xxxx --add "url:https://chatgpt.com/c/123|ChatGPT research on auth approaches"
+bloon ref bl-xxxx --add "linear:PROJ-123|Parent epic for auth refactor"
+
+# Add ref without description
 bloon ref bl-xxxx --add github:owner/repo#45
 bloon ref bl-xxxx --add markdown:docs/spec.md
+
+# Remove reference
 bloon ref bl-xxxx --rm linear:PROJ-123
 ```
 
@@ -315,11 +325,25 @@ for id in bl-a1b2 bl-c3d4; do
 done
 ```
 
-## JSON Output Patterns
+## Output Formats
 
-Use `--json` for programmatic access:
+Use `--format` or `--json` for different output formats:
 
 ```bash
+# Human-readable table (default)
+bloon list -p PROJECT
+
+# Markdown (for documentation, reports)
+bloon list -p PROJECT --format markdown > tasks.md
+bloon list -p PROJECT --format md          # alias
+
+# CSV (for spreadsheets, data analysis)
+bloon list -p PROJECT --format csv > tasks.csv
+
+# JSON for AI/scripting
+bloon list -p PROJECT --json
+bloon list -p PROJECT --format json        # equivalent
+
 # Get task IDs for scripting
 bloon ready -p PROJECT --json | jq -r '.[].id'
 
@@ -329,6 +353,8 @@ bloon list -p PROJECT --priority 0 --json | jq 'length'
 # Find tasks by tag
 bloon list -p PROJECT --json | jq '[.[] | select(.tags | contains(["linux"]))]'
 ```
+
+**Note:** `--format` and `--json` are mutually exclusive. Use `--json` for backward compatibility or `--format json` explicitly.
 
 ## Error Handling
 

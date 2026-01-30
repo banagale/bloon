@@ -185,6 +185,7 @@ CREATE TABLE task_refs (
     ref_type TEXT NOT NULL,        -- markdown, linear, github, url, etc.
     ref_value TEXT NOT NULL,       -- Path, ticket ID, URL
     label TEXT,                    -- Optional display name
+    description TEXT,              -- Human/AI-readable description of what the ref contains
     PRIMARY KEY (task_id, ref_type, ref_value),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
@@ -284,10 +285,12 @@ bloon list -p admin                # Single project
 bloon list --status done           # Completed tasks
 bloon list --all                   # Include done/archived
 bloon list --include-parents       # Show hierarchy
+bloon list --has-attachments       # Only tasks with attachments
 
 # Search
 bloon search "taxes"               # Search title and notes
 bloon search "PROJ" -p client     # Search within project
+bloon search --has-attachments     # All tasks with attachments
 
 # Show task details
 bloon show bl-a1b2                 # Full details with subtasks
@@ -308,6 +311,10 @@ bloon edit bl-a1b2 --rm-tag finance        # Removes tag
 # Complete a task
 bloon done bl-a1b2
 bloon done bl-a1b2 --note "Shipped in v1.2"
+
+# Move to different project (ID changes to match new prefix)
+bloon move bl-a1b2 --to admin
+# Note: All subtasks are moved along with the parent
 
 # Reopen a task
 bloon reopen bl-a1b2
@@ -335,11 +342,13 @@ bloon unblock bl-a1b2 --from "doctor-response"
 ### References
 
 ```bash
-# Add reference
+# Add reference with description (helps AI understand without fetching)
+bloon ref bl-a1b2 --add "url:https://docs.example.com|API design document"
+bloon ref bl-a1b2 --add "linear:PROJ-100|Parent epic for auth refactor"
+
+# Add reference without description
 bloon ref bl-a1b2 --add markdown:~/notes/design.md
-bloon ref bl-a1b2 --add linear:PROJ-100
 bloon ref bl-a1b2 --add github:banagale/contextify#42
-bloon ref bl-a1b2 --add url:https://docs.example.com
 
 # Remove reference
 bloon ref bl-a1b2 --rm url:https://old-link.com
@@ -352,16 +361,24 @@ bloon refs bl-a1b2
 
 ```bash
 # Human-readable table (default)
-bloon ready
+bloon list -p PROJECT
+
+# Markdown (for documentation, reports)
+bloon list -p PROJECT --format markdown
+bloon list -p PROJECT --format md          # alias
+
+# CSV (for spreadsheets, data analysis)
+bloon list -p PROJECT --format csv
 
 # JSON for AI/scripting
-bloon ready --json
+bloon list -p PROJECT --json
+bloon list -p PROJECT --format json        # equivalent
 
 # Quiet mode (IDs only, for scripting)
-bloon ready -q
+bloon list -p PROJECT -q
 
 # Count only
-bloon ready --count
+bloon list -p PROJECT --count
 ```
 
 ---

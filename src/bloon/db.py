@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS task_refs (
     ref_type TEXT NOT NULL,
     ref_value TEXT NOT NULL,
     label TEXT,
+    description TEXT,
     PRIMARY KEY (task_id, ref_type, ref_value),
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
@@ -337,6 +338,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
 
         conn.execute("UPDATE schema_version SET version = 6")
 
+    # Migration to v7: add description column to task_refs
+    if current_version < 7:
+        cursor = conn.execute("PRAGMA table_info(task_refs)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "description" not in columns:
+            conn.execute("ALTER TABLE task_refs ADD COLUMN description TEXT")
+        conn.execute("UPDATE schema_version SET version = 7")
+
     conn.commit()
 
 
@@ -423,6 +432,7 @@ def list_tasks(
     include_archived: bool = False,
     session_id: Optional[str] = None,
     session_source: Optional[str] = None,
+    has_attachments: bool = False,
 ) -> list[dict]:
     """List tasks with optional filters."""
     conditions = []
@@ -459,6 +469,9 @@ def list_tasks(
     if session_source:
         conditions.append("session_source = ?")
         params.append(session_source)
+
+    if has_attachments:
+        conditions.append("id IN (SELECT task_id FROM task_attachments)")
 
     where = " AND ".join(conditions) if conditions else "1=1"
 
@@ -569,6 +582,7 @@ def search_tasks(
     conn: sqlite3.Connection,
     query: str,
     project: Optional[str] = None,
+    has_attachments: bool = False,
 ) -> list[dict]:
     """Search tasks by title and notes."""
     conditions = [
@@ -579,6 +593,9 @@ def search_tasks(
     if project:
         conditions.append("project = ?")
         params.append(project)
+
+    if has_attachments:
+        conditions.append("id IN (SELECT task_id FROM task_attachments)")
 
     where = " AND ".join(conditions)
 
@@ -606,11 +623,12 @@ def add_ref(
     ref_type: str,
     ref_value: str,
     label: Optional[str] = None,
+    description: Optional[str] = None,
 ) -> None:
     """Add a reference to a task."""
     conn.execute(
-        "INSERT OR REPLACE INTO task_refs (task_id, ref_type, ref_value, label) VALUES (?, ?, ?, ?)",
-        (task_id, ref_type, ref_value, label),
+        "INSERT OR REPLACE INTO task_refs (task_id, ref_type, ref_value, label, description) VALUES (?, ?, ?, ?, ?)",
+        (task_id, ref_type, ref_value, label, description),
     )
     conn.commit()
 
@@ -777,6 +795,9 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     conn.execute("UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?", (new_id, old_id))
     conn.execute("UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?", (new_id, old_id))
 
+    # Update task_attachments
+    conn.execute("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
 
@@ -790,6 +811,62 @@ def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: 
     """Set the next_seq value for a project."""
     conn.execute("UPDATE projects SET next_seq = ? WHERE name = ?", (next_seq, project_name))
     conn.commit()
+
+
+def move_task(
+    conn: sqlite3.Connection,
+    task_id: str,
+    new_project: str,
+    new_prefix: str,
+) -> list[tuple[str, str]]:
+    """Move task and all subtasks to new project.
+
+    Returns list of (old_id, new_id) tuples for all moved tasks.
+    Parent is always first in the list.
+    """
+    # 1. Collect all tasks to move (parent + all descendants)
+    tasks_to_move = [task_id]
+
+    # Iteratively find all descendants (BFS to avoid recursion limits)
+    queue = [task_id]
+    while queue:
+        parent = queue.pop(0)
+        cursor = conn.execute(
+            "SELECT id FROM tasks WHERE parent_id = ?", (parent,)
+        )
+        children = [row["id"] for row in cursor.fetchall()]
+        tasks_to_move.extend(children)
+        queue.extend(children)
+
+    # 2. Allocate new IDs and build mapping
+    moved = []
+    id_mapping = {}  # old_id -> new_id
+
+    for old_id in tasks_to_move:
+        new_id = get_next_task_id(conn, new_project)
+        id_mapping[old_id] = new_id
+        moved.append((old_id, new_id))
+
+    # 3. Update each task (parent first maintains order)
+    for old_id, new_id in moved:
+        update_task_id(conn, old_id, new_id)
+        conn.execute(
+            "UPDATE tasks SET project = ? WHERE id = ?",
+            (new_project, new_id)
+        )
+
+    # 4. Update parent_id references to use new IDs
+    # (update_task_id handles external parent_id refs, but not moved tasks' own parent_ids)
+    for old_id, new_id in moved[1:]:  # Skip root task (no parent in this move)
+        task = get_task(conn, new_id)
+        if task and task["parent_id"] in id_mapping:
+            conn.execute(
+                "UPDATE tasks SET parent_id = ? WHERE id = ?",
+                (id_mapping[task["parent_id"]], new_id)
+            )
+
+    conn.commit()
+    return moved
 
 
 # Comment CRUD operations

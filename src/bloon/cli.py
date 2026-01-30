@@ -1,5 +1,7 @@
 """Bloon CLI entry point."""
 
+import csv
+import io
 import json
 import os
 import sys
@@ -59,6 +61,7 @@ from bloon.db import (
     list_projects,
     list_tasks,
     lookup_attachment_by_prefix,
+    move_task,
     prefix_exists,
     remove_link,
     remove_ref,
@@ -310,7 +313,7 @@ def task_to_dict(
     }
     if refs is not None:
         result["refs"] = [
-            {"type": r["ref_type"], "value": r["ref_value"], "label": r["label"]} for r in refs
+            {"type": r["ref_type"], "value": r["ref_value"], "label": r["label"], "description": r.get("description")} for r in refs
         ]
     if attachments is not None:
         result["attachments"] = [
@@ -348,6 +351,156 @@ def format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024):.1f}MB"
     else:
         return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
+
+
+def format_tasks_markdown(tasks: list[dict], project: Optional[str] = None) -> str:
+    """Format tasks as GitHub-flavored markdown with checkboxes.
+
+    Groups tasks by status (Open, In Progress, Done, Archived).
+    """
+    if not tasks:
+        if project:
+            return f"# Tasks: {project}\n\nNo tasks found.\n"
+        return "# Tasks\n\nNo tasks found.\n"
+
+    lines = []
+
+    # Header
+    if project:
+        lines.append(f"# Tasks: {project}")
+    else:
+        lines.append("# Tasks")
+    lines.append("")
+
+    # Group tasks by status
+    status_order = ["open", "in_progress", "done", "archived"]
+    status_labels = {
+        "open": "Open",
+        "in_progress": "In Progress",
+        "done": "Done",
+        "archived": "Archived",
+    }
+
+    tasks_by_status = {}
+    for task in tasks:
+        status = task.get("status", "open")
+        if status not in tasks_by_status:
+            tasks_by_status[status] = []
+        tasks_by_status[status].append(task)
+
+    for status in status_order:
+        if status not in tasks_by_status:
+            continue
+
+        status_tasks = tasks_by_status[status]
+        label = status_labels.get(status, status.title())
+        lines.append(f"## {label} ({len(status_tasks)})")
+        lines.append("")
+
+        for task in status_tasks:
+            # Checkbox based on status
+            checkbox = "[x]" if status in ("done", "archived") else "[ ]"
+
+            # Build metadata inline
+            meta_parts = []
+            if task.get("priority") is not None:
+                meta_parts.append(f"P{task['priority']}")
+            if task.get("due"):
+                meta_parts.append(f"due: {task['due'][:10]}")
+            if task.get("completed_at"):
+                meta_parts.append(f"completed: {task['completed_at'][:10]}")
+
+            meta_str = f" ({', '.join(meta_parts)})" if meta_parts else ""
+
+            # Title (use as-is, titles shouldn't break markdown)
+            title = task.get("title", "")
+
+            lines.append(f"- {checkbox} **{task['id']}** {title}{meta_str}")
+
+            # Add tags as sub-item
+            tags = task.get("tags")
+            if tags:
+                lines.append(f"  - Tags: {tags}")
+
+            # Add blocked_by as sub-item
+            blocked_by = task.get("blocked_by")
+            if blocked_by:
+                lines.append(f"  - Blocked by: {blocked_by}")
+
+            # Add refs as sub-item (if present in task dict)
+            refs = task.get("refs", [])
+            if refs:
+                ref_strs = [f"[{r['type']}] {r['value']}" for r in refs]
+                lines.append(f"  - Refs: {', '.join(ref_strs)}")
+
+            # Add notes as sub-item (truncated)
+            notes = task.get("notes")
+            if notes:
+                # Truncate multi-line notes to first 100 chars
+                notes_preview = notes.replace("\n", " ")
+                if len(notes_preview) > 100:
+                    notes_preview = notes_preview[:100] + "..."
+                lines.append(f"  - Notes: {notes_preview}")
+
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def format_tasks_csv(tasks: list[dict]) -> str:
+    """Format tasks as CSV with header row.
+
+    Uses csv.DictWriter with QUOTE_MINIMAL for proper escaping.
+    """
+    fieldnames = [
+        "id",
+        "title",
+        "project",
+        "status",
+        "priority",
+        "due",
+        "defer",
+        "owner",
+        "tags",
+        "blocked_by",
+        "parent_id",
+        "notes",
+        "created_at",
+        "updated_at",
+        "completed_at",
+    ]
+
+    output = io.StringIO()
+    writer = csv.DictWriter(
+        output,
+        fieldnames=fieldnames,
+        quoting=csv.QUOTE_MINIMAL,
+        extrasaction="ignore",
+    )
+    writer.writeheader()
+
+    for task in tasks:
+        # Convert task dict to row, handling list fields
+        row = {
+            "id": task.get("id", ""),
+            "title": task.get("title", ""),
+            "project": task.get("project", ""),
+            "status": task.get("status", ""),
+            "priority": task.get("priority", ""),
+            "due": task.get("due") or "",
+            "defer": task.get("defer") or "",
+            "owner": task.get("owner") or "",
+            "tags": task.get("tags") or "",
+            "blocked_by": task.get("blocked_by") or "",
+            "parent_id": task.get("parent_id") or "",
+            "notes": task.get("notes") or "",
+            "created_at": task.get("created_at") or "",
+            "updated_at": task.get("updated_at") or "",
+            "completed_at": task.get("completed_at") or "",
+        }
+        writer.writerow(row)
+
+    return output.getvalue()
 
 
 class AliasedGroup(click.Group):
@@ -674,7 +827,14 @@ def bulk_add(project, prefix, json_output):
 @click.option("--session", help="Filter by session ID")
 @click.option("--source", help="Filter by session source (claude, codex, gemini, etc.)")
 @click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
-@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["table", "markdown", "md", "csv", "json"]),
+    default=None,
+    help="Output format (default: table)",
+)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON (shorthand for --format json)")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
@@ -690,6 +850,7 @@ def list_cmd(
     session,
     source,
     has_attachments,
+    output_format,
     json_output,
     quiet,
     count,
@@ -698,8 +859,28 @@ def list_cmd(
     """List all tasks.
 
     Use --has-attachments to show only tasks with attached files.
+
+    Output formats:
+      table     Human-readable table (default)
+      markdown  GitHub-flavored markdown with checkboxes
+      md        Alias for markdown
+      csv       Comma-separated values
+      json      JSON array
     """
     conn = get_db()
+
+    # Validate --format and --json are mutually exclusive
+    if output_format and json_output:
+        console.print("[red]Error: --format and --json are mutually exclusive[/red]")
+        sys.exit(1)
+
+    # Handle --json as shorthand for --format json
+    if json_output:
+        output_format = "json"
+
+    # Normalize format aliases
+    if output_format == "md":
+        output_format = "markdown"
 
     # Validate --recursive requires --parent
     if recursive and not parent_filter:
@@ -749,11 +930,21 @@ def list_cmd(
             click.echo(task["id"])
         return
 
-    if json_output:
+    # Handle different output formats
+    if output_format == "json":
         output = [task_to_dict(t) for t in tasks]
         click.echo(json.dumps(output, indent=2))
         return
 
+    if output_format == "markdown":
+        click.echo(format_tasks_markdown(tasks, project))
+        return
+
+    if output_format == "csv":
+        click.echo(format_tasks_csv(tasks), nl=False)
+        return
+
+    # Default: table format
     if not tasks:
         console.print("[dim]No tasks found[/dim]")
         return
@@ -1027,7 +1218,8 @@ def show(task_id, json_output, full):
         console.print("\n[bold]References:[/bold]")
         for ref in refs:
             label = f" ({ref['label']})" if ref["label"] else ""
-            console.print(f"  [{ref['ref_type']}] {ref['ref_value']}{label}")
+            description = f" ({ref['description']})" if ref.get("description") else ""
+            console.print(f"  [{ref['ref_type']}] {ref['ref_value']}{label}{description}")
 
     if subtasks:
         open_count = sum(1 for s in subtasks if s["status"] == "open")
@@ -1161,6 +1353,55 @@ def edit(
         click.echo(json.dumps(task_to_dict(updated), indent=2))
     else:
         console.print(f"Updated [green]{task_id}[/green]")
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--to", "target_project", required=True, help="Target project name")
+@click.option("--json", "json_output", is_flag=True, help="Output result as JSON")
+def move(task_id, target_project, json_output):
+    """Move a task to a different project.
+
+    The task ID will change to match the target project's prefix.
+    All subtasks are moved recursively along with their parent.
+    """
+    conn = get_db()
+
+    # Verify source task exists
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Verify target project exists
+    target = get_project(conn, target_project)
+    if not target:
+        console.print(f"[red]Project '{target_project}' not found[/red]")
+        console.print("[dim]Use 'bloon project list' to see available projects[/dim]")
+        sys.exit(1)
+
+    # Get target project prefix
+    target_prefix = target["prefix"]
+
+    # Perform the move
+    moved = move_task(conn, task_id, target_project, target_prefix)
+
+    if json_output:
+        output = {
+            "moved": [{"old_id": old, "new_id": new} for old, new in moved],
+            "project": target_project,
+        }
+        click.echo(json.dumps(output, indent=2))
+    else:
+        # First item is always the parent task
+        old_id, new_id = moved[0]
+        console.print(f"Moved [green]{old_id}[/green] to [green]{new_id}[/green]")
+
+        # Report subtasks if any
+        if len(moved) > 1:
+            console.print("Moved subtasks:")
+            for old, new in moved[1:]:
+                console.print(f"  {old} -> {new}")
 
 
 @main.command()
@@ -1352,7 +1593,7 @@ def unblock(task_id, from_blocker):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.option("--add", "add_ref_str", help="Add reference (type:value)")
+@click.option("--add", "add_ref_str", help="Add reference (type:value or type:value|description)")
 @click.option("--rm", "rm_ref_str", help="Remove reference (type:value)")
 def ref(task_id, add_ref_str, rm_ref_str):
     """Manage task references."""
@@ -1364,9 +1605,15 @@ def ref(task_id, add_ref_str, rm_ref_str):
         sys.exit(1)
 
     if add_ref_str:
-        ref_type, ref_value = parse_ref(add_ref_str)
-        add_ref(conn, task_id, ref_type, ref_value)
-        console.print(f"Added [{ref_type}] {ref_value} to [green]{task_id}[/green]")
+        # Parse: split on FIRST pipe only (description can contain pipes)
+        if "|" in add_ref_str:
+            ref_part, description = add_ref_str.split("|", 1)
+        else:
+            ref_part, description = add_ref_str, None
+        ref_type, ref_value = parse_ref(ref_part)
+        add_ref(conn, task_id, ref_type, ref_value, description=description)
+        desc_display = f" ({description})" if description else ""
+        console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
 
     elif rm_ref_str:
         ref_type, ref_value = parse_ref(rm_ref_str)
@@ -1385,7 +1632,8 @@ def ref(task_id, add_ref_str, rm_ref_str):
         console.print(f"[bold]References for {task_id}:[/bold]")
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
-            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}")
+            description = f" ({r['description']})" if r.get("description") else ""
+            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{description}")
 
 
 @main.command()
