@@ -35,6 +35,16 @@ from bloon.db import (
 )
 
 
+def _extract_task_id(output: str) -> str:
+    """Extract task ID from CLI output, handling 'Registered project' messages."""
+    for line in output.splitlines():
+        if "Created" in line:
+            parts = line.split()
+            return parts[1].rstrip(":")
+    # Fallback to old method
+    return output.split()[1].rstrip(":")
+
+
 def test_version():
     """Test --version flag."""
     runner = CliRunner()
@@ -91,156 +101,198 @@ def test_add_with_options():
 def test_list_empty():
     """Test listing with no tasks."""
     runner = CliRunner()
-    result = runner.invoke(main, ["list"])
-    # Should not error even if empty
-    assert result.exit_code == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["list"])
+        # Should not error even if empty
+        assert result.exit_code == 0
 
 
 def test_ready_runs():
     """Test ready command runs without error."""
     runner = CliRunner()
-    result = runner.invoke(main, ["ready"])
-    assert result.exit_code == 0
-    # May or may not have tasks depending on test order
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["ready"])
+        assert result.exit_code == 0
 
 
 def test_add_and_list():
     """Test adding and listing tasks."""
     runner = CliRunner()
-    # Add task
-    result = runner.invoke(main, ["add", "My task", "-p", "myproject"])
-    assert result.exit_code == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # List should show it
-    result = runner.invoke(main, ["list"])
-    assert result.exit_code == 0
-    assert "My task" in result.output
+        # Add task
+        result = runner.invoke(main, ["add", "My task", "-p", "myproject", "--prefix", "my"])
+        assert result.exit_code == 0
+
+        # List should show it
+        result = runner.invoke(main, ["list"])
+        assert result.exit_code == 0
+        assert "My task" in result.output
 
 
 def test_add_and_show():
     """Test adding and showing a task."""
     runner = CliRunner()
-    # Add task
-    result = runner.invoke(main, ["add", "Show test", "-p", "test"])
-    assert result.exit_code == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Extract ID from output
-    task_id = result.output.split()[1].rstrip(":")
+        # Add task
+        result = runner.invoke(main, ["add", "Show test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-    # Show should work
-    result = runner.invoke(main, ["show", task_id])
-    assert result.exit_code == 0
-    assert "Show test" in result.output
-    assert "test" in result.output
+        # Extract ID from output
+        task_id = _extract_task_id(result.output)
+
+        # Show should work
+        result = runner.invoke(main, ["show", task_id])
+        assert result.exit_code == 0
+        assert "Show test" in result.output
+        assert "test" in result.output
 
 
 def test_add_and_done():
     """Test completing a task."""
     runner = CliRunner()
-    # Add task
-    result = runner.invoke(main, ["add", "Complete me", "-p", "test"])
-    assert result.exit_code == 0
-    task_id = result.output.split()[1].rstrip(":")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Complete it
-    result = runner.invoke(main, ["done", task_id])
-    assert result.exit_code == 0
-    assert "Completed" in result.output
+        # Add task
+        result = runner.invoke(main, ["add", "Complete me", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
 
-    # Should not show in ready
-    result = runner.invoke(main, ["ready"])
-    assert "Complete me" not in result.output
+        # Complete it
+        result = runner.invoke(main, ["done", task_id])
+        assert result.exit_code == 0
+        assert "Completed" in result.output
+
+        # Should not show in ready
+        result = runner.invoke(main, ["ready"])
+        assert "Complete me" not in result.output
 
 
 def test_add_json_output():
     """Test JSON output for add."""
     runner = CliRunner()
-    result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--json"])
-    assert result.exit_code == 0
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    data = json.loads(result.output)
-    assert data["title"] == "JSON test"
-    assert data["project"] == "test"
-    assert data["status"] == "open"
+        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te", "--json"])
+        assert result.exit_code == 0
+
+        # Find the JSON part (skip "Registered project..." line if present)
+        output = result.output
+        json_start = output.find("{")
+        if json_start != -1:
+            output = output[json_start:]
+
+        data = json.loads(output)
+        assert data["title"] == "JSON test"
+        assert data["project"] == "test"
+        assert data["status"] == "open"
 
 
 def test_ready_json_output():
     """Test JSON output for ready."""
     runner = CliRunner()
-    # Add a task first
-    runner.invoke(main, ["add", "Ready JSON", "-p", "test"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    result = runner.invoke(main, ["ready", "--json"])
-    assert result.exit_code == 0
+        # Add a task first
+        runner.invoke(main, ["add", "Ready JSON", "-p", "test", "--prefix", "te"])
 
-    data = json.loads(result.output)
-    assert isinstance(data, list)
-    assert any(t["title"] == "Ready JSON" for t in data)
+        result = runner.invoke(main, ["ready", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert isinstance(data, list)
+        assert any(t["title"] == "Ready JSON" for t in data)
 
 
 def test_subtasks():
     """Test parent/subtask relationship."""
     runner = CliRunner()
-    # Create parent
-    result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--tags", "epic"])
-    assert result.exit_code == 0
-    parent_id = result.output.split()[1].rstrip(":")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Create subtasks
-    result = runner.invoke(main, ["add", "Subtask 1", "-p", "test", "--parent", parent_id])
-    assert result.exit_code == 0
+        # Create parent
+        result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--prefix", "te", "--tags", "epic"])
+        assert result.exit_code == 0
+        parent_id = _extract_task_id(result.output)
 
-    result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
-    assert result.exit_code == 0
+        # Create subtasks
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
 
-    # Show parent should list subtasks
-    result = runner.invoke(main, ["show", parent_id])
-    assert result.exit_code == 0
-    assert "Subtasks (2)" in result.output
-    assert "Subtask 1" in result.output
-    assert "Subtask 2" in result.output
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
+
+        # Show parent should list subtasks
+        result = runner.invoke(main, ["show", parent_id])
+        assert result.exit_code == 0
+        assert "Subtasks (2)" in result.output
+        assert "Subtask 1" in result.output
+        assert "Subtask 2" in result.output
 
 
 def test_blocking():
     """Test blocking tasks."""
-    import uuid
-    unique = str(uuid.uuid4())[:8]
-
     runner = CliRunner()
-    # Create task with unique name
-    result = runner.invoke(main, ["add", f"Blockable-{unique}", "-p", "test"])
-    task_id = result.output.split()[1].rstrip(":")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Block it
-    result = runner.invoke(main, ["block", task_id, "--by", "external-dep"])
-    assert result.exit_code == 0
-    assert "blocked by" in result.output
+        # Create task
+        result = runner.invoke(main, ["add", "Blockable task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
 
-    # Should show in blocked
-    result = runner.invoke(main, ["blocked"])
-    assert f"Blockable-{unique}" in result.output
+        # Block it
+        result = runner.invoke(main, ["block", task_id, "--by", "external-dep"])
+        assert result.exit_code == 0
+        assert "blocked by" in result.output
 
-    # Unblock it
-    result = runner.invoke(main, ["unblock", task_id, "--from", "external-dep"])
-    assert result.exit_code == 0
+        # Should show in blocked
+        result = runner.invoke(main, ["blocked"])
+        assert "Blockable task" in result.output
 
-    # Verify it's unblocked
-    result = runner.invoke(main, ["show", task_id])
-    assert "Blocked" not in result.output or "external-dep" not in result.output
+        # Unblock it
+        result = runner.invoke(main, ["unblock", task_id, "--from", "external-dep"])
+        assert result.exit_code == 0
+
+        # Verify it's unblocked
+        result = runner.invoke(main, ["show", task_id])
+        assert "Blocked" not in result.output or "external-dep" not in result.output
 
 
 def test_search():
     """Test search functionality."""
     runner = CliRunner()
-    # Add tasks
-    runner.invoke(main, ["add", "Find me please", "-p", "test"])
-    runner.invoke(main, ["add", "Something else", "-p", "test"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Search should find the right one
-    result = runner.invoke(main, ["search", "Find"])
-    assert result.exit_code == 0
-    assert "Find me please" in result.output
-    assert "Something else" not in result.output
+        # Add tasks
+        runner.invoke(main, ["add", "Find me please", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Something else", "-p", "test"])
+
+        # Search should find the right one
+        result = runner.invoke(main, ["search", "Find"])
+        assert result.exit_code == 0
+        assert "Find me please" in result.output
+        assert "Something else" not in result.output
 
 
 def test_search_by_ref():
@@ -411,63 +463,79 @@ def test_search_error_no_query_or_ref():
 def test_refs():
     """Test reference management."""
     runner = CliRunner()
-    # Create task
-    result = runner.invoke(main, ["add", "Ref test", "-p", "test"])
-    task_id = result.output.split()[1].rstrip(":")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Add ref
-    result = runner.invoke(main, ["ref", task_id, "--add", "linear:PROJ-123"])
-    assert result.exit_code == 0
+        # Create task
+        result = runner.invoke(main, ["add", "Ref test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
 
-    # List refs
-    result = runner.invoke(main, ["ref", task_id])
-    assert "PROJ-123" in result.output
+        # Add ref
+        result = runner.invoke(main, ["ref", task_id, "--add", "linear:PROJ-123"])
+        assert result.exit_code == 0
 
-    # Show should include ref
-    result = runner.invoke(main, ["show", task_id])
-    assert "PROJ-123" in result.output
+        # List refs
+        result = runner.invoke(main, ["ref", task_id])
+        assert "PROJ-123" in result.output
+
+        # Show should include ref
+        result = runner.invoke(main, ["show", task_id])
+        assert "PROJ-123" in result.output
 
 
 def test_edit():
     """Test editing a task."""
     runner = CliRunner()
-    # Create task
-    result = runner.invoke(main, ["add", "Edit me", "-p", "test", "--priority", "2"])
-    task_id = result.output.split()[1].rstrip(":")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Edit priority
-    result = runner.invoke(main, ["edit", task_id, "--priority", "0"])
-    assert result.exit_code == 0
+        # Create task
+        result = runner.invoke(main, ["add", "Edit me", "-p", "test", "--prefix", "te", "--priority", "2"])
+        task_id = _extract_task_id(result.output)
 
-    # Verify change
-    result = runner.invoke(main, ["show", task_id])
-    assert "P0" in result.output
+        # Edit priority
+        result = runner.invoke(main, ["edit", task_id, "--priority", "0"])
+        assert result.exit_code == 0
+
+        # Verify change
+        result = runner.invoke(main, ["show", task_id])
+        assert "P0" in result.output
 
 
 def test_filter_by_project():
     """Test filtering by project."""
     runner = CliRunner()
-    # Add tasks to different projects
-    runner.invoke(main, ["add", "Admin task", "-p", "admin"])
-    runner.invoke(main, ["add", "Code task", "-p", "code"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Filter by project
-    result = runner.invoke(main, ["list", "-p", "admin"])
-    assert "Admin task" in result.output
-    assert "Code task" not in result.output
+        # Add tasks to different projects
+        runner.invoke(main, ["add", "Admin task", "-p", "admin", "--prefix", "ad"])
+        runner.invoke(main, ["add", "Code task", "-p", "code", "--prefix", "co"])
+
+        # Filter by project
+        result = runner.invoke(main, ["list", "-p", "admin"])
+        assert "Admin task" in result.output
+        assert "Code task" not in result.output
 
 
 def test_filter_by_tags():
     """Test filtering by tags."""
     runner = CliRunner()
-    # Add tasks with different tags
-    runner.invoke(main, ["add", "Quick task", "-p", "test", "--tags", "quick-win"])
-    runner.invoke(main, ["add", "Slow task", "-p", "test", "--tags", "research"])
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-    # Filter by tag
-    result = runner.invoke(main, ["ready", "--tags", "quick-win"])
-    assert "Quick task" in result.output
-    assert "Slow task" not in result.output
+        # Add tasks with different tags
+        runner.invoke(main, ["add", "Quick task", "-p", "test", "--prefix", "te", "--tags", "quick-win"])
+        runner.invoke(main, ["add", "Slow task", "-p", "test", "--tags", "research"])
+
+        # Filter by tag
+        result = runner.invoke(main, ["ready", "--tags", "quick-win"])
+        assert "Quick task" in result.output
+        assert "Slow task" not in result.output
 
 
 # =============================================================================
@@ -813,16 +881,6 @@ def test_fresh_install_schema_v7():
 # =============================================================================
 # CLI V5 Tests - bloon comment, log, link, unlink, done enhancements
 # =============================================================================
-
-
-def _extract_task_id(output: str) -> str:
-    """Extract task ID from CLI output, handling 'Registered project' messages."""
-    for line in output.splitlines():
-        if "Created" in line:
-            parts = line.split()
-            return parts[1].rstrip(":")
-    # Fallback to old method
-    return output.split()[1].rstrip(":")
 
 
 def test_cli_comment_add():

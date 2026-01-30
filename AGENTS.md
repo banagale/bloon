@@ -59,7 +59,27 @@ uv run pytest -x              # Stop on first failure
 uv run pytest -k "test_add"   # Run specific tests
 ```
 
-Tests use a temporary database, not the real one.
+### Test Isolation (REQUIRED)
+
+**All tests MUST use an isolated temporary database.** Tests that don't isolate will pollute the user's real database with test data.
+
+```python
+def test_example():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Your test code here...
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+```
+
+**Key requirements:**
+1. Create a temp directory with `tempfile.TemporaryDirectory()`
+2. Set `BLOON_DB_PATH` in `runner.env` to point to a temp DB
+3. Use `--prefix` when creating tasks in a new project (avoids interactive prompt)
+4. Use `_extract_task_id(result.output)` to parse task IDs (handles "Registered project" messages)
 
 ## Commit Guidelines
 
