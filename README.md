@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="assets/logo.jpg" width="100" alt="Bloon logo">
+</p>
+
 # Bloon
 
-Cross-project task management tool designed for AIs and humans to manage a few to many personal and professional projects via CLI.
+Cross-project task management for humans and AIs. Manage a handful or a hundred personal and professional projects from the command line.
 
 ## Why Bloon?
 
@@ -18,20 +22,24 @@ Bloon fixes these by providing a lightweight SQLite database with CLI access, de
 
 ## Features
 
-It provides the capabilities you'd expect from any task management system:
+The basics you'd expect:
 
-- **Priorities** - P0 critical through P3 low
+- **Priorities** - P0 critical through P3 low (accepts `p1`, `high`, `urgent`, etc.)
 - **Due dates & deferrals** - Schedule and snooze tasks
 - **Hierarchies** - Parent tasks with subtasks
 - **Blocking** - Track dependencies between tasks
-- **Search** - Find tasks by keyword
+- **Attachments** - Store files with tasks (screenshots, receipts, docs)
+- **References** - Link to Linear tickets, GitHub issues, URLs, markdown files
+- **Search** - Find tasks by keyword or reference pattern
 
-Plus features designed for AI-assisted development:
+Features for AI-assisted workflows:
 
 - **Session tracking** - Know which Claude/Codex session created each task
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
+- **JSON output** - Every command supports `--json` for scripting
+- **Shadow tickets** - Private notes layer for external issue trackers
 
 ```
                               +------------------+
@@ -91,11 +99,14 @@ bloon done mp-1 --note "Shipped in PR #42"
 bloon add "Title" -p PROJECT        # Create task
 bloon show TASK_ID                  # View task details
 bloon edit TASK_ID --priority 0     # Update task
+bloon edit TASK_ID --parent X       # Reparent a task
 bloon done TASK_ID                  # Complete task
 bloon done TASK_ID --wontfix        # Close as not planned
 bloon done TASK_ID --duplicate-of X # Close as duplicate
 bloon reopen TASK_ID                # Reopen completed task
 bloon archive TASK_ID               # Archive task
+bloon delete TASK_ID                # Permanent deletion
+bloon move TASK_ID --to PROJECT     # Move to different project
 ```
 
 ### Querying
@@ -106,8 +117,11 @@ bloon ready -p PROJECT              # Filter by project
 bloon ready --tags urgent           # Filter by tags
 bloon list                          # All open tasks
 bloon list --status done            # Completed tasks
+bloon list --sort priority          # Sort by priority, due, newest, title
+bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon blocked                       # Tasks with blockers
 bloon search "keyword"              # Search titles and notes
+bloon search --ref "linear:*"       # Search by reference pattern
 bloon tree -p PROJECT               # Hierarchical view
 bloon stats -p PROJECT              # Project health metrics
 ```
@@ -128,6 +142,28 @@ bloon link A blocks B               # A blocks B
 bloon link A relates-to B           # Related tasks
 bloon link A duplicates B           # A duplicates B
 bloon unlink A blocks B             # Remove link
+```
+
+### References
+
+```bash
+bloon ref TASK --add "url:https://...|Description"  # Add with description
+bloon ref TASK --add linear:PROJ-123               # Add without description
+bloon ref TASK --add github:org/repo#42             # GitHub issue
+bloon ref TASK --rm url:https://old-link.com        # Remove reference
+bloon refs TASK                                     # List references
+```
+
+### Attachments
+
+```bash
+bloon attach TASK ./file.pdf        # Attach file to task
+bloon attach TASK ./img.png --label "Screenshot"
+bloon attachments TASK              # List attachments
+bloon detach TASK a1b2c3            # Detach by hash prefix
+bloon export-attachment HASH ~/out  # Export to file
+bloon gc --attachments              # Clean orphaned attachments
+bloon verify --attachments          # Check integrity
 ```
 
 ### Blocking
@@ -166,16 +202,16 @@ EOF
 
 ## Configuration
 
-Config file: `~/.config/bloon/config.toml`
+Config file: `~/.config/bloon/config.yaml`
 
-```toml
-[defaults]
-project = "myproject"
-owner = "yourname"
-priority = 2
+```yaml
+defaults:
+  project: myproject
+  owner: yourname
+  priority: 2
 
-[database]
-path = "~/.local/share/bloon/bloon.db"
+database:
+  path: ~/.local/share/bloon/bloon.db
 ```
 
 ## AI Integration
