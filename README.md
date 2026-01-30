@@ -1,8 +1,12 @@
 <p align="center">
-  <img src="assets/logo.jpg" width="100" alt="Bloon logo">
+  <img src="assets/logo.png" width="100" alt="Bloon logo">
 </p>
 
 # Bloon
+
+<p align="center">
+  <img src="assets/hero.png" width="400" alt="Bloon crew">
+</p>
 
 Cross-project task management for humans and AIs. Manage a handful or a hundred personal and professional projects from the command line.
 
