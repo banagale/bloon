@@ -2431,3 +2431,118 @@ def test_markdown_special_chars_in_title():
         # Title should be preserved (bold formatting wraps it)
         assert "#123" in result.output
         assert "*README*" in result.output
+
+
+def test_list_sort_newest():
+    """--sort newest returns tasks in created desc order."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks in order
+        runner.invoke(main, ["add", "First task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Second task", "-p", "test"])
+        runner.invoke(main, ["add", "Third task", "-p", "test"])
+
+        # Get with --sort newest
+        result = runner.invoke(main, ["list", "-p", "test", "--sort", "newest", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        # Third should be first (newest)
+        assert data[0]["title"] == "Third task"
+        assert data[2]["title"] == "First task"
+
+
+def test_list_sort_priority_desc():
+    """--sort priority:desc returns low priority first."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks with different priorities
+        runner.invoke(main, ["add", "P0 task", "-p", "test", "--prefix", "te", "--priority", "0"])
+        runner.invoke(main, ["add", "P2 task", "-p", "test", "--priority", "2"])
+        runner.invoke(main, ["add", "P3 task", "-p", "test", "--priority", "3"])
+
+        # Get with --sort priority:desc
+        result = runner.invoke(main, ["list", "-p", "test", "--sort", "priority:desc", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        # P3 should be first
+        assert data[0]["priority"] == 3
+        assert data[2]["priority"] == 0
+
+
+def test_list_sort_status():
+    """--sort status groups by workflow state."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks with different statuses
+        runner.invoke(main, ["add", "Done task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["done", "te-1"])
+        runner.invoke(main, ["add", "Open task", "-p", "test"])
+        runner.invoke(main, ["add", "In progress task", "-p", "test"])
+        runner.invoke(main, ["edit", "te-3", "--status", "in_progress"])
+
+        # Get with --sort status (include done tasks)
+        result = runner.invoke(main, ["list", "-p", "test", "--sort", "status", "--all", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        # Order should be: open, in_progress, done
+        assert data[0]["status"] == "open"
+        assert data[1]["status"] == "in_progress"
+        assert data[2]["status"] == "done"
+
+
+def test_list_sort_invalid_field():
+    """Invalid sort field shows error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["list", "--sort", "invalid"])
+        assert result.exit_code == 1
+        assert "Invalid sort field" in result.output
+
+
+def test_list_sort_invalid_direction():
+    """Invalid sort direction shows error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["list", "--sort", "created:backwards"])
+        assert result.exit_code == 1
+        assert "Invalid sort direction" in result.output
+
+
+def test_list_sort_due():
+    """--sort due puts tasks with due dates first, soonest first."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks with and without due dates
+        runner.invoke(main, ["add", "No due date", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Due later", "-p", "test", "--due", "2026-12-31"])
+        runner.invoke(main, ["add", "Due soon", "-p", "test", "--due", "2026-01-15"])
+
+        result = runner.invoke(main, ["list", "-p", "test", "--sort", "due", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        # Due soon should be first, no due date last
+        assert data[0]["title"] == "Due soon"
+        assert data[1]["title"] == "Due later"
+        assert data[2]["title"] == "No due date"

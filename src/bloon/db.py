@@ -421,6 +421,25 @@ def delete_task(conn: sqlite3.Connection, id: str) -> bool:
     return cursor.rowcount > 0
 
 
+# Sort field mappings for list_tasks
+SORT_FIELDS = {
+    "priority": "priority",
+    "created": "created_at",
+    "updated": "updated_at",
+    "due": "due",
+    "title": "title",
+    "id": "id",
+    "status": "CASE status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'done' THEN 2 WHEN 'archived' THEN 3 ELSE 4 END",
+}
+
+# Sort aliases
+SORT_ALIASES = {
+    "newest": ("created", "desc"),
+    "oldest": ("created", "asc"),
+    "recent": ("updated", "desc"),
+}
+
+
 def list_tasks(
     conn: sqlite3.Connection,
     project: Optional[str] = None,
@@ -433,8 +452,15 @@ def list_tasks(
     session_id: Optional[str] = None,
     session_source: Optional[str] = None,
     has_attachments: bool = False,
+    sort_field: Optional[str] = None,
+    sort_direction: str = "asc",
 ) -> list[dict]:
-    """List tasks with optional filters."""
+    """List tasks with optional filters.
+
+    Args:
+        sort_field: Field to sort by (priority, created, updated, due, title, id, status)
+        sort_direction: 'asc' or 'desc'
+    """
     conditions = []
     params = []
 
@@ -475,8 +501,21 @@ def list_tasks(
 
     where = " AND ".join(conditions) if conditions else "1=1"
 
+    # Build ORDER BY clause
+    if sort_field and sort_field in SORT_FIELDS:
+        sort_col = SORT_FIELDS[sort_field]
+        direction = "DESC" if sort_direction.lower() == "desc" else "ASC"
+        # For due date, put nulls last
+        if sort_field == "due":
+            order_by = f"ORDER BY {sort_col} IS NULL, {sort_col} {direction}"
+        else:
+            order_by = f"ORDER BY {sort_col} {direction}"
+    else:
+        # Default sort: priority ASC, due ASC (nulls last), created_at ASC
+        order_by = "ORDER BY priority ASC, due IS NULL, due ASC, created_at ASC"
+
     cursor = conn.execute(
-        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC, created_at ASC",
+        f"SELECT * FROM tasks WHERE {where} {order_by}",
         params,
     )
     return [dict(row) for row in cursor.fetchall()]

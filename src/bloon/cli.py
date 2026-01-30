@@ -838,6 +838,13 @@ def bulk_add(project, prefix, json_output):
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
+@click.option(
+    "--sort",
+    "sort_spec",
+    help="Sort by field[:direction]. Fields: priority, created, updated, due, title, id, status. "
+    "Aliases: newest, oldest, recent. Direction: asc (default), desc. "
+    "Example: --sort created:desc or --sort newest",
+)
 def list_cmd(
     project,
     status,
@@ -855,6 +862,7 @@ def list_cmd(
     quiet,
     count,
     limit,
+    sort_spec,
 ):
     """List all tasks.
 
@@ -866,6 +874,13 @@ def list_cmd(
       md        Alias for markdown
       csv       Comma-separated values
       json      JSON array
+
+    Sort options:
+      --sort priority      By priority (P0 first)
+      --sort created:desc  Newest first
+      --sort newest        Alias for created:desc
+      --sort due           By due date (soonest first)
+      --sort status        By workflow state (open -> in_progress -> done)
     """
     conn = get_db()
 
@@ -894,6 +909,33 @@ def list_cmd(
             console.print(f"[red]Error: Parent task {parent_filter} not found[/red]")
             sys.exit(1)
 
+    # Parse --sort option
+    sort_field = None
+    sort_direction = "asc"
+    if sort_spec:
+        from bloon.db import SORT_ALIASES, SORT_FIELDS
+
+        # Check for aliases first
+        if sort_spec.lower() in SORT_ALIASES:
+            sort_field, sort_direction = SORT_ALIASES[sort_spec.lower()]
+        elif ":" in sort_spec:
+            sort_field, sort_direction = sort_spec.split(":", 1)
+            sort_field = sort_field.lower()
+            sort_direction = sort_direction.lower()
+        else:
+            sort_field = sort_spec.lower()
+
+        # Validate sort field
+        if sort_field not in SORT_FIELDS:
+            valid = ", ".join(sorted(SORT_FIELDS.keys()))
+            console.print(f"[red]Error: Invalid sort field '{sort_field}'. Valid: {valid}[/red]")
+            sys.exit(1)
+
+        # Validate sort direction
+        if sort_direction not in ("asc", "desc"):
+            console.print(f"[red]Error: Invalid sort direction '{sort_direction}'. Use 'asc' or 'desc'[/red]")
+            sys.exit(1)
+
     tasks = list_tasks(
         conn,
         project=project,
@@ -906,6 +948,8 @@ def list_cmd(
         session_id=session,
         session_source=source,
         has_attachments=has_attachments,
+        sort_field=sort_field,
+        sort_direction=sort_direction,
     )
 
     # If recursive, get all descendants

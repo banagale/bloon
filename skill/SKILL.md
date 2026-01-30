@@ -111,6 +111,19 @@ bloon list -p PROJECT --all         # Include done/archived
 bloon list --has-attachments        # Only tasks with attachments
 ```
 
+### Sorting
+
+```bash
+bloon list --sort newest           # Most recently created first
+bloon list --sort created:desc     # Same as newest
+bloon list --sort due              # By due date (soonest first, nulls last)
+bloon list --sort priority:desc    # Lowest priority first (P3 -> P0)
+bloon list --sort status           # By workflow: open -> in_progress -> done
+bloon list --sort title            # Alphabetical
+```
+
+**Sort aliases:** `newest` (created:desc), `oldest` (created:asc), `recent` (updated:desc)
+
 ### Add a task
 
 ```bash

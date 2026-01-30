@@ -287,6 +287,13 @@ bloon list --all                   # Include done/archived
 bloon list --include-parents       # Show hierarchy
 bloon list --has-attachments       # Only tasks with attachments
 
+# Sorting
+bloon list --sort newest           # Most recently created first
+bloon list --sort priority:desc    # Lowest priority first
+bloon list --sort due              # By due date (soonest first)
+bloon list --sort status           # By workflow state (open -> in_progress -> done)
+bloon list --sort title            # Alphabetical by title
+
 # Search
 bloon search "taxes"               # Search title and notes
 bloon search "PROJ" -p client     # Search within project
