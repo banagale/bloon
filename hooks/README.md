@@ -73,6 +73,20 @@ The `bloon-checkpoint.sh` hook solves this by:
 
 ## Scripts
 
+### bloon-statusline.sh
+
+Custom status line showing current task and context usage.
+
+Display format: `[bl-75] Task title | 45% | 32min | $0.15`
+
+Context threshold colors:
+- **Green** (<70%): Normal operation
+- **Yellow** (70-85%): Consider checkpointing more frequently
+- **Red** (85-90%): Warning - context getting full
+- **Blinking Red** (>90%): Prepare for graceful handoff
+
+Also updates session metrics in bloon database.
+
 ### bloon-session-start.sh
 
 Runs at session start (startup and resume events).
