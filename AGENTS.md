@@ -20,6 +20,10 @@ AI agents are primary users of bloon. The CLI accepts common variations:
 
 But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
 
+**Do not build backward compatibility.**
+
+**Do not create PRs.** Commit directly to main. Do not create PRs or feature branches unless specifically requested.
+
 ## Command Groups
 
 Related commands are organized into noun-verb groups (following patterns from GitHub CLI, Docker, kubectl):

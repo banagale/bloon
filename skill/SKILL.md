@@ -247,7 +247,6 @@ bloon ref bl-xxxx --rm linear:PROJ-123
 Attachments are files bloon stores directly (unlike refs which are pointers).
 
 ```bash
-# New commands (preferred)
 bloon attachment add bl-xxxx ./screenshot.png
 bloon attachment add bl-xxxx ./receipt.pdf --label "Q4 expense"
 bloon attachment list bl-xxxx              # List attachments for task
@@ -256,12 +255,6 @@ bloon attachment list --all                # List all attachments
 bloon attachment remove bl-xxxx a1b2c3d4   # Remove by hash prefix
 bloon attachment export a1b2 ~/Desktop/    # Export to file
 bloon attachment show a1b2                 # Output content to stdout
-
-# Legacy commands (deprecated, will warn)
-bloon attach bl-xxxx ./file.txt            # Use 'attachment add'
-bloon attachments bl-xxxx                  # Use 'attachment list'
-bloon detach bl-xxxx a1b2                  # Use 'attachment remove'
-bloon export-attachment a1b2 ~/Desktop/    # Use 'attachment export'
 ```
 
 **Storage behavior:**
