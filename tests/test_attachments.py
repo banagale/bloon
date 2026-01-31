@@ -481,7 +481,7 @@ def test_cli_attach_small_file():
         test_file.write_text("small file content")
 
         # Attach
-        result = runner.invoke(main, ["attach", task_id, str(test_file)])
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
         assert result.exit_code == 0
         assert "Attached" in result.output
         assert "small.txt" in result.output
@@ -504,11 +504,11 @@ def test_cli_attach_with_label():
         test_file.write_text("labeled content")
 
         # Attach with label
-        result = runner.invoke(main, ["attach", task_id, str(test_file), "--label", "My Label"])
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--label", "My Label"])
         assert result.exit_code == 0
 
         # Verify via attachments command
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert len(data) == 1
@@ -529,7 +529,7 @@ def test_cli_attach_stdin():
         # Attach from stdin
         result = runner.invoke(
             main,
-            ["attach", task_id, "--stdin", "--name", "stdin.txt"],
+            ["attachment", "add", task_id, "--stdin", "--name", "stdin.txt"],
             input="content from stdin",
         )
         assert result.exit_code == 0
@@ -552,7 +552,7 @@ def test_cli_attach_move():
         test_file.write_text("move me")
 
         # Attach with --move
-        result = runner.invoke(main, ["attach", task_id, str(test_file), "--move"])
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--move"])
         assert result.exit_code == 0
 
         # Source file should be deleted
@@ -575,11 +575,11 @@ def test_cli_attachments_list():
         test_file2 = Path(tmpdir) / "file2.txt"
         test_file2.write_text("content 2")
 
-        runner.invoke(main, ["attach", task_id, str(test_file1)])
-        runner.invoke(main, ["attach", task_id, str(test_file2)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file1)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file2)])
 
         # List
-        result = runner.invoke(main, ["attachments", task_id])
+        result = runner.invoke(main, ["attachment", "list", task_id])
         assert result.exit_code == 0
         assert "file1.txt" in result.output
         assert "file2.txt" in result.output
@@ -599,10 +599,10 @@ def test_cli_attachments_json():
         test_file = Path(tmpdir) / "json.txt"
         test_file.write_text("json content")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # List as JSON
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -631,11 +631,11 @@ def test_cli_attachments_all():
         test_file2 = Path(tmpdir) / "fileB.txt"
         test_file2.write_text("B content")
 
-        runner.invoke(main, ["attach", task_a, str(test_file1)])
-        runner.invoke(main, ["attach", task_b, str(test_file2)])
+        runner.invoke(main, ["attachment", "add", task_a, str(test_file1)])
+        runner.invoke(main, ["attachment", "add", task_b, str(test_file2)])
 
         # List all
-        result = runner.invoke(main, ["attachments", "--all"])
+        result = runner.invoke(main, ["attachment", "list", "--all"])
         assert result.exit_code == 0
         assert "fileA.txt" in result.output
         assert "fileB.txt" in result.output
@@ -655,20 +655,20 @@ def test_cli_detach():
         test_file = Path(tmpdir) / "detach.txt"
         test_file.write_text("detach me")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Get hash prefix
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         hash_prefix = data[0]["hash"][:8]
 
         # Detach
-        result = runner.invoke(main, ["detach", task_id, hash_prefix])
+        result = runner.invoke(main, ["attachment", "remove", task_id, hash_prefix])
         assert result.exit_code == 0
         assert "Detached" in result.output
 
         # Verify detached
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         assert len(data) == 0
 
@@ -688,16 +688,16 @@ def test_cli_export_attachment():
         original_content = "export me"
         test_file.write_text(original_content)
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Get hash prefix
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         hash_prefix = data[0]["hash"][:8]
 
         # Export
         export_path = Path(tmpdir) / "exported.txt"
-        result = runner.invoke(main, ["export-attachment", hash_prefix, str(export_path)])
+        result = runner.invoke(main, ["attachment", "export", hash_prefix, str(export_path)])
         assert result.exit_code == 0
         assert "Exported" in result.output
 
@@ -719,17 +719,17 @@ def test_cli_export_to_directory():
         test_file = Path(tmpdir) / "original_name.txt"
         test_file.write_text("content")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Get hash prefix
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         hash_prefix = data[0]["hash"][:8]
 
         # Export to directory
         export_dir = Path(tmpdir) / "exports"
         export_dir.mkdir()
-        result = runner.invoke(main, ["export-attachment", hash_prefix, str(export_dir), "--task", task_id])
+        result = runner.invoke(main, ["attachment", "export", hash_prefix, str(export_dir), "--task", task_id])
         assert result.exit_code == 0
 
         # Verify file created with original name
@@ -751,14 +751,14 @@ def test_cli_gc_attachments():
         test_file = Path(tmpdir) / "gc.txt"
         test_file.write_text("gc me")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Get hash and detach
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         hash_prefix = data[0]["hash"][:8]
 
-        runner.invoke(main, ["detach", task_id, hash_prefix])
+        runner.invoke(main, ["attachment", "remove", task_id, hash_prefix])
 
         # GC dry run
         result = runner.invoke(main, ["gc", "--attachments", "--dry-run"])
@@ -798,7 +798,7 @@ def test_cli_show_includes_attachments():
         test_file = Path(tmpdir) / "showme.txt"
         test_file.write_text("show me content")
 
-        runner.invoke(main, ["attach", task_id, str(test_file), "--label", "Screenshot"])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--label", "Screenshot"])
 
         # Show should include attachments
         result = runner.invoke(main, ["show", task_id])
@@ -822,7 +822,7 @@ def test_cli_show_json_includes_attachments():
         test_file = Path(tmpdir) / "jsonshow.txt"
         test_file.write_text("json show content")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Show as JSON should include attachments
         result = runner.invoke(main, ["show", task_id, "--json"])
@@ -850,11 +850,11 @@ def test_cli_attach_type_override():
         test_file.write_text("some content")
 
         # Attach with explicit type
-        result = runner.invoke(main, ["attach", task_id, str(test_file), "--type", "text/plain"])
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--type", "text/plain"])
         assert result.exit_code == 0
 
         # Verify type
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         assert data[0]["mime_type"] == "text/plain"
 
@@ -873,10 +873,10 @@ def test_task_delete_leaves_orphan():
         test_file = Path(tmpdir) / "orphan.txt"
         test_file.write_text("will be orphaned")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # Get hash
-        result = runner.invoke(main, ["attachments", task_id, "--json"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
         data = json.loads(result.output)
         file_hash = data[0]["hash"]
 
@@ -907,10 +907,10 @@ def test_cli_attachments_short():
         test_file = Path(tmpdir) / "short.txt"
         test_file.write_text("short content")
 
-        runner.invoke(main, ["attach", task_id, str(test_file)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
 
         # List with --short
-        result = runner.invoke(main, ["attachments", task_id, "--short"])
+        result = runner.invoke(main, ["attachment", "list", task_id, "--short"])
         assert result.exit_code == 0
         assert "short.txt" in result.output
         # Should be more compact - no table headers
