@@ -64,14 +64,17 @@ bloon unfocus                                 # Clear task focus
 
 ## Claude Code Hooks
 
-Bloon integrates with Claude Code via lifecycle hooks. See `hooks/README.md` for setup.
+Bloon integrates with Claude Code via lifecycle hooks for session tracking.
 
 ```bash
-# Quick setup
-mkdir -p .claude/hooks
-cp /path/to/bloon/hooks/*.sh .claude/hooks/
-chmod +x .claude/hooks/*.sh
-# Merge hooks/settings-template.json into .claude/settings.json
+# Install hooks in a project
+bloon hooks install          # Install to current project's .claude/
+bloon hooks install --global # Install to ~/.claude/ for all projects
+bloon hooks install --force  # Overwrite existing hooks
+
+# Check installation status
+bloon hooks status           # Show what's installed
+bloon hooks list             # List available hooks
 ```
 
 **Key concept:** Context exhaustion (running out of context mid-task) is the primary failure mode. SessionEnd hooks may not fire during a crash. Use incremental checkpointing via PostToolUse hooks to persist progress.
