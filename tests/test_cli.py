@@ -2604,3 +2604,173 @@ def test_list_sort_due():
         assert data[0]["title"] == "Due soon"
         assert data[1]["title"] == "Due later"
         assert data[2]["title"] == "No due date"
+
+
+# =============================================================================
+# Attachment Command Group Tests
+# =============================================================================
+
+
+def test_attachment_add_basic():
+    """Test adding an attachment via new command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a task first
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create a test file
+        test_file = Path(tmpdir) / "test.txt"
+        test_file.write_text("test content")
+
+        # Attach using new command
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+        assert result.exit_code == 0
+        assert "Attached" in result.output
+        assert task_id in result.output
+
+
+def test_attachment_list_task():
+    """Test listing attachments for a specific task."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "test.txt"
+        test_file.write_text("test content")
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+
+        # List attachments
+        result = runner.invoke(main, ["attachment", "list", task_id])
+        assert result.exit_code == 0
+        assert "test.txt" in result.output
+
+
+def test_attachment_list_all():
+    """Test listing all attachments with --all flag."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "test.txt"
+        test_file.write_text("test content")
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+
+        # List all attachments
+        result = runner.invoke(main, ["attachment", "list", "--all"])
+        assert result.exit_code == 0
+        assert "test.txt" in result.output
+
+
+def test_attachment_remove():
+    """Test removing an attachment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "test.txt"
+        test_file.write_text("test content")
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+
+        # Get hash from list output (short format for easier parsing)
+        result = runner.invoke(main, ["attachment", "list", task_id, "--short"])
+        # Output format: "ab12cdef test.txt 12B"
+        hash_prefix = result.output.split()[0][:4]
+
+        # Remove attachment
+        result = runner.invoke(main, ["attachment", "remove", task_id, hash_prefix])
+        assert result.exit_code == 0
+        assert "Detached" in result.output
+
+
+def test_attachment_export():
+    """Test exporting an attachment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "test.txt"
+        test_content = "test content for export"
+        test_file.write_text(test_content)
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+
+        # Get hash from list output
+        result = runner.invoke(main, ["attachment", "list", task_id, "--short"])
+        hash_prefix = result.output.split()[0][:4]
+
+        # Export attachment
+        export_path = Path(tmpdir) / "exported.txt"
+        result = runner.invoke(main, ["attachment", "export", hash_prefix, str(export_path)])
+        assert result.exit_code == 0
+        assert "Exported" in result.output
+        assert export_path.read_text() == test_content
+
+
+def test_attachment_show():
+    """Test showing attachment content to stdout."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and attach file
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        test_file = Path(tmpdir) / "test.txt"
+        test_content = "test content for show"
+        test_file.write_text(test_content)
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+
+        # Get hash from list output
+        result = runner.invoke(main, ["attachment", "list", task_id, "--short"])
+        hash_prefix = result.output.split()[0][:4]
+
+        # Show attachment content
+        result = runner.invoke(main, ["attachment", "show", hash_prefix])
+        assert result.exit_code == 0
+        assert test_content in result.output
+
+
+def test_attachment_group_help():
+    """Test that attachment group shows proper help with all subcommands."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["attachment", "--help"])
+    assert result.exit_code == 0
+    assert "Manage task attachments" in result.output
+    assert "add" in result.output
+    assert "list" in result.output
+    assert "remove" in result.output
+    assert "export" in result.output
+    assert "show" in result.output
+
+

@@ -20,6 +20,28 @@ AI agents are primary users of bloon. The CLI accepts common variations:
 
 But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
 
+**Do not build backward compatibility.**
+
+**Do not create PRs.** Commit directly to main. Do not create PRs or feature branches unless specifically requested.
+
+## Command Groups
+
+Related commands are organized into noun-verb groups (following patterns from GitHub CLI, Docker, kubectl):
+
+```bash
+# Project management
+bloon project add <name>       # Register a new project
+bloon project list             # List all projects
+
+# Attachment management
+bloon attachment add <task> <file>    # Attach file to task
+bloon attachment list <task>          # List attachments for task
+bloon attachment list --all           # List all attachments
+bloon attachment remove <task> <hash> # Unlink attachment from task
+bloon attachment export <hash> <dest> # Export attachment to file
+bloon attachment show <hash>          # Output attachment to stdout
+```
+
 ## Quick Commands
 
 ```bash

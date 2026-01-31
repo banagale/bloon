@@ -78,6 +78,7 @@ from bloon.ids import is_valid_id
 import subprocess
 
 console = Console()
+error_console = Console(stderr=True)
 
 
 class PriorityType(click.ParamType):
@@ -2526,7 +2527,13 @@ def init():
 # =============================================================================
 
 
-@main.command()
+@main.group()
+def attachment():
+    """Manage task attachments."""
+    pass
+
+
+@attachment.command("add")
 @click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
@@ -2534,7 +2541,7 @@ def init():
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
-def attach(task_id, file, label, move, from_stdin, name, mime_type):
+def attachment_add(task_id, file, label, move, from_stdin, name, mime_type):
     """Attach a file to a task.
 
     The file is stored in the database (for small files < 512KB) or in a
@@ -2613,12 +2620,12 @@ def attach(task_id, file, label, move, from_stdin, name, mime_type):
         sys.exit(1)
 
 
-@main.command()
+@attachment.command("list")
 @click.argument("task_id", required=False, type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--all", "show_all", is_flag=True, help="List all attachments across tasks")
 @click.option("--short", is_flag=True, help="Show hash prefix, name, and size only")
-def attachments(task_id, json_output, show_all, short):
+def attachment_list(task_id, json_output, show_all, short):
     """List attachments for a task or all tasks.
 
     Use --all to list all attachments across all tasks.
@@ -2708,14 +2715,14 @@ def attachments(task_id, json_output, show_all, short):
     console.print(table)
 
 
-@main.command()
+@attachment.command("remove")
 @click.argument("task_id", type=TASK_ID)
 @click.argument("hash_prefix")
-def detach(task_id, hash_prefix):
-    """Detach (unlink) an attachment from a task.
+def attachment_remove(task_id, hash_prefix):
+    """Unlink an attachment from a task.
 
-    The attachment is NOT deleted - it becomes orphaned and can be cleaned up
-    with 'bloon gc --attachments'. Provide at least 4 characters of the hash.
+    The attachment content is retained until garbage collected with
+    'bloon gc --attachments'. Provide at least 4 characters of the hash.
     """
     conn = get_db()
 
@@ -2738,12 +2745,12 @@ def detach(task_id, hash_prefix):
         console.print(f"[yellow]Attachment {hash_prefix} not linked to {task_id}[/yellow]")
 
 
-@main.command("export-attachment")
+@attachment.command("export")
 @click.argument("hash_prefix")
 @click.argument("dest", type=click.Path())
-@click.option("--task", "task_id", type=TASK_ID, help="Task ID (for original_name lookup when dest is directory)")
+@click.option("--task", "task_id", type=TASK_ID, help="Task ID for original_name lookup when dest is directory")
 @click.option("--force", is_flag=True, help="Overwrite existing file")
-def export_attachment(hash_prefix, dest, task_id, force):
+def attachment_export(hash_prefix, dest, task_id, force):
     """Export an attachment to a file.
 
     DEST can be a filename or a directory. If DEST is a directory, the original
@@ -2763,12 +2770,12 @@ def export_attachment(hash_prefix, dest, task_id, force):
     content = get_attachment_content(conn, full_hash, db_path)
     if content is None:
         # Check if attachment exists but file is missing
-        attachment = get_attachment(conn, full_hash)
-        if attachment is None:
+        att = get_attachment(conn, full_hash)
+        if att is None:
             console.print(f"[red]Attachment {hash_prefix} not found[/red]")
         else:
             files_dir = get_files_dir(db_path)
-            expected_path = files_dir / attachment["external_path"]
+            expected_path = files_dir / att["external_path"]
             console.print(
                 f"[red]Attachment file missing from disk; expected: {expected_path}[/red]"
             )
@@ -2823,6 +2830,33 @@ def export_attachment(hash_prefix, dest, task_id, force):
     # Write content
     dest_path.write_bytes(content)
     console.print(f"Exported to [green]{dest_path}[/green] ({format_size(len(content))})")
+
+
+@attachment.command("show")
+@click.argument("hash_prefix")
+def attachment_show(hash_prefix):
+    """Output attachment content to stdout.
+
+    Useful for piping to other commands or inspecting text-based attachments.
+    Binary content is written directly to stdout.
+    """
+    conn = get_db()
+    db_path = get_db_path()
+
+    # Look up hash by prefix
+    full_hash, error = lookup_attachment_by_prefix(conn, hash_prefix)
+    if error:
+        error_console.print(f"[red]Error: {error}[/red]")
+        sys.exit(1)
+
+    # Get content
+    content = get_attachment_content(conn, full_hash, db_path)
+    if content is None:
+        error_console.print(f"[red]Attachment content not found[/red]")
+        sys.exit(1)
+
+    # Write to stdout (binary mode)
+    sys.stdout.buffer.write(content)
 
 
 @main.command()
