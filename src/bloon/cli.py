@@ -43,6 +43,7 @@ from bloon.db import (
     gc_attachments,
     get_active_session_for_task,
     get_all_attachments,
+    get_interrupted_sessions,
     get_attachment,
     get_attachment_content,
     get_blocked_tasks,
@@ -3650,6 +3651,116 @@ def session_list(task_id, show_all, limit, json_output):
         )
 
     console.print(table)
+
+
+@session.command("check")
+@click.option("--task", "task_id", type=TASK_ID, help="Check for interrupted sessions for this task")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_check(task_id, json_output):
+    """Check for interrupted (crashed) sessions.
+
+    Detects sessions where ended_at is NULL and started_at is over 1 hour ago.
+    This indicates a session that crashed (likely due to context exhaustion).
+
+    If --task is provided, only checks that task. Otherwise checks
+    .claude/current-task if it exists, or shows all interrupted sessions.
+
+    Output includes task context and recent work log for resumption.
+    """
+    conn = get_db()
+
+    # If no task specified, try to get from current-task file
+    if not task_id:
+        task_id = get_current_task()
+
+    # Get interrupted sessions
+    interrupted = get_interrupted_sessions(conn)
+
+    # Filter by task if specified
+    if task_id:
+        interrupted = [s for s in interrupted if s.get("task_id") == task_id]
+
+    if not interrupted:
+        if json_output:
+            click.echo(json.dumps({"interrupted": False, "sessions": []}))
+        else:
+            if task_id:
+                console.print(f"[green]No interrupted sessions[/green] for task {task_id}")
+            else:
+                console.print("[green]No interrupted sessions detected[/green]")
+        return
+
+    # Build resumption context for each interrupted session
+    resumption_data = []
+    for sess in interrupted:
+        session_info = {
+            "session_id": sess["id"],
+            "task_id": sess.get("task_id"),
+            "started_at": sess["started_at"],
+            "transcript_path": sess.get("transcript_path"),
+            "model": sess.get("model"),
+            "context_used_pct": sess.get("context_used_pct"),
+        }
+
+        # Get task context if linked
+        if sess.get("task_id"):
+            task = get_task(conn, sess["task_id"])
+            if task:
+                session_info["task"] = {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "notes": task.get("notes"),
+                    "done_when": task.get("done_when"),
+                    "status": task["status"],
+                }
+
+                # Get recent comments (checkpoints)
+                comments = get_comments(conn, sess["task_id"])
+                session_info["recent_comments"] = comments[-5:] if len(comments) > 5 else comments
+
+                # Get work log for this session
+                work_log = get_work_log(conn, sess["task_id"], limit=10)
+                session_info["work_log"] = [
+                    w for w in work_log if w.get("session_id") == sess["id"]
+                ]
+
+        resumption_data.append(session_info)
+
+    if json_output:
+        click.echo(json.dumps({
+            "interrupted": True,
+            "sessions": resumption_data,
+        }, indent=2))
+        return
+
+    # Human-readable output
+    console.print(f"[yellow]Found {len(interrupted)} interrupted session(s)[/yellow]")
+    console.print()
+
+    for data in resumption_data:
+        console.print(f"[bold red]Interrupted Session: {data['session_id'][:8]}...[/bold red]")
+        started = datetime.fromisoformat(data["started_at"])
+        console.print(f"  Started: {started.strftime('%Y-%m-%d %H:%M')}")
+
+        if data.get("context_used_pct"):
+            console.print(f"  Last known context: {data['context_used_pct']:.0f}%")
+
+        if data.get("task"):
+            task = data["task"]
+            console.print(f"  Task: [green]{task['id']}[/green] - {task['title']}")
+            if task.get("done_when"):
+                console.print(f"  Done when: {task['done_when']}")
+
+            if data.get("recent_comments"):
+                console.print("  Recent checkpoints:")
+                for comment in data["recent_comments"][-3:]:
+                    created = datetime.fromisoformat(comment["created_at"])
+                    console.print(f"    [{created.strftime('%H:%M')}] {comment['body'][:60]}...")
+
+        console.print()
+
+    console.print("[dim]Previous session may have crashed due to context exhaustion.[/dim]")
+    console.print("[dim]Check transcript for last actions and consider resuming work.[/dim]")
 
 
 @main.command()

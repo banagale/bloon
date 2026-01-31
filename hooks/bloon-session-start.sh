@@ -1,6 +1,6 @@
 #!/bin/bash
 # Bloon SessionStart Hook
-# Reads JSON from stdin, starts a session if a current task is focused
+# Reads JSON from stdin, starts a session, and checks for interrupted sessions
 #
 # Installation:
 # 1. Copy this file to your project's .claude/hooks/ directory
@@ -32,7 +32,78 @@ if [ -f "$TASK_FILE" ]; then
     TASK_ID=$(cat "$TASK_FILE" | tr -d '[:space:]')
 fi
 
-# Start the session
+# Build output context
+CONTEXT=""
+
+# ============================================================================
+# CRITICAL: Check for interrupted sessions BEFORE starting new session
+# Context exhaustion is the primary failure mode - detect and report it
+# ============================================================================
+
+INTERRUPTED_CHECK=$(bloon session check --json 2>/dev/null || echo '{"interrupted": false}')
+HAS_INTERRUPTED=$(echo "$INTERRUPTED_CHECK" | jq -r '.interrupted // false')
+
+if [ "$HAS_INTERRUPTED" = "true" ]; then
+    # Extract interrupted session info
+    INT_SESSION_ID=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].session_id // empty')
+    INT_TASK_ID=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task_id // empty')
+    INT_TASK_TITLE=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.title // empty')
+    INT_CONTEXT_PCT=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].context_used_pct // empty')
+    INT_STARTED=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].started_at // empty')
+    INT_DONE_WHEN=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.done_when // empty')
+    INT_NOTES=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.notes // empty')
+
+    # Get recent checkpoints
+    RECENT_CHECKPOINTS=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].recent_comments | if . then (.[].body | "  - " + .) else "" end' 2>/dev/null || echo "")
+
+    # Build warning message
+    CONTEXT="⚠️ INTERRUPTED SESSION DETECTED
+
+A previous session crashed (likely context exhaustion).
+
+Previous Session: ${INT_SESSION_ID:0:8}...
+Task: ${INT_TASK_ID} - ${INT_TASK_TITLE}
+Started: $INT_STARTED"
+
+    if [ -n "$INT_CONTEXT_PCT" ]; then
+        CONTEXT="$CONTEXT
+Last known context usage: ${INT_CONTEXT_PCT}%"
+    fi
+
+    if [ -n "$INT_DONE_WHEN" ]; then
+        CONTEXT="$CONTEXT
+
+Done when: $INT_DONE_WHEN"
+    fi
+
+    if [ -n "$INT_NOTES" ]; then
+        CONTEXT="$CONTEXT
+
+Task notes:
+$INT_NOTES"
+    fi
+
+    if [ -n "$RECENT_CHECKPOINTS" ]; then
+        CONTEXT="$CONTEXT
+
+Recent checkpoints:
+$RECENT_CHECKPOINTS"
+    fi
+
+    CONTEXT="$CONTEXT
+
+RECOMMENDED ACTIONS:
+1. Review the transcript at ${TRANSCRIPT_PATH:-'previous session transcript'}
+2. Check git log for recent commits
+3. Continue work on $INT_TASK_ID or use 'bloon show $INT_TASK_ID --full' for context
+
+"
+fi
+
+# ============================================================================
+# Start the new session
+# ============================================================================
+
 if [ -n "$TASK_ID" ]; then
     # Session linked to a task
     RESULT=$(bloon session start "$TASK_ID" \
@@ -43,9 +114,9 @@ if [ -n "$TASK_ID" ]; then
 
     # Check if successful
     if echo "$RESULT" | jq -e '.id' > /dev/null 2>&1; then
-        echo "{\"additionalContext\": \"Bloon: Session started for task $TASK_ID\"}"
+        CONTEXT="${CONTEXT}Bloon: Session started for task $TASK_ID"
     else
-        echo "{\"additionalContext\": \"Bloon: Session started (task $TASK_ID may not exist)\"}"
+        CONTEXT="${CONTEXT}Bloon: Session started (task $TASK_ID may not exist)"
     fi
 else
     # Session without task - still track it
@@ -55,7 +126,10 @@ else
         ${MODEL:+--model "$MODEL"} \
         --json 2>&1) || true
 
-    echo "{\"additionalContext\": \"Bloon: Session started (no task focused). Use 'bloon focus <task-id>' to link.\"}"
+    CONTEXT="${CONTEXT}Bloon: Session started (no task focused). Use 'bloon focus <task-id>' to link."
 fi
+
+# Output as JSON with additional context
+echo "{\"additionalContext\": $(echo "$CONTEXT" | jq -Rs .)}"
 
 exit 0

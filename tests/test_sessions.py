@@ -719,3 +719,92 @@ def test_cli_session_group_help():
     assert "end" in result.output
     assert "list" in result.output
     assert "update" in result.output
+    assert "check" in result.output
+
+
+def test_cli_session_check_no_interrupted():
+    """Test bloon session check with no interrupted sessions."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # No sessions at all
+        result = runner.invoke(main, ["session", "check", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["interrupted"] is False
+        assert data["sessions"] == []
+
+
+def test_cli_session_check_with_interrupted():
+    """Test bloon session check detecting interrupted sessions."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        runner.invoke(main, ["add", "Interrupted task", "-p", "test", "--prefix", "te"])
+
+        # Create an old session without ended_at (simulates crash)
+        conn = get_connection(db_path)
+        conn.execute(
+            """
+            INSERT INTO sessions (id, task_id, started_at)
+            VALUES (?, ?, datetime('now', '-2 hours'))
+            """,
+            ("crashed-session-123", "te-1"),
+        )
+        conn.commit()
+
+        # Check should find it
+        result = runner.invoke(main, ["session", "check", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["interrupted"] is True
+        assert len(data["sessions"]) == 1
+        assert data["sessions"][0]["session_id"] == "crashed-session-123"
+        assert data["sessions"][0]["task_id"] == "te-1"
+        assert data["sessions"][0]["task"]["title"] == "Interrupted task"
+
+
+def test_cli_session_check_filters_by_task():
+    """Test bloon session check --task filters correctly."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create tasks
+        runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Task 2", "-p", "test"])
+
+        # Create old sessions for both tasks
+        conn = get_connection(db_path)
+        conn.execute(
+            """
+            INSERT INTO sessions (id, task_id, started_at)
+            VALUES (?, ?, datetime('now', '-2 hours'))
+            """,
+            ("session-task1", "te-1"),
+        )
+        conn.execute(
+            """
+            INSERT INTO sessions (id, task_id, started_at)
+            VALUES (?, ?, datetime('now', '-2 hours'))
+            """,
+            ("session-task2", "te-2"),
+        )
+        conn.commit()
+
+        # Check all - should find both
+        result = runner.invoke(main, ["session", "check", "--json"])
+        data = json.loads(result.output)
+        assert len(data["sessions"]) == 2
+
+        # Check specific task - should only find one
+        result = runner.invoke(main, ["session", "check", "--task", "te-1", "--json"])
+        data = json.loads(result.output)
+        assert len(data["sessions"]) == 1
+        assert data["sessions"][0]["task_id"] == "te-1"
