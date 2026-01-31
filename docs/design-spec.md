@@ -711,6 +711,22 @@ database:
 
 **Assumption:** Single-writer (personal use). No conflict resolution needed.
 
+### Project Path Management
+
+Projects can have an associated filesystem path for workspace detection and project-config.yaml discovery.
+
+```bash
+# Set path for a project
+bloon project set-path PROJECT /path/to/project
+
+# Auto-detect path for a project (searches common locations)
+bloon project detect-path PROJECT
+bloon project detect-path PROJECT --set  # Auto-set if found
+
+# List projects (shows path and has_project_config fields)
+bloon project list
+```
+
 ---
 
 ## Attachments
@@ -850,28 +866,31 @@ Implementation notes:
 
 ```bash
 # Attach a file to a task
-bloon attach bl-a1b2 ./receipt.pdf
-bloon attach bl-a1b2 ./screenshot.png --label "Error state"
-bloon attach bl-a1b2 ./receipt.pdf --move        # Delete source after copying
-bloon attach bl-a1b2 --stdin --name data.json    # Read from stdin
-bloon attach bl-a1b2 ./file --type image/png     # Override MIME detection
+bloon attachment add bl-a1b2 ./receipt.pdf
+bloon attachment add bl-a1b2 ./screenshot.png --label "Error state"
+bloon attachment add bl-a1b2 ./receipt.pdf --move        # Delete source after copying
+bloon attachment add bl-a1b2 --stdin --name data.json    # Read from stdin
+bloon attachment add bl-a1b2 ./file --type image/png     # Override MIME detection
 
 # List attachments on a task
-bloon attachments bl-a1b2
-bloon attachments bl-a1b2 --json
-bloon attachments --all                          # List all attachments across tasks
-bloon attachments bl-a1b2 --short                # Hash prefix, name, size only
+bloon attachment list bl-a1b2
+bloon attachment list bl-a1b2 --json
+bloon attachment list --all                          # List all attachments across tasks
+bloon attachment list bl-a1b2 --short                # Hash prefix, name, size only
 
-# Detach (unlink) - keeps blob if used by other tasks
-bloon detach bl-a1b2 a1b2c3d4    # By hash prefix (min 4 chars)
+# Remove (unlink) - keeps blob if used by other tasks
+bloon attachment remove bl-a1b2 a1b2c3d4    # By hash prefix (min 4 chars)
 # Error if prefix is ambiguous: "prefix matches N attachments; provide more chars"
 
 # Export attachment to file
-bloon export-attachment a1b2c3d4 ~/Desktop/renamed.pdf   # Explicit filename
-bloon export-attachment a1b2c3d4 ~/Desktop/ --task bl-a1b2  # Use original_name from specific task
-bloon export-attachment a1b2c3d4 ~/Desktop/ --force      # Overwrite if exists
+bloon attachment export a1b2c3d4 ~/Desktop/renamed.pdf   # Explicit filename
+bloon attachment export a1b2c3d4 ~/Desktop/ --task bl-a1b2  # Use original_name from specific task
+bloon attachment export a1b2c3d4 ~/Desktop/ --force      # Overwrite if exists
 # Note: Since original_name is per-task, export to directory requires --task flag
 # Error if multiple names exist: "hash has names: receipt.pdf, invoice.pdf; use --task or explicit filename"
+
+# Output attachment content to stdout
+bloon attachment show a1b2c3d4
 
 # Garbage collection - remove orphaned blobs
 bloon gc --attachments
@@ -887,13 +906,13 @@ bloon verify --attachments --json                # Machine-readable output
 When attaching files, inform users about storage:
 
 ```bash
-$ bloon attach bl-a1b2 ./small-image.png
+$ bloon attachment add bl-a1b2 ./small-image.png
 Attached small-image.png to bl-a1b2 (stored in database, 128KB)
 
-$ bloon attach bl-a1b2 ./large-document.pdf
+$ bloon attachment add bl-a1b2 ./large-document.pdf
 Attached large-document.pdf to bl-a1b2 (stored in ~/.local/share/bloon/files/, 2.3MB)
 
-$ bloon attach bl-a1b2 ./duplicate.png
+$ bloon attachment add bl-a1b2 ./duplicate.png
 Attached duplicate.png to bl-a1b2 (deduplicated, already stored)
 ```
 
@@ -1211,10 +1230,10 @@ Before releasing attachments feature:
 ### v1.1 - Attachments
 
 - [ ] Attachments schema (v6 migration)
-- [ ] `bloon attach` command (with --move, --stdin, --type flags)
-- [ ] `bloon attachments` command (with --all, --short flags)
-- [ ] `bloon detach` command (with ambiguous prefix error handling)
-- [ ] `bloon export-attachment` command (with --force flag)
+- [ ] `bloon attachment add` command (with --move, --stdin, --type flags)
+- [ ] `bloon attachment list` command (with --all, --short flags)
+- [ ] `bloon attachment remove` command (with ambiguous prefix error handling)
+- [ ] `bloon attachment export` command (with --force flag)
 - [ ] `bloon gc --attachments` garbage collection
 - [ ] `bloon verify --attachments` integrity check
 - [ ] Integration with `bloon show` and `bloon show --json`

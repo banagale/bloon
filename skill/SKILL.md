@@ -70,6 +70,13 @@ bloon project list    # canonical form
 bloon projects        # alias (also works)
 ```
 
+**Project path management:**
+```bash
+bloon project set-path PROJECT /path/to/directory   # Set filesystem path
+bloon project detect-path PROJECT        # Auto-detect from common locations
+bloon project detect-path PROJECT --set  # Detect and set automatically
+```
+
 **Add a task (project required):**
 ```bash
 bloon add "Task title" -p projectname --priority 1

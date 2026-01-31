@@ -30,8 +30,11 @@ Related commands are organized into noun-verb groups (following patterns from Gi
 
 ```bash
 # Project management
-bloon project add <name>       # Register a new project
-bloon project list             # List all projects
+bloon project add <name>              # Register a new project
+bloon project list                    # List all projects
+bloon project set-path <name> <path>  # Set filesystem path
+bloon project detect-path <name>      # Auto-detect project path
+bloon project detect-path <name> --set  # Detect and set automatically
 
 # Attachment management
 bloon attachment add <task> <file>    # Attach file to task

@@ -157,13 +157,14 @@ bloon refs TASK                                     # List references
 ### Attachments
 
 ```bash
-bloon attach TASK ./file.pdf        # Attach file to task
-bloon attach TASK ./img.png --label "Screenshot"
-bloon attachments TASK              # List attachments
-bloon detach TASK a1b2c3            # Detach by hash prefix
-bloon export-attachment HASH ~/out  # Export to file
-bloon gc --attachments              # Clean orphaned attachments
-bloon verify --attachments          # Check integrity
+bloon attachment add TASK ./file.pdf        # Attach file to task
+bloon attachment add TASK ./img.png --label "Screenshot"
+bloon attachment list TASK              # List attachments
+bloon attachment remove TASK a1b2c3     # Remove by hash prefix
+bloon attachment export HASH ~/out      # Export to file
+bloon attachment show HASH              # Output content to stdout
+bloon gc --attachments                  # Clean orphaned attachments
+bloon verify --attachments              # Check integrity
 ```
 
 ### Blocking
@@ -179,6 +180,8 @@ bloon unblock TASK_ID --from "..."  # Remove external blocker
 bloon project list                  # List projects
 bloon project add NAME --prefix XX  # Register project
 bloon project migrate               # Migrate task IDs after prefix change
+bloon project set-path NAME PATH    # Set filesystem path
+bloon project detect-path NAME      # Auto-detect project path
 ```
 
 ### Bulk Operations
