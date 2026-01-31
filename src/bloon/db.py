@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
@@ -133,6 +133,36 @@ CREATE TABLE IF NOT EXISTS task_attachments (
 
 CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    task_id TEXT,
+    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    ended_at DATETIME,
+    transcript_path TEXT,
+    model TEXT,
+    context_used_pct REAL,
+    total_cost_usd REAL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_work_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    session_id TEXT,
+    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+    event_type TEXT NOT NULL,
+    note TEXT,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_task ON sessions(task_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at);
+CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id);
+CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id);
+CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type);
 """
 
 
@@ -357,6 +387,47 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         if "has_project_config" not in columns:
             conn.execute("ALTER TABLE projects ADD COLUMN has_project_config INTEGER DEFAULT 0")
         conn.execute("UPDATE schema_version SET version = 8")
+
+    # Migration to v9: add sessions and task_work_log tables
+    if current_version < 9:
+        # Create sessions table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                task_id TEXT,
+                started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                ended_at DATETIME,
+                transcript_path TEXT,
+                model TEXT,
+                context_used_pct REAL,
+                total_cost_usd REAL,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+            )
+        """)
+
+        # Create task_work_log table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_work_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                session_id TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                event_type TEXT NOT NULL,
+                note TEXT,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
+            )
+        """)
+
+        # Create indexes
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_task ON sessions(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type)")
+
+        conn.execute("UPDATE schema_version SET version = 9")
 
     conn.commit()
 
@@ -1653,3 +1724,320 @@ def gc_attachments(
             deleted.append(attachment)
 
     return deleted
+
+
+# =============================================================================
+# Session tracking operations
+# =============================================================================
+
+
+def create_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    task_id: Optional[str] = None,
+    transcript_path: Optional[str] = None,
+    model: Optional[str] = None,
+) -> dict:
+    """Create a new session record.
+
+    Sessions are created at the start of a Claude Code session.
+    The task_id can be set later via update_session when focus is determined.
+
+    Args:
+        conn: Database connection
+        session_id: UUID from Claude Code
+        task_id: Optional task being worked on (can be set later)
+        transcript_path: Path to the transcript file
+        model: Model name (e.g., "claude-sonnet-4")
+
+    Returns:
+        The created session record.
+    """
+    now = datetime.now().isoformat()
+    conn.execute(
+        """
+        INSERT INTO sessions (id, task_id, started_at, transcript_path, model)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (session_id, task_id, now, transcript_path, model),
+    )
+    conn.commit()
+    return get_session(conn, session_id)
+
+
+def get_session(conn: sqlite3.Connection, session_id: str) -> Optional[dict]:
+    """Get a session by ID."""
+    cursor = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def update_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    **fields,
+) -> Optional[dict]:
+    """Update session fields.
+
+    Common updates:
+    - task_id: When focus is determined
+    - ended_at: When session ends cleanly
+    - context_used_pct: Periodic updates from status line
+    - total_cost_usd: Periodic updates from status line
+
+    Returns:
+        The updated session, or None if not found.
+    """
+    if not fields:
+        return get_session(conn, session_id)
+
+    set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
+    values = list(fields.values()) + [session_id]
+
+    conn.execute(f"UPDATE sessions SET {set_clause} WHERE id = ?", values)
+    conn.commit()
+    return get_session(conn, session_id)
+
+
+def end_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    context_used_pct: Optional[float] = None,
+    total_cost_usd: Optional[float] = None,
+) -> Optional[dict]:
+    """Mark a session as ended.
+
+    Sets ended_at to current time. Called when session ends cleanly.
+    If the session crashes (context exhaustion), ended_at remains NULL.
+    """
+    now = datetime.now().isoformat()
+    fields = {"ended_at": now}
+    if context_used_pct is not None:
+        fields["context_used_pct"] = context_used_pct
+    if total_cost_usd is not None:
+        fields["total_cost_usd"] = total_cost_usd
+    return update_session(conn, session_id, **fields)
+
+
+def list_sessions(
+    conn: sqlite3.Connection,
+    task_id: Optional[str] = None,
+    include_ended: bool = True,
+    limit: int = 50,
+) -> list[dict]:
+    """List sessions, optionally filtered by task.
+
+    Args:
+        conn: Database connection
+        task_id: Filter to sessions for this task
+        include_ended: Include ended sessions (default True)
+        limit: Maximum number of sessions to return
+
+    Returns:
+        List of sessions, most recent first.
+    """
+    conditions = []
+    params = []
+
+    if task_id:
+        conditions.append("task_id = ?")
+        params.append(task_id)
+
+    if not include_ended:
+        conditions.append("ended_at IS NULL")
+
+    where = " AND ".join(conditions) if conditions else "1=1"
+    params.append(limit)
+
+    cursor = conn.execute(
+        f"SELECT * FROM sessions WHERE {where} ORDER BY started_at DESC LIMIT ?",
+        params,
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_interrupted_sessions(conn: sqlite3.Connection) -> list[dict]:
+    """Get sessions that didn't end cleanly (crashed/context exhaustion).
+
+    A session is considered interrupted if:
+    - ended_at is NULL
+    - started_at is older than 1 hour (to avoid false positives for active sessions)
+
+    Returns:
+        List of interrupted sessions.
+    """
+    cursor = conn.execute(
+        """
+        SELECT * FROM sessions
+        WHERE ended_at IS NULL
+          AND started_at < datetime('now', '-1 hour')
+        ORDER BY started_at DESC
+        """
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_active_session_for_task(
+    conn: sqlite3.Connection,
+    task_id: str,
+) -> Optional[dict]:
+    """Get the currently active session for a task.
+
+    Returns the most recent session for the task that hasn't ended.
+    """
+    cursor = conn.execute(
+        """
+        SELECT * FROM sessions
+        WHERE task_id = ? AND ended_at IS NULL
+        ORDER BY started_at DESC
+        LIMIT 1
+        """,
+        (task_id,),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    return dict(row)
+
+
+def get_total_session_time(
+    conn: sqlite3.Connection,
+    task_id: str,
+) -> int:
+    """Get total time spent on a task across all sessions.
+
+    Returns time in seconds. Only counts completed sessions.
+    """
+    cursor = conn.execute(
+        """
+        SELECT SUM(
+            CAST((julianday(ended_at) - julianday(started_at)) * 86400 AS INTEGER)
+        ) as total_seconds
+        FROM sessions
+        WHERE task_id = ? AND ended_at IS NOT NULL
+        """,
+        (task_id,),
+    )
+    row = cursor.fetchone()
+    return row["total_seconds"] or 0
+
+
+# =============================================================================
+# Task work log operations
+# =============================================================================
+
+# Valid work log event types
+WORK_LOG_EVENT_TYPES = {
+    "started",      # Started working on task
+    "paused",       # Paused work (switching focus)
+    "resumed",      # Resumed after pause
+    "completed",    # Task marked done
+    "checkpoint",   # Progress checkpoint (context getting high)
+    "note",         # General progress note
+}
+
+
+def add_work_log(
+    conn: sqlite3.Connection,
+    task_id: str,
+    event_type: str,
+    session_id: Optional[str] = None,
+    note: Optional[str] = None,
+) -> int:
+    """Add an entry to the task work log.
+
+    Args:
+        conn: Database connection
+        task_id: The task this log entry is for
+        event_type: One of WORK_LOG_EVENT_TYPES
+        session_id: Optional session this occurred in
+        note: Optional note/description
+
+    Returns:
+        The ID of the created log entry.
+    """
+    if event_type not in WORK_LOG_EVENT_TYPES:
+        raise ValueError(
+            f"Invalid event_type: {event_type}. Must be one of: {WORK_LOG_EVENT_TYPES}"
+        )
+
+    now = datetime.now().isoformat()
+    cursor = conn.execute(
+        """
+        INSERT INTO task_work_log (task_id, session_id, timestamp, event_type, note)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (task_id, session_id, now, event_type, note),
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def get_work_log(
+    conn: sqlite3.Connection,
+    task_id: str,
+    limit: int = 50,
+) -> list[dict]:
+    """Get work log entries for a task.
+
+    Args:
+        conn: Database connection
+        task_id: The task to get log entries for
+        limit: Maximum entries to return
+
+    Returns:
+        List of log entries, most recent first.
+    """
+    cursor = conn.execute(
+        """
+        SELECT * FROM task_work_log
+        WHERE task_id = ?
+        ORDER BY timestamp DESC
+        LIMIT ?
+        """,
+        (task_id, limit),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def get_recent_work_log(
+    conn: sqlite3.Connection,
+    session_id: Optional[str] = None,
+    limit: int = 20,
+) -> list[dict]:
+    """Get recent work log entries across all tasks.
+
+    Args:
+        conn: Database connection
+        session_id: Filter to a specific session
+        limit: Maximum entries to return
+
+    Returns:
+        List of log entries with task info, most recent first.
+    """
+    if session_id:
+        cursor = conn.execute(
+            """
+            SELECT wl.*, t.title as task_title
+            FROM task_work_log wl
+            JOIN tasks t ON wl.task_id = t.id
+            WHERE wl.session_id = ?
+            ORDER BY wl.timestamp DESC
+            LIMIT ?
+            """,
+            (session_id, limit),
+        )
+    else:
+        cursor = conn.execute(
+            """
+            SELECT wl.*, t.title as task_title
+            FROM task_work_log wl
+            JOIN tasks t ON wl.task_id = t.id
+            ORDER BY wl.timestamp DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    return [dict(row) for row in cursor.fetchall()]
