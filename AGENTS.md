@@ -51,7 +51,30 @@ bloon attachment list --all           # List all attachments
 bloon attachment remove <task> <hash> # Unlink attachment from task
 bloon attachment export <hash> <dest> # Export attachment to file
 bloon attachment show <hash>          # Output attachment to stdout
+
+# Session tracking (for Claude Code integration)
+bloon session start [task] --session-id <id>  # Start tracking a session
+bloon session end <session-id>                # End a session
+bloon session update <session-id> --task <id> # Link session to task
+bloon session list [task]                     # List sessions
+bloon time <task>                             # Show total time on task
+bloon focus <task>                            # Set current task focus
+bloon unfocus                                 # Clear task focus
 ```
+
+## Claude Code Hooks
+
+Bloon integrates with Claude Code via lifecycle hooks. See `hooks/README.md` for setup.
+
+```bash
+# Quick setup
+mkdir -p .claude/hooks
+cp /path/to/bloon/hooks/*.sh .claude/hooks/
+chmod +x .claude/hooks/*.sh
+# Merge hooks/settings-template.json into .claude/settings.json
+```
+
+**Key concept:** Context exhaustion (running out of context mid-task) is the primary failure mode. SessionEnd hooks may not fire during a crash. Use incremental checkpointing via PostToolUse hooks to persist progress.
 
 ## Quick Commands
 

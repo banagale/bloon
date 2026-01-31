@@ -1,0 +1,145 @@
+# Bloon Claude Code Hooks
+
+These hook scripts integrate bloon session tracking with Claude Code's lifecycle events.
+
+## Quick Setup
+
+1. Copy hook scripts to your project:
+   ```bash
+   mkdir -p .claude/hooks
+   cp /path/to/bloon/hooks/*.sh .claude/hooks/
+   chmod +x .claude/hooks/*.sh
+   ```
+
+2. Add hook configuration to `.claude/settings.json`:
+   ```bash
+   # If you don't have a settings.json, copy the template
+   cp /path/to/bloon/hooks/settings-template.json .claude/settings.json
+
+   # Or merge the hooks section into your existing settings
+   ```
+
+3. Set your current task focus:
+   ```bash
+   bloon focus bl-123
+   ```
+
+4. Start Claude Code - sessions will be tracked automatically!
+
+## How It Works
+
+### Session Lifecycle
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Claude Code starts                                             │
+│       │                                                         │
+│       ▼                                                         │
+│  SessionStart hook fires                                        │
+│       │                                                         │
+│       ▼                                                         │
+│  bloon-session-start.sh                                         │
+│    - Reads .claude/current-task                                 │
+│    - Creates session record in bloon                            │
+│    - Links session to task if focused                           │
+│       │                                                         │
+│       ▼                                                         │
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │  Work happens...                                        │    │
+│  │    - PostToolUse hooks checkpoint after commits         │    │
+│  │    - Progress tracked incrementally                     │    │
+│  └─────────────────────────────────────────────────────────┘    │
+│       │                                                         │
+│       ▼                                                         │
+│  SessionEnd hook fires (if clean exit)                          │
+│       │                                                         │
+│       ▼                                                         │
+│  bloon-session-end.sh                                           │
+│    - Marks session as ended                                     │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Why Incremental Checkpoints Matter
+
+**Context exhaustion is the primary failure mode.** When Claude runs out of context:
+- The session crashes immediately
+- SessionEnd hook NEVER fires
+- All progress tracking must already be persisted
+
+The `bloon-checkpoint.sh` hook solves this by:
+- Running after each Bash command
+- Detecting git commits and bloon commands
+- Recording progress as task comments
+
+## Scripts
+
+### bloon-session-start.sh
+
+Runs at session start (startup and resume events).
+
+- Reads `session_id` and `transcript_path` from JSON stdin
+- Checks `.claude/current-task` for focused task
+- Creates session record via `bloon session start`
+- Returns additional context for Claude
+
+### bloon-session-end.sh
+
+Runs at session end (best effort).
+
+- Marks session as ended via `bloon session end`
+- **Warning**: May not fire on context exhaustion
+
+### bloon-checkpoint.sh
+
+Runs after Bash commands (PostToolUse).
+
+- Detects checkpoint-worthy actions:
+  - Git commits
+  - `bloon done` (task completion)
+  - `bloon archive`, `bloon block`, etc.
+- Records as task comment
+
+## Commands
+
+Set focus before starting Claude:
+```bash
+bloon focus bl-123      # Set current task
+bloon unfocus           # Clear focus
+```
+
+View session data:
+```bash
+bloon session list bl-123   # Sessions for a task
+bloon time bl-123           # Total time on task
+```
+
+## Customization
+
+### Adding More Checkpoint Triggers
+
+Edit `bloon-checkpoint.sh` to detect additional patterns:
+
+```bash
+# Example: checkpoint after running tests
+if echo "$COMMAND" | grep -qE '^(npm test|pytest|cargo test)'; then
+    CHECKPOINT_NOTE="Tests run"
+fi
+```
+
+### Project-Specific Settings
+
+Put hooks in `.claude/settings.local.json` for per-project settings that aren't committed to git.
+
+## Troubleshooting
+
+### Hooks not firing
+
+1. Check `/hooks` menu in Claude Code
+2. Run `claude --debug` to see hook execution
+3. Verify scripts are executable: `chmod +x .claude/hooks/*.sh`
+
+### Session not linked to task
+
+1. Ensure `bloon focus <task-id>` was run
+2. Check `.claude/current-task` file exists
+3. Verify task exists: `bloon show <task-id>`
