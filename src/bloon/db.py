@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT PRIMARY KEY,
     prefix TEXT NOT NULL UNIQUE,
     next_seq INTEGER DEFAULT 1,
+    path TEXT,
+    has_project_config INTEGER DEFAULT 0,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -345,6 +347,16 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         if "description" not in columns:
             conn.execute("ALTER TABLE task_refs ADD COLUMN description TEXT")
         conn.execute("UPDATE schema_version SET version = 7")
+
+    # Migration to v8: add path and has_project_config to projects
+    if current_version < 8:
+        cursor = conn.execute("PRAGMA table_info(projects)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "path" not in columns:
+            conn.execute("ALTER TABLE projects ADD COLUMN path TEXT")
+        if "has_project_config" not in columns:
+            conn.execute("ALTER TABLE projects ADD COLUMN has_project_config INTEGER DEFAULT 0")
+        conn.execute("UPDATE schema_version SET version = 8")
 
     conn.commit()
 
@@ -771,6 +783,21 @@ def list_projects(conn: sqlite3.Connection) -> list[dict]:
     """List all projects."""
     cursor = conn.execute("SELECT * FROM projects ORDER BY name")
     return [dict(row) for row in cursor.fetchall()]
+
+
+def update_project_path(
+    conn: sqlite3.Connection,
+    name: str,
+    path: Optional[str],
+    has_project_config: bool = False,
+) -> bool:
+    """Update the path for a project. Returns True if project was found."""
+    cursor = conn.execute(
+        "UPDATE projects SET path = ?, has_project_config = ? WHERE name = ?",
+        (path, 1 if has_project_config else 0, name),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
 
 
 def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:

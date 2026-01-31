@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Optional
 
 import click
@@ -69,6 +70,7 @@ from bloon.db import (
     search_tasks,
     set_project_next_seq,
     unlink_attachment,
+    update_project_path,
     update_task,
     update_task_id,
     VALID_LINK_TYPES,
@@ -2179,26 +2181,122 @@ def project_list(json_output):
         console.print("Use 'bloon project add <name>' to register a project")
         return
 
+    # Check if any projects have paths set
+    any_paths = any(proj.get("path") for proj in projects)
+
     # Get task counts per project
     table = Table(show_header=True)
     table.add_column("Project", style="cyan")
     table.add_column("Prefix", style="green")
     table.add_column("Next ID")
     table.add_column("Tasks", justify="right")
+    if any_paths:
+        table.add_column("Path", style="dim")
 
     for proj in projects:
         # Count tasks for this project
         tasks = list_tasks(conn, project=proj["name"], include_done=True, include_archived=True)
         task_count = len(tasks)
 
-        table.add_row(
+        row = [
             proj["name"],
             f"{proj['prefix']}-",
             f"{proj['prefix']}-{proj['next_seq']}",
             str(task_count),
-        )
+        ]
+        if any_paths:
+            path = proj.get("path") or ""
+            # Shorten home directory for display
+            if path.startswith(str(Path.home())):
+                path = "~" + path[len(str(Path.home())):]
+            row.append(path)
+
+        table.add_row(*row)
 
     console.print(table)
+
+
+@project.command("set-path")
+@click.argument("name")
+@click.argument("path", type=click.Path(exists=True, file_okay=False, resolve_path=True))
+def project_set_path(name, path):
+    """Set the filesystem path for a project.
+
+    PATH must be an existing directory. The command will also check for
+    project-config.yaml in the directory.
+    """
+    conn = get_db()
+
+    project = get_project(conn, name)
+    if not project:
+        console.print(f"[red]Project '{name}' not found[/red]")
+        sys.exit(1)
+
+    # Check for project-config.yaml
+    config_path = Path(path) / "project-config.yaml"
+    has_config = config_path.exists()
+
+    update_project_path(conn, name, path, has_config)
+
+    console.print(f"Set path for [cyan]{name}[/cyan]: {path}")
+    if has_config:
+        console.print("[dim]Found project-config.yaml[/dim]")
+
+
+@project.command("detect-path")
+@click.argument("name")
+@click.option("--set", "do_set", is_flag=True, help="Automatically set the path if found")
+def project_detect_path(name, do_set):
+    """Detect the filesystem path for a project.
+
+    Searches common locations for a directory matching the project name:
+    - ~/code/projects/
+    - ~/code/consulting/
+    - ~/code/
+    - ~/projects/
+    """
+    conn = get_db()
+
+    project = get_project(conn, name)
+    if not project:
+        console.print(f"[red]Project '{name}' not found[/red]")
+        sys.exit(1)
+
+    # Search locations
+    search_paths = [
+        Path.home() / "code" / "projects",
+        Path.home() / "code" / "consulting",
+        Path.home() / "code",
+        Path.home() / "projects",
+    ]
+
+    found_path = None
+    for base in search_paths:
+        candidate = base / name
+        if candidate.is_dir():
+            found_path = candidate
+            break
+
+    if not found_path:
+        console.print(f"[yellow]Could not find directory for '{name}'[/yellow]")
+        console.print("[dim]Searched: " + ", ".join(str(p) for p in search_paths) + "[/dim]")
+        console.print(f"Use 'bloon project set-path {name} /path/to/project' to set manually")
+        sys.exit(1)
+
+    # Check for project-config.yaml
+    config_path = found_path / "project-config.yaml"
+    has_config = config_path.exists()
+
+    console.print(f"Found: [green]{found_path}[/green]")
+    if has_config:
+        console.print("[dim]Has project-config.yaml[/dim]")
+
+    if do_set:
+        update_project_path(conn, name, str(found_path), has_config)
+        console.print(f"[green]Path set for {name}[/green]")
+    else:
+        console.print(f"[dim]Run with --set to save, or:[/dim]")
+        console.print(f"  bloon project set-path {name} {found_path}")
 
 
 @project.command("migrate")
