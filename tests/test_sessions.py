@@ -1,8 +1,12 @@
 """Tests for session tracking database operations."""
 
+import json
 import tempfile
 from pathlib import Path
 
+from click.testing import CliRunner
+
+from bloon.cli import main
 from bloon.db import (
     add_work_log,
     create_project,
@@ -22,6 +26,15 @@ from bloon.db import (
     update_session,
     WORK_LOG_EVENT_TYPES,
 )
+
+
+def _extract_task_id(output: str) -> str:
+    """Extract task ID from CLI output."""
+    for line in output.splitlines():
+        if "Created" in line:
+            parts = line.split()
+            return parts[1].rstrip(":")
+    return output.split()[1].rstrip(":")
 
 
 def test_create_session():
@@ -486,3 +499,223 @@ def test_fresh_install_schema_v9():
             "SELECT name FROM sqlite_master WHERE type='table' AND name='task_work_log'"
         )
         assert cursor.fetchone() is not None
+
+
+# =============================================================================
+# CLI Tests
+# =============================================================================
+
+
+def test_cli_session_start():
+    """Test bloon session start command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Start session
+        result = runner.invoke(
+            main,
+            ["session", "start", task_id, "--session-id", "test-session-123"],
+        )
+        assert result.exit_code == 0
+        assert "Started session" in result.output
+        assert "test-ses" in result.output  # Truncated ID
+
+        # Verify in database
+        conn = get_connection(db_path)
+        sess = get_session(conn, "test-session-123")
+        assert sess is not None
+        assert sess["task_id"] == task_id
+
+
+def test_cli_session_start_json():
+    """Test bloon session start with JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(
+            main,
+            ["session", "start", "--session-id", "json-session-456", "--json"],
+        )
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["id"] == "json-session-456"
+        assert data["task_id"] is None
+
+
+def test_cli_session_end():
+    """Test bloon session end command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and start session
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        runner.invoke(
+            main,
+            ["session", "start", "te-1", "--session-id", "end-test-session"],
+        )
+
+        # End session
+        result = runner.invoke(
+            main,
+            ["session", "end", "end-test-session", "--context-pct", "75.5", "--cost", "0.25"],
+        )
+        assert result.exit_code == 0
+        assert "Ended session" in result.output
+
+        # Verify in database
+        conn = get_connection(db_path)
+        sess = get_session(conn, "end-test-session")
+        assert sess["ended_at"] is not None
+        assert sess["context_used_pct"] == 75.5
+        assert sess["total_cost_usd"] == 0.25
+
+
+def test_cli_session_list():
+    """Test bloon session list command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and sessions
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["session", "start", "te-1", "--session-id", "list-sess-1"])
+        runner.invoke(main, ["session", "start", "te-1", "--session-id", "list-sess-2"])
+
+        # List sessions for task
+        result = runner.invoke(main, ["session", "list", "te-1"])
+        assert result.exit_code == 0
+        assert "list-ses" in result.output
+
+        # List with JSON
+        result = runner.invoke(main, ["session", "list", "te-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 2
+
+
+def test_cli_time():
+    """Test bloon time command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+
+        # Create completed session directly in DB
+        conn = get_connection(db_path)
+        conn.execute(
+            """
+            INSERT INTO sessions (id, task_id, started_at, ended_at)
+            VALUES (?, ?, datetime('now', '-1 hour'), datetime('now'))
+            """,
+            ("time-test-sess", "te-1"),
+        )
+        conn.commit()
+
+        # Check time
+        result = runner.invoke(main, ["time", "te-1"])
+        assert result.exit_code == 0
+        assert "1h" in result.output or "59m" in result.output  # Allow slight variation
+
+        # JSON output
+        result = runner.invoke(main, ["time", "te-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["task_id"] == "te-1"
+        assert data["total_seconds"] > 3500  # Close to 1 hour
+
+
+def test_cli_focus_unfocus():
+    """Test bloon focus and unfocus commands."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
+
+        # Focus on task
+        result = runner.invoke(main, ["focus", "te-1"])
+        assert result.exit_code == 0
+        assert "Focus set to" in result.output
+
+        # Verify file was created
+        task_file = Path(".claude/current-task")
+        assert task_file.exists()
+        assert task_file.read_text().strip() == "te-1"
+
+        # Unfocus
+        result = runner.invoke(main, ["unfocus"])
+        assert result.exit_code == 0
+        assert "Cleared focus" in result.output
+
+        # File should be removed
+        assert not task_file.exists()
+
+
+def test_cli_focus_json():
+    """Test bloon focus with JSON output."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
+
+        result = runner.invoke(main, ["focus", "te-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["task_id"] == "te-1"
+        assert "current-task" in data["file"]
+
+
+def test_cli_session_update():
+    """Test bloon session update command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and session
+        runner.invoke(main, ["add", "Update task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["session", "start", "--session-id", "update-sess-1"])
+
+        # Update session to link to task
+        result = runner.invoke(
+            main,
+            ["session", "update", "update-sess-1", "--task", "te-1", "--context-pct", "45.0"],
+        )
+        assert result.exit_code == 0
+        assert "Updated session" in result.output
+
+        # Verify
+        conn = get_connection(db_path)
+        sess = get_session(conn, "update-sess-1")
+        assert sess["task_id"] == "te-1"
+        assert sess["context_used_pct"] == 45.0
+
+
+def test_cli_session_group_help():
+    """Test bloon session --help."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["session", "--help"])
+    assert result.exit_code == 0
+    assert "Track work sessions" in result.output
+    assert "start" in result.output
+    assert "end" in result.output
+    assert "list" in result.output
+    assert "update" in result.output
