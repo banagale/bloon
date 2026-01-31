@@ -14,7 +14,15 @@ Bloon is a CLI-first cross-project task manager. It provides a unified view of t
 
 **CLI design principle: Be flexible on syntax, strict on semantics.**
 
-AI agents are primary users of bloon. The CLI accepts common variations:
+AI agents are the primary operators of bloon. The user expresses intent ("let's work on bl-73") and the AI invokes the appropriate commands. Users rarely run bloon directly.
+
+This means:
+- CLI should match what AIs naturally expect/hallucinate
+- New features often come from AIs trying commands that don't exist yet
+- Aliases and variations accommodate different AI "dialects"
+- JSON output is first-class for AI parsing
+
+The CLI accepts common variations:
 - Priority: `1`, `p1`, `P1`, `high`, `urgent` all valid
 - Commands: `projects` → `project list`, `tasks` → `list`
 
