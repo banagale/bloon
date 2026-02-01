@@ -1532,6 +1532,13 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         add_event(conn, task_id, "closed", event_metadata)
         conn.commit()
 
+        # Clear focus if this task was the current focus
+        current_focus = get_current_task()
+        if current_focus == task_id:
+            clear_current_task()
+            if not json_output:
+                console.print(f"  Cleared focus (was current task)")
+
         if json_output:
             output = task_to_dict(updated)
             if git_context:
