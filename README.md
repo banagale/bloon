@@ -34,7 +34,8 @@ The basics you'd expect:
 
 Features for AI-assisted workflows:
 
-- **Session tracking** - Know which Claude/Codex session created each task
+- **Session tracking** - Link conversations to tasks, detect interrupted sessions
+- **Work alignment** - Focus tracking, time logging, status line integration
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
@@ -184,6 +185,36 @@ bloon project set-path NAME PATH    # Set filesystem path
 bloon project detect-path NAME      # Auto-detect project path
 ```
 
+### Work Alignment
+
+Track focus and time across sessions. Detect interrupted sessions for crash recovery.
+
+```bash
+bloon focus TASK_ID             # Set current task (writes .claude/current-task)
+bloon unfocus                   # Clear focus
+bloon time TASK_ID              # Total time spent across sessions
+bloon session list              # List all sessions
+bloon session list TASK_ID      # Sessions for a task
+bloon session check             # Check for interrupted sessions
+```
+
+### Hooks
+
+Install Claude Code hooks for automatic session tracking:
+
+```bash
+bloon hooks install             # Install to current project
+bloon hooks install --global    # Install to ~/.claude/ for all projects
+bloon hooks status              # Check installation status
+```
+
+Hooks provide:
+- **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
+- **SessionEnd** - End session (best effort, may not fire on context exhaustion)
+- **PostToolUse** - Checkpoint on git commits for crash recovery
+- **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
+- **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
 ### Bulk Operations
 
 ```bash
@@ -219,7 +250,7 @@ database:
 
 ## AI Integration
 
-Bloon auto-detects AI sessions from environment variables:
+Bloon is designed for AI-operated workflows. It auto-detects sessions from environment variables:
 
 | Variable | Source |
 |----------|--------|
@@ -227,19 +258,27 @@ Bloon auto-detects AI sessions from environment variables:
 | `CODEX_SESSION_ID` | Codex |
 | `GEMINI_SESSION_ID` | Gemini |
 
-Tasks created during AI sessions are tagged with the session ID for traceability.
+### Claude Code Integration
 
-### Claude Code Skill
-
-A skill file is included for Claude Code users at `skill/SKILL.md`. Install it to enable natural language task management:
+For full integration with Claude Code, install hooks and the skill:
 
 ```bash
-# Link the skill to Claude Code
+# Install hooks for session tracking
+bloon hooks install --global
+
+# Link the skill for natural language
 mkdir -p ~/.claude/skills
 ln -s /path/to/bloon/skill ~/.claude/skills/bloon
 ```
 
-Once installed, Claude Code responds to natural prompts like:
+**Hooks provide:**
+- Automatic session start/end tracking
+- Interrupted session detection with recovery context
+- Checkpoint logging on git commits
+- Task ID detection in conversation (triggers focus)
+- Status line showing task, context %, time, cost
+
+**Skill enables prompts like:**
 - "What should I work on?"
 - "Add a task for fixing the login bug"
 - "Mark that as done"
