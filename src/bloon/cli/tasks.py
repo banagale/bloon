@@ -1375,6 +1375,67 @@ def log(task_id, limit, show_all, since, json_output):
 
 
 @main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--limit", type=int, default=50, help="Number of commits (default: 50)")
+@click.option("--all", "show_all", is_flag=True, help="Show all commits (no limit)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def commits(task_id, limit, show_all, json_output):
+    """Show commit history for a task.
+
+    Extracts git commit information from checkpoint events logged by the
+    git post-commit hook.
+
+    Example:
+        bloon commits bl-116
+    """
+    import re
+
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Get checkpoint events from activity log
+    if show_all:
+        limit = 10000
+
+    activities = get_activity(conn, task_id, event_types=["checkpoint"], limit=limit)
+
+    # Parse commit info from checkpoint notes
+    # Format: "Commit abc1234: commit message here"
+    commit_pattern = re.compile(r"^Commit ([a-f0-9]+):\s*(.*)$", re.IGNORECASE)
+
+    commit_list = []
+    for a in activities:
+        note = a.get("note", "")
+        match = commit_pattern.match(note)
+        if match:
+            commit_list.append({
+                "hash": match.group(1),
+                "message": match.group(2),
+                "timestamp": a.get("created_at"),
+                "session_id": a.get("session_id"),
+            })
+
+    if json_output:
+        click.echo(json.dumps(commit_list, indent=2))
+        return
+
+    if not commit_list:
+        console.print(f"[dim]No commits found for {task_id}[/dim]")
+        return
+
+    console.print(f"[bold]# {task_id}: Commits ({len(commit_list)})[/bold]")
+    console.print()
+
+    for c in commit_list:
+        ts = c["timestamp"][:16].replace("T", " ") if c.get("timestamp") else ""
+        console.print(f"  [yellow]{c['hash']}[/yellow]  {ts}  {c['message']}")
+
+
+@main.command()
 @click.argument("source_id", type=TASK_ID)
 @click.argument("link_type")
 @click.argument("target_id", type=TASK_ID)
