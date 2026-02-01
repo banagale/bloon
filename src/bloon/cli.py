@@ -1545,6 +1545,10 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             event_metadata["duplicate_of"] = duplicate_of
 
         add_event(conn, task_id, "closed", event_metadata)
+
+        # Log to work_log for pulse tracking
+        session_id = os.environ.get("CLAUDE_SESSION_ID")
+        add_work_log(conn, task_id, "completed", session_id, note or "Task completed")
         conn.commit()
 
         # Clear focus if this task was the current focus
