@@ -1,8 +1,6 @@
 """Bloon CLI entry point."""
 
-import csv
 import importlib.resources
-import io
 import json
 import os
 import shutil
@@ -13,11 +11,9 @@ from pathlib import Path
 from typing import Optional
 
 import click
-from rich.console import Console
 from rich.table import Table
 from rich.tree import Tree
 
-from bloon import __version__
 from bloon.config import (
     get_db_path,
     get_default_owner,
@@ -91,537 +87,41 @@ from bloon.db import (
     WORK_LOG_EVENT_TYPES,
 )
 from bloon.ids import is_valid_id
-import subprocess
 
-console = Console()
-error_console = Console(stderr=True)
-
-
-class PriorityType(click.ParamType):
-    """Custom Click type that accepts flexible priority formats.
-
-    Accepts: 0-3, p0-p3, P0-P3, high/medium/low/lowest, urgent/normal
-    Normalizes to integer 0-3 (0=highest priority).
-    """
-
-    name = "priority"
-
-    PRIORITY_MAP = {
-        # Direct integers
-        "0": 0,
-        "1": 1,
-        "2": 2,
-        "3": 3,
-        # P-prefixed (common AI pattern)
-        "p0": 0,
-        "p1": 1,
-        "p2": 2,
-        "p3": 3,
-        # Word forms
-        "urgent": 0,
-        "high": 1,
-        "medium": 2,
-        "normal": 2,
-        "low": 3,
-        "lowest": 3,
-        "none": 3,
-        "backlog": 3,
-    }
-
-    def convert(self, value, param, ctx):
-        if value is None:
-            return None
-        if isinstance(value, int):
-            if 0 <= value <= 3:
-                return value
-            self.fail(f"Priority must be 0-3, got {value}", param, ctx)
-
-        normalized = str(value).lower().strip()
-        if normalized in self.PRIORITY_MAP:
-            return self.PRIORITY_MAP[normalized]
-
-        # Try parsing as int directly
-        try:
-            int_val = int(normalized)
-            if 0 <= int_val <= 3:
-                return int_val
-            self.fail(f"Priority must be 0-3, got {int_val}", param, ctx)
-        except ValueError:
-            pass
-
-        valid = "0-3, p0-p3, high, medium, low, urgent"
-        self.fail(f"Invalid priority '{value}'. Valid: {valid}", param, ctx)
-
-
-PRIORITY = PriorityType()
-
-
-class TaskIdType(click.ParamType):
-    """Custom Click type that normalizes task IDs to lowercase.
-
-    Task IDs are stored lowercase (e.g., bl-53) but users may type
-    BL-53, Bl-53, etc. This accepts any case.
-    """
-
-    name = "task_id"
-
-    def convert(self, value, param, ctx):
-        if value is None:
-            return None
-        return str(value).lower().strip()
-
-
-TASK_ID = TaskIdType()
-
-
-def get_git_context() -> Optional[dict]:
-    """Get current git commit and branch, or None if not in git repo."""
-    try:
-        commit = (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL
-            )
-            .decode()
-            .strip()
-        )
-        branch = (
-            subprocess.check_output(
-                ["git", "rev-parse", "--abbrev-ref", "HEAD"], stderr=subprocess.DEVNULL
-            )
-            .decode()
-            .strip()
-        )
-        return {"commit": commit, "branch": branch}
-    except Exception:
-        return None
-
-
-def get_db():
-    """Get database connection, initializing if needed."""
-    db_path = get_db_path()
-    conn = get_connection(db_path)
-    init_db(conn)
-    return conn
-
-
-def parse_date(date_str: str) -> Optional[str]:
-    """Parse date string to ISO format.
-
-    Supports:
-    - ISO format: 2026-01-15
-    - Relative: +7d, +2w
-    - Keywords: today, tomorrow, monday, next monday
-    """
-    if not date_str:
-        return None
-
-    date_str = date_str.lower().strip()
-
-    # Relative dates
-    if date_str.startswith("+"):
-        num = int(date_str[1:-1])
-        unit = date_str[-1]
-        if unit == "d":
-            delta = timedelta(days=num)
-        elif unit == "w":
-            delta = timedelta(weeks=num)
-        else:
-            raise click.BadParameter(f"Unknown time unit: {unit}")
-        return (datetime.now() + delta).strftime("%Y-%m-%d")
-
-    # Keywords
-    today = datetime.now()
-    if date_str == "today":
-        return today.strftime("%Y-%m-%d")
-    elif date_str == "tomorrow":
-        return (today + timedelta(days=1)).strftime("%Y-%m-%d")
-
-    # Try ISO format
-    try:
-        datetime.strptime(date_str, "%Y-%m-%d")
-        return date_str
-    except ValueError:
-        pass
-
-    raise click.BadParameter(f"Cannot parse date: {date_str}")
-
-
-def parse_due_within(due_within: str) -> int:
-    """Parse due-within string to days."""
-    if due_within.endswith("d"):
-        return int(due_within[:-1])
-    elif due_within.endswith("w"):
-        return int(due_within[:-1]) * 7
-    else:
-        return int(due_within)
-
-
-def format_date(date_str: Optional[str]) -> str:
-    """Format date for display."""
-    if not date_str:
-        return "-"
-    try:
-        dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
-        return dt.strftime("%b %d")
-    except (ValueError, TypeError):
-        return date_str[:10] if date_str else "-"
-
-
-def parse_ref(ref_str: str) -> tuple[str, str]:
-    """Parse ref string into (type, value)."""
-    if ":" not in ref_str:
-        raise click.BadParameter(f"Invalid ref format: {ref_str} (expected type:value)")
-    ref_type, ref_value = ref_str.split(":", 1)
-    return ref_type, ref_value
-
-
-def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dict]:
-    """Get all descendant tasks of a parent (recursive).
-
-    Uses the all_tasks list to find descendants efficiently.
-    """
-    # Build a lookup by parent_id
-    children_by_parent = {}
-    for task in all_tasks:
-        pid = task.get("parent_id")
-        if pid:
-            if pid not in children_by_parent:
-                children_by_parent[pid] = []
-            children_by_parent[pid].append(task)
-
-    # Recursively collect all descendants
-    result = []
-    to_process = [parent_id]
-
-    while to_process:
-        current_parent = to_process.pop()
-        children = children_by_parent.get(current_parent, [])
-        for child in children:
-            result.append(child)
-            to_process.append(child["id"])
-
-    return result
-
-
-def task_to_dict(
-    task: dict,
-    refs: Optional[list] = None,
-    attachments: Optional[list] = None,
-    comments: Optional[list] = None,
-) -> dict:
-    """Convert task to JSON-serializable dict."""
-    result = {
-        "id": task["id"],
-        "title": task["title"],
-        "project": task["project"],
-        "status": task["status"],
-        "priority": task["priority"],
-        "due": task["due"],
-        "defer": task["defer"],
-        "owner": task["owner"],
-        "tags": task["tags"].split(",") if task["tags"] else [],
-        "blocked_by": task["blocked_by"].split(",") if task["blocked_by"] else [],
-        "parent_id": task["parent_id"],
-        "notes": task["notes"],
-        "done_when": task.get("done_when"),
-        "created_in_session": task.get("created_in_session"),
-        "created_at": task["created_at"],
-        "updated_at": task["updated_at"],
-        "completed_at": task["completed_at"],
-    }
-    if refs is not None:
-        result["refs"] = [
-            {"type": r["ref_type"], "value": r["ref_value"], "label": r["label"], "description": r.get("description")} for r in refs
-        ]
-    if attachments is not None:
-        result["attachments"] = [
-            {
-                "hash": a["hash"],
-                "original_name": a.get("original_name"),
-                "label": a.get("label"),
-                "size": a["size"],
-                "mime_type": a.get("mime_type"),
-                "storage": a.get("storage", "unknown"),
-                "status": a.get("status", "unknown"),
-                "added_at": a.get("added_at"),
-            }
-            for a in attachments
-        ]
-    if comments is not None:
-        result["comments"] = [
-            {
-                "id": c["id"],
-                "body": c["body"],
-                "created_at": c["created_at"],
-            }
-            for c in comments
-        ]
-    return result
-
-
-def format_size(size_bytes: int) -> str:
-    """Format file size in human-readable format."""
-    if size_bytes < 1024:
-        return f"{size_bytes}B"
-    elif size_bytes < 1024 * 1024:
-        return f"{size_bytes / 1024:.1f}KB"
-    elif size_bytes < 1024 * 1024 * 1024:
-        return f"{size_bytes / (1024 * 1024):.1f}MB"
-    else:
-        return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
-
-
-def format_tasks_markdown(tasks: list[dict], project: Optional[str] = None) -> str:
-    """Format tasks as GitHub-flavored markdown with checkboxes.
-
-    Groups tasks by status (Open, In Progress, Done, Archived).
-    """
-    if not tasks:
-        if project:
-            return f"# Tasks: {project}\n\nNo tasks found.\n"
-        return "# Tasks\n\nNo tasks found.\n"
-
-    lines = []
-
-    # Header
-    if project:
-        lines.append(f"# Tasks: {project}")
-    else:
-        lines.append("# Tasks")
-    lines.append("")
-
-    # Group tasks by status
-    status_order = ["open", "in_progress", "done", "archived"]
-    status_labels = {
-        "open": "Open",
-        "in_progress": "In Progress",
-        "done": "Done",
-        "archived": "Archived",
-    }
-
-    tasks_by_status = {}
-    for task in tasks:
-        status = task.get("status", "open")
-        if status not in tasks_by_status:
-            tasks_by_status[status] = []
-        tasks_by_status[status].append(task)
-
-    for status in status_order:
-        if status not in tasks_by_status:
-            continue
-
-        status_tasks = tasks_by_status[status]
-        label = status_labels.get(status, status.title())
-        lines.append(f"## {label} ({len(status_tasks)})")
-        lines.append("")
-
-        for task in status_tasks:
-            # Checkbox based on status
-            checkbox = "[x]" if status in ("done", "archived") else "[ ]"
-
-            # Build metadata inline
-            meta_parts = []
-            if task.get("priority") is not None:
-                meta_parts.append(f"P{task['priority']}")
-            if task.get("due"):
-                meta_parts.append(f"due: {task['due'][:10]}")
-            if task.get("completed_at"):
-                meta_parts.append(f"completed: {task['completed_at'][:10]}")
-
-            meta_str = f" ({', '.join(meta_parts)})" if meta_parts else ""
-
-            # Title (use as-is, titles shouldn't break markdown)
-            title = task.get("title", "")
-
-            lines.append(f"- {checkbox} **{task['id']}** {title}{meta_str}")
-
-            # Add tags as sub-item
-            tags = task.get("tags")
-            if tags:
-                lines.append(f"  - Tags: {tags}")
-
-            # Add blocked_by as sub-item
-            blocked_by = task.get("blocked_by")
-            if blocked_by:
-                lines.append(f"  - Blocked by: {blocked_by}")
-
-            # Add refs as sub-item (if present in task dict)
-            refs = task.get("refs", [])
-            if refs:
-                ref_strs = [f"[{r['type']}] {r['value']}" for r in refs]
-                lines.append(f"  - Refs: {', '.join(ref_strs)}")
-
-            # Add notes as sub-item (truncated)
-            notes = task.get("notes")
-            if notes:
-                # Truncate multi-line notes to first 100 chars
-                notes_preview = notes.replace("\n", " ")
-                if len(notes_preview) > 100:
-                    notes_preview = notes_preview[:100] + "..."
-                lines.append(f"  - Notes: {notes_preview}")
-
-        lines.append("")
-
-    return "\n".join(lines)
-
-
-def format_tasks_csv(tasks: list[dict]) -> str:
-    """Format tasks as CSV with header row.
-
-    Uses csv.DictWriter with QUOTE_MINIMAL for proper escaping.
-    """
-    fieldnames = [
-        "id",
-        "title",
-        "project",
-        "status",
-        "priority",
-        "due",
-        "defer",
-        "owner",
-        "tags",
-        "blocked_by",
-        "parent_id",
-        "notes",
-        "created_at",
-        "updated_at",
-        "completed_at",
-    ]
-
-    output = io.StringIO()
-    writer = csv.DictWriter(
-        output,
-        fieldnames=fieldnames,
-        quoting=csv.QUOTE_MINIMAL,
-        extrasaction="ignore",
-    )
-    writer.writeheader()
-
-    for task in tasks:
-        # Convert task dict to row, handling list fields
-        row = {
-            "id": task.get("id", ""),
-            "title": task.get("title", ""),
-            "project": task.get("project", ""),
-            "status": task.get("status", ""),
-            "priority": task.get("priority", ""),
-            "due": task.get("due") or "",
-            "defer": task.get("defer") or "",
-            "owner": task.get("owner") or "",
-            "tags": task.get("tags") or "",
-            "blocked_by": task.get("blocked_by") or "",
-            "parent_id": task.get("parent_id") or "",
-            "notes": task.get("notes") or "",
-            "created_at": task.get("created_at") or "",
-            "updated_at": task.get("updated_at") or "",
-            "completed_at": task.get("completed_at") or "",
-        }
-        writer.writerow(row)
-
-    return output.getvalue()
-
-
-class AliasedGroup(click.Group):
-    """Click group that supports command aliases for AI-friendly usage."""
-
-    ALIASES = {
-        "projects": "project list",
-        "tasks": "list",
-        "ls": "list",
-    }
-
-    def get_command(self, ctx, cmd_name):
-        # Check for direct command first
-        cmd = click.Group.get_command(self, ctx, cmd_name)
-        if cmd is not None:
-            return cmd
-
-        # Check aliases
-        if cmd_name in self.ALIASES:
-            alias_target = self.ALIASES[cmd_name]
-            # Handle multi-word aliases like "project list"
-            if " " in alias_target:
-                # Return a command that invokes the subcommand
-                parts = alias_target.split()
-                subcmd = click.Group.get_command(self, ctx, parts[0])
-                if subcmd and hasattr(subcmd, "get_command"):
-                    return subcmd.get_command(ctx, parts[1])
-            return click.Group.get_command(self, ctx, alias_target)
-
-        return None
-
-
-@click.group(cls=AliasedGroup)
-@click.version_option(version=__version__)
-def main():
-    """Bloon - Cross-project task management CLI."""
-    pass
-
-
-def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
-    """Ensure a project exists, prompting for prefix if needed."""
-    existing = get_project(conn, project_name)
-    if existing:
-        return  # Already exists
-
-    # Generate default prefix (first 2 chars)
-    default_prefix = project_name[:2].lower()
-
-    # Check if default is available, find alternative if not
-    if prefix_exists(conn, default_prefix):
-        for i in range(1, 100):
-            alt = f"{default_prefix[0]}{i}"
-            if not prefix_exists(conn, alt):
-                default_prefix = alt
-                break
-
-    # Use provided prefix or prompt
-    if prefix:
-        use_prefix = prefix.lower()
-    else:
-        use_prefix = click.prompt(
-            f"New project '{project_name}'. Choose prefix", default=default_prefix
-        )
-        use_prefix = use_prefix.lower()
-
-    # Validate prefix not in use
-    if prefix_exists(conn, use_prefix):
-        existing_proj = None
-        for p in list_projects(conn):
-            if p["prefix"] == use_prefix:
-                existing_proj = p["name"]
-                break
-        console.print(
-            f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]"
-        )
-        sys.exit(1)
-
-    # Create project
-    create_project(conn, project_name, use_prefix)
-    console.print(f"[dim]Registered project '{project_name}' with prefix '{use_prefix}-'[/dim]")
-
-
-def detect_session_info() -> tuple[Optional[str], Optional[str]]:
-    """Detect session ID and source from environment variables.
-
-    Returns (session_id, session_source) tuple.
-    Checks for: CLAUDE_SESSION_ID, CODEX_SESSION_ID, GEMINI_SESSION_ID, etc.
-    """
-    # Map of env var to source name
-    session_env_vars = {
-        "CLAUDE_SESSION_ID": "claude",
-        "CODEX_SESSION_ID": "codex",
-        "GEMINI_SESSION_ID": "gemini",
-        "CURSOR_SESSION_ID": "cursor",
-        "COPILOT_SESSION_ID": "copilot",
-    }
-
-    for env_var, source in session_env_vars.items():
-        session_id = os.environ.get(env_var)
-        if session_id:
-            return session_id, source
-
-    return None, None
+# Import shared utilities from the new cli package
+from bloon.cli.common import (
+    console,
+    error_console,
+    PriorityType,
+    TaskIdType,
+    PRIORITY,
+    TASK_ID,
+    get_db,
+    parse_date,
+    parse_due_within,
+    format_date,
+    format_duration,
+    parse_ref,
+    get_all_descendants,
+    task_to_dict,
+    format_size,
+    format_tasks_markdown,
+    format_tasks_csv,
+    get_git_context,
+    ensure_project_exists,
+    detect_session_info,
+    get_current_task_file,
+    get_current_task,
+    set_current_task,
+    clear_current_task,
+    fetch_linear_issue,
+)
+from bloon.cli.main import AliasedGroup, main
+
+
+# =============================================================================
+# Task commands
+# =============================================================================
 
 
 @main.command()
@@ -3124,34 +2624,6 @@ def verify(verify_attachments_flag, json_output):
     sys.exit(1)
 
 
-def fetch_linear_issue(identifier: str) -> dict:
-    """Fetch a Linear issue using the linearis CLI.
-
-    Returns a dict with issue data or error information.
-    """
-    try:
-        result = subprocess.run(
-            ["linearis", "issues", "read", identifier],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode == 0:
-            return json.loads(result.stdout)
-        else:
-            return {
-                "error": result.stderr.strip() or f"linearis exited with code {result.returncode}"
-            }
-    except subprocess.TimeoutExpired:
-        return {"error": "linearis command timed out"}
-    except FileNotFoundError:
-        return {"error": "linearis CLI not found"}
-    except json.JSONDecodeError as e:
-        return {"error": f"Failed to parse linearis output: {e}"}
-    except Exception as e:
-        return {"error": str(e)}
-
-
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
@@ -3438,50 +2910,6 @@ def shadow(linear_id, project, prefix, title, note, json_output):
 # =============================================================================
 # Session tracking commands
 # =============================================================================
-
-
-def get_current_task_file() -> Path:
-    """Get path to .claude/current-task file."""
-    claude_dir = Path.cwd() / ".claude"
-    return claude_dir / "current-task"
-
-
-def get_current_task() -> Optional[str]:
-    """Read current task from .claude/current-task file."""
-    task_file = get_current_task_file()
-    if task_file.exists():
-        content = task_file.read_text().strip()
-        return content if content else None
-    return None
-
-
-def set_current_task(task_id: str) -> None:
-    """Write current task to .claude/current-task file."""
-    task_file = get_current_task_file()
-    task_file.parent.mkdir(parents=True, exist_ok=True)
-    task_file.write_text(task_id + "\n")
-
-
-def clear_current_task() -> None:
-    """Clear .claude/current-task file."""
-    task_file = get_current_task_file()
-    if task_file.exists():
-        task_file.unlink()
-
-
-def format_duration(seconds: int) -> str:
-    """Format seconds into human-readable duration."""
-    if seconds < 60:
-        return f"{seconds}s"
-    elif seconds < 3600:
-        minutes = seconds // 60
-        return f"{minutes}m"
-    else:
-        hours = seconds // 3600
-        minutes = (seconds % 3600) // 60
-        if minutes:
-            return f"{hours}h {minutes}m"
-        return f"{hours}h"
 
 
 @main.group()
