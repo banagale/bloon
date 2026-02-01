@@ -29,6 +29,7 @@ HOOK_FILES = [
     "bloon-subagent-start.sh",
     "bloon-subagent-stop.sh",
     "bloon-precompact.sh",
+    "bloon-session-wrap.sh",
 ]
 
 LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
