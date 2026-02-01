@@ -871,6 +871,7 @@ bloon attachment add bl-a1b2 ./screenshot.png --label "Error state"
 bloon attachment add bl-a1b2 ./receipt.pdf --move        # Delete source after copying
 bloon attachment add bl-a1b2 --stdin --name data.json    # Read from stdin
 bloon attachment add bl-a1b2 ./file --type image/png     # Override MIME detection
+bloon attachment add bl-a1b2 ./file --json               # Output as JSON
 
 # List attachments on a task
 bloon attachment list bl-a1b2

@@ -47,12 +47,16 @@ def attachment():
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
-def attachment_add(task_id, file, label, move, from_stdin, name, mime_type):
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json_output):
     """Attach a file to a task.
 
     The file is stored in the database (for small files < 512KB) or in a
     managed files directory (for larger files). Duplicate files are
     automatically deduplicated.
+
+    Use --json for machine-readable output containing hash, original_name,
+    size, storage location, and task_id.
     """
     conn = get_db()
     db_path = get_db_path()
@@ -100,20 +104,36 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type):
         if move and file:
             Path(file).unlink()
 
-        # Output feedback
-        if is_new:
-            # Determine storage location
-            if file_size < ATTACHMENT_THRESHOLD:
-                storage_msg = f"stored in database, {format_size(file_size)}"
-            else:
-                files_dir = get_files_dir(db_path)
-                storage_msg = f"stored in {files_dir}/, {format_size(file_size)}"
+        # Determine storage location
+        if file_size < ATTACHMENT_THRESHOLD:
+            storage = "database"
         else:
-            storage_msg = "deduplicated, already stored"
+            storage = "external"
 
-        console.print(
-            f"Attached [green]{original_name}[/green] to [green]{task_id}[/green] ({storage_msg})"
-        )
+        # Output feedback
+        if json_output:
+            output = {
+                "task_id": task_id,
+                "hash": file_hash,
+                "original_name": original_name,
+                "size": file_size,
+                "storage": storage,
+                "status": "attached",
+            }
+            click.echo(json.dumps(output, indent=2))
+        else:
+            if is_new:
+                if storage == "database":
+                    storage_msg = f"stored in database, {format_size(file_size)}"
+                else:
+                    files_dir = get_files_dir(db_path)
+                    storage_msg = f"stored in {files_dir}/, {format_size(file_size)}"
+            else:
+                storage_msg = "deduplicated, already stored"
+
+            console.print(
+                f"Attached [green]{original_name}[/green] to [green]{task_id}[/green] ({storage_msg})"
+            )
 
     except Exception as e:
         console.print(f"[red]Error attaching file: {e}[/red]")

@@ -915,3 +915,34 @@ def test_cli_attachments_short():
         assert "short.txt" in result.output
         # Should be more compact - no table headers
         assert "Hash" not in result.output
+
+
+def test_cli_attach_json_output():
+    """Test --json flag for attachment add."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "JSON add test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "jsonadd.txt"
+        test_file.write_text("json add content")
+
+        # Attach with --json
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--json"])
+        assert result.exit_code == 0
+
+        # Parse JSON output
+        data = json.loads(result.output)
+        assert data["task_id"] == task_id
+        assert data["original_name"] == "jsonadd.txt"
+        assert data["size"] == len("json add content")
+        assert data["storage"] == "database"
+        assert data["status"] == "attached"
+        assert "hash" in data
+        assert len(data["hash"]) == 64  # SHA-256 hex length
