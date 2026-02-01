@@ -22,8 +22,9 @@ set -e
 WATCH_DIR="${BLOON_ARTIFACT_WATCH_DIR:-/private/tmp}"
 STATE_FILE="${BLOON_ARTIFACT_STATE:-$HOME/.bloon/artifact-watch.state}"
 LOG_FILE="${BLOON_ARTIFACT_LOG:-$HOME/.bloon/artifact-watch.log}"
-# Task ID pattern: prefix-number (e.g., bl-75, pd-123, proj-42)
-TASK_ID_PATTERN='[a-z]+-[0-9]+'
+# Task ID pattern: 2-4 letter prefix + number (e.g., bl-75, pd-123, proj-42)
+# Anchored at start of filename to avoid matching inside other words
+TASK_ID_PATTERN='[a-z]{2,4}-[0-9]+'
 # Session ID pattern: UUID (e.g., 00000000-0000-4000-8000-000000000001)
 SESSION_ID_PATTERN='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
@@ -87,7 +88,7 @@ lookup_task_from_session() {
         # bloon session list shows sessions with their linked tasks
         local task_id
         task_id=$(bloon session list --json 2>/dev/null | \
-            jq -r ".[] | select(.session_id == \"$session_id\") | .task_id // empty" 2>/dev/null | \
+            jq -r ".[] | select(.id == \"$session_id\") | .task_id // empty" 2>/dev/null | \
             head -1)
 
         if [ -n "$task_id" ] && [ "$task_id" != "null" ]; then
@@ -191,7 +192,7 @@ process_file() {
 
     # Determine which task this file belongs to
     local task_id
-    task_id=$(determine_task "$file")
+    task_id=$(determine_task "$file") || true
 
     if [ -z "$task_id" ]; then
         log "No task found for: $filename (no filename pattern or session link)"
