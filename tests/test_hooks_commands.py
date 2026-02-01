@@ -27,7 +27,7 @@ def test_hooks_list_json():
     result = runner.invoke(main, ["hooks", "list", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
-    assert len(data) == 4
+    assert len(data) == 5
     names = [h["name"] for h in data]
     assert "bloon-session-start.sh" in names
     assert "bloon-session-end.sh" in names
@@ -40,7 +40,7 @@ def test_hooks_install_fresh():
         with runner.isolated_filesystem(temp_dir=tmpdir):
             result = runner.invoke(main, ["hooks", "install"])
             assert result.exit_code == 0
-            assert "Installed 4 hook(s)" in result.output
+            assert "Installed 5 hook(s)" in result.output
 
             # Check files were created
             hooks_dir = Path(".claude/hooks")
@@ -70,7 +70,7 @@ def test_hooks_install_json():
             result = runner.invoke(main, ["hooks", "install", "--json"])
             assert result.exit_code == 0
             data = json.loads(result.output)
-            assert len(data["hooks_installed"]) == 4
+            assert len(data["hooks_installed"]) == 5
             assert len(data["hooks_skipped"]) == 0
             assert data["settings_created"] is True
             assert data["errors"] == []
@@ -84,12 +84,12 @@ def test_hooks_install_skip_existing():
             # First install
             result = runner.invoke(main, ["hooks", "install"])
             assert result.exit_code == 0
-            assert "Installed 4 hook(s)" in result.output
+            assert "Installed 5 hook(s)" in result.output
 
             # Second install should skip
             result = runner.invoke(main, ["hooks", "install"])
             assert result.exit_code == 0
-            assert "Skipped 4 existing hook(s)" in result.output
+            assert "Skipped 5 existing hook(s)" in result.output
 
 
 def test_hooks_install_force():
@@ -104,7 +104,7 @@ def test_hooks_install_force():
             # Force reinstall
             result = runner.invoke(main, ["hooks", "install", "--force"])
             assert result.exit_code == 0
-            assert "Installed 4 hook(s)" in result.output
+            assert "Installed 5 hook(s)" in result.output
             assert "Skipped" not in result.output
 
 
@@ -154,7 +154,7 @@ def test_hooks_status_installed():
             # Check status
             result = runner.invoke(main, ["hooks", "status"])
             assert result.exit_code == 0
-            assert "Hooks installed: 4/4" in result.output
+            assert "Hooks installed: 5/5" in result.output
             assert "settings.json: configured" in result.output
 
 
@@ -172,4 +172,4 @@ def test_hooks_status_json():
             data = json.loads(result.output)
             assert "project" in data
             assert "global" in data
-            assert len(data["project"]["installed_hooks"]) == 4
+            assert len(data["project"]["installed_hooks"]) == 5

@@ -97,7 +97,12 @@ RECOMMENDED ACTIONS:
 2. Check git log for recent commits
 3. Continue work on $INT_TASK_ID or use 'bloon show $INT_TASK_ID --full' for context
 
+ACTION REQUIRED: Run 'bloon focus $INT_TASK_ID' now to resume tracking this task.
 "
+    # If interrupted session had a task, use it as current focus suggestion
+    if [ -z "$TASK_ID" ] && [ -n "$INT_TASK_ID" ]; then
+        TASK_ID="$INT_TASK_ID"
+    fi
 fi
 
 # ============================================================================
@@ -112,11 +117,17 @@ if [ -n "$TASK_ID" ]; then
         ${MODEL:+--model "$MODEL"} \
         --json 2>&1) || true
 
+    # Get task title for context
+    TASK_TITLE=$(bloon show "$TASK_ID" --json 2>/dev/null | jq -r '.title // empty' || echo "")
+
     # Check if successful
     if echo "$RESULT" | jq -e '.id' > /dev/null 2>&1; then
-        CONTEXT="${CONTEXT}Bloon: Session started for task $TASK_ID"
+        CONTEXT="${CONTEXT}Bloon session tracking active.
+Current focus: $TASK_ID${TASK_TITLE:+ - $TASK_TITLE}
+
+ACTION REQUIRED: Run 'bloon focus $TASK_ID' now to confirm you are working on this task."
     else
-        CONTEXT="${CONTEXT}Bloon: Session started (task $TASK_ID may not exist)"
+        CONTEXT="${CONTEXT}Bloon: Session started (task $TASK_ID may not exist in database)"
     fi
 else
     # Session without task - still track it
@@ -126,7 +137,9 @@ else
         ${MODEL:+--model "$MODEL"} \
         --json 2>&1) || true
 
-    CONTEXT="${CONTEXT}Bloon: Session started (no task focused). Use 'bloon focus <task-id>' to link."
+    CONTEXT="${CONTEXT}Bloon session tracking active (no task focused).
+
+When the user mentions a task ID (like 'bl-XX', 'ct-XX', etc.) or says 'work on', 'continue', 'let's do' followed by a task reference, run 'bloon focus <task-id>' to set the current task."
 fi
 
 # Output as JSON with additional context

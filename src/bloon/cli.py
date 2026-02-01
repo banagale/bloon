@@ -3934,6 +3934,7 @@ HOOK_FILES = [
     "bloon-session-end.sh",
     "bloon-checkpoint.sh",
     "bloon-statusline.sh",
+    "bloon-prompt-detect.sh",
 ]
 
 
