@@ -1,0 +1,279 @@
+"""Bloon CLI - Focus and time tracking commands."""
+
+import json
+import os
+import shutil
+import sys
+from datetime import datetime
+
+import click
+
+from bloon.cli.main import main
+from bloon.cli.common import (
+    console,
+    error_console,
+    get_db,
+    get_current_task,
+    set_current_task,
+    clear_current_task,
+    get_current_task_file,
+    format_duration,
+    TASK_ID,
+)
+from bloon.db import (
+    add_work_log,
+    get_session,
+    get_task,
+    get_total_session_time,
+    get_work_log,
+    list_sessions,
+)
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def time(task_id, json_output):
+    """Show total time spent on a task.
+
+    Aggregates time across all completed sessions for the task.
+    """
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        if json_output:
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+        else:
+            error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    total_seconds = get_total_session_time(conn, task_id)
+    sessions = list_sessions(conn, task_id=task_id, include_ended=True)
+
+    if json_output:
+        output = {
+            "task_id": task_id,
+            "total_seconds": total_seconds,
+            "total_formatted": format_duration(total_seconds),
+            "session_count": len(sessions),
+            "sessions": sessions,
+        }
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    console.print(f"[bold]Time spent on {task_id}:[/bold] {task['title']}")
+    console.print(f"  Total: [green]{format_duration(total_seconds)}[/green]")
+    console.print(f"  Sessions: {len(sessions)}")
+
+    if sessions:
+        active = [s for s in sessions if not s["ended_at"]]
+        if active:
+            console.print(f"  [yellow]Active session in progress[/yellow]")
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def focus(task_id, json_output):
+    """Set current focus task.
+
+    Writes task ID to .claude/current-task. This file is read by
+    session start hooks to automatically link sessions to tasks.
+    """
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        if json_output:
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+        else:
+            error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    set_current_task(task_id)
+
+    # Log focus event (only use session_id if it exists in DB)
+    session_id = os.environ.get("CLAUDE_SESSION_ID")
+    if session_id and not get_session(conn, session_id):
+        session_id = None  # Session not in DB, don't use it
+    add_work_log(conn, task_id, "started", session_id, "Focus set")
+    conn.commit()
+
+    if json_output:
+        output = {
+            "task_id": task_id,
+            "title": task["title"],
+            "file": str(get_current_task_file()),
+        }
+        click.echo(json.dumps(output, indent=2))
+    else:
+        console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
+        console.print(f"  [dim]Wrote to {get_current_task_file()}[/dim]")
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def unfocus(json_output):
+    """Clear current focus task.
+
+    Removes .claude/current-task file. New sessions will not be
+    automatically linked to a task.
+    """
+    task_file = get_current_task_file()
+    current = get_current_task()
+
+    if current:
+        clear_current_task()
+        if json_output:
+            click.echo(json.dumps({"cleared": current}))
+        else:
+            console.print(f"[green]Cleared focus[/green] (was {current})")
+    else:
+        if json_output:
+            click.echo(json.dumps({"cleared": None}))
+        else:
+            console.print("[dim]No focus was set[/dim]")
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID, required=False)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--days", default=1, help="Days of activity to analyze (default: 1)")
+def pulse(task_id, json_output, days):
+    """Check alignment status for a task.
+
+    Analyzes recent activity to determine if work is on track.
+    Uses Contextify to search conversation history.
+
+    \b
+    Examples:
+        bloon pulse          # Check current focus
+        bloon pulse bl-75    # Check specific task
+        bloon pulse --json   # Machine-readable output
+    """
+    import subprocess
+
+    conn = get_db()
+
+    # Determine task to check
+    if not task_id:
+        task_id = get_current_task()
+        if not task_id:
+            if json_output:
+                click.echo(json.dumps({"error": "No task specified and no focus set"}))
+            else:
+                error_console.print("[red]No task specified and no focus set[/red]")
+                console.print("[dim]Use: bloon pulse <task-id> or bloon focus <task-id>[/dim]")
+            sys.exit(1)
+
+    task = get_task(conn, task_id)
+    if not task:
+        if json_output:
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+        else:
+            error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Check if contextify is available
+    contextify_available = shutil.which("contextify") is not None
+
+    signals = []
+    alignment = "unknown"
+
+    # Signal 1: Is this task currently focused?
+    current_focus = get_current_task()
+    is_focused = current_focus == task_id
+    if is_focused:
+        signals.append(("focus", True, "Task is currently focused"))
+    else:
+        signals.append(("focus", False, f"Not focused (current: {current_focus or 'none'})"))
+
+    # Signal 2: Recent checkpoints/work log
+    work_log = get_work_log(conn, task_id, limit=10)
+    if work_log:
+        last_entry = work_log[0]
+        last_time = datetime.fromisoformat(last_entry["timestamp"].replace("Z", "+00:00"))
+        age_minutes = (datetime.now(last_time.tzinfo) - last_time).total_seconds() / 60
+        if age_minutes < 30:
+            signals.append(("checkpoint", True, f"Last checkpoint: {int(age_minutes)} min ago"))
+        elif age_minutes < 120:
+            signals.append(("checkpoint", True, f"Last checkpoint: {int(age_minutes)} min ago"))
+        else:
+            hours = int(age_minutes / 60)
+            signals.append(("checkpoint", False, f"Last checkpoint: {hours} hours ago"))
+    else:
+        signals.append(("checkpoint", False, "No checkpoints recorded"))
+
+    # Signal 3: Task mentions in recent activity (via Contextify)
+    mention_count = 0
+    if contextify_available:
+        try:
+            result = subprocess.run(
+                ["contextify", "search", task_id, "--project", ".", "--days", str(days), "--json", "--limit", "50"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                mention_count = len(data.get("data", []))
+                if mention_count > 0:
+                    signals.append(("mentions", True, f"Task mentioned {mention_count}x in last {days} day(s)"))
+                else:
+                    signals.append(("mentions", False, f"No mentions in last {days} day(s)"))
+        except (subprocess.TimeoutExpired, json.JSONDecodeError, Exception) as e:
+            signals.append(("mentions", None, f"Could not search: {e}"))
+    else:
+        signals.append(("mentions", None, "Contextify not installed"))
+
+    # Calculate alignment
+    positive = sum(1 for _, ok, _ in signals if ok is True)
+    negative = sum(1 for _, ok, _ in signals if ok is False)
+
+    if positive >= 2 and negative == 0:
+        alignment = "on_track"
+        alignment_icon = "🟢"
+    elif negative >= 2:
+        alignment = "drifting"
+        alignment_icon = "🔴"
+    else:
+        alignment = "uncertain"
+        alignment_icon = "🟡"
+
+    # Get total time on task
+    total_seconds = get_total_session_time(conn, task_id)
+    if total_seconds:
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes = remainder // 60
+        time_str = f"{int(hours)}h {int(minutes)}m" if hours else f"{int(minutes)}m"
+    else:
+        time_str = "0m"
+
+    # Output
+    if json_output:
+        output = {
+            "task_id": task_id,
+            "title": task["title"],
+            "alignment": alignment,
+            "focus_time": time_str,
+            "signals": [{"name": n, "ok": o, "message": m} for n, o, m in signals],
+            "contextify_available": contextify_available,
+        }
+        click.echo(json.dumps(output, indent=2))
+    else:
+        console.print(f"\n[bold]Task:[/bold] {task_id} - {task['title']}")
+        console.print(f"[bold]Focus time:[/bold] {time_str}")
+        console.print(f"[bold]Alignment:[/bold] {alignment_icon} {alignment}\n")
+
+        console.print("[bold]Signals:[/bold]")
+        for name, ok, message in signals:
+            if ok is True:
+                console.print(f"  [green]✓[/green] {message}")
+            elif ok is False:
+                console.print(f"  [red]✗[/red] {message}")
+            else:
+                console.print(f"  [yellow]?[/yellow] {message}")
+
+        if not contextify_available:
+            console.print("\n[dim]Install Contextify for richer alignment analysis[/dim]")

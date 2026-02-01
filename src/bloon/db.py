@@ -747,6 +747,61 @@ def get_subtasks(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
+def get_subtask_progress(
+    conn: sqlite3.Connection,
+    parent_id: str,
+    _visited: set[str] | None = None,
+    _cache: dict[str, tuple[int, int]] | None = None,
+) -> tuple[int, int]:
+    """
+    Get recursive subtask progress counts.
+
+    Args:
+        conn: Database connection
+        parent_id: The parent task ID to count subtasks for
+        _visited: Internal set tracking visited IDs to prevent infinite recursion on cycles
+        _cache: Internal cache dict for memoization to avoid N+1 query overhead
+
+    Returns:
+        Tuple of (done_count, total_count) counting all nested subtasks.
+    """
+    # Initialize visited set and cache on first call
+    if _visited is None:
+        _visited = set()
+    if _cache is None:
+        _cache = {}
+
+    # Cycle guard: if we've already visited this ID, short-circuit
+    if parent_id in _visited:
+        return 0, 0
+
+    # Memoization: return cached result if available
+    if parent_id in _cache:
+        return _cache[parent_id]
+
+    # Mark as visited before recursing
+    _visited.add(parent_id)
+
+    done = 0
+    total = 0
+
+    subtasks = get_subtasks(conn, parent_id)
+    for subtask in subtasks:
+        total += 1
+        if subtask["status"] == "done":
+            done += 1
+        # Recursively count nested subtasks (passing visited set and cache)
+        nested_done, nested_total = get_subtask_progress(
+            conn, subtask["id"], _visited, _cache
+        )
+        done += nested_done
+        total += nested_total
+
+    # Cache result before returning
+    _cache[parent_id] = (done, total)
+    return done, total
+
+
 # Reference CRUD operations
 
 def add_ref(

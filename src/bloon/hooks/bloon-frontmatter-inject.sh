@@ -13,12 +13,22 @@ set -e
 INPUT=$(cat)
 FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
+CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 
 # Exit if no file path
 [ -z "$FILE_PATH" ] && exit 0
 
-# Only process files under /tmp or /private/tmp (including subdirs)
-[[ "$FILE_PATH" =~ ^/private/tmp/ ]] || [[ "$FILE_PATH" =~ ^/tmp/ ]] || exit 0
+# Only process files under /tmp, /private/tmp, or BLOON_ARTIFACT_WATCH_DIR (for testing)
+is_in_tmp() {
+    [[ "$FILE_PATH" =~ ^/private/tmp/ ]] && return 0
+    [[ "$FILE_PATH" =~ ^/tmp/ ]] && return 0
+    # Support custom watch dir for testing
+    if [ -n "$BLOON_ARTIFACT_WATCH_DIR" ]; then
+        [[ "$FILE_PATH" =~ ^${BLOON_ARTIFACT_WATCH_DIR}/ ]] && return 0
+    fi
+    return 1
+}
+is_in_tmp || exit 0
 
 # Only process .md and .txt files
 EXT="${FILE_PATH##*.}"
@@ -31,15 +41,30 @@ EXT=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
 # Skip if already has frontmatter
 head -1 "$FILE_PATH" 2>/dev/null | grep -q '^---$' && exit 0
 
-# Prepend frontmatter
-TEMP=$(mktemp)
-cat > "$TEMP" << EOF
----
-session_id: $SESSION_ID
-date: $(date +%Y-%m-%d)
----
+# Get focused task if any (walk upward from CWD to find .claude/current-task)
+CURRENT_TASK=""
+# Start from CWD or pwd if CWD is empty
+search_dir="${CWD:-$(pwd)}"
+# Walk upward looking for .claude/current-task
+while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
+    CURRENT_TASK_FILE="${search_dir}/.claude/current-task"
+    if [ -f "$CURRENT_TASK_FILE" ]; then
+        CURRENT_TASK=$(cat "$CURRENT_TASK_FILE" 2>/dev/null | tr -d '[:space:]')
+        [ -n "$CURRENT_TASK" ] && break
+    fi
+    search_dir=$(dirname "$search_dir")
+done
 
-EOF
+# Build frontmatter
+TEMP=$(mktemp)
+{
+    echo "---"
+    echo "session_id: $SESSION_ID"
+    echo "date: $(date +%Y-%m-%d)"
+    [ -n "$CURRENT_TASK" ] && echo "task_id: $CURRENT_TASK"
+    echo "---"
+    echo ""
+} > "$TEMP"
 cat "$FILE_PATH" >> "$TEMP"
 mv "$TEMP" "$FILE_PATH"
 

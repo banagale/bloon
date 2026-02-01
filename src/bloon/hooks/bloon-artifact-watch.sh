@@ -58,6 +58,34 @@ has_frontmatter() {
     head -1 "$file" 2>/dev/null | grep -q '^---$'
 }
 
+# Check if string is a valid UUID (case-insensitive)
+is_valid_uuid() {
+    local id="$1"
+    [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+}
+
+# Extract task_id from YAML frontmatter
+get_task_id_from_frontmatter() {
+    local file="$1"
+
+    # Only for files with frontmatter
+    has_frontmatter "$file" || return 1
+
+    # Extract frontmatter (between first and second ---)
+    local frontmatter
+    frontmatter=$(sed -n '2,/^---$/p' "$file" 2>/dev/null | sed '$d')
+
+    if [ -z "$frontmatter" ]; then
+        return 1
+    fi
+
+    # Parse task_id
+    local task_id
+    task_id=$(echo "$frontmatter" | grep -E '^task_id:' | sed 's/task_id:[[:space:]]*//' | tr -d '"'"'" | head -1)
+
+    [ -n "$task_id" ] && echo "$task_id"
+}
+
 # Extract session_id from YAML frontmatter
 get_session_id() {
     local file="$1"
@@ -74,7 +102,16 @@ get_session_id() {
     fi
 
     # Parse session_id
-    echo "$frontmatter" | grep -E '^session_id:' | sed 's/session_id:[[:space:]]*//' | tr -d '"'"'"
+    local session_id
+    session_id=$(echo "$frontmatter" | grep -E '^session_id:' | sed 's/session_id:[[:space:]]*//' | tr -d '"'"'" | head -1)
+
+    # Validate it's a proper UUID (reject placeholders like "ongoing")
+    if [ -n "$session_id" ] && ! is_valid_uuid "$session_id"; then
+        log "Invalid session_id (not UUID): $session_id in $file"
+        return 1
+    fi
+
+    [ -n "$session_id" ] && echo "$session_id"
 }
 
 # Lookup task from session_id via bloon
@@ -133,14 +170,25 @@ is_supported_file() {
 }
 
 # Determine task ID for a file
-# Priority: 1) task ID from filename, 2) session_id from filename, 3) session_id from frontmatter
+# Priority: 0) task_id from frontmatter, 1) task ID from filename, 2) session_id from filename, 3) session_id from frontmatter
 determine_task() {
     local file="$1"
     local filename
     filename=$(basename "$file")
 
-    # Method 1: Extract task ID from filename (e.g., bl-75-report.md)
+    # Method 0: Extract task_id directly from frontmatter (most reliable)
     local task_id
+    task_id=$(get_task_id_from_frontmatter "$file")
+    if [ -n "$task_id" ]; then
+        # Verify task exists
+        if command -v bloon &> /dev/null && bloon show "$task_id" &>/dev/null; then
+            echo "$task_id"
+            return 0
+        fi
+        log "Task ID from frontmatter not found in bloon: $task_id"
+    fi
+
+    # Method 1: Extract task ID from filename (e.g., bl-75-report.md)
     task_id=$(extract_task_from_filename "$filename")
     if [ -n "$task_id" ]; then
         # Verify task exists
