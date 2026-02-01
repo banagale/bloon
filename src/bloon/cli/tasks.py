@@ -1242,6 +1242,49 @@ def comment(task_id, message, list_comments, json_output):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
+@click.argument("message")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def checkpoint(task_id, message, json_output):
+    """Log a progress checkpoint for a task.
+
+    Checkpoints are explicit progress markers, useful for tracking work
+    through context compaction. They're stored in the work log and visible
+    in session recovery.
+
+    Example:
+        bloon checkpoint bl-123 "Completed API implementation, starting tests"
+    """
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Get session ID from environment (set by Claude Code)
+    # Only use it if the session exists in DB (FK constraint)
+    session_id = os.environ.get("CLAUDE_SESSION_ID")
+    if session_id:
+        existing_session = get_session(conn, session_id)
+        if not existing_session:
+            session_id = None  # Session not tracked, skip FK
+
+    log_id = add_work_log(conn, task_id, "checkpoint", session_id=session_id, note=message)
+
+    if json_output:
+        click.echo(json.dumps({
+            "id": log_id,
+            "task_id": task_id,
+            "event_type": "checkpoint",
+            "message": message,
+            "session_id": session_id,
+        }))
+    else:
+        console.print(f"Checkpoint logged for [green]{task_id}[/green]: {message}")
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
 @click.option("--limit", type=int, default=50, help="Number of items (default: 50)")
 @click.option("--all", "show_all", is_flag=True, help="Show all items (no limit)")
 @click.option("--since", help="Filter by date (YYYY-MM-DD)")

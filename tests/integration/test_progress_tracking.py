@@ -85,12 +85,9 @@ class TestSubtaskProgress:
 class TestCheckpointCommand:
     """Test explicit checkpoint functionality (bl-115)."""
 
-    @pytest.mark.xfail(reason="bl-115: checkpoint command doesn't exist")
     def test_checkpoint_command_creates_entry(self, integration_env):
         """
-        RED TEST (bl-115): bloon checkpoint should create work_log entry.
-
-        Expected: New command `bloon checkpoint TASK "message"`
+        bloon checkpoint should create work_log entry with event_type='checkpoint'.
         """
         task_id = integration_env.create_task("Checkpoint test")
 
