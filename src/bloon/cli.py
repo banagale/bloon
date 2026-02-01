@@ -3943,6 +3943,7 @@ HOOK_FILES = [
     "bloon-statusline.sh",
     "bloon-prompt-detect.sh",
     "bloon-artifact-watch.sh",
+    "bloon-frontmatter-inject.sh",
 ]
 
 LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
