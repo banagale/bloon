@@ -41,14 +41,18 @@ EXT=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
 # Skip if already has frontmatter
 head -1 "$FILE_PATH" 2>/dev/null | grep -q '^---$' && exit 0
 
-# Get focused task if any (check both CWD and common locations)
+# Get focused task if any (walk upward from CWD to find .claude/current-task)
 CURRENT_TASK=""
-for dir in "$CWD" "$(pwd)" "$HOME"; do
-    CURRENT_TASK_FILE="${dir}/.claude/current-task"
+# Start from CWD or pwd if CWD is empty
+search_dir="${CWD:-$(pwd)}"
+# Walk upward looking for .claude/current-task
+while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
+    CURRENT_TASK_FILE="${search_dir}/.claude/current-task"
     if [ -f "$CURRENT_TASK_FILE" ]; then
         CURRENT_TASK=$(cat "$CURRENT_TASK_FILE" 2>/dev/null | tr -d '[:space:]')
         [ -n "$CURRENT_TASK" ] && break
     fi
+    search_dir=$(dirname "$search_dir")
 done
 
 # Build frontmatter

@@ -759,14 +759,16 @@ def show(task_id, json_output, full):
 
     if subtasks:
         # Get recursive progress (includes nested subtasks)
-        done_count, total_count = get_subtask_progress(conn, task_id)
+        # Use shared cache across all calls to avoid repeated traversals
+        progress_cache: dict[str, tuple[int, int]] = {}
+        done_count, total_count = get_subtask_progress(conn, task_id, _cache=progress_cache)
         pct = int(100 * done_count / total_count) if total_count > 0 else 0
         progress_str = f"{done_count}/{total_count} complete ({pct}%)"
         console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {progress_str}")
         for s in subtasks:
             marker = r"\[x]" if s["status"] == "done" else r"\[ ]"
-            # Show nested indicator if subtask has children
-            nested_done, nested_total = get_subtask_progress(conn, s["id"])
+            # Show nested indicator if subtask has children (cache already populated)
+            nested_done, nested_total = get_subtask_progress(conn, s["id"], _cache=progress_cache)
             nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
             console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
 
@@ -1264,23 +1266,30 @@ def checkpoint(task_id, message, json_output):
     # Get session ID from environment (set by Claude Code)
     # Only use it if the session exists in DB (FK constraint)
     session_id = os.environ.get("CLAUDE_SESSION_ID")
+    session_missing = False
     if session_id:
         existing_session = get_session(conn, session_id)
         if not existing_session:
+            session_missing = True
             session_id = None  # Session not tracked, skip FK
 
     log_id = add_work_log(conn, task_id, "checkpoint", session_id=session_id, note=message)
 
     if json_output:
-        click.echo(json.dumps({
+        output = {
             "id": log_id,
             "task_id": task_id,
             "event_type": "checkpoint",
             "message": message,
             "session_id": session_id,
-        }))
+        }
+        if session_missing:
+            output["session_missing"] = True
+        click.echo(json.dumps(output))
     else:
         console.print(f"Checkpoint logged for [green]{task_id}[/green]: {message}")
+        if session_missing:
+            console.print(f"[yellow]Warning: Session {os.environ.get('CLAUDE_SESSION_ID')} not found in DB (checkpoint not linked to session)[/yellow]")
 
 
 @main.command()

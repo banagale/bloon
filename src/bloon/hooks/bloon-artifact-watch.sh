@@ -58,10 +58,10 @@ has_frontmatter() {
     head -1 "$file" 2>/dev/null | grep -q '^---$'
 }
 
-# Check if string is a valid UUID
+# Check if string is a valid UUID (case-insensitive)
 is_valid_uuid() {
     local id="$1"
-    [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+    [[ "$id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
 }
 
 # Extract task_id from YAML frontmatter
