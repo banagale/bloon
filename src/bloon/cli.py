@@ -1418,10 +1418,12 @@ def edit(
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.option("--to", "target_project", required=True, help="Target project name")
+@click.argument("target_project")
 @click.option("--json", "json_output", is_flag=True, help="Output result as JSON")
 def move(task_id, target_project, json_output):
     """Move a task to a different project.
+
+    Usage: bloon move TASK_ID PROJECT
 
     The task ID will change to match the target project's prefix.
     All subtasks are moved recursively along with their parent.

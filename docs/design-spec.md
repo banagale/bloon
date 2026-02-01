@@ -320,7 +320,7 @@ bloon done bl-a1b2
 bloon done bl-a1b2 --note "Shipped in v1.2"
 
 # Move to different project (ID changes to match new prefix)
-bloon move bl-a1b2 --to admin
+bloon move bl-a1b2 admin
 # Note: All subtasks are moved along with the parent
 
 # Reopen a task

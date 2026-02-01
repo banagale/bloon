@@ -107,7 +107,7 @@ bloon done TASK_ID --duplicate-of X # Close as duplicate
 bloon reopen TASK_ID                # Reopen completed task
 bloon archive TASK_ID               # Archive task
 bloon delete TASK_ID                # Permanent deletion
-bloon move TASK_ID --to PROJECT     # Move to different project
+bloon move TASK_ID PROJECT          # Move to different project
 ```
 
 ### Querying

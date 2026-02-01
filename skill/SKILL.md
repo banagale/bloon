@@ -221,7 +221,7 @@ bloon edit bl-xxxx --add-tag blocked
 bloon edit bl-xxxx --note "Updated context"
 bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
 bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
-bloon move bl-xxxx --to otherproject   # Move to different project (ID changes)
+bloon move bl-xxxx otherproject        # Move to different project (ID changes)
 ```
 
 ### Blocking/dependencies

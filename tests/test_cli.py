@@ -1960,7 +1960,7 @@ def test_move_task_basic():
         assert result.exit_code == 0
 
         # Move the task
-        result = runner.invoke(main, ["move", "sr-1", "--to", "target"])
+        result = runner.invoke(main, ["move", "sr-1", "target"])
         assert result.exit_code == 0
         assert "Moved sr-1 to tg-1" in result.output
 
@@ -1998,7 +1998,7 @@ def test_move_task_with_subtasks():
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
 
         # Move parent (should move subtasks too)
-        result = runner.invoke(main, ["move", parent_id, "--to", "target"])
+        result = runner.invoke(main, ["move", parent_id, "target"])
         assert result.exit_code == 0
         assert "Moved subtasks:" in result.output
 
@@ -2029,7 +2029,7 @@ def test_move_task_preserves_refs():
 
         # Create target and move
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
-        result = runner.invoke(main, ["move", task_id, "--to", "target"])
+        result = runner.invoke(main, ["move", task_id, "target"])
         assert result.exit_code == 0
 
         # Verify ref is preserved
@@ -2056,7 +2056,7 @@ def test_move_task_preserves_comments():
 
         # Create target and move
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
-        result = runner.invoke(main, ["move", task_id, "--to", "target"])
+        result = runner.invoke(main, ["move", task_id, "target"])
         assert result.exit_code == 0
 
         # Verify comment is preserved
@@ -2165,7 +2165,7 @@ def test_move_to_nonexistent_project():
         task_id = _extract_task_id(result.output)
 
         # Try to move to non-existent project
-        result = runner.invoke(main, ["move", task_id, "--to", "nonexistent"])
+        result = runner.invoke(main, ["move", task_id, "nonexistent"])
         assert result.exit_code == 1
         assert "not found" in result.output
 
@@ -2220,7 +2220,7 @@ def test_move_json_output():
 
         # Create target and move with JSON output
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
-        result = runner.invoke(main, ["move", parent_id, "--to", "target", "--json"])
+        result = runner.invoke(main, ["move", parent_id, "target", "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
