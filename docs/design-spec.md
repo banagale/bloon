@@ -1516,6 +1516,55 @@ date: 2026-02-01
 ---
 ```
 
+### Multi-Phase Task Convention
+
+For complex features requiring multiple phases, use subtasks with "Phase N:" prefixes. This pattern enables:
+- Clear progress tracking across context compactions
+- Review/approval gates between phases
+- Independent focus on each phase
+
+**Convention:**
+```bash
+# Create parent task
+bloon add "Implement feature X" -p PROJECT --tags epic
+
+# Create phase subtasks
+bloon add "Phase 1: Research and design" -p PROJECT --parent bl-PARENT
+bloon add "Phase 2: Core implementation" -p PROJECT --parent bl-PARENT
+bloon add "Phase 3: Tests and validation" -p PROJECT --parent bl-PARENT
+bloon add "Phase 4: Documentation" -p PROJECT --parent bl-PARENT
+```
+
+**Workflow with phases:**
+```
+bloon subtasks bl-PARENT              # See all phases and progress
+bloon focus bl-PHASE1                 # Focus on current phase
+# ... work on phase ...
+bloon done bl-PHASE1 --note "Research complete, design approved"
+bloon focus bl-PHASE2                 # Move to next phase
+```
+
+**Progress tracking:** Parent tasks show completion percentage:
+```
+bloon show bl-PARENT
+# Progress: 2/4 (50%)
+#   [x] Phase 1: Research and design
+#   [x] Phase 2: Core implementation
+#   [ ] Phase 3: Tests and validation
+#   [ ] Phase 4: Documentation
+```
+
+**When to use phases:**
+- Tasks estimated at 4+ hours of AI work
+- Work requiring external review between steps
+- Features with distinct stages (design → implement → test)
+- Work that may span multiple sessions
+
+**Phases vs simple subtasks:**
+- Use phases for sequential work with dependencies
+- Use simple subtasks for parallel or independent items
+- Phases imply order; subtasks don't
+
 ### Future: Advanced Alignment
 
 Planned but not yet implemented:

@@ -1436,6 +1436,75 @@ def commits(task_id, limit, show_all, json_output):
 
 
 @main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--phases-only", is_flag=True, help="Show only Phase-prefixed subtasks")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def subtasks(task_id, phases_only, json_output):
+    """List subtasks for a task.
+
+    Shows all subtasks with their status and progress.
+
+    Example:
+        bloon subtasks bl-123
+        bloon subtasks bl-123 --phases-only
+    """
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    all_subtasks = get_subtasks(conn, task_id)
+
+    # Filter to phases only if requested
+    if phases_only:
+        all_subtasks = [s for s in all_subtasks if s["title"].lower().startswith("phase")]
+
+    if json_output:
+        click.echo(json.dumps(all_subtasks, indent=2, default=str))
+        return
+
+    if not all_subtasks:
+        if phases_only:
+            console.print(f"[dim]No phase subtasks found for {task_id}[/dim]")
+        else:
+            console.print(f"[dim]No subtasks found for {task_id}[/dim]")
+        return
+
+    # Calculate progress
+    progress_cache: dict[str, tuple[int, int]] = {}
+    done_count, total_count = get_subtask_progress(conn, task_id, _cache=progress_cache)
+    pct = int(100 * done_count / total_count) if total_count > 0 else 0
+
+    console.print(f"[bold]# {task_id}: Subtasks ({len(all_subtasks)})[/bold]")
+    console.print(f"Progress: {done_count}/{total_count} ({pct}%)")
+    console.print()
+
+    for s in all_subtasks:
+        marker = "[green]\\[x][/green]" if s["status"] == "done" else "[dim]\\[ ][/dim]"
+        # Show nested progress if subtask has children
+        nested_done, nested_total = get_subtask_progress(conn, s["id"], _cache=progress_cache)
+        nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
+        console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.pass_context
+def phases(ctx, task_id, json_output):
+    """List phase subtasks for a task (alias for subtasks --phases-only).
+
+    Shows only subtasks with titles starting with "Phase".
+
+    Example:
+        bloon phases bl-123
+    """
+    ctx.invoke(subtasks, task_id=task_id, phases_only=True, json_output=json_output)
+
+
+@main.command()
 @click.argument("source_id", type=TASK_ID)
 @click.argument("link_type")
 @click.argument("target_id", type=TASK_ID)
