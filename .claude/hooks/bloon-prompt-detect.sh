@@ -1,10 +1,9 @@
 #!/bin/bash
-# Bloon UserPromptSubmit Hook - Task ID Detection
-# Detects task IDs in user prompts and instructs Claude to set focus
+# Bloon UserPromptSubmit Hook - Auto-Focus
+# Automatically sets focus when task IDs are detected in user prompts.
 #
-# This hook fires on every user message. It looks for task ID patterns
-# (like bl-XX, ct-XX, etc.) and outputs additionalContext instructing
-# Claude to run 'bloon focus' when a task is mentioned.
+# RFC Principle 1: "User NEVER runs bloon focus. That defeats the purpose."
+# This hook calls `bloon focus` directly - no manual action required.
 #
 # Installation:
 # 1. Copy this file to your project's .claude/hooks/ directory
@@ -71,21 +70,21 @@ if [ "$CURRENT_TASK" = "$FIRST_TASK" ]; then
 fi
 
 # Get task details for context
-TASK_TITLE=$(bloon show "$FIRST_TASK" --json 2>/dev/null | jq -r '.title // empty' || echo "")
-TASK_STATUS=$(bloon show "$FIRST_TASK" --json 2>/dev/null | jq -r '.status // empty' || echo "")
+TASK_JSON=$(bloon show "$FIRST_TASK" --json 2>/dev/null || echo "{}")
+TASK_TITLE=$(echo "$TASK_JSON" | jq -r '.title // empty')
+TASK_STATUS=$(echo "$TASK_JSON" | jq -r '.status // empty')
 
-# Build instruction for Claude
-CONTEXT="Task detected in conversation: $FIRST_TASK${TASK_TITLE:+ - $TASK_TITLE}${TASK_STATUS:+ (status: $TASK_STATUS)}
+# Auto-focus: call bloon focus directly (RFC: zero manual overhead)
+bloon focus "$FIRST_TASK" >/dev/null 2>&1
 
-ACTION REQUIRED: Run 'bloon focus $FIRST_TASK' now to set this as the current task for session tracking."
-
-# If switching from another task, note that
+# Build context message (informational, not instructional)
 if [ -n "$CURRENT_TASK" ] && [ "$CURRENT_TASK" != "$FIRST_TASK" ]; then
-    CONTEXT="$CONTEXT
-(Currently focused on: $CURRENT_TASK - this will switch focus)"
+    CONTEXT="Focus switched: $CURRENT_TASK -> $FIRST_TASK${TASK_TITLE:+ ($TASK_TITLE)}"
+else
+    CONTEXT="Focus set: $FIRST_TASK${TASK_TITLE:+ - $TASK_TITLE}${TASK_STATUS:+ (status: $TASK_STATUS)}"
 fi
 
-# Output as JSON with additional context (using hookSpecificOutput per docs)
+# Output as JSON with additional context
 cat <<EOF
 {
   "hookSpecificOutput": {
