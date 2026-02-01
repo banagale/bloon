@@ -9,8 +9,10 @@ import bloon.cli.focus  # noqa: F401
 import bloon.cli.hooks  # noqa: F401
 import bloon.cli.maintenance  # noqa: F401
 import bloon.cli.projects  # noqa: F401
+import bloon.cli.sessions  # noqa: F401
+import bloon.cli.tasks  # noqa: F401
 
-# Import the legacy module to register remaining commands
+# Import the legacy module to register any remaining commands
 import bloon._legacy_cli  # noqa: F401
 
 __all__ = ["main"]

@@ -1,0 +1,376 @@
+"""Bloon CLI - Session tracking commands."""
+
+import json
+import sys
+from datetime import datetime
+
+import click
+from rich.table import Table
+
+from bloon.cli.main import main
+from bloon.cli.common import (
+    console,
+    error_console,
+    get_db,
+    get_current_task,
+    format_duration,
+    TASK_ID,
+)
+from bloon.db import (
+    add_work_log,
+    create_session,
+    end_session,
+    get_comments,
+    get_interrupted_sessions,
+    get_session,
+    get_task,
+    get_work_log,
+    list_sessions,
+    update_session,
+)
+
+
+@main.group()
+def session():
+    """Track work sessions on tasks.
+
+    Sessions link Claude Code conversations to bloon tasks, enabling
+    time tracking, crash recovery, and work continuity.
+    """
+    pass
+
+
+@session.command("start")
+@click.argument("task_id", type=TASK_ID, required=False)
+@click.option("--session-id", required=True, help="Claude Code session UUID")
+@click.option("--transcript", help="Path to transcript file")
+@click.option("--model", help="Model name (e.g., claude-sonnet-4)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_start(task_id, session_id, transcript, model, json_output):
+    """Start tracking a session.
+
+    Called by Claude Code hooks at session start. If TASK_ID is not provided,
+    reads from .claude/current-task.
+
+    The session is created with ended_at=NULL. If the session crashes (context
+    exhaustion), ended_at remains NULL and can be detected on next start.
+    """
+    conn = get_db()
+
+    # If no task_id provided, try to read from current-task file
+    if not task_id:
+        task_id = get_current_task()
+
+    # Validate task exists if provided
+    if task_id:
+        task = get_task(conn, task_id)
+        if not task:
+            if json_output:
+                click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            else:
+                error_console.print(f"[red]Task {task_id} not found[/red]")
+            sys.exit(1)
+
+    # Create session
+    sess = create_session(
+        conn,
+        session_id=session_id,
+        task_id=task_id,
+        transcript_path=transcript,
+        model=model,
+    )
+
+    # Log work event if task is linked
+    if task_id:
+        add_work_log(conn, task_id, "started", session_id, f"Session started")
+
+    if json_output:
+        click.echo(json.dumps(sess, indent=2))
+    else:
+        if task_id:
+            console.print(f"[green]Started session[/green] {session_id[:8]}... on task {task_id}")
+        else:
+            console.print(f"[green]Started session[/green] {session_id[:8]}... (no task linked)")
+
+
+@session.command("end")
+@click.argument("session_id", required=True)
+@click.option("--context-pct", type=float, help="Final context usage percentage")
+@click.option("--cost", type=float, help="Total session cost in USD")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_end(session_id, context_pct, cost, json_output):
+    """End a session.
+
+    Called by Claude Code hooks at session end. Sets ended_at timestamp
+    and optionally records final context usage and cost.
+    """
+    conn = get_db()
+
+    sess = get_session(conn, session_id)
+    if not sess:
+        if json_output:
+            click.echo(json.dumps({"error": f"Session {session_id} not found"}))
+        else:
+            error_console.print(f"[red]Session {session_id} not found[/red]")
+        sys.exit(1)
+
+    # End the session
+    sess = end_session(
+        conn,
+        session_id=session_id,
+        context_used_pct=context_pct,
+        total_cost_usd=cost,
+    )
+
+    # Log work event if task was linked
+    if sess["task_id"]:
+        note = f"Session ended"
+        if context_pct:
+            note += f" at {context_pct:.1f}% context"
+        add_work_log(conn, sess["task_id"], "paused", session_id, note)
+
+    if json_output:
+        click.echo(json.dumps(sess, indent=2))
+    else:
+        console.print(f"[green]Ended session[/green] {session_id[:8]}...")
+        if sess["task_id"]:
+            # Calculate session duration
+            started = datetime.fromisoformat(sess["started_at"])
+            ended = datetime.fromisoformat(sess["ended_at"])
+            duration = int((ended - started).total_seconds())
+            console.print(f"  Task: {sess['task_id']}")
+            console.print(f"  Duration: {format_duration(duration)}")
+
+
+@session.command("update")
+@click.argument("session_id", required=True)
+@click.option("--task", "task_id", type=TASK_ID, help="Link session to task")
+@click.option("--context-pct", type=float, help="Current context usage percentage")
+@click.option("--cost", type=float, help="Current session cost in USD")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_update(session_id, task_id, context_pct, cost, json_output):
+    """Update session fields.
+
+    Can be called periodically to update context usage and cost,
+    or to link a session to a task after the fact.
+    """
+    conn = get_db()
+
+    sess = get_session(conn, session_id)
+    if not sess:
+        if json_output:
+            click.echo(json.dumps({"error": f"Session {session_id} not found"}))
+        else:
+            error_console.print(f"[red]Session {session_id} not found[/red]")
+        sys.exit(1)
+
+    # Build update fields
+    fields = {}
+    if task_id:
+        # Validate task exists
+        task = get_task(conn, task_id)
+        if not task:
+            if json_output:
+                click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            else:
+                error_console.print(f"[red]Task {task_id} not found[/red]")
+            sys.exit(1)
+        fields["task_id"] = task_id
+    if context_pct is not None:
+        fields["context_used_pct"] = context_pct
+    if cost is not None:
+        fields["total_cost_usd"] = cost
+
+    if not fields:
+        if json_output:
+            click.echo(json.dumps(sess, indent=2))
+        else:
+            console.print("[yellow]No updates specified[/yellow]")
+        return
+
+    sess = update_session(conn, session_id, **fields)
+
+    if json_output:
+        click.echo(json.dumps(sess, indent=2))
+    else:
+        console.print(f"[green]Updated session[/green] {session_id[:8]}...")
+
+
+@session.command("list")
+@click.argument("task_id", type=TASK_ID, required=False)
+@click.option("--all", "show_all", is_flag=True, help="Include ended sessions")
+@click.option("--limit", type=int, default=20, help="Maximum sessions to show")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_list(task_id, show_all, limit, json_output):
+    """List sessions for a task or all sessions.
+
+    By default shows only active (not ended) sessions. Use --all to
+    include ended sessions.
+    """
+    conn = get_db()
+
+    sessions = list_sessions(
+        conn,
+        task_id=task_id,
+        include_ended=show_all,
+        limit=limit,
+    )
+
+    if json_output:
+        click.echo(json.dumps(sessions, indent=2))
+        return
+
+    if not sessions:
+        if task_id:
+            console.print(f"[dim]No sessions found for task {task_id}[/dim]")
+        else:
+            console.print("[dim]No sessions found[/dim]")
+        return
+
+    table = Table()
+    table.add_column("Session ID", style="cyan", no_wrap=True)
+    table.add_column("Task", style="green")
+    table.add_column("Started")
+    table.add_column("Duration")
+    table.add_column("Context")
+    table.add_column("Cost")
+    table.add_column("Status")
+
+    for sess in sessions:
+        started = datetime.fromisoformat(sess["started_at"])
+        started_str = started.strftime("%Y-%m-%d %H:%M")
+
+        if sess["ended_at"]:
+            ended = datetime.fromisoformat(sess["ended_at"])
+            duration = int((ended - started).total_seconds())
+            duration_str = format_duration(duration)
+            status = "[dim]ended[/dim]"
+        else:
+            duration_str = "-"
+            status = "[green]active[/green]"
+
+        context_str = f"{sess['context_used_pct']:.0f}%" if sess["context_used_pct"] else "-"
+        cost_str = f"${sess['total_cost_usd']:.2f}" if sess["total_cost_usd"] else "-"
+        task_str = sess["task_id"] or "-"
+
+        table.add_row(
+            sess["id"][:8] + "...",
+            task_str,
+            started_str,
+            duration_str,
+            context_str,
+            cost_str,
+            status,
+        )
+
+    console.print(table)
+
+
+@session.command("check")
+@click.option("--task", "task_id", type=TASK_ID, help="Check for interrupted sessions for this task")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def session_check(task_id, json_output):
+    """Check for interrupted (crashed) sessions.
+
+    Detects sessions where ended_at is NULL and started_at is over 1 hour ago.
+    This indicates a session that crashed (likely due to context exhaustion).
+
+    If --task is provided, only checks that task. Otherwise checks
+    .claude/current-task if it exists, or shows all interrupted sessions.
+
+    Output includes task context and recent work log for resumption.
+    """
+    conn = get_db()
+
+    # If no task specified, try to get from current-task file
+    if not task_id:
+        task_id = get_current_task()
+
+    # Get interrupted sessions
+    interrupted = get_interrupted_sessions(conn)
+
+    # Filter by task if specified
+    if task_id:
+        interrupted = [s for s in interrupted if s.get("task_id") == task_id]
+
+    if not interrupted:
+        if json_output:
+            click.echo(json.dumps({"interrupted": False, "sessions": []}))
+        else:
+            if task_id:
+                console.print(f"[green]No interrupted sessions[/green] for task {task_id}")
+            else:
+                console.print("[green]No interrupted sessions detected[/green]")
+        return
+
+    # Build resumption context for each interrupted session
+    resumption_data = []
+    for sess in interrupted:
+        session_info = {
+            "session_id": sess["id"],
+            "task_id": sess.get("task_id"),
+            "started_at": sess["started_at"],
+            "transcript_path": sess.get("transcript_path"),
+            "model": sess.get("model"),
+            "context_used_pct": sess.get("context_used_pct"),
+        }
+
+        # Get task context if linked
+        if sess.get("task_id"):
+            task = get_task(conn, sess["task_id"])
+            if task:
+                session_info["task"] = {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "notes": task.get("notes"),
+                    "done_when": task.get("done_when"),
+                    "status": task["status"],
+                }
+
+                # Get recent comments (checkpoints)
+                comments = get_comments(conn, sess["task_id"])
+                session_info["recent_comments"] = comments[-5:] if len(comments) > 5 else comments
+
+                # Get work log for this session
+                work_log = get_work_log(conn, sess["task_id"], limit=10)
+                session_info["work_log"] = [
+                    w for w in work_log if w.get("session_id") == sess["id"]
+                ]
+
+        resumption_data.append(session_info)
+
+    if json_output:
+        click.echo(json.dumps({
+            "interrupted": True,
+            "sessions": resumption_data,
+        }, indent=2))
+        return
+
+    # Human-readable output
+    console.print(f"[yellow]Found {len(interrupted)} interrupted session(s)[/yellow]")
+    console.print()
+
+    for data in resumption_data:
+        console.print(f"[bold red]Interrupted Session: {data['session_id'][:8]}...[/bold red]")
+        started = datetime.fromisoformat(data["started_at"])
+        console.print(f"  Started: {started.strftime('%Y-%m-%d %H:%M')}")
+
+        if data.get("context_used_pct"):
+            console.print(f"  Last known context: {data['context_used_pct']:.0f}%")
+
+        if data.get("task"):
+            task = data["task"]
+            console.print(f"  Task: [green]{task['id']}[/green] - {task['title']}")
+            if task.get("done_when"):
+                console.print(f"  Done when: {task['done_when']}")
+
+            if data.get("recent_comments"):
+                console.print("  Recent checkpoints:")
+                for comment in data["recent_comments"][-3:]:
+                    created = datetime.fromisoformat(comment["created_at"])
+                    console.print(f"    [{created.strftime('%H:%M')}] {comment['body'][:60]}...")
+
+        console.print()
+
+    console.print("[dim]Previous session may have crashed due to context exhaustion.[/dim]")
+    console.print("[dim]Check transcript for last actions and consider resuming work.[/dim]")
