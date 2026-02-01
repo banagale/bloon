@@ -2147,6 +2147,17 @@ def project_add(name, prefix):
     Each project must have a unique prefix.
     """
     conn = get_db()
+    cwd = str(Path.cwd())
+
+    # Check if current directory is already registered as a project
+    for p in list_projects(conn):
+        if p.get("path") and str(Path(p["path"]).resolve()) == str(Path(cwd).resolve()):
+            console.print(
+                f"[yellow]This directory is already registered as project "
+                f"'{p['name']}' with prefix '{p['prefix']}'.[/yellow]"
+            )
+            console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            return
 
     # Check if project already exists
     existing = get_project(conn, name)
@@ -2177,13 +2188,30 @@ def project_add(name, prefix):
     # Validate prefix not in use
     if prefix_exists(conn, prefix):
         existing_proj = None
+        existing_path = None
         for p in list_projects(conn):
             if p["prefix"] == prefix:
                 existing_proj = p["name"]
+                existing_path = p.get("path")
                 break
+
+        # Check if the existing project might be the same as current directory
+        if existing_path and str(Path(existing_path).resolve()) == str(Path(cwd).resolve()):
+            console.print(
+                f"[yellow]This directory is already registered as project "
+                f"'{existing_proj}' with prefix '{prefix}'.[/yellow]"
+            )
+            console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            return
+
+        # Show helpful error with path context
         console.print(
             f"[red]Error: Prefix '{prefix}' already used by project '{existing_proj}'[/red]"
         )
+        if existing_path:
+            console.print(f"  Path: {existing_path}")
+        else:
+            console.print(f"  [dim](no path set - use 'bloon project set-path {existing_proj} <path>')[/dim]")
         sys.exit(1)
 
     # Create project
