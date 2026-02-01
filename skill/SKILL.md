@@ -49,18 +49,49 @@ cat ~/.config/bloon/config.yaml
 cat project-config.yaml 2>/dev/null | grep -A2 "^repo:"
 ```
 
-3) (Recommended) Session ID hook for provenance tracking:
+3) (Recommended) Install bloon hooks for automatic session tracking:
 
 ```bash
-~/code/projects/agent-setup/utils/hooks/setup-session-hook.sh --check
+bloon hooks status   # Check installation
+bloon hooks install  # Install to current project
 ```
 
-If not installed, run:
+This enables:
+- Automatic session tracking on startup/resume
+- Focus detection when user mentions task IDs (bl-XX)
+- Interrupted session recovery
+- Context-aware status line
+
+## Session Tracking & Focus
+
+Bloon tracks which task you're working on across sessions.
+
+**Set focus when user mentions a task:**
 ```bash
-~/code/projects/agent-setup/utils/hooks/setup-session-hook.sh
+# When user says "let's work on bl-75" or mentions a task ID
+bloon focus bl-75
 ```
 
-This enables automatic session ID injection for task provenance (linking tasks back to conversations via Total Recall).
+**Check current focus:**
+```bash
+bloon focus          # Show current task
+cat .claude/current-task  # Raw task ID
+```
+
+**Clear focus:**
+```bash
+bloon unfocus
+```
+
+**Session commands:**
+```bash
+bloon session list           # List recent sessions
+bloon session list bl-75     # Sessions for a specific task
+bloon time bl-75             # Total time spent on task
+```
+
+**Interrupted session recovery:**
+On session start, if an interrupted session is detected, the hooks will output context about the previous session. Follow the recommended actions to resume work.
 
 ## Quick Reference
 

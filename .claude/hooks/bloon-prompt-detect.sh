@@ -75,7 +75,14 @@ if [ -n "$CURRENT_TASK" ] && [ "$CURRENT_TASK" != "$FIRST_TASK" ]; then
 (Currently focused on: $CURRENT_TASK - this will switch focus)"
 fi
 
-# Output as JSON with additional context
-echo "{\"additionalContext\": $(echo "$CONTEXT" | jq -Rs .)}"
+# Output as JSON with additional context (using hookSpecificOutput per docs)
+cat <<EOF
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": $(echo "$CONTEXT" | jq -Rs .)
+  }
+}
+EOF
 
 exit 0

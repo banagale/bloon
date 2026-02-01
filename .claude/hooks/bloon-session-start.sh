@@ -142,7 +142,25 @@ else
 When the user mentions a task ID (like 'bl-XX', 'ct-XX', etc.) or says 'work on', 'continue', 'let's do' followed by a task reference, run 'bloon focus <task-id>' to set the current task."
 fi
 
-# Output as JSON with additional context
-echo "{\"additionalContext\": $(echo "$CONTEXT" | jq -Rs .)}"
+# ============================================================================
+# Export environment variables for downstream bash commands
+# ============================================================================
+
+if [ -n "$CLAUDE_ENV_FILE" ]; then
+    echo "export BLOON_SESSION_ID=\"$SESSION_ID\"" >> "$CLAUDE_ENV_FILE"
+    if [ -n "$TASK_ID" ]; then
+        echo "export BLOON_CURRENT_TASK=\"$TASK_ID\"" >> "$CLAUDE_ENV_FILE"
+    fi
+fi
+
+# Output as JSON with additional context (using hookSpecificOutput per docs)
+cat <<EOF
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SessionStart",
+    "additionalContext": $(echo "$CONTEXT" | jq -Rs .)
+  }
+}
+EOF
 
 exit 0
