@@ -188,8 +188,9 @@ def integration_env(tmp_path):
     - Clean .claude/ directory structure
     - Isolated artifact watcher state
     """
-    # Generate a unique session ID
-    session_id = "test-session-" + os.urandom(8).hex()
+    # Generate a unique session ID (must be valid UUID format for artifact watcher)
+    import uuid
+    session_id = str(uuid.uuid4())
 
     # Environment variables for isolation
     env = {

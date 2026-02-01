@@ -104,13 +104,12 @@ class TestArtifactDetectionByFrontmatter:
         attachments = integration_env.get_attachments(task_id)
         assert len(attachments) == 1, "Should attach via frontmatter session_id"
 
-    @pytest.mark.xfail(reason="bl-112: Artifact watcher doesn't check task_id field")
     def test_task_id_in_frontmatter_detected(self, integration_env):
         """
-        RED TEST (bl-112): File with task_id in frontmatter should attach directly.
+        File with task_id in frontmatter should attach directly.
 
-        This is the PRIMARY bl-112 bug - watcher only checks session_id,
-        not task_id field in frontmatter.
+        The artifact watcher checks task_id field in frontmatter as the
+        highest priority detection method.
         """
         # Setup: Create task (no session needed if task_id works)
         task_id = integration_env.create_task("Direct task ID test")
@@ -231,13 +230,11 @@ class TestArtifactWatcherBehavior:
 class TestFrontmatterInjection:
     """Test the frontmatter injection hook (PostToolUse on Write)."""
 
-    @pytest.mark.xfail(reason="bl-112: Frontmatter uses hook input, need to verify actual behavior")
     def test_session_id_injected_from_hook_input(self, integration_env):
         """
         Frontmatter injection should use session_id from hook input.
 
-        Note: This tests ACTUAL behavior (session_id from hook JSON),
-        not the desired behavior (from $CLAUDE_SESSION_ID env).
+        The hook receives session_id in its JSON input from Claude Code.
         """
         # Create a file in tmp (trigger location)
         file_path = integration_env.write_artifact(
@@ -263,13 +260,11 @@ class TestFrontmatterInjection:
         assert content.startswith("---"), "Frontmatter should be injected"
         assert integration_env.env["CLAUDE_SESSION_ID"] in content
 
-    @pytest.mark.xfail(reason="bl-112: Frontmatter doesn't inject task_id field")
     def test_focused_task_id_injected(self, integration_env):
         """
-        RED TEST (bl-112): Frontmatter should include task_id from .claude/current-task.
+        Frontmatter should include task_id from .claude/current-task.
 
-        Expected behavior: If a task is focused, inject task_id field.
-        Actual behavior: task_id is not injected (bug).
+        If a task is focused, the hook injects task_id field.
         """
         # Setup: Focus a task
         task_id = integration_env.create_task("Focused task")
@@ -293,7 +288,7 @@ class TestFrontmatterInjection:
 
         # Check for task_id in frontmatter
         content = file_path.read_text()
-        assert f"task_id: {task_id}" in content, "task_id should be injected (bl-112 bug)"
+        assert f"task_id: {task_id}" in content, "task_id should be injected from focused task"
 
     def test_files_outside_tmp_not_modified(self, integration_env):
         """
