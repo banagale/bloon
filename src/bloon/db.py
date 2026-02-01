@@ -1872,7 +1872,7 @@ def get_interrupted_sessions(conn: sqlite3.Connection) -> list[dict]:
         """
         SELECT * FROM sessions
         WHERE ended_at IS NULL
-          AND started_at < datetime('now', '-1 hour')
+          AND datetime(replace(started_at, 'T', ' ')) < datetime('now', '-1 hour')
         ORDER BY started_at DESC
         """
     )
