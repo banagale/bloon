@@ -17,14 +17,14 @@ from bloon.cli.common import (
     TASK_ID,
 )
 from bloon.db import (
-    add_work_log,
+    add_activity,
     create_session,
     end_session,
+    get_activity,
     get_comments,
     get_interrupted_sessions,
     get_session,
     get_task,
-    get_work_log,
     list_sessions,
     update_session,
 )
@@ -82,7 +82,8 @@ def session_start(task_id, session_id, transcript, model, json_output):
 
     # Log work event if task is linked
     if task_id:
-        add_work_log(conn, task_id, "started", session_id, f"Session started")
+        add_activity(conn, task_id, "started", session_id=session_id, note="Session started")
+        conn.commit()
 
     if json_output:
         click.echo(json.dumps(sess, indent=2))
@@ -127,7 +128,8 @@ def session_end(session_id, context_pct, cost, json_output):
         note = f"Session ended"
         if context_pct:
             note += f" at {context_pct:.1f}% context"
-        add_work_log(conn, sess["task_id"], "paused", session_id, note)
+        add_activity(conn, sess["task_id"], "paused", session_id=session_id, note=note)
+        conn.commit()
 
     if json_output:
         click.echo(json.dumps(sess, indent=2))
@@ -331,10 +333,18 @@ def session_check(task_id, json_output):
                 comments = get_comments(conn, sess["task_id"])
                 session_info["recent_comments"] = comments[-5:] if len(comments) > 5 else comments
 
-                # Get work log for this session
-                work_log = get_work_log(conn, sess["task_id"], limit=10)
+                # Get activity log for this session
+                activity = get_activity(conn, sess["task_id"], session_id=sess["id"], limit=10)
                 session_info["work_log"] = [
-                    w for w in work_log if w.get("session_id") == sess["id"]
+                    {
+                        "id": a["id"],
+                        "task_id": a["task_id"],
+                        "session_id": a.get("session_id"),
+                        "timestamp": a["created_at"],
+                        "event_type": a["event_type"],
+                        "note": a.get("note"),
+                    }
+                    for a in activity
                 ]
 
         resumption_data.append(session_info)

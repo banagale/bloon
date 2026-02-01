@@ -1,15 +1,35 @@
 """Database layer for bloon task management."""
 
+import logging
 import sqlite3
+import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+
+logger = logging.getLogger(__name__)
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
+
+# =============================================================================
+# Event type constants for unified task_activity table
+# =============================================================================
+
+# State events (system-generated)
+STATE_EVENT_TYPES = {"created", "closed", "reopened", "status_changed", "priority_changed", "assigned"}
+
+# Work events (session-linked)
+WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
+
+# Annotation events
+ANNOTATION_EVENT_TYPES = {"comment_added", "link_added", "link_removed", "ref_added", "attachment_added"}
+
+# All known event types
+KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -164,6 +184,22 @@ CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at);
 CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id);
 CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id);
 CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type);
+
+CREATE TABLE IF NOT EXISTS task_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    session_id TEXT,
+    metadata TEXT,
+    note TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_task_time ON task_activity(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_session_time ON task_activity(session_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type);
 """
 
 
@@ -438,7 +474,327 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN created_in_session TEXT")
         conn.execute("UPDATE schema_version SET version = 10")
 
+    # Migration to v11: unified task_activity table
+    if current_version < 11:
+        migrate_v10_to_v11(conn)
+
     conn.commit()
+
+
+# =============================================================================
+# Migration v10 -> v11: Unified task_activity table
+# =============================================================================
+
+
+def backup_database(db_path: Path, conn: sqlite3.Connection) -> Path:
+    """Create timestamped backup before migration using SQLite backup API.
+
+    Uses conn.backup() which is WAL-safe and handles concurrent access correctly.
+    Do not use shutil.copy2() as it can produce inconsistent backups if WAL mode
+    is enabled or the database is being written to.
+
+    Args:
+        db_path: Path to the database file
+        conn: Active database connection
+
+    Returns:
+        Path to the backup file
+    """
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_path = db_path.parent / f"{db_path.stem}_backup_{timestamp}.db"
+
+    # Use SQLite backup API for consistent, WAL-safe backup
+    backup_conn = sqlite3.connect(backup_path)
+    try:
+        conn.backup(backup_conn)
+        logger.info(f"Created backup at {backup_path}")
+    finally:
+        backup_conn.close()
+
+    return backup_path
+
+
+def audit_event_types(conn: sqlite3.Connection) -> list[str]:
+    """Identify any unknown event types in existing data.
+
+    Run before migration to ensure all event types are accounted for.
+    Returns list of unknown types found.
+    """
+    unknown = []
+
+    # Check task_events table if it exists
+    cursor = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='task_events'"
+    )
+    if cursor.fetchone():
+        cursor = conn.execute("SELECT DISTINCT event_type FROM task_events")
+        for (event_type,) in cursor:
+            if event_type not in KNOWN_EVENT_TYPES:
+                logger.warning(f"Unknown event_type in task_events: {event_type}")
+                unknown.append(event_type)
+
+    # Check task_work_log table if it exists
+    cursor = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='task_work_log'"
+    )
+    if cursor.fetchone():
+        cursor = conn.execute("SELECT DISTINCT event_type FROM task_work_log")
+        for (event_type,) in cursor:
+            # 'completed' is a known legacy type that maps to 'closed'
+            if event_type not in KNOWN_EVENT_TYPES and event_type != "completed":
+                logger.warning(f"Unknown event_type in task_work_log: {event_type}")
+                unknown.append(event_type)
+
+    return unknown
+
+
+def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
+    """Create unified task_activity table and migrate data.
+
+    Executes all migration steps within a single transaction.
+    Only updates PRAGMA user_version = 11 after all steps succeed.
+    """
+    # Audit existing event types (warn but proceed)
+    unknown = audit_event_types(conn)
+    if unknown:
+        logger.warning(f"Found {len(unknown)} unknown event types: {unknown}")
+
+    # 1. Create new table
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS task_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            session_id TEXT,
+            metadata TEXT,
+            note TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
+        )
+    """)
+
+    # 2. Migrate task_events data (if table exists)
+    cursor = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='task_events'"
+    )
+    if cursor.fetchone():
+        conn.execute("""
+            INSERT INTO task_activity (task_id, event_type, metadata, created_at)
+            SELECT task_id, event_type, metadata, created_at
+            FROM task_events
+        """)
+
+    # 3. Migrate task_work_log data (if table exists)
+    # Map 'completed' -> 'closed' and preserve legacy type in metadata
+    # Only deduplicate 'completed' events that have matching 'closed' events
+    cursor = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='task_work_log'"
+    )
+    if cursor.fetchone():
+        conn.execute("""
+            INSERT INTO task_activity (task_id, event_type, session_id, metadata, note, created_at)
+            SELECT
+                w.task_id,
+                CASE w.event_type WHEN 'completed' THEN 'closed' ELSE w.event_type END,
+                w.session_id,
+                CASE w.event_type WHEN 'completed' THEN '{"legacy_event_type":"completed"}' ELSE NULL END,
+                w.note,
+                w.timestamp
+            FROM task_work_log w
+            WHERE NOT (
+                w.event_type = 'completed'
+                AND EXISTS (
+                    SELECT 1 FROM task_events e
+                    WHERE e.task_id = w.task_id
+                    AND e.event_type = 'closed'
+                    AND ABS(strftime('%s', e.created_at) - strftime('%s', w.timestamp)) < 2
+                )
+            )
+        """)
+
+    # 4. Create indexes (composite for query patterns)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_task_time ON task_activity(task_id, created_at DESC, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_session_time ON task_activity(session_id, created_at DESC, id DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type)")
+
+    # 5. Update schema version
+    conn.execute("UPDATE schema_version SET version = 11")
+
+
+# =============================================================================
+# Unified Task Activity API
+# =============================================================================
+
+
+def add_activity(
+    conn: sqlite3.Connection,
+    task_id: str,
+    event_type: str,
+    session_id: Optional[str] = None,
+    metadata: Optional[dict] = None,
+    note: Optional[str] = None,
+    allow_unknown: bool = False,
+) -> int:
+    """Add a task activity entry.
+
+    Args:
+        conn: Database connection
+        task_id: The task this activity belongs to
+        event_type: Type of activity (see KNOWN_EVENT_TYPES)
+        session_id: Optional session context
+        metadata: Optional structured data (stored as JSON)
+        note: Optional user-facing note text
+        allow_unknown: If True, warn on unknown types; if False, raise ValueError
+
+    Returns:
+        The activity entry ID
+
+    Raises:
+        ValueError: If event_type is unknown and allow_unknown=False
+    """
+    import json as json_module
+
+    if event_type not in KNOWN_EVENT_TYPES:
+        if allow_unknown:
+            logger.warning(f"Unknown event type: {event_type}")
+        else:
+            raise ValueError(f"Unknown event type: {event_type}. Use allow_unknown=True to bypass.")
+
+    metadata_json = json_module.dumps(metadata) if metadata else None
+    now = datetime.now().isoformat()
+
+    cursor = conn.execute(
+        """
+        INSERT INTO task_activity (task_id, event_type, session_id, metadata, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (task_id, event_type, session_id, metadata_json, note, now),
+    )
+    # Note: Don't commit here - let caller control transaction
+    return cursor.lastrowid
+
+
+def get_activity(
+    conn: sqlite3.Connection,
+    task_id: str,
+    event_types: Optional[list[str]] = None,
+    session_id: Optional[str] = None,
+    limit: int = 50,
+) -> list[dict]:
+    """Get activity entries for a task.
+
+    Args:
+        conn: Database connection
+        task_id: The task to get activity for
+        event_types: Optional filter by event types
+        session_id: Optional filter by session
+        limit: Max entries to return
+
+    Returns:
+        List of activity entries, ordered by created_at DESC, id DESC
+    """
+    import json as json_module
+
+    conditions = ["task_id = ?"]
+    params: list = [task_id]
+
+    if event_types:
+        placeholders = ",".join("?" * len(event_types))
+        conditions.append(f"event_type IN ({placeholders})")
+        params.extend(event_types)
+
+    if session_id:
+        conditions.append("session_id = ?")
+        params.append(session_id)
+
+    where = " AND ".join(conditions)
+    params.append(limit)
+
+    cursor = conn.execute(
+        f"""
+        SELECT * FROM task_activity
+        WHERE {where}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+        """,
+        params,
+    )
+
+    results = []
+    for row in cursor.fetchall():
+        activity = dict(row)
+        # Parse metadata JSON if present
+        if activity.get("metadata"):
+            try:
+                activity["metadata"] = json_module.loads(activity["metadata"])
+            except json_module.JSONDecodeError:
+                pass  # Keep as string if not valid JSON
+        results.append(activity)
+
+    return results
+
+
+def get_recent_activity(
+    conn: sqlite3.Connection,
+    session_id: Optional[str] = None,
+    event_types: Optional[list[str]] = None,
+    limit: int = 20,
+) -> list[dict]:
+    """Get recent activity across all tasks.
+
+    For pulse/alignment analysis.
+
+    Args:
+        conn: Database connection
+        session_id: Optional filter by session
+        event_types: Optional filter by event types
+        limit: Max entries to return
+
+    Returns:
+        List of activity entries with task info, ordered by created_at DESC, id DESC
+    """
+    import json as json_module
+
+    conditions = []
+    params: list = []
+
+    if session_id:
+        conditions.append("a.session_id = ?")
+        params.append(session_id)
+
+    if event_types:
+        placeholders = ",".join("?" * len(event_types))
+        conditions.append(f"a.event_type IN ({placeholders})")
+        params.extend(event_types)
+
+    where = " AND ".join(conditions) if conditions else "1=1"
+    params.append(limit)
+
+    cursor = conn.execute(
+        f"""
+        SELECT a.*, t.title as task_title
+        FROM task_activity a
+        JOIN tasks t ON a.task_id = t.id
+        WHERE {where}
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT ?
+        """,
+        params,
+    )
+
+    results = []
+    for row in cursor.fetchall():
+        activity = dict(row)
+        # Parse metadata JSON if present
+        if activity.get("metadata"):
+            try:
+                activity["metadata"] = json_module.loads(activity["metadata"])
+            except json_module.JSONDecodeError:
+                pass
+        results.append(activity)
+
+    return results
 
 
 # Task CRUD operations
@@ -990,8 +1346,11 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     # Update task_comments
     conn.execute("UPDATE task_comments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
-    # Update task_events
+    # Update task_events (legacy table, may be removed in v12)
     conn.execute("UPDATE task_events SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_activity (unified activity table from v11)
+    conn.execute("UPDATE task_activity SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
     # Update task_links (both source and target)
     conn.execute("UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?", (new_id, old_id))
@@ -1100,7 +1459,7 @@ def get_comments(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
-# Event CRUD operations
+# Event CRUD operations (DEPRECATED - use add_activity/get_activity)
 
 def add_event(
     conn: sqlite3.Connection,
@@ -1108,19 +1467,15 @@ def add_event(
     event_type: str,
     metadata: Optional[dict] = None,
 ) -> int:
-    """Add an event to the audit trail.
+    """DEPRECATED: Use add_activity() instead.
 
-    Returns the event ID.
+    Note: Uses allow_unknown=True for backward compatibility with legacy
+    databases that may contain unknown event types.
+
+    Returns the activity ID.
     """
-    import json as json_module
-
-    metadata_json = json_module.dumps(metadata) if metadata else None
-    cursor = conn.execute(
-        "INSERT INTO task_events (task_id, event_type, metadata) VALUES (?, ?, ?)",
-        (task_id, event_type, metadata_json),
-    )
-    # Note: Don't commit here - let caller control transaction
-    return cursor.lastrowid
+    warnings.warn("add_event() is deprecated, use add_activity()", DeprecationWarning, stacklevel=2)
+    return add_activity(conn, task_id, event_type, metadata=metadata, allow_unknown=True)
 
 
 def get_events(
@@ -1128,24 +1483,12 @@ def get_events(
     task_id: str,
     limit: int = 50,
 ) -> list[dict]:
-    """Get events for a task, most recent first."""
-    import json as json_module
+    """DEPRECATED: Use get_activity() instead.
 
-    cursor = conn.execute(
-        "SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
-        (task_id, limit),
-    )
-    results = []
-    for row in cursor.fetchall():
-        event = dict(row)
-        # Parse metadata JSON if present
-        if event.get("metadata"):
-            try:
-                event["metadata"] = json_module.loads(event["metadata"])
-            except json_module.JSONDecodeError:
-                pass  # Keep as string if not valid JSON
-        results.append(event)
-    return results
+    Get events for a task, most recent first.
+    """
+    warnings.warn("get_events() is deprecated, use get_activity()", DeprecationWarning, stacklevel=2)
+    return get_activity(conn, task_id, limit=limit)
 
 
 # Link CRUD operations
@@ -1990,15 +2333,15 @@ def get_total_session_time(
 
 
 # =============================================================================
-# Task work log operations
+# Task work log operations (DEPRECATED - use add_activity/get_activity)
 # =============================================================================
 
-# Valid work log event types
+# Valid work log event types (DEPRECATED - use WORK_EVENT_TYPES from unified activity)
 WORK_LOG_EVENT_TYPES = {
     "started",      # Started working on task
     "paused",       # Paused work (switching focus)
     "resumed",      # Resumed after pause
-    "completed",    # Task marked done
+    "completed",    # Task marked done (maps to 'closed' in unified schema)
     "checkpoint",   # Progress checkpoint (context getting high)
     "note",         # General progress note
 }
@@ -2011,7 +2354,10 @@ def add_work_log(
     session_id: Optional[str] = None,
     note: Optional[str] = None,
 ) -> int:
-    """Add an entry to the task work log.
+    """DEPRECATED: Use add_activity() instead.
+
+    Note: Uses allow_unknown=True for backward compatibility with legacy
+    databases that may contain unknown event types.
 
     Args:
         conn: Database connection
@@ -2021,23 +2367,18 @@ def add_work_log(
         note: Optional note/description
 
     Returns:
-        The ID of the created log entry.
+        The ID of the created activity entry.
     """
-    if event_type not in WORK_LOG_EVENT_TYPES:
-        raise ValueError(
-            f"Invalid event_type: {event_type}. Must be one of: {WORK_LOG_EVENT_TYPES}"
-        )
+    warnings.warn("add_work_log() is deprecated, use add_activity()", DeprecationWarning, stacklevel=2)
 
-    now = datetime.now().isoformat()
-    cursor = conn.execute(
-        """
-        INSERT INTO task_work_log (task_id, session_id, timestamp, event_type, note)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (task_id, session_id, now, event_type, note),
-    )
+    # Map 'completed' to 'closed' for consistency
+    if event_type == "completed":
+        event_type = "closed"
+
+    result = add_activity(conn, task_id, event_type, session_id=session_id, note=note, allow_unknown=True)
+    # Original add_work_log committed, maintain backward compatibility
     conn.commit()
-    return cursor.lastrowid
+    return result
 
 
 def get_work_log(
@@ -2045,7 +2386,9 @@ def get_work_log(
     task_id: str,
     limit: int = 50,
 ) -> list[dict]:
-    """Get work log entries for a task.
+    """DEPRECATED: Use get_activity() instead.
+
+    Get work log entries for a task.
 
     Args:
         conn: Database connection
@@ -2053,18 +2396,26 @@ def get_work_log(
         limit: Maximum entries to return
 
     Returns:
-        List of log entries, most recent first.
+        List of activity entries, most recent first.
     """
-    cursor = conn.execute(
-        """
-        SELECT * FROM task_work_log
-        WHERE task_id = ?
-        ORDER BY timestamp DESC
-        LIMIT ?
-        """,
-        (task_id, limit),
-    )
-    return [dict(row) for row in cursor.fetchall()]
+    warnings.warn("get_work_log() is deprecated, use get_activity()", DeprecationWarning, stacklevel=2)
+
+    # Query from unified table but map field names for compatibility
+    activities = get_activity(conn, task_id, limit=limit)
+
+    # Map field names for backward compatibility
+    results = []
+    for a in activities:
+        result = {
+            "id": a["id"],
+            "task_id": a["task_id"],
+            "session_id": a.get("session_id"),
+            "timestamp": a["created_at"],  # Map created_at -> timestamp
+            "event_type": a["event_type"],
+            "note": a.get("note"),
+        }
+        results.append(result)
+    return results
 
 
 def get_recent_work_log(
@@ -2072,7 +2423,9 @@ def get_recent_work_log(
     session_id: Optional[str] = None,
     limit: int = 20,
 ) -> list[dict]:
-    """Get recent work log entries across all tasks.
+    """DEPRECATED: Use get_recent_activity() instead.
+
+    Get recent work log entries across all tasks.
 
     Args:
         conn: Database connection
@@ -2080,29 +2433,23 @@ def get_recent_work_log(
         limit: Maximum entries to return
 
     Returns:
-        List of log entries with task info, most recent first.
+        List of activity entries with task info, most recent first.
     """
-    if session_id:
-        cursor = conn.execute(
-            """
-            SELECT wl.*, t.title as task_title
-            FROM task_work_log wl
-            JOIN tasks t ON wl.task_id = t.id
-            WHERE wl.session_id = ?
-            ORDER BY wl.timestamp DESC
-            LIMIT ?
-            """,
-            (session_id, limit),
-        )
-    else:
-        cursor = conn.execute(
-            """
-            SELECT wl.*, t.title as task_title
-            FROM task_work_log wl
-            JOIN tasks t ON wl.task_id = t.id
-            ORDER BY wl.timestamp DESC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-    return [dict(row) for row in cursor.fetchall()]
+    warnings.warn("get_recent_work_log() is deprecated, use get_recent_activity()", DeprecationWarning, stacklevel=2)
+
+    activities = get_recent_activity(conn, session_id=session_id, limit=limit)
+
+    # Map field names for backward compatibility
+    results = []
+    for a in activities:
+        result = {
+            "id": a["id"],
+            "task_id": a["task_id"],
+            "session_id": a.get("session_id"),
+            "timestamp": a["created_at"],  # Map created_at -> timestamp
+            "event_type": a["event_type"],
+            "note": a.get("note"),
+            "task_title": a.get("task_title"),
+        }
+        results.append(result)
+    return results

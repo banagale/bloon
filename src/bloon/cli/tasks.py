@@ -17,11 +17,13 @@ from bloon.config import (
     get_project_for_linear_team,
 )
 from bloon.db import (
+    add_activity,
     add_comment,
     add_event,
     add_link,
     add_ref,
     add_work_log,
+    get_activity,
     get_blocked_tasks,
     get_comments,
     get_events,
@@ -1003,7 +1005,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
         updated = update_task(conn, task_id, **updates)
 
-        # Emit closed event with metadata
+        # Emit single closed activity with metadata (replaces dual add_event + add_work_log)
         event_metadata = {"reason": updates["state_reason"]}
         if git_context:
             event_metadata["commit"] = git_context["commit"]
@@ -1011,13 +1013,12 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         if duplicate_of:
             event_metadata["duplicate_of"] = duplicate_of
 
-        add_event(conn, task_id, "closed", event_metadata)
-
-        # Log to work_log for pulse tracking (only use session_id if it exists in DB)
+        # Get session context if available
         session_id = os.environ.get("CLAUDE_SESSION_ID")
         if session_id and not get_session(conn, session_id):
             session_id = None
-        add_work_log(conn, task_id, "completed", session_id, note or "Task completed")
+
+        add_activity(conn, task_id, "closed", session_id=session_id, metadata=event_metadata, note=note or "Task completed")
         conn.commit()
 
         # Clear focus if this task was the current focus
@@ -1273,7 +1274,8 @@ def checkpoint(task_id, message, json_output):
             session_missing = True
             session_id = None  # Session not tracked, skip FK
 
-    log_id = add_work_log(conn, task_id, "checkpoint", session_id=session_id, note=message)
+    log_id = add_activity(conn, task_id, "checkpoint", session_id=session_id, note=message)
+    conn.commit()
 
     if json_output:
         output = {
@@ -1299,7 +1301,7 @@ def checkpoint(task_id, message, json_output):
 @click.option("--since", help="Filter by date (YYYY-MM-DD)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def log(task_id, limit, show_all, since, json_output):
-    """Show activity history for a task (comments + events)."""
+    """Show activity history for a task (unified activity log)."""
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -1307,85 +1309,69 @@ def log(task_id, limit, show_all, since, json_output):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    # Get comments and events
+    # Get activity from unified table
     if show_all:
         limit = 10000  # Effectively unlimited
 
-    comments = get_comments(conn, task_id)
-    events = get_events(conn, task_id, limit=limit)
-
-    # Combine and sort by created_at
-    activity = []
-
-    for c in comments:
-        activity.append(
-            {
-                "type": "comment",
-                "created_at": c["created_at"],
-                "body": c["body"],
-            }
-        )
-
-    for e in events:
-        activity.append(
-            {
-                "type": "event",
-                "event_type": e["event_type"],
-                "created_at": e["created_at"],
-                "metadata": e.get("metadata", {}),
-            }
-        )
-
-    # Sort by created_at descending
-    activity.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    activities = get_activity(conn, task_id, limit=limit)
 
     # Filter by since date if provided
     if since:
-        activity = [a for a in activity if a.get("created_at", "")[:10] >= since]
-
-    # Apply limit
-    activity = activity[:limit]
+        activities = [a for a in activities if a.get("created_at", "")[:10] >= since]
 
     if json_output:
-        click.echo(json.dumps(activity, indent=2))
+        # Convert to JSON-friendly output
+        output = []
+        for a in activities:
+            output.append({
+                "type": "activity",
+                "event_type": a["event_type"],
+                "created_at": a["created_at"],
+                "metadata": a.get("metadata", {}),
+                "note": a.get("note"),
+                "session_id": a.get("session_id"),
+            })
+        click.echo(json.dumps(output, indent=2))
         return
 
-    if not activity:
+    if not activities:
         console.print(f"[dim]No activity for {task_id}[/dim]")
         return
 
-    console.print(f"[bold]# {task_id}: Activity (last {len(activity)})[/bold]")
+    console.print(f"[bold]# {task_id}: Activity (last {len(activities)})[/bold]")
     console.print()
 
-    for a in activity:
+    for a in activities:
         created = a.get("created_at", "")[:16].replace("T", " ") if a.get("created_at") else ""
+        event_type = a.get("event_type", "unknown")
+        metadata = a.get("metadata", {}) or {}
+        note = a.get("note")
 
-        if a["type"] == "comment":
-            body = a["body"][:50] + "..." if len(a["body"]) > 50 else a["body"]
-            console.print(f'{created}  [cyan]comment[/cyan]    "{body}"')
-        else:
-            event_type = a.get("event_type", "unknown")
-            metadata = a.get("metadata", {})
-
-            # Format based on event type
-            if event_type == "link_added":
-                detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
-            elif event_type == "link_removed":
-                detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
-            elif event_type == "comment_added":
-                detail = f"comment #{metadata.get('comment_id', '')}"
-            elif event_type == "closed":
-                reason = metadata.get("reason", "")
-                commit = metadata.get("commit", "")
-                branch = metadata.get("branch", "")
-                if commit:
-                    detail = f"{reason} ({commit} on {branch})"
-                else:
-                    detail = reason
+        # Format based on event type
+        if event_type == "link_added":
+            detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+        elif event_type == "link_removed":
+            detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+        elif event_type == "comment_added":
+            detail = f"comment #{metadata.get('comment_id', '')}"
+        elif event_type == "closed":
+            reason = metadata.get("reason", "")
+            commit = metadata.get("commit", "")
+            branch = metadata.get("branch", "")
+            if commit:
+                detail = f"{reason} ({commit} on {branch})"
             else:
-                detail = json.dumps(metadata) if metadata else ""
+                detail = reason
+            if note:
+                detail += f' "{note}"'
+        elif event_type in ("checkpoint", "note", "started", "paused", "resumed"):
+            detail = f'"{note}"' if note else ""
+        else:
+            detail = json.dumps(metadata) if metadata else ""
+            if note:
+                detail += f' "{note}"'
 
-            console.print(f"{created}  [yellow]{event_type}[/yellow]  {detail}")
+        console.print(f"{created}  [yellow]{event_type}[/yellow]  {detail}")
 
 
 @main.command()

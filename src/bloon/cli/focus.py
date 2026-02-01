@@ -21,11 +21,12 @@ from bloon.cli.common import (
     TASK_ID,
 )
 from bloon.db import (
-    add_work_log,
+    add_activity,
+    get_activity,
+    get_recent_activity,
     get_session,
     get_task,
     get_total_session_time,
-    get_work_log,
     list_sessions,
 )
 
@@ -97,7 +98,7 @@ def focus(task_id, json_output):
     session_id = os.environ.get("CLAUDE_SESSION_ID")
     if session_id and not get_session(conn, session_id):
         session_id = None  # Session not in DB, don't use it
-    add_work_log(conn, task_id, "started", session_id, "Focus set")
+    add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
 
     if json_output:
@@ -189,21 +190,21 @@ def pulse(task_id, json_output, days):
     else:
         signals.append(("focus", False, f"Not focused (current: {current_focus or 'none'})"))
 
-    # Signal 2: Recent checkpoints/work log
-    work_log = get_work_log(conn, task_id, limit=10)
-    if work_log:
-        last_entry = work_log[0]
-        last_time = datetime.fromisoformat(last_entry["timestamp"].replace("Z", "+00:00"))
+    # Signal 2: Recent checkpoints/activity
+    activity = get_activity(conn, task_id, limit=10)
+    if activity:
+        last_entry = activity[0]
+        last_time = datetime.fromisoformat(last_entry["created_at"].replace("Z", "+00:00"))
         age_minutes = (datetime.now(last_time.tzinfo) - last_time).total_seconds() / 60
         if age_minutes < 30:
-            signals.append(("checkpoint", True, f"Last checkpoint: {int(age_minutes)} min ago"))
+            signals.append(("checkpoint", True, f"Last activity: {int(age_minutes)} min ago"))
         elif age_minutes < 120:
-            signals.append(("checkpoint", True, f"Last checkpoint: {int(age_minutes)} min ago"))
+            signals.append(("checkpoint", True, f"Last activity: {int(age_minutes)} min ago"))
         else:
             hours = int(age_minutes / 60)
-            signals.append(("checkpoint", False, f"Last checkpoint: {hours} hours ago"))
+            signals.append(("checkpoint", False, f"Last activity: {hours} hours ago"))
     else:
-        signals.append(("checkpoint", False, "No checkpoints recorded"))
+        signals.append(("checkpoint", False, "No activity recorded"))
 
     # Signal 3: Task mentions in recent activity (via Contextify)
     mention_count = 0

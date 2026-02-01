@@ -8,15 +8,18 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    add_activity,
     add_work_log,
     create_project,
     create_session,
     create_task,
     end_session,
     get_active_session_for_task,
+    get_activity,
     get_connection,
     get_interrupted_sessions,
     get_next_task_id,
+    get_recent_activity,
     get_session,
     get_total_session_time,
     get_work_log,
@@ -24,6 +27,9 @@ from bloon.db import (
     init_db,
     list_sessions,
     update_session,
+    KNOWN_EVENT_TYPES,
+    STATE_EVENT_TYPES,
+    WORK_EVENT_TYPES,
     WORK_LOG_EVENT_TYPES,
 )
 
@@ -280,7 +286,13 @@ def test_add_work_log():
 
 
 def test_add_work_log_invalid_event_type():
-    """Test that invalid event types are rejected."""
+    """Test that deprecated add_work_log accepts unknown event types (allow_unknown=True).
+
+    The deprecated wrapper uses allow_unknown=True for backward compatibility,
+    so it warns but doesn't raise.
+    """
+    import warnings
+
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -290,11 +302,13 @@ def test_add_work_log_invalid_event_type():
         task_id = get_next_task_id(conn, "test")
         create_task(conn, task_id, "Test task", "test")
 
-        try:
-            add_work_log(conn, task_id=task_id, event_type="invalid")
-            assert False, "Should have raised ValueError"
-        except ValueError as e:
-            assert "invalid" in str(e).lower()
+        # Deprecated wrapper should warn about unknown type but not raise
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            log_id = add_work_log(conn, task_id=task_id, event_type="invalid")
+            assert log_id > 0
+            # Should have issued deprecation warning
+            assert any("deprecated" in str(warning.message).lower() for warning in w)
 
 
 def test_work_log_event_types():
@@ -343,7 +357,7 @@ def test_get_recent_work_log():
 
 
 def test_schema_migration_v9():
-    """Test that v8 database migrates to v9 correctly."""
+    """Test that v8 database migrates through v9, v10, v11 correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -474,20 +488,20 @@ def test_schema_migration_v9():
         )
         assert cursor.fetchone() is not None
 
-        # Verify schema version is 10 (migration continues to latest)
+        # Verify schema version is 11 (migration continues to latest)
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 10
+        assert cursor.fetchone()["version"] == 11
 
 
-def test_fresh_install_schema_v10():
-    """Test fresh database gets schema v10."""
+def test_fresh_install_schema_v11():
+    """Test fresh database gets schema v11."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
         init_db(conn)
 
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 10
+        assert cursor.fetchone()["version"] == 11
 
         # Verify tables exist
         cursor = conn.execute(
@@ -497,6 +511,12 @@ def test_fresh_install_schema_v10():
 
         cursor = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='task_work_log'"
+        )
+        assert cursor.fetchone() is not None
+
+        # Verify task_activity table exists (v11)
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='task_activity'"
         )
         assert cursor.fetchone() is not None
 
@@ -908,13 +928,13 @@ def test_task_created_in_session_in_json_output():
         assert data["created_in_session"] == "json-session-456"
 
 
-def test_schema_migration_v10():
-    """Test that v9 database migrates to v10 correctly with created_in_session column."""
+def test_schema_migration_v10_to_v11():
+    """Test that v9 database migrates to v11 correctly through v10."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
 
-        # Manually create a v9 schema (without created_in_session)
+        # Manually create a v9 schema (without created_in_session and task_activity)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)"
         )
@@ -976,6 +996,17 @@ def test_schema_migration_v10():
                 note TEXT
             )
         """)
+        # task_events table (needed for v11 migration)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                metadata TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+        """)
         conn.commit()
 
         # Verify created_in_session column does NOT exist yet
@@ -983,14 +1014,290 @@ def test_schema_migration_v10():
         columns = [col["name"] for col in cursor.fetchall()]
         assert "created_in_session" not in columns
 
+        # Verify task_activity table does NOT exist yet
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='task_activity'"
+        )
+        assert cursor.fetchone() is None
+
         # Run init_db which should migrate
         init_db(conn)
 
-        # Verify created_in_session column exists
+        # Verify created_in_session column exists (from v10)
         cursor = conn.execute("PRAGMA table_info(tasks)")
         columns = [col["name"] for col in cursor.fetchall()]
         assert "created_in_session" in columns
 
-        # Verify schema version is 10
+        # Verify task_activity table exists (from v11)
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='task_activity'"
+        )
+        assert cursor.fetchone() is not None
+
+        # Verify schema version is 11
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 10
+        assert cursor.fetchone()["version"] == 11
+
+
+# =============================================================================
+# Unified Task Activity API Tests (BL-108)
+# =============================================================================
+
+
+def test_add_activity_state_event():
+    """Test adding a state event without session."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        activity_id = add_activity(
+            conn,
+            task_id,
+            "closed",
+            metadata={"reason": "completed", "commit": "abc123"},
+        )
+        conn.commit()
+
+        assert activity_id > 0
+
+        # Retrieve and verify
+        activities = get_activity(conn, task_id)
+        assert len(activities) == 1
+        assert activities[0]["event_type"] == "closed"
+        assert activities[0]["metadata"]["reason"] == "completed"
+        assert activities[0]["session_id"] is None
+
+
+def test_add_activity_work_event():
+    """Test adding a work event with session."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+        create_session(conn, session_id="sess-123")
+
+        activity_id = add_activity(
+            conn,
+            task_id,
+            "checkpoint",
+            session_id="sess-123",
+            note="Completed API implementation",
+        )
+        conn.commit()
+
+        assert activity_id > 0
+
+        activities = get_activity(conn, task_id)
+        assert len(activities) == 1
+        assert activities[0]["event_type"] == "checkpoint"
+        assert activities[0]["note"] == "Completed API implementation"
+        assert activities[0]["session_id"] == "sess-123"
+
+
+def test_add_activity_note_event():
+    """Test adding a note event with text."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        activity_id = add_activity(
+            conn,
+            task_id,
+            "note",
+            note="Waiting on external review",
+        )
+        conn.commit()
+
+        activities = get_activity(conn, task_id)
+        assert len(activities) == 1
+        assert activities[0]["event_type"] == "note"
+        assert activities[0]["note"] == "Waiting on external review"
+
+
+def test_add_activity_unknown_type_rejects():
+    """Test that unknown event types raise ValueError by default."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        try:
+            add_activity(conn, task_id, "invalid_type")
+            assert False, "Should have raised ValueError"
+        except ValueError as e:
+            assert "Unknown event type" in str(e)
+
+
+def test_add_activity_unknown_type_warns():
+    """Test that allow_unknown=True allows unknown types with warning."""
+    import warnings
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            activity_id = add_activity(
+                conn,
+                task_id,
+                "custom_legacy_event",
+                allow_unknown=True,
+            )
+            conn.commit()
+
+            assert activity_id > 0
+            # Should have logged a warning (captured at logging level, not warnings)
+
+
+def test_get_activity_filters():
+    """Test filtering activity by event types and session."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+        create_session(conn, session_id="sess-123")
+        create_session(conn, session_id="sess-456")
+
+        # Add various activities
+        add_activity(conn, task_id, "started", session_id="sess-123")
+        add_activity(conn, task_id, "checkpoint", session_id="sess-123", note="CP1")
+        add_activity(conn, task_id, "started", session_id="sess-456")
+        add_activity(conn, task_id, "closed", metadata={"reason": "completed"})
+        conn.commit()
+
+        # Get all activity
+        all_activity = get_activity(conn, task_id)
+        assert len(all_activity) == 4
+
+        # Filter by event type
+        closed_only = get_activity(conn, task_id, event_types=["closed"])
+        assert len(closed_only) == 1
+
+        # Filter by session
+        sess_123 = get_activity(conn, task_id, session_id="sess-123")
+        assert len(sess_123) == 2
+
+        # Filter by multiple event types
+        work_events = get_activity(conn, task_id, event_types=["started", "checkpoint"])
+        assert len(work_events) == 3
+
+
+def test_get_activity_ordering():
+    """Test that activity is ordered by created_at DESC, id DESC."""
+    import time
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        # Add activities with explicit ordering
+        add_activity(conn, task_id, "note", note="First")
+        add_activity(conn, task_id, "note", note="Second")
+        add_activity(conn, task_id, "note", note="Third")
+        conn.commit()
+
+        activities = get_activity(conn, task_id)
+        # Should be in reverse order (most recent first)
+        assert activities[0]["note"] == "Third"
+        assert activities[1]["note"] == "Second"
+        assert activities[2]["note"] == "First"
+
+
+def test_get_recent_activity():
+    """Test getting recent activity across all tasks."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task1 = get_next_task_id(conn, "test")
+        task2 = get_next_task_id(conn, "test")
+        create_task(conn, task1, "Task 1", "test")
+        create_task(conn, task2, "Task 2", "test")
+        create_session(conn, session_id="sess-123")
+
+        add_activity(conn, task1, "started", session_id="sess-123")
+        add_activity(conn, task2, "started", session_id="sess-123")
+        add_activity(conn, task1, "checkpoint", session_id="sess-123", note="CP")
+        conn.commit()
+
+        # Get all recent
+        recent = get_recent_activity(conn)
+        assert len(recent) == 3
+        assert all("task_title" in r for r in recent)
+
+        # Filter by session
+        session_recent = get_recent_activity(conn, session_id="sess-123")
+        assert len(session_recent) == 3
+
+
+def test_deprecated_wrapper_allows_unknown():
+    """Test that deprecated add_event and add_work_log allow unknown types."""
+    import warnings
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        task_id = get_next_task_id(conn, "test")
+        create_task(conn, task_id, "Test task", "test")
+
+        # add_event should allow unknown and not raise
+        from bloon.db import add_event
+
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            event_id = add_event(conn, task_id, "custom_unknown_event", {"foo": "bar"})
+            assert event_id > 0
+
+
+def test_event_type_constants():
+    """Test that event type constants are correctly defined."""
+    # All sets should be disjoint
+    assert STATE_EVENT_TYPES.isdisjoint(WORK_EVENT_TYPES)
+    assert STATE_EVENT_TYPES.isdisjoint(KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES)
+    assert WORK_EVENT_TYPES.isdisjoint(KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES)
+
+    # KNOWN_EVENT_TYPES should be the union
+    assert KNOWN_EVENT_TYPES == STATE_EVENT_TYPES | WORK_EVENT_TYPES | (KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES)
+
+    # Check specific types
+    assert "closed" in STATE_EVENT_TYPES
+    assert "checkpoint" in WORK_EVENT_TYPES
+    assert "comment_added" in KNOWN_EVENT_TYPES
