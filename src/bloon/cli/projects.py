@@ -24,6 +24,29 @@ from bloon.cli.common import console, get_db
 from bloon.cli.main import main
 
 
+def check_hooks_installed(project_path: str | None) -> str:
+    """Check if hooks are installed for a project.
+
+    Returns:
+        "installed" if hooks directory exists with hook files
+        "not_installed" if hooks directory doesn't exist or is empty
+        "no_path" if project path is not set
+    """
+    if not project_path:
+        return "no_path"
+
+    hooks_dir = Path(project_path) / ".claude" / "hooks"
+    if not hooks_dir.exists():
+        return "not_installed"
+
+    # Check if directory has any .sh files (hook scripts)
+    hook_files = list(hooks_dir.glob("*.sh"))
+    if hook_files:
+        return "installed"
+
+    return "not_installed"
+
+
 # =============================================================================
 # Project Commands
 # =============================================================================
@@ -132,7 +155,7 @@ def project_list(json_output):
     projects = list_projects(conn)
 
     if json_output:
-        # Enhance with project settings including linear config
+        # Enhance with project settings including linear config and hooks status
         enhanced_projects = []
         for proj in projects:
             proj_data = dict(proj)
@@ -140,6 +163,8 @@ def project_list(json_output):
             # Include external config (e.g., linear team mapping) if present
             if settings.get("task", {}).get("external"):
                 proj_data["external"] = settings["task"]["external"]
+            # Include hooks installation status
+            proj_data["hooks_installed"] = check_hooks_installed(proj.get("path"))
             enhanced_projects.append(proj_data)
         click.echo(json.dumps(enhanced_projects, indent=2))
         return
@@ -158,6 +183,7 @@ def project_list(json_output):
     table.add_column("Prefix", style="green")
     table.add_column("Next ID")
     table.add_column("Tasks", justify="right")
+    table.add_column("Hooks", justify="center")
     if any_paths:
         table.add_column("Path", style="dim")
 
@@ -166,11 +192,21 @@ def project_list(json_output):
         tasks = list_tasks(conn, project=proj["name"], include_done=True, include_archived=True)
         task_count = len(tasks)
 
+        # Check hooks status
+        hooks_status = check_hooks_installed(proj.get("path"))
+        if hooks_status == "installed":
+            hooks_display = "[green]\u2713[/green]"
+        elif hooks_status == "no_path":
+            hooks_display = "[dim]?[/dim]"
+        else:
+            hooks_display = "[dim]-[/dim]"
+
         row = [
             proj["name"],
             f"{proj['prefix']}-",
             f"{proj['prefix']}-{proj['next_seq']}",
             str(task_count),
+            hooks_display,
         ]
         if any_paths:
             path = proj.get("path") or ""

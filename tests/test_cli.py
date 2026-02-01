@@ -7,6 +7,7 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from bloon.cli import main
+from bloon.cli.projects import check_hooks_installed
 from bloon.config import get_project_for_linear_team
 from bloon.db import (
     add_attachment_from_bytes,
@@ -1670,6 +1671,95 @@ def test_cli_project_list_json_includes_linear_config():
         assert data[0]["name"] == "testproj"
         assert "external" in data[0]
         assert data[0]["external"]["linear"]["team"] == "GAMMA"
+
+
+def test_cli_project_list_shows_hooks_status():
+    """Test project list shows hooks installation status for each project."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+
+        # Create a project directory with hooks installed
+        project_with_hooks = Path(tmpdir) / "with-hooks"
+        project_with_hooks.mkdir()
+        hooks_dir = project_with_hooks / ".claude" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        (hooks_dir / "bloon-session-start.sh").write_text("#!/bin/bash\n# hook")
+
+        # Create a project directory without hooks
+        project_without_hooks = Path(tmpdir) / "without-hooks"
+        project_without_hooks.mkdir()
+
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Register projects
+        result = runner.invoke(main, ["project", "add", "with-hooks", "--prefix", "wh"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["project", "add", "without-hooks", "--prefix", "wo"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["project", "add", "no-path", "--prefix", "np"])
+        assert result.exit_code == 0
+
+        # Set paths for two projects
+        result = runner.invoke(main, ["project", "set-path", "with-hooks", str(project_with_hooks)])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["project", "set-path", "without-hooks", str(project_without_hooks)])
+        assert result.exit_code == 0
+
+        # Test JSON output
+        result = runner.invoke(main, ["project", "list", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert len(data) == 3
+
+        # Build a dict by project name for easier assertions
+        projects_by_name = {p["name"]: p for p in data}
+
+        assert projects_by_name["with-hooks"]["hooks_installed"] == "installed"
+        assert projects_by_name["without-hooks"]["hooks_installed"] == "not_installed"
+        assert projects_by_name["no-path"]["hooks_installed"] == "no_path"
+
+        # Test table output shows hooks column
+        result = runner.invoke(main, ["project", "list"])
+        assert result.exit_code == 0
+        assert "Hooks" in result.output
+
+
+def test_check_hooks_installed_function():
+    """Test check_hooks_installed helper function directly."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Test no_path case
+        assert check_hooks_installed(None) == "no_path"
+        assert check_hooks_installed("") == "no_path"
+
+        # Test not_installed case - directory doesn't exist
+        nonexistent = Path(tmpdir) / "nonexistent"
+        assert check_hooks_installed(str(nonexistent)) == "not_installed"
+
+        # Test not_installed case - .claude/hooks exists but empty
+        project_empty = Path(tmpdir) / "empty-hooks"
+        project_empty.mkdir()
+        empty_hooks_dir = project_empty / ".claude" / "hooks"
+        empty_hooks_dir.mkdir(parents=True)
+        assert check_hooks_installed(str(project_empty)) == "not_installed"
+
+        # Test not_installed case - .claude exists but no hooks dir
+        project_no_hooks = Path(tmpdir) / "no-hooks-dir"
+        project_no_hooks.mkdir()
+        (project_no_hooks / ".claude").mkdir()
+        assert check_hooks_installed(str(project_no_hooks)) == "not_installed"
+
+        # Test installed case - has .sh files
+        project_with_hooks = Path(tmpdir) / "with-hooks"
+        project_with_hooks.mkdir()
+        hooks_dir = project_with_hooks / ".claude" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        (hooks_dir / "bloon-session-start.sh").write_text("#!/bin/bash\n")
+        assert check_hooks_installed(str(project_with_hooks)) == "installed"
 
 
 def test_get_project_for_linear_team():
