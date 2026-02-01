@@ -5,6 +5,7 @@ from bloon.cli.main import main
 # Import command modules to register commands on the main group
 # Each module decorates commands onto the imported `main` group
 import bloon.cli.focus  # noqa: F401
+import bloon.cli.hooks  # noqa: F401
 import bloon.cli.maintenance  # noqa: F401
 
 # Import the legacy module to register remaining commands
