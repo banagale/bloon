@@ -15,6 +15,16 @@ FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 
+# Fall back to CLAUDE_SESSION_ID env var if session_id not in JSON input
+# This handles subagent contexts where hooks may not receive session_id in JSON
+# but the environment variable is still set
+if [ -z "$SESSION_ID" ]; then
+    SESSION_ID="${CLAUDE_SESSION_ID:-}"
+fi
+
+# Capture agent_id from environment (set in subagent contexts)
+AGENT_ID="${CLAUDE_AGENT_ID:-}"
+
 # Exit if no file path
 [ -z "$FILE_PATH" ] && exit 0
 
@@ -60,6 +70,7 @@ TEMP=$(mktemp)
 {
     echo "---"
     echo "session_id: $SESSION_ID"
+    [ -n "$AGENT_ID" ] && echo "agent_id: $AGENT_ID"
     echo "date: $(date +%Y-%m-%d)"
     [ -n "$CURRENT_TASK" ] && echo "task_id: $CURRENT_TASK"
     echo "---"
