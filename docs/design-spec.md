@@ -1260,6 +1260,108 @@ The focus file is:
 - Cleared by `bloon unfocus` or `bloon done <task>` (if task was focused)
 - Read by hooks for session linking and status line display
 
+### Work Queue
+
+The work queue solves a critical gap: **bloon models tasks but not work plans**. Without a persistent queue, AI agents cannot maintain alignment across context compaction.
+
+**The problem:**
+- After context compaction, we lose which tasks to work on and in what order
+- No distinction between "planned work" and "discovered during work"
+- No "step 2 of 4" progress tracking
+
+**Core concepts:**
+
+| Concept | Purpose |
+|---------|---------|
+| **Queue** | Ordered list of tasks to accomplish (persists across sessions) |
+| **Position** | Order in queue (1, 2, 3...) |
+| **Category** | `planned` (intentional) vs `discovered` (found during work) |
+
+**Queue vs Focus:**
+- `bloon focus` sets the active task for time tracking (transient)
+- `bloon queue` shows the ordered work plan (persistent)
+- `bloon queue next` completes current, auto-focuses next item
+
+#### Queue Data Model
+
+```sql
+CREATE TABLE work_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL UNIQUE,     -- One entry per task
+    position INTEGER NOT NULL,         -- Order in queue (1, 2, 3...)
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    added_from_session TEXT,           -- Which session added it
+    category TEXT DEFAULT 'planned',   -- 'planned' or 'discovered'
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_work_queue_position ON work_queue(position);
+```
+
+#### Queue CLI Commands
+
+```bash
+# View queue
+bloon queue                          # Show current work queue
+bloon queue --json                   # Machine-readable
+
+# Manage queue
+bloon queue add <task> [--at N]      # Add at end or position N
+bloon queue add <task> --discovered  # Mark as discovered (not planned)
+bloon queue remove <task>            # Remove (doesn't close task)
+bloon queue next                     # Complete current, focus next
+bloon queue clear                    # Clear queue (tasks remain open)
+
+# Reorder
+bloon queue move <task> --to N       # Move task to position N
+bloon queue swap <task1> <task2>     # Swap positions
+```
+
+#### Queue Hook Integration
+
+SessionStart hook outputs queue state:
+
+```
+Work Queue (3 items):
+  → #1 bl-112 [in_progress] Fix artifact watcher
+    #2 bl-114 [blocked by #1] Subtask progress
+    #3 bl-115 [pending] Checkpoint command
+
+Discovered this session (not in queue):
+  - bl-117: Document phase convention
+  - bl-118: Stop hook for artifacts
+
+Resume: Run 'bloon queue' to see full queue, or 'bloon focus bl-112' to continue.
+```
+
+#### Queue Workflow Example
+
+```bash
+# Start session, see queue
+bloon queue
+# Queue (3 items):
+#   → #1 bl-112 [in_progress]
+#     #2 bl-114 [blocked]
+#     #3 bl-115 [pending]
+
+# Work on bl-112...
+# Discover new issue during work
+bloon add "Fix edge case X" -p bloon
+# Created bl-123
+
+# Add to queue as discovered (not planned)
+bloon queue add bl-123 --discovered
+# Added bl-123 to backlog (discovered)
+
+# Finish bl-112
+bloon queue next
+# Completed bl-112, focused bl-114
+
+# Context compacts...
+# New session starts...
+# SessionStart hook outputs queue!
+```
+
 ### CLI Commands
 
 ```bash
@@ -1452,7 +1554,7 @@ Planned but not yet implemented:
 - [x] Integration with `bloon show` and `bloon show --json`
 - [x] Skill update for natural language attach
 
-### v1.2 - Work Alignment ✅
+### v1.2 - Work Alignment
 
 - [x] Sessions schema and CLI (`bloon session` command group)
 - [x] Focus management (`bloon focus`, `bloon unfocus`)
@@ -1465,6 +1567,8 @@ Planned but not yet implemented:
 - [x] `bloon pulse` alignment check command (Contextify integration)
 - [x] Artifact collection (filename-based detection, frontmatter injection)
 - [x] Task provenance (`created_in_session` field)
+- [ ] Work queue schema and CLI (`bloon queue` command group)
+- [ ] Queue hook integration (SessionStart outputs queue)
 - [ ] LLM-based alignment analysis (`bloon pulse --llm`)
 
 ### v2.0 - Import/Export
