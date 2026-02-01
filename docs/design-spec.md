@@ -1211,33 +1211,186 @@ Before releasing attachments feature:
 
 ---
 
+## Work Alignment
+
+Work alignment helps AI agents and users stay focused on declared tasks across sessions. It solves three problems:
+
+1. **Transience** - Conversations end, context is lost, progress vanishes
+2. **Drift** - Work diverges from the intended task without awareness
+3. **Cold start** - New sessions begin with no knowledge of prior state
+
+### Core Concepts
+
+**Session**: A Claude Code conversation, identified by `session_id`. Sessions have start/end times, link to tasks, and track metrics like context usage and cost.
+
+**Focus**: The current task being worked on, stored in `.claude/current-task`. Set by `bloon focus`, cleared by `bloon unfocus` or when the task is completed.
+
+**Checkpoint**: Progress markers logged during a session (e.g., git commits, state changes). Used for crash recovery since sessions may end abruptly on context exhaustion.
+
+**Interrupted session**: A session that never received an end event, likely due to context exhaustion. Detected at next session start and surfaced for recovery.
+
+### Data Model
+
+```sql
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL UNIQUE,    -- Claude Code session UUID
+    task_id TEXT,                        -- Linked bloon task (nullable)
+    started_at DATETIME NOT NULL,
+    ended_at DATETIME,                   -- NULL if interrupted/active
+    transcript_path TEXT,                -- Path to conversation transcript
+    model TEXT,                          -- Model used (claude-sonnet-4-20250514, etc.)
+    context_used_pct REAL,               -- Last known context usage (0-100)
+    cost REAL,                           -- Session cost in USD
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_sessions_task ON sessions(task_id);
+CREATE INDEX idx_sessions_started ON sessions(started_at);
+```
+
+### State Files
+
+| File | Location | Purpose |
+|------|----------|---------|
+| `.claude/current-task` | Per-project | Contains focused task ID (e.g., `bl-75`) |
+
+The focus file is:
+- Written by `bloon focus <task>`
+- Cleared by `bloon unfocus` or `bloon done <task>` (if task was focused)
+- Read by hooks for session linking and status line display
+
+### CLI Commands
+
+```bash
+# Focus management
+bloon focus <task>              # Set current task, writes .claude/current-task
+bloon unfocus                   # Clear current task focus
+
+# Session tracking
+bloon session start [task] --session-id <id>  # Start tracking (called by hook)
+bloon session end <session-id>                # End session (called by hook)
+bloon session update <id> --context-pct N     # Update metrics (called by statusline)
+bloon session check                           # Check for interrupted sessions
+bloon session list [task]                     # List sessions, optionally for a task
+
+# Time tracking
+bloon time <task>               # Show total time spent across all sessions
+```
+
+### Claude Code Hooks
+
+Hooks integrate bloon with the Claude Code lifecycle. Install via `bloon hooks install`.
+
+| Hook | Event | Purpose |
+|------|-------|---------|
+| `bloon-session-start.sh` | SessionStart | Start session, detect interrupted sessions, inject context |
+| `bloon-session-end.sh` | SessionEnd | End session (best effort, may not fire on crash) |
+| `bloon-checkpoint.sh` | PostToolUse (Bash) | Log checkpoints on git commits and bloon commands |
+| `bloon-prompt-detect.sh` | UserPromptSubmit | Detect task IDs in prompts, trigger focus |
+| `bloon-statusline.sh` | (statusLine config) | Display task, context %, duration, cost |
+
+**Checkpoint strategy**: Since SessionEnd may not fire on context exhaustion, the checkpoint hook logs progress incrementally. This allows recovery context to be reconstructed from checkpoints.
+
+**Task ID detection**: The prompt-detect hook normalizes task IDs flexibly:
+- Case insensitive: `BL-75` → `bl-75`
+- Dash variants: `bl–75` (en-dash), `bl—75` (em-dash) → `bl-75`
+- Spacing: `bl - 75`, `BL – 75` → `bl-75`
+- Missing dash: `bl75` → `bl-75`
+
+### Status Line
+
+The status line displays work alignment state:
+
+```
+[bl-75] Session tracking system | 45% | 32min | $0.15
+```
+
+Context usage is color-coded:
+- **Green** (< 70%): Normal operation
+- **Yellow** (70-85%): Consider checkpointing more frequently
+- **Red** (85-90%): Warning, prepare for potential exhaustion
+- **Blinking red** (> 90%): Imminent context exhaustion
+
+### Interrupted Session Recovery
+
+When a session starts, the hook checks for interrupted sessions:
+
+```
+⚠️ INTERRUPTED SESSION DETECTED
+
+A previous session crashed (likely context exhaustion).
+
+Previous Session: 00000000-0000-4000-8000-000000000001...
+Task: bl-75 - Session tracking system
+Started: 2026-01-31T10:00:00
+Last known context usage: 92%
+
+Done when: All hooks working, status line showing
+
+Recent checkpoints:
+  - [Checkpoint] Git commit: fix hook JSON format
+  - [Checkpoint] Git commit: add focus inference
+
+RECOMMENDED ACTIONS:
+1. Review the transcript
+2. Check git log for recent commits
+3. Continue work on bl-75
+```
+
+### Future: Alignment Feedback
+
+Planned but not yet implemented:
+
+- **`bloon pulse`**: On-demand alignment check comparing recent activity to task's `done_when` criteria
+- **Drift detection**: Notice when conversation diverges from focused task
+- **Alignment status**: Green/yellow/red indicator of on-track vs drifting
+- **Nudges**: Gentle prompts when drift is detected
+- **Artifact collection**: Auto-attach /tmp/*.md files to focused task
+
+---
+
 ## Roadmap
 
-### v1.0 - Core (Current)
+### v1.0 - Core ✅
 
 - [x] Project scaffolding
-- [ ] Database layer (SQLite, migrations)
-- [ ] Config loader (YAML)
-- [ ] ID generation (bl-XXXX)
-- [ ] Core commands: add, list, ready, show, edit, done, delete
-- [ ] Subtasks (parent_id)
-- [ ] Dependencies (blocked_by)
-- [ ] References (task_refs table)
-- [ ] Search command
-- [ ] JSON output mode
-- [ ] Owner field
+- [x] Database layer (SQLite, migrations)
+- [x] Config loader (YAML)
+- [x] ID generation (prefix-XXXX)
+- [x] Core commands: add, list, ready, show, edit, done, delete
+- [x] Subtasks (parent_id)
+- [x] Dependencies (blocked_by)
+- [x] References (task_refs table)
+- [x] Search command
+- [x] JSON output mode
+- [x] Owner field
 
-### v1.1 - Attachments
+### v1.1 - Attachments ✅
 
-- [ ] Attachments schema (v6 migration)
-- [ ] `bloon attachment add` command (with --move, --stdin, --type flags)
-- [ ] `bloon attachment list` command (with --all, --short flags)
-- [ ] `bloon attachment remove` command (with ambiguous prefix error handling)
-- [ ] `bloon attachment export` command (with --force flag)
+- [x] Attachments schema (v6 migration)
+- [x] `bloon attachment add` command (with --move, --stdin, --type flags)
+- [x] `bloon attachment list` command (with --all, --short flags)
+- [x] `bloon attachment remove` command (with ambiguous prefix error handling)
+- [x] `bloon attachment export` command (with --force flag)
 - [ ] `bloon gc --attachments` garbage collection
 - [ ] `bloon verify --attachments` integrity check
-- [ ] Integration with `bloon show` and `bloon show --json`
-- [ ] Skill update for natural language attach
+- [x] Integration with `bloon show` and `bloon show --json`
+- [x] Skill update for natural language attach
+
+### v1.2 - Work Alignment ✅
+
+- [x] Sessions schema and CLI (`bloon session` command group)
+- [x] Focus management (`bloon focus`, `bloon unfocus`)
+- [x] Time tracking (`bloon time`)
+- [x] Claude Code hooks (SessionStart, SessionEnd, PostToolUse, UserPromptSubmit)
+- [x] Status line script with context usage display
+- [x] Interrupted session detection and recovery context
+- [x] Task ID normalization in prompt detection
+- [x] Hook installer (`bloon hooks install`)
+- [ ] `bloon pulse` alignment check command
+- [ ] Drift detection and feedback
+- [ ] Artifact collection daemon
 
 ### v2.0 - Import/Export
 
