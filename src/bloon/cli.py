@@ -2156,7 +2156,10 @@ def project_add(name, prefix):
                 f"[yellow]This directory is already registered as project "
                 f"'{p['name']}' with prefix '{p['prefix']}'.[/yellow]"
             )
-            console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            # Only suggest hooks install if not already installed
+            hooks_dir = Path(cwd) / ".claude" / "hooks"
+            if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
+                console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
             return
 
     # Check if project already exists
@@ -2201,7 +2204,10 @@ def project_add(name, prefix):
                 f"[yellow]This directory is already registered as project "
                 f"'{existing_proj}' with prefix '{prefix}'.[/yellow]"
             )
-            console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            # Only suggest hooks install if not already installed
+            hooks_dir = Path(cwd) / ".claude" / "hooks"
+            if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
+                console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
             return
 
         # Show helpful error with path context
