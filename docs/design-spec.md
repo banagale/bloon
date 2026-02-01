@@ -1289,6 +1289,8 @@ Hooks integrate bloon with the Claude Code lifecycle. Install via `bloon hooks i
 | `bloon-checkpoint.sh` | PostToolUse (Bash) | Log checkpoints on git commits and bloon commands |
 | `bloon-prompt-detect.sh` | UserPromptSubmit | Detect task IDs in prompts, trigger focus |
 | `bloon-statusline.sh` | (statusLine config) | Display task, context %, duration, cost |
+| `bloon-frontmatter-inject.sh` | PostToolUse (Write) | Add session metadata to .md/.txt files in /tmp |
+| `bloon-artifact-watch.sh` | (launchd daemon) | Scan /tmp for files and attach to tasks |
 
 **Checkpoint strategy**: Since SessionEnd may not fire on context exhaustion, the checkpoint hook logs progress incrementally. This allows recovery context to be reconstructed from checkpoints.
 
@@ -1338,15 +1340,87 @@ RECOMMENDED ACTIONS:
 3. Continue work on bl-75
 ```
 
-### Future: Alignment Feedback
+### Alignment Checking
+
+The `bloon pulse` command provides on-demand alignment analysis:
+
+```bash
+bloon pulse              # Check current focus
+bloon pulse bl-75        # Check specific task
+bloon pulse --json       # Machine-readable output
+```
+
+Output:
+```
+Task: bl-75 - Session tracking system
+Focus time: 45m
+Alignment: 🟢 on_track
+
+Signals:
+  ✓ Task is currently focused
+  ✓ Last checkpoint: 12 min ago
+  ✓ Task mentioned 8x in last 1 day(s)
+```
+
+**Alignment signals** (heuristics-based, no LLM required):
+1. **Focus** - Is this task currently focused?
+2. **Checkpoints** - When was the last work_log entry?
+3. **Mentions** - How often is task ID mentioned in recent Contextify activity?
+
+**Alignment states:**
+- 🟢 `on_track` - 2+ positive signals, no negatives
+- 🟡 `uncertain` - Mixed signals
+- 🔴 `drifting` - 2+ negative signals
+
+**Contextify integration**: Pulse queries the Contextify CLI for conversation history:
+```bash
+contextify search "bl-75" --project . --days 1 --json
+contextify activity --project . --days 1 --json
+```
+
+The `transcriptId` in Contextify maps directly to bloon's `session_id`.
+
+### Task Provenance
+
+Tasks track which session created them via `created_in_session`:
+
+```sql
+ALTER TABLE tasks ADD COLUMN created_in_session TEXT;
+```
+
+This enables "time travel" - from any task, trace back to the conversation that spawned it via Total Recall/Contextify.
+
+Set automatically from `$CLAUDE_SESSION_ID` environment variable when running `bloon add`.
+
+### Artifact Collection
+
+The artifact watcher automatically attaches files from `/tmp` to bloon tasks.
+
+**Detection methods** (in priority order):
+1. **Task ID from filename** - `bl-75-report.md` → attaches to `bl-75`
+2. **Session ID from filename** - `report-00000000-0000-0000-0000-000000000000.md` → lookup linked task
+3. **Session ID from frontmatter** - Parse YAML frontmatter for `session_id`, lookup linked task
+
+**Supported files:** `.md`, `.txt` in `/tmp` and subdirectories (depth 3)
+
+**Installation:** Runs as a launchd daemon, installed via `bloon hooks install --global`
+
+**Frontmatter injection hook:** The `bloon-frontmatter-inject.sh` hook (PostToolUse on Write) automatically adds YAML frontmatter to `.md`/`.txt` files written to `/tmp`:
+
+```yaml
+---
+session_id: 00000000-0000-0000-0000-000000000000
+date: 2026-02-01
+---
+```
+
+### Future: Advanced Alignment
 
 Planned but not yet implemented:
 
-- **`bloon pulse`**: On-demand alignment check comparing recent activity to task's `done_when` criteria
-- **Drift detection**: Notice when conversation diverges from focused task
-- **Alignment status**: Green/yellow/red indicator of on-track vs drifting
+- **LLM-based pulse** (`bloon pulse --llm`): Richer analysis using LLM to compare activity against `done_when` criteria
+- **Drift detection**: Proactive notices when conversation diverges from focused task
 - **Nudges**: Gentle prompts when drift is detected
-- **Artifact collection**: Auto-attach /tmp/*.md files to focused task
 
 ---
 
@@ -1388,9 +1462,10 @@ Planned but not yet implemented:
 - [x] Interrupted session detection and recovery context
 - [x] Task ID normalization in prompt detection
 - [x] Hook installer (`bloon hooks install`)
-- [ ] `bloon pulse` alignment check command
-- [ ] Drift detection and feedback
-- [ ] Artifact collection daemon
+- [x] `bloon pulse` alignment check command (Contextify integration)
+- [x] Artifact collection (filename-based detection, frontmatter injection)
+- [x] Task provenance (`created_in_session` field)
+- [ ] LLM-based alignment analysis (`bloon pulse --llm`)
 
 ### v2.0 - Import/Export
 
