@@ -34,10 +34,12 @@ fi
 # Normalize the prompt for flexible matching:
 # - Convert en-dash (–) and em-dash (—) to hyphen (-)
 # - Remove spaces around dashes in potential task IDs
-# This allows "BL – 85" or "bl—85" to match as "bl-85"
+# - Add missing dash between letters and numbers (bl85 -> bl-85)
+# This allows "BL – 85", "bl—85", or "bl85" to match as "bl-85"
 NORMALIZED_PROMPT=$(echo "$PROMPT" | \
     sed 's/–/-/g; s/—/-/g' | \
-    sed -E 's/([a-zA-Z]{2,4})[[:space:]]*-[[:space:]]*([0-9]{1,4})/\1-\2/g')
+    sed -E 's/([a-zA-Z]{2,4})[[:space:]]*-[[:space:]]*([0-9]{1,4})/\1-\2/g' | \
+    sed -E 's/\b([a-zA-Z]{2,4})([0-9]{1,4})\b/\1-\2/g')
 
 # Pattern to match task IDs: 2-4 letter prefix, dash, 1-4 digits
 # Examples: bl-75, pd-123, ab-1, abc-99
