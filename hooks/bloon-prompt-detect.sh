@@ -31,12 +31,20 @@ if [ -f "$TASK_FILE" ]; then
     CURRENT_TASK=$(cat "$TASK_FILE" | tr -d '[:space:]')
 fi
 
+# Normalize the prompt for flexible matching:
+# - Convert en-dash (–) and em-dash (—) to hyphen (-)
+# - Remove spaces around dashes in potential task IDs
+# This allows "BL – 85" or "bl—85" to match as "bl-85"
+NORMALIZED_PROMPT=$(echo "$PROMPT" | \
+    sed 's/–/-/g; s/—/-/g' | \
+    sed -E 's/([a-zA-Z]{2,4})[[:space:]]*-[[:space:]]*([0-9]{1,4})/\1-\2/g')
+
 # Pattern to match task IDs: 2-4 letter prefix, dash, 1-4 digits
 # Examples: bl-75, pd-123, ab-1, abc-99
 TASK_PATTERN='[a-zA-Z]{2,4}-[0-9]{1,4}'
 
-# Extract all task IDs mentioned in the prompt
-MENTIONED_TASKS=$(echo "$PROMPT" | grep -oE "$TASK_PATTERN" | tr '[:upper:]' '[:lower:]' | sort -u | head -5)
+# Extract all task IDs mentioned in the normalized prompt
+MENTIONED_TASKS=$(echo "$NORMALIZED_PROMPT" | grep -oE "$TASK_PATTERN" | tr '[:upper:]' '[:lower:]' | sort -u | head -5)
 
 if [ -z "$MENTIONED_TASKS" ]; then
     # No task IDs found in prompt
