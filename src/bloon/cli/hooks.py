@@ -168,6 +168,55 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
     return result
 
 
+def install_git_hook(source_dir: Path, force: bool = False) -> dict:
+    """Install git post-commit hook to current repo.
+
+    Installs bloon-git-post-commit.sh to .git/hooks/post-commit.
+    The hook logs commits to the currently focused task.
+    """
+    result = {"installed": False, "skipped": False, "not_git": False}
+
+    # Check if we're in a git repo
+    git_dir = Path.cwd() / ".git"
+    if not git_dir.exists():
+        # Try to find .git in parent directories
+        current = Path.cwd()
+        while current != current.parent:
+            if (current / ".git").exists():
+                git_dir = current / ".git"
+                break
+            current = current.parent
+        else:
+            result["not_git"] = True
+            return result
+
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+
+    source_path = source_dir / "bloon-git-post-commit.sh"
+    target_path = hooks_dir / "post-commit"
+
+    if not source_path.exists():
+        result["error"] = "Source hook not found: bloon-git-post-commit.sh"
+        return result
+
+    if target_path.exists() and not force:
+        result["skipped"] = True
+        result["path"] = str(target_path)
+        return result
+
+    try:
+        shutil.copy2(source_path, target_path)
+        # Make executable
+        target_path.chmod(target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        result["installed"] = True
+        result["path"] = str(target_path)
+    except Exception as e:
+        result["error"] = str(e)
+
+    return result
+
+
 # =============================================================================
 # Command group
 # =============================================================================
@@ -186,9 +235,10 @@ def hooks():
 
 @hooks.command("install")
 @click.option("--global", "use_global", is_flag=True, help="Install to ~/.claude/ instead of project")
+@click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
 @click.option("--force", is_flag=True, help="Overwrite existing hooks")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def hooks_install(use_global, force, json_output):
+def hooks_install(use_global, use_git, force, json_output):
     """Install bloon hooks into a project.
 
     Copies hook scripts to .claude/hooks/ and merges settings.json
@@ -197,10 +247,14 @@ def hooks_install(use_global, force, json_output):
     By default, installs to the current project. Use --global to
     install to ~/.claude/ for all projects.
 
+    Use --git to also install a git post-commit hook that automatically
+    logs commits to the currently focused task.
+
     \b
     Examples:
         bloon hooks install          # Install to current project
         bloon hooks install --global # Install globally
+        bloon hooks install --git    # Also install git hook
         bloon hooks install --force  # Overwrite existing hooks
     """
     # Determine target directory
@@ -276,6 +330,13 @@ def hooks_install(use_global, force, json_output):
         if daemon_result.get("error"):
             errors.append(f"Artifact daemon: {daemon_result['error']}")
 
+    # Install git post-commit hook if requested
+    git_hook_result = {"installed": False, "skipped": False}
+    if use_git:
+        git_hook_result = install_git_hook(source_dir, force)
+        if git_hook_result.get("error"):
+            errors.append(f"Git hook: {git_hook_result['error']}")
+
     result = {
         "target_dir": str(target_dir),
         "hooks_installed": installed,
@@ -284,6 +345,8 @@ def hooks_install(use_global, force, json_output):
         "settings_created": settings_created,
         "daemon_installed": daemon_result.get("installed") if daemon_result else False,
         "daemon_loaded": daemon_result.get("loaded") if daemon_result else False,
+        "git_hook_installed": git_hook_result.get("installed", False),
+        "git_hook_skipped": git_hook_result.get("skipped", False),
         "errors": errors,
     }
 
@@ -315,6 +378,15 @@ def hooks_install(use_global, force, json_output):
             console.print(f"[yellow]Artifact watcher daemon already installed[/yellow] (use --force to reinstall)")
         elif daemon_result.get("installed"):
             console.print(f"[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
+
+    # Report git hook status
+    if use_git:
+        if git_hook_result.get("installed"):
+            console.print(f"[green]Installed git post-commit hook[/green] to {git_hook_result.get('path', '.git/hooks/post-commit')}")
+        elif git_hook_result.get("skipped"):
+            console.print(f"[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
+        elif git_hook_result.get("not_git"):
+            console.print(f"[yellow]Not a git repository[/yellow] - skipping git hook")
 
     if errors:
         for err in errors:
