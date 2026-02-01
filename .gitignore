@@ -51,3 +51,6 @@ current.md
 # Distribution
 *.tar.gz
 *.whl
+
+# Generated assets
+assets/generated/
