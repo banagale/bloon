@@ -31,6 +31,7 @@ from bloon.db import (
     get_ready_tasks,
     get_refs,
     get_session,
+    get_subtask_progress,
     get_subtasks,
     get_task,
     get_task_attachments,
@@ -643,6 +644,13 @@ def show(task_id, json_output, full):
         output = task_to_dict(task, refs, attachments, comments)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
+        # Add progress info
+        done_count, total_count = get_subtask_progress(conn, task_id)
+        output["progress"] = {
+            "done": done_count,
+            "total": total_count,
+            "percent": int(100 * done_count / total_count) if total_count > 0 else 0,
+        }
         click.echo(json.dumps(output, indent=2))
         return
 
@@ -750,14 +758,17 @@ def show(task_id, json_output, full):
             console.print(f"  [{ref['ref_type']}] {ref['ref_value']}{label}{description}")
 
     if subtasks:
-        open_count = sum(1 for s in subtasks if s["status"] == "open")
-        done_count = sum(1 for s in subtasks if s["status"] == "done")
-        console.print(
-            f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {done_count} done, {open_count} open"
-        )
+        # Get recursive progress (includes nested subtasks)
+        done_count, total_count = get_subtask_progress(conn, task_id)
+        pct = int(100 * done_count / total_count) if total_count > 0 else 0
+        progress_str = f"{done_count}/{total_count} complete ({pct}%)"
+        console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {progress_str}")
         for s in subtasks:
-            marker = "[x]" if s["status"] == "done" else "[ ]"
-            console.print(f"  {marker} {s['id']}  {s['title']}")
+            marker = r"\[x]" if s["status"] == "done" else r"\[ ]"
+            # Show nested indicator if subtask has children
+            nested_done, nested_total = get_subtask_progress(conn, s["id"])
+            nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
+            console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
 
     if task["notes"]:
         console.print(f"\n[bold]Notes:[/bold]\n{task['notes']}")

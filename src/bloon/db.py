@@ -747,6 +747,29 @@ def get_subtasks(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
+def get_subtask_progress(conn: sqlite3.Connection, parent_id: str) -> tuple[int, int]:
+    """
+    Get recursive subtask progress counts.
+
+    Returns:
+        Tuple of (done_count, total_count) counting all nested subtasks.
+    """
+    done = 0
+    total = 0
+
+    subtasks = get_subtasks(conn, parent_id)
+    for subtask in subtasks:
+        total += 1
+        if subtask["status"] == "done":
+            done += 1
+        # Recursively count nested subtasks
+        nested_done, nested_total = get_subtask_progress(conn, subtask["id"])
+        done += nested_done
+        total += nested_total
+
+    return done, total
+
+
 # Reference CRUD operations
 
 def add_ref(

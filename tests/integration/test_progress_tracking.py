@@ -11,12 +11,11 @@ import pytest
 class TestSubtaskProgress:
     """Test subtask-based progress calculation (bl-114)."""
 
-    @pytest.mark.xfail(reason="bl-114: Progress display not implemented")
     def test_progress_shown_in_show_command(self, integration_env):
         """
-        RED TEST (bl-114): bloon show should display subtask progress.
+        bloon show should display subtask progress.
 
-        Expected: "Subtasks: 2/5 complete (40%)"
+        Format: "Subtasks (N): X/Y complete (Z%)"
         """
         from bloon.db import update_task
 
@@ -48,14 +47,14 @@ class TestSubtaskProgress:
         # Run bloon show
         exit_code, stdout, stderr = integration_env.run_bloon("show", parent_id)
 
-        # Should show progress
-        assert "Subtasks:" in stdout, "Should display subtask count"
-        assert "2/5" in stdout or "40%" in stdout, "Should show progress"
+        # Should show progress (format: "Subtasks (N): X/Y complete (Z%)")
+        assert "Subtasks" in stdout, "Should display subtask section"
+        assert "2/5" in stdout, "Should show done/total count"
+        assert "40%" in stdout, "Should show percentage"
 
-    @pytest.mark.xfail(reason="bl-114: Progress not included in JSON output")
     def test_progress_in_json_output(self, integration_env):
         """
-        RED TEST (bl-114): JSON output should include progress field.
+        JSON output should include progress field with done/total/percent.
         """
         import json
 
