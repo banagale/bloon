@@ -26,6 +26,8 @@ HOOK_FILES = [
     "bloon-prompt-detect.sh",
     "bloon-artifact-watch.sh",
     "bloon-frontmatter-inject.sh",
+    "bloon-subagent-start.sh",
+    "bloon-subagent-stop.sh",
 ]
 
 LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
