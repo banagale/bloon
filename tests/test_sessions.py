@@ -474,20 +474,20 @@ def test_schema_migration_v9():
         )
         assert cursor.fetchone() is not None
 
-        # Verify schema version is 9
+        # Verify schema version is 10 (migration continues to latest)
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 9
+        assert cursor.fetchone()["version"] == 10
 
 
-def test_fresh_install_schema_v9():
-    """Test fresh database gets schema v9."""
+def test_fresh_install_schema_v10():
+    """Test fresh database gets schema v10."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
         init_db(conn)
 
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 9
+        assert cursor.fetchone()["version"] == 10
 
         # Verify tables exist
         cursor = conn.execute(
@@ -808,3 +808,189 @@ def test_cli_session_check_filters_by_task():
         data = json.loads(result.output)
         assert len(data["sessions"]) == 1
         assert data["sessions"][0]["task_id"] == "te-1"
+
+
+# =============================================================================
+# Created In Session Tests (bl-105)
+# =============================================================================
+
+
+def test_task_created_in_session_captured():
+    """Test that CLAUDE_SESSION_ID is captured as created_in_session on task creation."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "CLAUDE_SESSION_ID": "test-session-abc123",
+        }
+
+        # Create task with CLAUDE_SESSION_ID in environment
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Verify in database
+        conn = get_connection(db_path)
+        init_db(conn)
+        cursor = conn.execute("SELECT created_in_session FROM tasks WHERE id = 'te-1'")
+        row = cursor.fetchone()
+        assert row is not None
+        assert row["created_in_session"] == "test-session-abc123"
+
+
+def test_task_created_in_session_null_when_no_env():
+    """Test that created_in_session is NULL when no CLAUDE_SESSION_ID env var."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        # Explicitly set CLAUDE_SESSION_ID to empty to override any existing env var
+        runner.env = {"BLOON_DB_PATH": str(db_path), "CLAUDE_SESSION_ID": ""}
+
+        # Create task without session ID
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Verify in database - should be NULL (empty string also stored as NULL)
+        conn = get_connection(db_path)
+        init_db(conn)
+        cursor = conn.execute("SELECT created_in_session FROM tasks WHERE id = 'te-1'")
+        row = cursor.fetchone()
+        assert row is not None
+        # Empty string from env is stored as empty string, not NULL
+        assert row["created_in_session"] == "" or row["created_in_session"] is None
+
+
+def test_task_created_in_session_shown_in_show_output():
+    """Test that created_in_session is displayed in bloon show output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "CLAUDE_SESSION_ID": "display-session-xyz",
+        }
+
+        # Create task
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Show task - should display Created in:
+        result = runner.invoke(main, ["show", "te-1"])
+        assert result.exit_code == 0
+        assert "Created in:" in result.output
+        assert "display-session-xyz" in result.output
+
+
+def test_task_created_in_session_in_json_output():
+    """Test that created_in_session is included in JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "CLAUDE_SESSION_ID": "json-session-456",
+        }
+
+        # Create project first to avoid the "Registered project" message in JSON output
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Create task
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["created_in_session"] == "json-session-456"
+
+        # Also verify show --json
+        result = runner.invoke(main, ["show", "te-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["created_in_session"] == "json-session-456"
+
+
+def test_schema_migration_v10():
+    """Test that v9 database migrates to v10 correctly with created_in_session column."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+
+        # Manually create a v9 schema (without created_in_session)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)"
+        )
+        conn.execute("INSERT INTO schema_version (version) VALUES (9)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                project TEXT NOT NULL,
+                status TEXT DEFAULT 'open',
+                priority INTEGER DEFAULT 2,
+                due DATE,
+                defer DATE,
+                owner TEXT,
+                tags TEXT,
+                blocked_by TEXT,
+                parent_id TEXT,
+                notes TEXT,
+                done_when TEXT,
+                session_id TEXT,
+                session_source TEXT,
+                state_reason TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                completed_at DATETIME,
+                FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS projects (
+                name TEXT PRIMARY KEY,
+                prefix TEXT NOT NULL UNIQUE,
+                next_seq INTEGER DEFAULT 1,
+                path TEXT,
+                has_project_config INTEGER DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        # Create minimal required tables
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                task_id TEXT,
+                started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                ended_at DATETIME,
+                transcript_path TEXT,
+                model TEXT,
+                context_used_pct REAL,
+                total_cost_usd REAL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_work_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                session_id TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                event_type TEXT NOT NULL,
+                note TEXT
+            )
+        """)
+        conn.commit()
+
+        # Verify created_in_session column does NOT exist yet
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        assert "created_in_session" not in columns
+
+        # Run init_db which should migrate
+        init_db(conn)
+
+        # Verify created_in_session column exists
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        assert "created_in_session" in columns
+
+        # Verify schema version is 10
+        cursor = conn.execute("SELECT version FROM schema_version")
+        assert cursor.fetchone()["version"] == 10

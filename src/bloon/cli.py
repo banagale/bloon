@@ -324,6 +324,7 @@ def task_to_dict(
         "parent_id": task["parent_id"],
         "notes": task["notes"],
         "done_when": task.get("done_when"),
+        "created_in_session": task.get("created_in_session"),
         "created_at": task["created_at"],
         "updated_at": task["updated_at"],
         "completed_at": task["completed_at"],
@@ -681,6 +682,9 @@ def add(
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
 
+    # Capture which session created this task (for Total Recall provenance)
+    created_in_session = os.environ.get("CLAUDE_SESSION_ID")
+
     # Generate sequential ID for project
     task_id = get_next_task_id(conn, project)
     task = create_task(
@@ -698,6 +702,7 @@ def add(
         done_when=done_when,
         session_id=session_id,
         session_source=session_source,
+        created_in_session=created_in_session,
     )
 
     # Add refs
@@ -786,6 +791,9 @@ def bulk_add(project, prefix, json_output):
             # Auto-capture session info from environment
             session_id, session_source = detect_session_info()
 
+            # Capture which session created this task (for Total Recall provenance)
+            created_in_session = os.environ.get("CLAUDE_SESSION_ID")
+
             # Create task with sequential ID
             task_id = get_next_task_id(conn, project)
             create_task(
@@ -803,6 +811,7 @@ def bulk_add(project, prefix, json_output):
                 done_when=done_when,
                 session_id=session_id,
                 session_source=session_source,
+                created_in_session=created_in_session,
             )
             created_ids.append(task_id)
 
@@ -1210,6 +1219,10 @@ def show(task_id, json_output, full):
     if task.get("session_id"):
         source = task.get("session_source", "unknown")
         console.print(f"[bold]Session:[/bold]  {task['session_id']} [dim]({source})[/dim]")
+
+    # Created in session (Total Recall provenance)
+    if task.get("created_in_session"):
+        console.print(f"[bold]Created in:[/bold] {task['created_in_session']}")
 
     # Display links grouped by type and direction
     if links:
@@ -3355,6 +3368,9 @@ def shadow(linear_id, project, prefix, title, note, json_output):
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
 
+    # Capture which session created this task (for Total Recall provenance)
+    created_in_session = os.environ.get("CLAUDE_SESSION_ID")
+
     # Generate sequential ID for project
     task_id = get_next_task_id(conn, project)
     task = create_task(
@@ -3367,6 +3383,7 @@ def shadow(linear_id, project, prefix, title, note, json_output):
         notes=note,
         session_id=session_id,
         session_source=session_source,
+        created_in_session=created_in_session,
     )
 
     # Add linear ref

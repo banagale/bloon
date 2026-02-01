@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     session_id TEXT,
     session_source TEXT,
     state_reason TEXT,
+    created_in_session TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
@@ -429,6 +430,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
 
         conn.execute("UPDATE schema_version SET version = 9")
 
+    # Migration to v10: add created_in_session column to tasks
+    if current_version < 10:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "created_in_session" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN created_in_session TEXT")
+        conn.execute("UPDATE schema_version SET version = 10")
+
     conn.commit()
 
 
@@ -451,16 +460,17 @@ def create_task(
     done_when: Optional[str] = None,
     session_id: Optional[str] = None,
     session_source: Optional[str] = None,
+    created_in_session: Optional[str] = None,
 ) -> dict:
     """Create a new task."""
     now = datetime.now().isoformat()
 
     conn.execute(
         """
-        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_in_session, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, now, now),
+        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_in_session, now, now),
     )
     conn.commit()
 

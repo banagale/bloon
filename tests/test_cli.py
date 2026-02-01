@@ -835,8 +835,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v9():
-    """Test that fresh install creates all v9 tables correctly."""
+def test_fresh_install_schema_v10():
+    """Test that fresh install creates all v10 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -845,7 +845,7 @@ def test_fresh_install_schema_v9():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 9
+        assert version == 10
 
         # Check all tables exist
         cursor = conn.execute(
