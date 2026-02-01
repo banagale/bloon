@@ -3942,7 +3942,84 @@ HOOK_FILES = [
     "bloon-checkpoint.sh",
     "bloon-statusline.sh",
     "bloon-prompt-detect.sh",
+    "bloon-artifact-watch.sh",
 ]
+
+LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
+
+
+def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = False) -> dict:
+    """Install the artifact watcher launchd daemon.
+
+    Returns dict with installation status.
+    """
+    result = {
+        "installed": False,
+        "skipped": False,
+        "loaded": False,
+        "error": None,
+    }
+
+    launch_agents_dir = Path.home() / "Library" / "LaunchAgents"
+    plist_source = source_dir / LAUNCHD_PLIST
+    plist_dest = launch_agents_dir / LAUNCHD_PLIST
+
+    # Check if source exists
+    if not plist_source.exists():
+        result["error"] = f"Plist template not found: {plist_source}"
+        return result
+
+    # Check if already installed
+    if plist_dest.exists() and not force:
+        result["skipped"] = True
+        return result
+
+    # Ensure LaunchAgents directory exists
+    launch_agents_dir.mkdir(parents=True, exist_ok=True)
+
+    # Ensure ~/.bloon directory exists for logs
+    bloon_dir = Path.home() / ".bloon"
+    bloon_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # Read and customize plist template
+        with open(plist_source) as f:
+            plist_content = f.read()
+
+        # Replace placeholders
+        home_dir = str(Path.home())
+        plist_content = plist_content.replace("__HOME__", home_dir)
+        plist_content = plist_content.replace("__HOOKS_DIR__", str(hooks_dir))
+
+        # Unload existing daemon if running
+        import subprocess
+        subprocess.run(
+            ["launchctl", "unload", str(plist_dest)],
+            capture_output=True,
+        )
+
+        # Write customized plist
+        with open(plist_dest, "w") as f:
+            f.write(plist_content)
+
+        result["installed"] = True
+
+        # Load the daemon
+        load_result = subprocess.run(
+            ["launchctl", "load", str(plist_dest)],
+            capture_output=True,
+            text=True,
+        )
+
+        if load_result.returncode == 0:
+            result["loaded"] = True
+        else:
+            result["error"] = f"Failed to load daemon: {load_result.stderr}"
+
+    except Exception as e:
+        result["error"] = str(e)
+
+    return result
 
 
 @hooks.command("install")
@@ -4030,12 +4107,21 @@ def hooks_install(use_global, force, json_output):
         except Exception as e:
             errors.append(f"Failed to update settings.json: {e}")
 
+    # Install artifact watcher daemon (global install only, macOS only)
+    daemon_result = None
+    if use_global and sys.platform == "darwin":
+        daemon_result = install_artifact_daemon(source_dir, hooks_dir, force)
+        if daemon_result.get("error"):
+            errors.append(f"Artifact daemon: {daemon_result['error']}")
+
     result = {
         "target_dir": str(target_dir),
         "hooks_installed": installed,
         "hooks_skipped": skipped,
         "settings_merged": settings_merged,
         "settings_created": settings_created,
+        "daemon_installed": daemon_result.get("installed") if daemon_result else False,
+        "daemon_loaded": daemon_result.get("loaded") if daemon_result else False,
         "errors": errors,
     }
 
@@ -4058,6 +4144,15 @@ def hooks_install(use_global, force, json_output):
         console.print(f"[green]Created[/green] {settings_file}")
     elif settings_merged:
         console.print(f"[green]Updated[/green] {settings_file}")
+
+    # Report daemon status
+    if daemon_result:
+        if daemon_result.get("installed") and daemon_result.get("loaded"):
+            console.print(f"[green]Installed artifact watcher daemon[/green]")
+        elif daemon_result.get("skipped"):
+            console.print(f"[yellow]Artifact watcher daemon already installed[/yellow] (use --force to reinstall)")
+        elif daemon_result.get("installed"):
+            console.print(f"[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
 
     if errors:
         for err in errors:
