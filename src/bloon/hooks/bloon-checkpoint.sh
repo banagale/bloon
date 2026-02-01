@@ -33,8 +33,8 @@ CHECKPOINT_NOTE=""
 
 # Git commits
 if echo "$COMMAND" | grep -qE '^git commit'; then
-    # Extract commit message if available
-    COMMIT_MSG=$(echo "$COMMAND" | grep -oP "(?<=-m ['\"])[^'\"]+(?=['\"])" || echo "")
+    # Extract commit message if available (macOS compatible)
+    COMMIT_MSG=$(echo "$COMMAND" | sed -n 's/.*-m ["\'"'"']\([^"'"'"']*\)["\'"'"'].*/\1/p' | head -1)
     if [ -n "$COMMIT_MSG" ]; then
         CHECKPOINT_NOTE="Git commit: $COMMIT_MSG"
     else
