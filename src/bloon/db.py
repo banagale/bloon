@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     task_id TEXT NOT NULL,
     hash TEXT NOT NULL,
     label TEXT,
-    original_name TEXT,
+    filename TEXT,
     mime_type TEXT,
     added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (task_id, hash),
@@ -403,7 +403,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 task_id TEXT NOT NULL,
                 hash TEXT NOT NULL,
                 label TEXT,
-                original_name TEXT,
+                filename TEXT,
                 mime_type TEXT,
                 added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (task_id, hash),
@@ -515,6 +515,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position)")
         conn.execute("UPDATE schema_version SET version = 12")
+
+    # Migration to v13: rename original_name to filename in task_attachments
+    if current_version < 13:
+        cursor = conn.execute("PRAGMA table_info(task_attachments)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "original_name" in columns and "filename" not in columns:
+            conn.execute("ALTER TABLE task_attachments RENAME COLUMN original_name TO filename")
+        conn.execute("UPDATE schema_version SET version = 13")
 
     conn.commit()
 
@@ -1931,7 +1939,7 @@ def link_attachment(
     task_id: str,
     file_hash: str,
     label: str | None = None,
-    original_name: str | None = None,
+    filename: str | None = None,
     mime_type: str | None = None,
 ) -> None:
     """Link an attachment to a task.
@@ -1945,10 +1953,10 @@ def link_attachment(
     conn.execute(
         """
         INSERT OR REPLACE INTO task_attachments
-        (task_id, hash, label, original_name, mime_type, added_at)
+        (task_id, hash, label, filename, mime_type, added_at)
         VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (task_id, file_hash, label, original_name, mime_type, now),
+        (task_id, file_hash, label, filename, mime_type, now),
     )
 
     # Update task's updated_at
