@@ -1,6 +1,13 @@
 #!/bin/bash
 # Bloon Status Line Script
-# Displays: [task-id] Title | 45% ctx | 32min | $0.15
+# Displays: 🟢 [task-id] Title | 45% ctx | 32min | $0.15
+#
+# Alignment icons (from session-state.json):
+#   🟢 - On track
+#   🟡 - Drifting/tangent
+#   🔴 - Blocked/stuck
+#   ⚪ - Unknown/no focus
+#   ⚠️ - P0 critical
 #
 # Context threshold colors:
 #   Green:   < 70% (normal)
@@ -20,6 +27,9 @@
 #      }
 #    }
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 # ANSI color codes
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -38,6 +48,24 @@ MODEL=$(echo "$INPUT" | jq -r '.model.display_name // "Claude"')
 CONTEXT_PCT=$(echo "$INPUT" | jq -r '.context_window.used_percentage // 0')
 COST=$(echo "$INPUT" | jq -r '.cost.total_cost_usd // 0')
 DURATION_MS=$(echo "$INPUT" | jq -r '.cost.total_duration_ms // 0')
+
+# Read session state for alignment info
+SESSION_STATE_FILE="$HOME/.bloon/session-state.json"
+ALIGNMENT="unknown"
+ALIGNMENT_ICON="⚪"
+
+if [ -f "$SESSION_STATE_FILE" ]; then
+    STATE=$(cat "$SESSION_STATE_FILE" 2>/dev/null)
+    ALIGNMENT=$(echo "$STATE" | jq -r '.alignment // "unknown"')
+
+    case "$ALIGNMENT" in
+        "on_track") ALIGNMENT_ICON="🟢" ;;
+        "drifting"|"tangent") ALIGNMENT_ICON="🟡" ;;
+        "blocked"|"stuck") ALIGNMENT_ICON="🔴" ;;
+        "p0_critical") ALIGNMENT_ICON="⚠️" ;;
+        *) ALIGNMENT_ICON="⚪" ;;
+    esac
+fi
 
 # Get current task from .claude/current-task
 TASK_FILE="$CWD/.claude/current-task"
@@ -90,15 +118,15 @@ fi
 # Build status line
 STATUS=""
 
-# Task section
+# Task section with alignment icon
 if [ -n "$TASK_ID" ]; then
     if [ -n "$TASK_TITLE" ]; then
-        STATUS="${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
+        STATUS="${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
     else
-        STATUS="${BOLD}[${TASK_ID}]${RESET}"
+        STATUS="${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET}"
     fi
 else
-    STATUS="[no task]"
+    STATUS="${ALIGNMENT_ICON} [no task]"
 fi
 
 # Add separator

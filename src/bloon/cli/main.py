@@ -6,12 +6,40 @@ from bloon import __version__
 
 
 class AliasedGroup(click.Group):
-    """Click group that supports command aliases for AI-friendly usage."""
+    """Click group that supports command aliases for AI-friendly usage.
 
+    Bloon's CLI is designed for AI agents as primary operators. This means:
+    - Accept common command variations that AIs naturally try
+    - Provide helpful error messages that guide to correct usage
+    - Point to /bloon skill for comprehensive command reference
+    """
+
+    # Aliases for commands AIs commonly try
+    # Format: "guessed_name": "actual_command" or "actual_command subcommand"
     ALIASES = {
+        # Plural forms → list subcommands
         "projects": "project list",
+        "attachments": "attachment list",
+        "sessions": "session list",
+        # Common alternative names
         "tasks": "list",
         "ls": "list",
+        "issues": "list",
+        "todos": "list",
+        # Singular/plural variations
+        "subtask": "subtasks",
+        "phase": "phases",
+        # Action variations
+        "complete": "done",
+        "finish": "done",
+        "close": "done",
+        "create": "add",
+        "new": "add",
+        "rm": "delete",
+        "remove": "delete",
+        # Status variations
+        "blocked-by": "blocked",
+        "blockers": "blocked",
     }
 
     def get_command(self, ctx, cmd_name):
@@ -33,6 +61,22 @@ class AliasedGroup(click.Group):
             return click.Group.get_command(self, ctx, alias_target)
 
         return None
+
+    def resolve_command(self, ctx, args):
+        """Override to provide helpful error messages for unknown commands."""
+        try:
+            return super().resolve_command(ctx, args)
+        except click.UsageError as e:
+            # Check if this is a "No such command" error
+            if "No such command" in str(e):
+                cmd_name = args[0] if args else "unknown"
+                # Provide helpful guidance
+                raise click.UsageError(
+                    f"No such command '{cmd_name}'.\n\n"
+                    f"Tip: Use /bloon to load the correct command reference.\n"
+                    f"Run 'bloon --help' for available commands."
+                )
+            raise
 
 
 @click.group(cls=AliasedGroup)

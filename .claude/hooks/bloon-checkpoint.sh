@@ -10,6 +10,9 @@
 # 2. Make it executable: chmod +x .claude/hooks/bloon-checkpoint.sh
 # 3. Add to .claude/settings.json with matcher "Bash" (see settings-template.json)
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 set -e
 
 # Read JSON input from stdin

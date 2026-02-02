@@ -2962,8 +2962,9 @@ def test_status_json():
         ])
         assert result.exit_code == 0
 
-        # Run status with JSON output
-        result = runner.invoke(main, ["status", "--json"])
+        # Run status with JSON output (use --global since test runs in bloon dir,
+        # and status now auto-detects project from cwd)
+        result = runner.invoke(main, ["status", "--json", "--global"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -2971,6 +2972,8 @@ def test_status_json():
         assert "priority_tasks" in data
         assert "queue" in data
         assert "recent_activity" in data
+        assert "filtered_project" in data
+        assert data["filtered_project"] is None  # --global means no filter
 
         # Should have P0 task
         assert len(data["priority_tasks"]["p0"]) == 1
