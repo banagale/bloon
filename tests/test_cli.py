@@ -876,8 +876,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v12():
-    """Test that fresh install creates all v12 tables correctly."""
+def test_fresh_install_schema_v13():
+    """Test that fresh install creates all v13 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -886,7 +886,7 @@ def test_fresh_install_schema_v12():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 12
+        assert version == 13
 
         # Check all tables exist
         cursor = conn.execute(
@@ -2223,7 +2223,7 @@ def test_move_task_preserves_attachments():
 
         # Add attachment
         file_hash, _, _ = add_attachment_from_bytes(conn, b"test content", db_path)
-        link_attachment(conn, "sr-1", file_hash, label="test file", original_name="test.txt")
+        link_attachment(conn, "sr-1", file_hash, label="test file", filename="test.txt")
 
         # Verify attachment before move
         attachments_before = get_task_attachments(conn, "sr-1", db_path)

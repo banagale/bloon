@@ -140,13 +140,13 @@ def test_attach_deduplication():
 
         # Attach to task A
         hash1, size1, is_new1 = add_attachment(conn, test_file, db_path)
-        link_attachment(conn, "te-1", hash1, original_name="shared.txt")
+        link_attachment(conn, "te-1", hash1, filename="shared.txt")
 
         assert is_new1 is True
 
         # Attach same file to task B
         hash2, size2, is_new2 = add_attachment(conn, test_file, db_path)
-        link_attachment(conn, "te-2", hash2, original_name="shared.txt")
+        link_attachment(conn, "te-2", hash2, filename="shared.txt")
 
         assert is_new2 is False  # Deduplicated
         assert hash1 == hash2
@@ -178,8 +178,8 @@ def test_detach_keeps_blob_if_used_elsewhere():
         test_file.write_bytes(b"shared content")
 
         file_hash, _, _ = add_attachment(conn, test_file, db_path)
-        link_attachment(conn, "te-1", file_hash, original_name="shared.txt")
-        link_attachment(conn, "te-2", file_hash, original_name="shared.txt")
+        link_attachment(conn, "te-1", file_hash, filename="shared.txt")
+        link_attachment(conn, "te-2", file_hash, filename="shared.txt")
 
         # Detach from task A
         unlink_attachment(conn, "te-1", file_hash)
@@ -207,7 +207,7 @@ def test_detach_last_reference_keeps_blob():
         test_file.write_bytes(b"solo content")
 
         file_hash, _, _ = add_attachment(conn, test_file, db_path)
-        link_attachment(conn, "te-1", file_hash, original_name="solo.txt")
+        link_attachment(conn, "te-1", file_hash, filename="solo.txt")
 
         # Detach
         unlink_attachment(conn, "te-1", file_hash)
@@ -441,22 +441,22 @@ def test_link_attachment_upsert():
         file_hash, _, _ = add_attachment(conn, test_file, db_path)
 
         # Link with initial label
-        link_attachment(conn, "te-1", file_hash, label="initial", original_name="v1.txt")
+        link_attachment(conn, "te-1", file_hash, label="initial", filename="v1.txt")
 
         # Get attachment
         atts = get_task_attachments(conn, "te-1")
         assert len(atts) == 1
         assert atts[0]["label"] == "initial"
-        assert atts[0]["original_name"] == "v1.txt"
+        assert atts[0]["filename"] == "v1.txt"
 
         # Re-link with updated label (upsert)
-        link_attachment(conn, "te-1", file_hash, label="updated", original_name="v2.txt")
+        link_attachment(conn, "te-1", file_hash, label="updated", filename="v2.txt")
 
         # Should still be 1 attachment, with updated values
         atts = get_task_attachments(conn, "te-1")
         assert len(atts) == 1
         assert atts[0]["label"] == "updated"
-        assert atts[0]["original_name"] == "v2.txt"
+        assert atts[0]["filename"] == "v2.txt"
 
 
 # =============================================================================
@@ -608,7 +608,7 @@ def test_cli_attachments_json():
         data = json.loads(result.output)
         assert isinstance(data, list)
         assert len(data) == 1
-        assert data[0]["original_name"] == "json.txt"
+        assert data[0]["filename"] == "json.txt"
         assert data[0]["status"] == "ok"
 
 
@@ -716,7 +716,7 @@ def test_cli_export_to_directory():
         result = runner.invoke(main, ["add", "Export dir test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
-        test_file = Path(tmpdir) / "original_name.txt"
+        test_file = Path(tmpdir) / "filename.txt"
         test_file.write_text("content")
 
         runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
@@ -733,7 +733,7 @@ def test_cli_export_to_directory():
         assert result.exit_code == 0
 
         # Verify file created with original name
-        expected_file = export_dir / "original_name.txt"
+        expected_file = export_dir / "filename.txt"
         assert expected_file.exists()
 
 
@@ -831,7 +831,7 @@ def test_cli_show_json_includes_attachments():
         data = json.loads(result.output)
         assert "attachments" in data
         assert len(data["attachments"]) == 1
-        assert data["attachments"][0]["original_name"] == "jsonshow.txt"
+        assert data["attachments"][0]["filename"] == "jsonshow.txt"
 
 
 def test_cli_attach_type_override():
@@ -940,7 +940,7 @@ def test_cli_attach_json_output():
         # Parse JSON output
         data = json.loads(result.output)
         assert data["task_id"] == task_id
-        assert data["original_name"] == "jsonadd.txt"
+        assert data["filename"] == "jsonadd.txt"
         assert data["size"] == len("json add content")
         assert data["storage"] == "database"
         assert data["status"] == "attached"
