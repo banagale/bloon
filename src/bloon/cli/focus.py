@@ -18,6 +18,7 @@ from bloon.cli.common import (
     clear_current_task,
     get_current_task_file,
     format_duration,
+    update_session_state,
     TASK_ID,
 )
 from bloon.db import (
@@ -101,6 +102,18 @@ def focus(task_id, json_output):
     add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
 
+    # Update session state file for status bar
+    update_session_state(
+        session_id=session_id,
+        focus={
+            "issue": task_id,
+            "title": task["title"],
+            "started_at": datetime.now().isoformat(),
+        },
+        alignment="unknown",  # Will be updated by pulse/drift detection
+        last_focus_change=datetime.now().isoformat(),
+    )
+
     if json_output:
         output = {
             "task_id": task_id,
@@ -126,6 +139,12 @@ def unfocus(json_output):
 
     if current:
         clear_current_task()
+        # Update session state to clear focus
+        update_session_state(
+            focus=None,
+            alignment=None,
+            last_focus_change=datetime.now().isoformat(),
+        )
         if json_output:
             click.echo(json.dumps({"cleared": current}))
         else:

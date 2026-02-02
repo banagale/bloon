@@ -602,6 +602,65 @@ def clear_current_task() -> None:
 
 
 # =============================================================================
+# Session state file utilities
+# =============================================================================
+
+
+def get_session_state_file() -> Path:
+    """Get path to ~/.bloon/session-state.json file."""
+    bloon_dir = Path.home() / ".bloon"
+    return bloon_dir / "session-state.json"
+
+
+def get_session_state() -> Optional[dict]:
+    """Read session state from ~/.bloon/session-state.json."""
+    state_file = get_session_state_file()
+    if state_file.exists():
+        try:
+            return json.loads(state_file.read_text())
+        except (json.JSONDecodeError, IOError):
+            return None
+    return None
+
+
+def update_session_state(**updates) -> dict:
+    """Update session state file, merging with existing state.
+
+    Args:
+        **updates: Key-value pairs to merge into state
+
+    Returns:
+        The updated state dict
+    """
+    state_file = get_session_state_file()
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # Read existing state
+    state = get_session_state() or {}
+
+    # Merge updates
+    for key, value in updates.items():
+        if value is None:
+            state.pop(key, None)
+        elif isinstance(value, dict) and isinstance(state.get(key), dict):
+            # Deep merge for nested dicts
+            state[key] = {**state[key], **value}
+        else:
+            state[key] = value
+
+    # Write back
+    state_file.write_text(json.dumps(state, indent=2))
+    return state
+
+
+def clear_session_state() -> None:
+    """Clear the session state file."""
+    state_file = get_session_state_file()
+    if state_file.exists():
+        state_file.unlink()
+
+
+# =============================================================================
 # External integrations
 # =============================================================================
 
@@ -671,6 +730,11 @@ __all__ = [
     "get_current_task",
     "set_current_task",
     "clear_current_task",
+    # Session state file
+    "get_session_state_file",
+    "get_session_state",
+    "update_session_state",
+    "clear_session_state",
     # External integrations
     "fetch_linear_issue",
 ]
