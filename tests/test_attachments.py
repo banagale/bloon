@@ -1122,7 +1122,7 @@ def test_lookup_attachment_by_task_and_filename():
         test_file.write_bytes(b"readme content")
 
         file_hash, _, _ = add_attachment(conn, test_file, db_path)
-        link_attachment(conn, "te-1", file_hash, original_name="readme.md")
+        link_attachment(conn, "te-1", file_hash, filename="readme.md")
 
         # Look up by exact name
         found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-1", "readme.md")

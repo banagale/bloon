@@ -136,25 +136,25 @@ def focus(task_id, json_output):
         console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
         console.print(f"  [dim]Wrote to {get_current_task_file()}[/dim]")
 
-        # Show roadmap if task has parent or children
+        # Show context-aware roadmap
         subtasks = get_subtasks(conn, task_id)
-        parent = task.get("parent_id")
+        parent_id = task.get("parent_id")
 
-        if subtasks or parent:
-            console.print()
-            # Find root of hierarchy
-            root_id = task_id
-            if parent:
-                current = task
-                while current and current.get("parent_id"):
-                    current = get_task(conn, current["parent_id"])
-                if current:
-                    root_id = current["id"]
+        from bloon.cli.tasks import display_tree_from
+        console.print()
 
-            # Display tree from root
+        if parent_id:
+            # Focusing a subtask: show parent's subtree for local context
+            console.print("[dim]Roadmap (parent context):[/dim]")
+            display_tree_from(conn, parent_id, highlight=task_id)
+        elif subtasks:
+            # Focusing a task with children: show its subtree
             console.print("[dim]Roadmap:[/dim]")
-            from bloon.cli.tasks import display_tree_from
-            display_tree_from(conn, root_id, highlight=task_id)
+            display_tree_from(conn, task_id, highlight=task_id)
+        else:
+            # Focusing a leaf task: show project overview (depth=1)
+            console.print("[dim]Roadmap (project overview):[/dim]")
+            display_tree_from(conn, project=task["project"], max_depth=1, highlight=task_id)
 
 
 @main.command()
