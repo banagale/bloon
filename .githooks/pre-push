@@ -1,58 +1,21 @@
 #!/bin/bash
-# Pre-push hook: Auto-rebase if behind, run checks before pushing to origin/main
+# Pre-push hook: Run checks before pushing to origin/main
 #
-# Git doesn't provide push info via stdin when it knows push will fail.
-# So we always fetch and check if rebase is needed.
+# Use wt-sync.sh instead of git push - it merges first so push never fails.
 
-# Args: $1 = remote name, $2 = remote URL
+# Args: $1 = remote name
 REMOTE="$1"
-REMOTE_URL="$2"
 
-# Only act on pushes to origin
+# Only check pushes to origin
 [[ "$REMOTE" != "origin" ]] && exit 0
 
 # Check current branch
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
-[[ "$BRANCH" != "main" ]] && exit 0
+[[ "$BRANCH" != "main" && ! "$BRANCH" =~ ^main- ]] && exit 0
 
-echo "Pushing to main..."
+echo "Pushing to $BRANCH - running checks..."
 
-# Fetch latest
-git fetch origin main --quiet 2>/dev/null || true
-
-LOCAL=$(git rev-parse HEAD)
-REMOTE_HEAD=$(git rev-parse origin/main 2>/dev/null) || exit 0
-BASE=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
-
-if [[ "$LOCAL" == "$REMOTE_HEAD" ]]; then
-    : # Already in sync
-elif [[ "$BASE" == "$LOCAL" ]]; then
-    # Behind - rebase
-    echo "Behind origin/main - rebasing..."
-    if git rebase origin/main --quiet; then
-        echo "✓ Rebased. Push again."
-        exit 1
-    else
-        echo "❌ Rebase conflict - resolve manually"
-        git rebase --abort 2>/dev/null || true
-        exit 1
-    fi
-elif [[ "$BASE" != "$REMOTE_HEAD" ]]; then
-    # Diverged - rebase
-    echo "Diverged from origin/main - rebasing..."
-    if git rebase origin/main --quiet; then
-        echo "✓ Rebased. Push again."
-        exit 1
-    else
-        echo "❌ Rebase conflict - resolve manually"
-        git rebase --abort 2>/dev/null || true
-        exit 1
-    fi
-fi
-
-# Run checks
-echo "Running checks..."
-
+# Syntax check
 syntax_errors=0
 while IFS= read -r pyfile; do
     if ! python -m py_compile "$pyfile" 2>&1; then
@@ -61,15 +24,16 @@ while IFS= read -r pyfile; do
 done < <(find src -name "*.py" -type f)
 
 if [ "$syntax_errors" -gt 0 ]; then
-    echo "❌ Syntax errors"
+    echo "Syntax errors found"
     exit 1
 fi
-echo "✓ Syntax OK"
+echo "Syntax OK"
 
+# Lint check
 if ! uv run ruff check src/ --quiet; then
-    echo "❌ Lint errors"
+    echo "Lint errors found"
     exit 1
 fi
-echo "✓ Lint OK"
+echo "Lint OK"
 
 exit 0
