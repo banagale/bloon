@@ -15,7 +15,13 @@ from bloon.config import (
     get_task_autofocus,
     load_project_config,
 )
-from bloon.external_pm import get_external_pm_config
+from bloon.config import get_default_owner, get_default_priority
+from bloon.db import add_ref, create_task, get_next_task_id, get_project
+from bloon.external_pm import (
+    find_stale_shadows,
+    get_external_pm_config,
+    get_unshadowed_issues,
+)
 
 
 @main.command()
@@ -99,18 +105,155 @@ def _handle_external_pm_project(
     status: str
 ) -> dict:
     """Handle project with external PM integration."""
+    conn = get_db()
+    pm_type = pm_config.pm_type
+
+    # Show consent prompt unless --yes or --json
+    if not yes and not json_output:
+        if not _show_external_pm_consent(project_name, pm_type):
+            return {
+                "ok": False,
+                "project_type": "external_pm",
+                "project": project_name,
+                "error": "User cancelled"
+            }
+
+    # Get git context
+    git_info = get_git_context() or {}
+
+    # Query unshadowed issues
     if not json_output:
-        pm_type = pm_config.pm_type
-        console.print(f"[cyan]Project:[/cyan] {project_name} ({pm_type})")
-        console.print("\nExternal PM sync will be implemented in next step.")
+        console.print(f"\n[cyan]Syncing with {pm_type}...[/cyan]")
+
+    # Map status filter
+    status_filter = None if status == "all" else status
+
+    unshadowed_result = get_unshadowed_issues(conn, pm_config, status_filter)
+    stale_result = find_stale_shadows(conn, pm_config, project_name)
+
+    # Create shadows for unshadowed issues
+    shadows_created = []
+    if unshadowed_result.success and unshadowed_result.issues:
+        for issue in unshadowed_result.issues:
+            task_id = _create_shadow_task(conn, project_name, issue, pm_config)
+            shadows_created.append({
+                "task_id": task_id,
+                "external_id": issue.id,
+                "title": issue.title
+            })
+
+            if not json_output:
+                console.print(
+                    f"  [green]+[/green] {task_id}: Shadow: {issue.title} ({issue.id})"
+                )
+
+        conn.commit()
+
+    # Show stale shadows
+    stale_list = []
+    if stale_result.success and stale_result.stale:
+        if not json_output:
+            console.print(f"\n[yellow]Stale shadows detected:[/yellow]")
+
+        for task_id, external_id, external_status in stale_result.stale:
+            stale_list.append({
+                "task_id": task_id,
+                "external_id": external_id,
+                "external_status": external_status
+            })
+            if not json_output:
+                console.print(
+                    f"  {task_id} -> {external_id} (external: {external_status})"
+                )
+
+        if not json_output:
+            console.print(f"\n  Consider closing with: [cyan]bloon done <task-id>[/cyan]")
+
+    # Get focus task
+    focus_task = _select_focus_task(conn, project_name)
+
+    # Determine if we should auto-set focus
+    project_settings = get_project_settings(project_name)
+    autofocus_enabled = get_task_autofocus(project_settings)
+    should_focus = focus_task and not no_focus and autofocus_enabled
+
+    # Set focus if appropriate
+    focus_info = None
+    if should_focus:
+        set_current_task(focus_task["id"])
+        focus_info = {
+            "task_id": focus_task["id"],
+            "title": focus_task["title"],
+            "reason": "highest_priority_in_progress"
+        }
+
+        if not json_output:
+            console.print(f"\n[green]Focus set to:[/green] {focus_task['id']}")
+
+    # Build result
+    errors = []
+    if not unshadowed_result.success:
+        errors.append(unshadowed_result.error_type)
+    if not stale_result.success:
+        errors.append(stale_result.error_type)
 
     return {
         "ok": True,
         "project_type": "external_pm",
-        "pm_type": pm_config.pm_type,
+        "pm_type": pm_type,
         "project": project_name,
-        "action": "not_implemented_yet"
+        "git": git_info if git_info else None,
+        "sync_result": {
+            "unshadowed_found": len(unshadowed_result.issues) if unshadowed_result.success else 0,
+            "shadows_created": shadows_created,
+            "stale": stale_list,
+            "errors": [e for e in errors if e]
+        },
+        "focus": focus_info
     }
+
+
+def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
+    """Show consent prompt for external PM operations."""
+    console.print(f"[cyan]Project:[/cyan] {project_name} ({pm_type})")
+    console.print()
+    console.print("Work alignment will:")
+    console.print(f"  - Query your assigned issues from {pm_type}")
+    console.print("  - Create local shadow tasks for tracking")
+    console.print(f"  - [bold]NOT[/bold] modify any {pm_type} issues")
+    console.print()
+
+    response = click.prompt(
+        "Proceed?",
+        type=click.Choice(["Y", "n"], case_sensitive=False),
+        default="Y"
+    )
+    return response.upper() == "Y"
+
+
+def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
+    """Create a shadow task for an external issue."""
+    # Map external priority to bloon priority (default to P2)
+    priority = get_default_priority()
+    if issue.priority is not None:
+        # Linear uses 0-4, map to 0-3
+        priority = min(issue.priority, 3) if issue.priority <= 4 else 2
+
+    # Create task
+    task_id = get_next_task_id(conn, project)
+    create_task(
+        conn,
+        id=task_id,
+        title=f"Shadow: {issue.title}",
+        project=project,
+        priority=priority,
+        owner=get_default_owner(),
+    )
+
+    # Add external reference
+    add_ref(conn, task_id, pm_config.pm_type, issue.id)
+
+    return task_id
 
 
 def _handle_bloon_only_project(
