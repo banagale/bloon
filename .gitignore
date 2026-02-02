@@ -47,6 +47,8 @@ htmlcov/
 
 # Session tracking (local, not committed)
 current.md
+.claude/current-task
+progress.md
 
 # Distribution
 *.tar.gz

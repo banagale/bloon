@@ -57,6 +57,9 @@ def session_start(task_id, session_id, transcript, model, json_output):
     """
     conn = get_db()
 
+    # Track whether task was explicitly provided vs auto-detected
+    task_from_arg = task_id is not None
+
     # If no task_id provided, try to read from current-task file
     if not task_id:
         task_id = get_current_task()
@@ -65,11 +68,18 @@ def session_start(task_id, session_id, transcript, model, json_output):
     if task_id:
         task = get_task(conn, task_id)
         if not task:
-            if json_output:
-                click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            if task_from_arg:
+                # User explicitly provided a task that doesn't exist - fail
+                if json_output:
+                    click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+                else:
+                    error_console.print(f"[red]Task {task_id} not found[/red]")
+                sys.exit(1)
             else:
-                error_console.print(f"[red]Task {task_id} not found[/red]")
-            sys.exit(1)
+                # Auto-detected task doesn't exist - proceed without task
+                if not json_output:
+                    error_console.print(f"[yellow]Warning: Auto-detected task {task_id} not found, proceeding without task[/yellow]")
+                task_id = None
 
     # Create session
     sess = create_session(
@@ -284,9 +294,19 @@ def session_check(task_id, json_output):
     """
     conn = get_db()
 
+    # Track whether task was explicitly provided vs auto-detected
+    task_from_arg = task_id is not None
+
     # If no task specified, try to get from current-task file
     if not task_id:
         task_id = get_current_task()
+
+    # Validate task exists if auto-detected (don't filter by non-existent task)
+    if task_id and not task_from_arg:
+        task = get_task(conn, task_id)
+        if not task:
+            # Auto-detected task doesn't exist - show all sessions instead
+            task_id = None
 
     # Get interrupted sessions
     interrupted = get_interrupted_sessions(conn)

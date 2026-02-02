@@ -47,6 +47,16 @@
             "async": true
           }
         ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/bloon-frontmatter-inject.sh",
+            "async": true
+          }
+        ]
       }
     ]
   }

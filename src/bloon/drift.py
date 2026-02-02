@@ -126,6 +126,9 @@ def check_drift(
             pass
 
     # Signal 3: Check for activity on different tasks (requires db_conn)
+    # Note: Cross-task activity is downgraded to info level (bl-143) since a
+    # single event isn't necessarily drift - it only triggers drift when
+    # combined with idle signals.
     if db_conn:
         try:
             from bloon.db import get_recent_activity
@@ -139,26 +142,55 @@ def check_drift(
                         signals.append({
                             "type": "cross_task",
                             "message": f"Activity on {activity['task_id']} ({event_type})",
-                            "severity": "warning",
+                            "severity": "info",  # Downgraded from warning
                         })
                         break  # One signal is enough
         except Exception as e:
             logger.debug(f"Error checking recent activity: {e}")
 
     # Determine alignment based on signals
+    # Require compound signals to avoid false positives (bl-143):
+    # - Single warning is not enough (could be normal workflow)
+    # - Need 2+ warnings, OR idle + another non-idle signal
+    # - Exception: very long idle (>120 min) can drift on its own
     result["signals"] = signals
 
-    warning_count = sum(1 for s in signals if s.get("severity") == "warning")
-    info_count = sum(1 for s in signals if s.get("severity") == "info")
+    warning_signals = [s for s in signals if s.get("severity") == "warning"]
+    warning_count = len(warning_signals)
+
+    # Separate idle and non-idle signals for compound logic
+    idle_signals = [s for s in signals if s.get("type") == "idle"]
+    non_idle_signals = [s for s in signals if s.get("type") != "idle"]
+    has_idle = len(idle_signals) > 0
+    has_non_idle = len(non_idle_signals) > 0
+
+    # Check for very long idle (>120 min) which can drift on its own
+    very_long_idle = False
+    if has_idle:
+        for sig in idle_signals:
+            msg = sig.get("message", "")
+            # Parse minutes from message like "No checkpoint for 150 min"
+            import re
+            match = re.search(r"(\d+)\s*min", msg)
+            if match and int(match.group(1)) > 120:
+                very_long_idle = True
+                break
 
     if warning_count >= 2:
+        # Two or more warnings = definitely drifting
         result["alignment"] = "drifting"
-        result["reason"] = "; ".join(s["message"] for s in signals[:2])
-    elif warning_count >= 1:
+        result["reason"] = "; ".join(s["message"] for s in warning_signals[:2])
+    elif very_long_idle:
+        # Very long idle (>120 min) can drift on its own
         result["alignment"] = "drifting"
-        result["reason"] = signals[0]["message"]
-    elif info_count >= 2:
-        result["alignment"] = "on_track"  # Minor signals, still OK
+        result["reason"] = idle_signals[0]["message"]
+    elif has_idle and has_non_idle:
+        # Idle + another non-idle signal = compound indicator of drift
+        result["alignment"] = "drifting"
+        result["reason"] = f"{idle_signals[0]['message']}; {non_idle_signals[0]['message']}"
+    elif warning_count == 1:
+        # Single warning without compound signal = soft alert, not drifting yet
+        result["alignment"] = "on_track"
     else:
         result["alignment"] = "on_track"
 

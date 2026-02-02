@@ -689,3 +689,227 @@ def daemon_stop():
             console.print("[yellow]Artifact watcher was not running[/yellow]")
         else:
             error_console.print(f"[red]Failed to stop: {result.stderr}[/red]")
+
+
+# =============================================================================
+# Internal hook commands (called by shell hooks for efficiency)
+# =============================================================================
+
+
+@main.group()
+def hook():
+    """Internal commands for shell hooks.
+
+    These commands consolidate multiple operations into single calls
+    to reduce Python startup overhead during hook execution.
+
+    Not intended for direct user use.
+    """
+    pass
+
+
+@hook.command("session-start")
+@click.option("--session-id", required=True, help="Claude Code session UUID")
+@click.option("--task-id", help="Current task ID (from .claude/current-task)")
+@click.option("--transcript", help="Path to transcript file")
+@click.option("--model", help="Model name")
+@click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
+def hook_session_start(session_id, task_id, transcript, model, json_output):
+    """Consolidated SessionStart hook data (internal).
+
+    Returns all data needed by the SessionStart hook in a single call:
+    - P0 critical tasks
+    - Interrupted sessions
+    - Queue state and next task
+    - Current focus info
+    - Parent task info
+    - P1 suggestions for fresh start
+    - Starts the session atomically
+
+    This replaces 6-8 separate bloon invocations with one, reducing
+    hook latency significantly.
+
+    ALWAYS outputs valid JSON, even on errors (fail-open for hook reliability).
+    """
+    # Initialize result structure - always output valid JSON
+    result = {
+        "ok": True,
+        "session_id": session_id,
+        "task_id": None,
+        "warnings": [],
+        "p0_tasks": [],
+        "interrupted_sessions": [],
+        "queue": {
+            "count": 0,
+            "items": [],
+            "next": None,
+        },
+        "focus": None,
+        "parent": None,
+        "p1_suggestions": [],
+        "session_started": False,
+    }
+
+    try:
+        from bloon.cli.common import get_db, get_current_task
+        from bloon.db import (
+            list_tasks,
+            get_task,
+            get_interrupted_sessions,
+            get_comments,
+            queue_list,
+            queue_next,
+            create_session,
+            add_activity,
+        )
+
+        conn = get_db()
+
+        # Track whether task was explicitly provided vs auto-detected
+        task_from_arg = task_id is not None
+
+        # Use provided task_id or read from current-task file
+        if not task_id:
+            task_id = get_current_task()
+
+        # Validate task exists if provided
+        if task_id:
+            task = get_task(conn, task_id)
+            if task:
+                result["task_id"] = task_id
+                result["focus"] = {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "status": task["status"],
+                    "project": task["project"],
+                    "parent_id": task.get("parent_id"),
+                    "notes": task.get("notes"),
+                    "done_when": task.get("done_when"),
+                }
+
+                # Get parent info if subtask
+                if task.get("parent_id"):
+                    parent = get_task(conn, task["parent_id"])
+                    if parent:
+                        result["parent"] = {
+                            "id": parent["id"],
+                            "title": parent["title"],
+                            "status": parent["status"],
+                        }
+            elif not task_from_arg:
+                # Auto-detected task doesn't exist - add warning
+                result["warnings"].append({
+                    "code": "AUTO_TASK_NOT_FOUND",
+                    "task_id": task_id,
+                    "message": f"Auto-detected task {task_id} not found in database",
+                })
+                task_id = None  # Clear so we don't try to link session
+
+        # Check for P0 tasks
+        p0_tasks = list_tasks(conn, priority=0, status="open")
+        result["p0_tasks"] = [
+            {"id": t["id"], "title": t["title"], "project": t["project"]}
+            for t in p0_tasks[:3]
+        ]
+
+    # Check for interrupted sessions
+    interrupted = get_interrupted_sessions(conn)
+
+    # If we have a current task, filter to that task's interrupted sessions
+    if result["task_id"]:
+        interrupted = [s for s in interrupted if s.get("task_id") == result["task_id"]]
+
+    for sess in interrupted[:2]:
+        session_info = {
+            "session_id": sess["id"],
+            "task_id": sess.get("task_id"),
+            "started_at": sess["started_at"],
+            "context_used_pct": sess.get("context_used_pct"),
+        }
+
+        # Add task context
+        if sess.get("task_id"):
+            int_task = get_task(conn, sess["task_id"])
+            if int_task:
+                session_info["task"] = {
+                    "id": int_task["id"],
+                    "title": int_task["title"],
+                    "done_when": int_task.get("done_when"),
+                }
+                # Get recent checkpoints
+                comments = get_comments(conn, sess["task_id"])
+                session_info["recent_comments"] = [
+                    {"body": c["body"], "created_at": c["created_at"]}
+                    for c in comments[-3:]
+                ]
+
+        result["interrupted_sessions"].append(session_info)
+
+        # If no current task and we have an interrupted session, suggest resuming
+        if not result["task_id"] and sess.get("task_id"):
+            result["task_id"] = sess["task_id"]
+            task = get_task(conn, sess["task_id"])
+            if task:
+                result["focus"] = {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "status": task["status"],
+                    "project": task["project"],
+                    "parent_id": task.get("parent_id"),
+                    "notes": task.get("notes"),
+                    "done_when": task.get("done_when"),
+                }
+
+    # Get queue state
+    queue_items = queue_list(conn)
+    result["queue"]["count"] = len(queue_items)
+    result["queue"]["items"] = [
+        {"task_id": item["task_id"], "title": item.get("title", ""), "position": item["position"]}
+        for item in queue_items[:5]
+    ]
+
+    # Get next actionable task
+    next_task = queue_next(conn)
+    if next_task:
+        result["queue"]["next"] = {
+            "id": next_task["id"],
+            "title": next_task["title"],
+            "parent_id": next_task.get("parent_id"),
+        }
+
+    # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
+    if (not result["task_id"] and
+        not result["p0_tasks"] and
+        not result["interrupted_sessions"] and
+        result["queue"]["count"] == 0):
+        p1_tasks = list_tasks(conn, priority=1, status="open")
+        result["p1_suggestions"] = [
+            {"id": t["id"], "title": t["title"], "project": t["project"]}
+            for t in p1_tasks[:3]
+        ]
+
+        # Start the session
+        try:
+            sess = create_session(
+                conn,
+                session_id=session_id,
+                task_id=result["task_id"],
+                transcript_path=transcript,
+                model=model,
+            )
+
+            # Log work event if task is linked
+            if result["task_id"]:
+                add_activity(conn, result["task_id"], "started", session_id=session_id, note="Session started")
+            conn.commit()
+
+            result["session_started"] = True
+        except Exception as e:
+            result["session_error"] = str(e)
+
+    except Exception as e:
+        # Top-level catch: always emit valid JSON for hook reliability
+        result["ok"] = False
+        result["error"] = str(e)
+
+    click.echo(json.dumps(result, indent=2))
