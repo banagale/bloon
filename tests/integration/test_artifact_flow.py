@@ -31,7 +31,7 @@ class TestArtifactDetectionByFilename:
         # Verify attachment
         attachments = integration_env.get_attachments(task_id)
         assert len(attachments) == 1, f"Expected 1 attachment, got {len(attachments)}"
-        assert task_id in attachments[0]["original_name"]
+        assert task_id in attachments[0]["filename"]
 
     def test_session_id_in_filename_detected(self, integration_env):
         """

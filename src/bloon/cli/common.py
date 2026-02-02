@@ -290,7 +290,7 @@ def task_to_dict(
         result["attachments"] = [
             {
                 "hash": a["hash"],
-                "original_name": a.get("original_name"),
+                "filename": a.get("filename") or a.get("original_name"),
                 "label": a.get("label"),
                 "size": a["size"],
                 "mime_type": a.get("mime_type"),
