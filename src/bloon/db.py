@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     task_id TEXT NOT NULL,
     hash TEXT NOT NULL,
     label TEXT,
-    original_name TEXT,
+    filename TEXT,
     mime_type TEXT,
     added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (task_id, hash),
@@ -403,7 +403,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 task_id TEXT NOT NULL,
                 hash TEXT NOT NULL,
                 label TEXT,
-                original_name TEXT,
+                filename TEXT,
                 mime_type TEXT,
                 added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (task_id, hash),
@@ -515,6 +515,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position)")
         conn.execute("UPDATE schema_version SET version = 12")
+
+    # Migration to v13: rename original_name to filename in task_attachments
+    if current_version < 13:
+        cursor = conn.execute("PRAGMA table_info(task_attachments)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "original_name" in columns and "filename" not in columns:
+            conn.execute("ALTER TABLE task_attachments RENAME COLUMN original_name TO filename")
+        conn.execute("UPDATE schema_version SET version = 13")
 
     conn.commit()
 
@@ -960,6 +968,8 @@ def list_tasks(
     session_id: str | None = None,
     session_source: str | None = None,
     has_attachments: bool = False,
+    ref_type: str | None = None,
+    no_ref_type: str | None = None,
     sort_field: str | None = None,
     sort_direction: str = "asc",
 ) -> list[dict]:
@@ -968,6 +978,8 @@ def list_tasks(
     Args:
         sort_field: Field to sort by (priority, created, updated, due, title, id, status)
         sort_direction: 'asc' or 'desc'
+        ref_type: Filter to tasks with refs of this type (e.g., 'pr', 'branch')
+        no_ref_type: Filter to tasks WITHOUT refs of this type
     """
     conditions = []
     params = []
@@ -1006,6 +1018,14 @@ def list_tasks(
 
     if has_attachments:
         conditions.append("id IN (SELECT task_id FROM task_attachments)")
+
+    if ref_type:
+        conditions.append("id IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
+        params.append(ref_type)
+
+    if no_ref_type:
+        conditions.append("id NOT IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
+        params.append(no_ref_type)
 
     where = " AND ".join(conditions) if conditions else "1=1"
 
@@ -1919,7 +1939,7 @@ def link_attachment(
     task_id: str,
     file_hash: str,
     label: str | None = None,
-    original_name: str | None = None,
+    filename: str | None = None,
     mime_type: str | None = None,
 ) -> None:
     """Link an attachment to a task.
@@ -1933,10 +1953,10 @@ def link_attachment(
     conn.execute(
         """
         INSERT OR REPLACE INTO task_attachments
-        (task_id, hash, label, original_name, mime_type, added_at)
+        (task_id, hash, label, filename, mime_type, added_at)
         VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (task_id, file_hash, label, original_name, mime_type, now),
+        (task_id, file_hash, label, filename, mime_type, now),
     )
 
     # Update task's updated_at

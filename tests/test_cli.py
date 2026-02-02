@@ -539,6 +539,46 @@ def test_filter_by_tags():
         assert "Slow task" not in result.output
 
 
+def test_filter_by_ref_type():
+    """Test filtering by ref type."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Add tasks
+        result = runner.invoke(main, ["add", "Task with PR", "-p", "test", "--prefix", "te"])
+        task_with_pr = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task with branch", "-p", "test"])
+        task_with_branch = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task no ref", "-p", "test"])
+        task_no_ref = _extract_task_id(result.output)
+
+        # Add refs
+        runner.invoke(main, ["ref", task_with_pr, "--add", "pr:https://github.com/org/repo/pull/1"])
+        runner.invoke(main, ["ref", task_with_branch, "--add", "branch:feature/test"])
+
+        # Filter by ref type: pr
+        result = runner.invoke(main, ["list", "-p", "test", "--ref-type", "pr"])
+        assert "Task with PR" in result.output
+        assert "Task with branch" not in result.output
+        assert "Task no ref" not in result.output
+
+        # Filter by ref type: branch
+        result = runner.invoke(main, ["list", "-p", "test", "--ref-type", "branch"])
+        assert "Task with PR" not in result.output
+        assert "Task with branch" in result.output
+        assert "Task no ref" not in result.output
+
+        # Filter by NO ref type: pr (tasks without PR refs)
+        result = runner.invoke(main, ["list", "-p", "test", "--no-ref-type", "pr"])
+        assert "Task with PR" not in result.output
+        assert "Task with branch" in result.output
+        assert "Task no ref" in result.output
+
+
 # =============================================================================
 # Schema V5 Tests - Comments, Events, Links
 # =============================================================================
@@ -836,8 +876,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v12():
-    """Test that fresh install creates all v12 tables correctly."""
+def test_fresh_install_schema_v13():
+    """Test that fresh install creates all v13 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -846,7 +886,7 @@ def test_fresh_install_schema_v12():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 12
+        assert version == 13
 
         # Check all tables exist
         cursor = conn.execute(
@@ -2183,7 +2223,7 @@ def test_move_task_preserves_attachments():
 
         # Add attachment
         file_hash, _, _ = add_attachment_from_bytes(conn, b"test content", db_path)
-        link_attachment(conn, "sr-1", file_hash, label="test file", original_name="test.txt")
+        link_attachment(conn, "sr-1", file_hash, label="test file", filename="test.txt")
 
         # Verify attachment before move
         attachments_before = get_task_attachments(conn, "sr-1", db_path)

@@ -56,7 +56,7 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
     managed files directory (for larger files). Duplicate files are
     automatically deduplicated.
 
-    Use --json for machine-readable output containing hash, original_name,
+    Use --json for machine-readable output containing hash, filename,
     size, storage location, and task_id.
     """
     conn = get_db()
@@ -86,7 +86,7 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
             # Read from stdin
             data = sys.stdin.buffer.read()
             file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
-            original_name = name
+            filename = name
             if not mime_type:
                 # Try to detect from name
                 mime_type = detect_mime_type(Path(name))
@@ -94,12 +94,12 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
             # Read from file
             file_path = Path(file)
             file_hash, file_size, is_new = add_attachment(conn, file_path, db_path)
-            original_name = name or file_path.name
+            filename = name or file_path.name
             if not mime_type:
                 mime_type = detect_mime_type(file_path)
 
         # Link to task
-        link_attachment(conn, task_id, file_hash, label, original_name, mime_type)
+        link_attachment(conn, task_id, file_hash, label, filename, mime_type)
 
         # Delete source if --move was used
         if move and file:
@@ -116,7 +116,7 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
             output = {
                 "task_id": task_id,
                 "hash": file_hash,
-                "original_name": original_name,
+                "filename": filename,
                 "size": file_size,
                 "storage": storage,
                 "status": "attached",
@@ -133,7 +133,7 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
                 storage_msg = "deduplicated, already stored"
 
             console.print(
-                f"Attached [green]{original_name}[/green] to "
+                f"Attached [green]{filename}[/green] to "
                 f"[green]{task_id}[/green] ({storage_msg})"
             )
 
@@ -174,7 +174,7 @@ def attachment_list(task_id, json_output, show_all, short):
         output = [
             {
                 "hash": a["hash"],
-                "original_name": a.get("original_name"),
+                "filename": a.get("filename") or a.get("original_name"),
                 "label": a.get("label"),
                 "size": a["size"],
                 "mime_type": a.get("mime_type"),
@@ -197,7 +197,7 @@ def attachment_list(task_id, json_output, show_all, short):
 
     if short:
         for att in atts:
-            name = att.get("original_name") or "(unnamed)"
+            name = att.get("filename") or att.get("original_name") or "(unnamed)"
             size = format_size(att["size"])
             console.print(f"{att['hash'][:8]} {name} {size}")
         return
@@ -222,7 +222,7 @@ def attachment_list(task_id, json_output, show_all, short):
             row.append(att.get("task_id") or "-")
         row.extend(
             [
-                att.get("original_name") or "-",
+                att.get("filename") or att.get("original_name") or "-",
                 att.get("label") or "-",
                 format_size(att["size"]),
                 att.get("mime_type") or "-",
@@ -272,7 +272,7 @@ def attachment_remove(task_id, hash_prefix):
 @click.argument("dest", type=click.Path())
 @click.option(
     "--task", "task_id", type=TASK_ID,
-    help="Task ID for original_name lookup when dest is directory"
+    help="Task ID for filename lookup when dest is directory"
 )
 @click.option("--force", is_flag=True, help="Overwrite existing file")
 def attachment_export(hash_prefix, dest, task_id, force):
@@ -312,33 +312,33 @@ def attachment_export(hash_prefix, dest, task_id, force):
     if dest_path.is_dir():
         # Need to determine filename
         if task_id:
-            # Get original_name from specific task
+            # Get filename from specific task
             cursor = conn.execute(
-                "SELECT original_name FROM task_attachments WHERE task_id = ? AND hash = ?",
+                "SELECT filename FROM task_attachments WHERE task_id = ? AND hash = ?",
                 (task_id, full_hash),
             )
             row = cursor.fetchone()
             if row is None:
                 console.print(f"[red]Attachment {hash_prefix} not linked to task {task_id}[/red]")
                 sys.exit(1)
-            original_name = row["original_name"]
+            export_filename = row["filename"]
         else:
             # Check how many different names this attachment has
             cursor = conn.execute(
-                "SELECT DISTINCT original_name FROM task_attachments "
-                "WHERE hash = ? AND original_name IS NOT NULL",
+                "SELECT DISTINCT filename FROM task_attachments "
+                "WHERE hash = ? AND filename IS NOT NULL",
                 (full_hash,),
             )
-            names = [r["original_name"] for r in cursor.fetchall()]
+            names = [r["filename"] for r in cursor.fetchall()]
 
             if len(names) == 0:
                 console.print(
-                    "[red]No original name recorded for this attachment; "
+                    "[red]No filename recorded for this attachment; "
                     "provide explicit filename[/red]"
                 )
                 sys.exit(1)
             elif len(names) == 1:
-                original_name = names[0]
+                export_filename = names[0]
             else:
                 console.print(
                     f"[red]Attachment has multiple names: {', '.join(names)}; "
@@ -346,7 +346,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
                 )
                 sys.exit(1)
 
-        dest_path = dest_path / original_name
+        dest_path = dest_path / export_filename
 
     # Check if destination exists
     if dest_path.exists() and not force:
