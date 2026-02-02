@@ -62,6 +62,18 @@ bloon focus <task>                            # Set current task focus
 bloon unfocus                                 # Clear task focus
 ```
 
+## Work Alignment
+
+Run `bloon init` at the start of a work session to align with the current project. It auto-detects the project type and performs appropriate initialization:
+
+- **New project**: Creates `project-config.yaml`, registers project in bloon, suggests task prefix
+- **External PM** (Linear/GitHub): Syncs assigned issues, creates shadow tasks, detects stale shadows
+- **Bloon-only**: Shows task statistics by priority, suggests focus task
+
+By default, `bloon init` auto-sets focus to the highest priority in-progress task (or open if none in progress). Control this with:
+- `--no-focus` flag to skip auto-focus
+- `task.autofocus: false` in project-config.yaml to disable permanently for a project
+
 ## Claude Code Hooks
 
 Bloon integrates with Claude Code via lifecycle hooks for session tracking.
