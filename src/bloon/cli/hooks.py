@@ -896,6 +896,58 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                 for t in p1_tasks[:3]
             ]
 
+        # External PM sync check (bl-152)
+        result["external_pm"] = None
+        try:
+            from bloon.config import get_project_from_cwd, get_project_settings
+            from bloon.external_pm import (
+                get_external_pm_config,
+                get_unshadowed_issues,
+                find_stale_shadows,
+            )
+
+            project = get_project_from_cwd()
+            if project:
+                settings = get_project_settings(project)
+                pm_config = get_external_pm_config(settings)
+
+                if pm_config:
+                    # Only check "in_progress" issues for auto-sync
+                    unshadowed_result = get_unshadowed_issues(conn, pm_config, "in_progress")
+                    # Project-scoped stale check with bounded latency
+                    stale_result = find_stale_shadows(conn, pm_config, project=project)
+
+                    # Build result with error info if applicable
+                    pm_result = {
+                        "project": project,
+                        "pm_type": pm_config.pm_type,
+                    }
+
+                    if unshadowed_result.success:
+                        pm_result["unshadowed_count"] = len(unshadowed_result.issues)
+                        pm_result["unshadowed"] = [
+                            {"id": i.id, "title": i.title[:60]}
+                            for i in unshadowed_result.issues[:5]
+                        ]
+                    else:
+                        pm_result["unshadowed_error"] = unshadowed_result.error_type
+
+                    pm_result["stale_count"] = len(stale_result.stale)
+                    pm_result["stale"] = [
+                        {"task_id": t[0], "external_id": t[1]}
+                        for t in stale_result.stale[:3]
+                    ]
+                    if stale_result.skipped_count > 0:
+                        pm_result["stale_skipped"] = stale_result.skipped_count
+
+                    # Only include if there's something to report
+                    if (unshadowed_result.issues or stale_result.stale or
+                        not unshadowed_result.success or stale_result.error):
+                        result["external_pm"] = pm_result
+        except Exception:
+            # Don't let external PM errors break the hook
+            pass
+
         # Start the session
         try:
             sess = create_session(
