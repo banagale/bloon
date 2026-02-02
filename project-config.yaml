@@ -1,0 +1,22 @@
+schema_version: 1
+repo: bloon
+description: Cross-project task management CLI
+canonical_branch: main
+remote: origin
+sync:
+  strategy: merge
+  push_landing: true
+  publish_to_canonical: false
+hooks:
+  pre_sync_all: null
+  post_sync_all: null
+  pre_sync: null
+  post_sync: null
+  post_init: /Users/user/code/projects/agent-setup/utils/gitops/hooks/setup-worktree.sh
+worktrees:
+- name: primary
+  path: ~/code/projects/bloon
+  landing_branch: main
+- name: wb1
+  path: /Users/user/code/projects/bloon-wb1
+  landing_branch: main-wb1

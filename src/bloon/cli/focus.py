@@ -9,6 +9,8 @@ from datetime import datetime
 import click
 
 from bloon.cli.main import main
+from pathlib import Path
+
 from bloon.cli.common import (
     console,
     error_console,
@@ -18,6 +20,7 @@ from bloon.cli.common import (
     clear_current_task,
     get_current_task_file,
     format_duration,
+    update_session_state,
     TASK_ID,
 )
 from bloon.db import (
@@ -92,6 +95,17 @@ def focus(task_id, json_output):
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
+    # Get previous focus for transition logging
+    previous_focus = get_current_task()
+
+    # Log state transition BEFORE updating session state (P0 fix: preserves
+    # old started_at for accurate duration calculation)
+    try:
+        from bloon.focus_inference import log_focus_transition
+        log_focus_transition(previous_focus, task_id, source="manual")
+    except ImportError:
+        pass
+
     set_current_task(task_id)
 
     # Log focus event (only use session_id if it exists in DB)
@@ -100,6 +114,18 @@ def focus(task_id, json_output):
         session_id = None  # Session not in DB, don't use it
     add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
+
+    # Update session state file for status bar (AFTER transition logging)
+    update_session_state(
+        session_id=session_id,
+        focus={
+            "issue": task_id,
+            "title": task["title"],
+            "started_at": datetime.now().isoformat(),
+        },
+        alignment="unknown",  # Will be updated by pulse/drift detection
+        last_focus_change=datetime.now().isoformat(),
+    )
 
     if json_output:
         output = {
@@ -125,7 +151,21 @@ def unfocus(json_output):
     current = get_current_task()
 
     if current:
+        # Log state transition BEFORE clearing focus (P0 fix: preserves
+        # old started_at for accurate duration calculation)
+        try:
+            from bloon.focus_inference import log_focus_transition
+            log_focus_transition(current, None, source="manual")
+        except ImportError:
+            pass
+
         clear_current_task()
+        # Update session state to clear focus (AFTER transition logging)
+        update_session_state(
+            focus=None,
+            alignment=None,
+            last_focus_change=datetime.now().isoformat(),
+        )
         if json_output:
             click.echo(json.dumps({"cleared": current}))
         else:
@@ -278,3 +318,132 @@ def pulse(task_id, json_output, days):
 
         if not contextify_available:
             console.print("\n[dim]Install Contextify for richer alignment analysis[/dim]")
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--update", is_flag=True, help="Update session state with drift status")
+def drift(json_output, update):
+    """Check for drift from the current focused task.
+
+    Uses heuristics to detect if work has drifted away from the focused task:
+    - Time since last checkpoint
+    - Activity on other tasks
+    - Git commits not referencing focused task
+
+    \b
+    Examples:
+        bloon drift          # Check drift status
+        bloon drift --update # Check and update session state
+        bloon drift --json   # Machine-readable output
+    """
+    from bloon.drift import check_drift, update_drift_state, format_drift_nudge
+
+    conn = get_db()
+
+    # Get current focus
+    focus_id = get_current_task()
+
+    if update:
+        result = update_drift_state(focus_id, conn)
+    else:
+        result = check_drift(focus_id, conn)
+
+    if json_output:
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    alignment = result.get("alignment", "unknown")
+    signals = result.get("signals", [])
+
+    # Alignment icon
+    icons = {
+        "on_track": "🟢",
+        "drifting": "🟡",
+        "blocked": "🔴",
+        "unknown": "⚪",
+    }
+    icon = icons.get(alignment, "⚪")
+
+    console.print(f"\n[bold]Alignment:[/bold] {icon} {alignment}")
+
+    if focus_id:
+        console.print(f"[bold]Focus:[/bold] {focus_id}")
+    else:
+        console.print("[dim]No task currently focused[/dim]")
+
+    if result.get("reason"):
+        console.print(f"[bold]Reason:[/bold] {result['reason']}")
+
+    if signals:
+        console.print("\n[bold]Signals:[/bold]")
+        for signal in signals:
+            severity = signal.get("severity", "info")
+            if severity == "warning":
+                console.print(f"  [yellow]⚠[/yellow] {signal['message']}")
+            else:
+                console.print(f"  [dim]•[/dim] {signal['message']}")
+
+    # Show nudge if drifting
+    nudge = format_drift_nudge(result)
+    if nudge:
+        console.print(f"\n{nudge}")
+
+    console.print()
+
+
+@main.command("focus-history")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def focus_history(json_output):
+    """Show focus transition history.
+
+    Displays recent focus changes with duration on each task.
+    Used for debugging focus inference and time tracking.
+
+    \b
+    Examples:
+        bloon focus-history          # Show history
+        bloon focus-history --json   # Machine-readable output
+    """
+    from bloon.cli.common import get_session_state, get_session_state_file
+    from bloon.focus_inference import (
+        format_focus_summary,
+        get_time_on_task,
+    )
+
+    state_file = get_session_state_file()
+    state = get_session_state()
+
+    if state is None:
+        if json_output:
+            click.echo(json.dumps({"transitions": [], "focus": None}))
+        else:
+            console.print(f"[dim]No focus history yet ({state_file})[/dim]")
+        return
+
+    if json_output:
+        click.echo(json.dumps(state, indent=2))
+        return
+
+    # Display formatted summary
+    console.print("\n[bold]Focus History[/bold]")
+    console.print(format_focus_summary())
+
+    # Show time totals for recent tasks
+    transitions = state.get("transitions", [])
+    if transitions:
+        task_ids = set()
+        for t in transitions[-10:]:
+            if t.get("from"):
+                task_ids.add(t["from"])
+            if t.get("to"):
+                task_ids.add(t["to"])
+
+        if task_ids:
+            console.print("\n[bold]Time on Task:[/bold]")
+            for tid in sorted(task_ids):
+                seconds = get_time_on_task(tid)
+                minutes = seconds // 60
+                console.print(f"  {tid}: {minutes}min")
+
+    console.print()

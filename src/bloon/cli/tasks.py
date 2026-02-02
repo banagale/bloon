@@ -1277,6 +1277,13 @@ def checkpoint(task_id, message, json_output):
     log_id = add_activity(conn, task_id, "checkpoint", session_id=session_id, note=message)
     conn.commit()
 
+    # Reset drift state - checkpoints signal active work
+    try:
+        from bloon.drift import log_checkpoint as drift_log_checkpoint
+        drift_log_checkpoint(task_id)
+    except ImportError:
+        pass  # Drift module not available
+
     if json_output:
         output = {
             "id": log_id,

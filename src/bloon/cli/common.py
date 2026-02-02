@@ -602,6 +602,109 @@ def clear_current_task() -> None:
 
 
 # =============================================================================
+# Session state file utilities
+# =============================================================================
+
+import tempfile
+
+# fcntl is POSIX-only; guard for Windows compatibility
+try:
+    import fcntl
+    HAS_FCNTL = True
+except ImportError:
+    HAS_FCNTL = False
+
+
+def get_session_state_file() -> Path:
+    """Get path to ~/.bloon/session-state.json file."""
+    bloon_dir = Path.home() / ".bloon"
+    return bloon_dir / "session-state.json"
+
+
+def get_session_state() -> Optional[dict]:
+    """Read session state from ~/.bloon/session-state.json."""
+    state_file = get_session_state_file()
+    if state_file.exists():
+        try:
+            return json.loads(state_file.read_text())
+        except (json.JSONDecodeError, IOError):
+            return None
+    return None
+
+
+def _atomic_write_state(state_file: Path, state: dict) -> None:
+    """Write state to file atomically using temp file + rename."""
+    fd, temp_path = tempfile.mkstemp(
+        dir=state_file.parent,
+        prefix=".session-state-",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f, indent=2)
+        os.replace(temp_path, state_file)
+    except Exception:
+        # Clean up temp file on error
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
+def update_session_state(**updates) -> dict:
+    """Update session state file atomically, merging with existing state.
+
+    Uses file locking (POSIX) to prevent concurrent write corruption and
+    atomic rename to prevent partial writes. On Windows, uses atomic rename
+    only (best-effort concurrent safety).
+
+    Args:
+        **updates: Key-value pairs to merge into state
+
+    Returns:
+        The updated state dict
+    """
+    state_file = get_session_state_file()
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def do_update() -> dict:
+        """Read, merge, and write state."""
+        state = get_session_state() or {}
+
+        for key, value in updates.items():
+            if value is None:
+                state.pop(key, None)
+            elif isinstance(value, dict) and isinstance(state.get(key), dict):
+                state[key] = {**state[key], **value}
+            else:
+                state[key] = value
+
+        _atomic_write_state(state_file, state)
+        return state
+
+    if HAS_FCNTL:
+        # POSIX: use file locking for concurrent safety
+        lock_file = state_file.parent / "session-state.lock"
+        with open(lock_file, "w") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                return do_update()
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    else:
+        # Windows/fallback: atomic write only (no locking)
+        return do_update()
+
+
+def clear_session_state() -> None:
+    """Clear the session state file."""
+    state_file = get_session_state_file()
+    if state_file.exists():
+        state_file.unlink()
+
+
+# =============================================================================
 # External integrations
 # =============================================================================
 
@@ -671,6 +774,11 @@ __all__ = [
     "get_current_task",
     "set_current_task",
     "clear_current_task",
+    # Session state file
+    "get_session_state_file",
+    "get_session_state",
+    "update_session_state",
+    "clear_session_state",
     # External integrations
     "fetch_linear_issue",
 ]
