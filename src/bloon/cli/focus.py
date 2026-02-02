@@ -144,7 +144,6 @@ def unfocus(json_output):
     Removes .claude/current-task file. New sessions will not be
     automatically linked to a task.
     """
-    task_file = get_current_task_file()
     current = get_current_task()
 
     if current:
@@ -248,7 +247,10 @@ def pulse(task_id, json_output, days):
     if contextify_available:
         try:
             result = subprocess.run(
-                ["contextify", "search", task_id, "--project", ".", "--days", str(days), "--json", "--limit", "50"],
+                [
+                    "contextify", "search", task_id, "--project", ".",
+                    "--days", str(days), "--json", "--limit", "50"
+                ],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -257,7 +259,9 @@ def pulse(task_id, json_output, days):
                 data = json.loads(result.stdout)
                 mention_count = len(data.get("data", []))
                 if mention_count > 0:
-                    signals.append(("mentions", True, f"Task mentioned {mention_count}x in last {days} day(s)"))
+                    signals.append(
+                        ("mentions", True, f"Task mentioned {mention_count}x in last {days} day(s)")
+                    )
                 else:
                     signals.append(("mentions", False, f"No mentions in last {days} day(s)"))
         except (subprocess.TimeoutExpired, json.JSONDecodeError, Exception) as e:

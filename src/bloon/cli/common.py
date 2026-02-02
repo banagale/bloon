@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -277,7 +278,13 @@ def task_to_dict(
     }
     if refs is not None:
         result["refs"] = [
-            {"type": r["ref_type"], "value": r["ref_value"], "label": r["label"], "description": r.get("description")} for r in refs
+            {
+                "type": r["ref_type"],
+                "value": r["ref_value"],
+                "label": r["label"],
+                "description": r.get("description"),
+            }
+            for r in refs
         ]
     if attachments is not None:
         result["attachments"] = [
@@ -602,8 +609,6 @@ def clear_current_task() -> None:
 # =============================================================================
 # Session state file utilities
 # =============================================================================
-
-import tempfile
 
 # fcntl is POSIX-only; guard for Windows compatibility
 try:

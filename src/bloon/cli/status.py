@@ -230,11 +230,17 @@ def _render_status(data: dict) -> None:
         focus = data["focus_task"]
         if focus:
             priority_str = f"P{focus['priority']}"
-            console.print(f"[bold cyan]📍 Current Focus:[/bold cyan] {focus['id']} - {focus['title']} ({priority_str})")
+            console.print(
+                f"[bold cyan]📍 Current Focus:[/bold cyan] "
+                f"{focus['id']} - {focus['title']} ({priority_str})"
+            )
             if focus.get("time_spent"):
                 console.print(f"   [dim]Time spent: {focus['time_spent']}[/dim]")
         else:
-            console.print(f"[bold cyan]📍 Current Focus:[/bold cyan] {data['current_focus']} [red](not found)[/red]")
+            console.print(
+                f"[bold cyan]📍 Current Focus:[/bold cyan] "
+                f"{data['current_focus']} [red](not found)[/red]"
+            )
     else:
         console.print("[dim]No current focus set[/dim]")
 
@@ -249,7 +255,8 @@ def _render_status(data: dict) -> None:
 
     # Section 3: Interrupted Sessions (show first if any)
     if data["interrupted_sessions"]:
-        console.print(f"\n[bold yellow]⚠️  Interrupted Sessions ({len(data['interrupted_sessions'])}):[/bold yellow]")
+        count = len(data["interrupted_sessions"])
+        console.print(f"\n[bold yellow]⚠️  Interrupted Sessions ({count}):[/bold yellow]")
         for s in data["interrupted_sessions"][:3]:
             task_info = f" on {s['task_id']}" if s.get("task_id") else ""
             console.print(f"   • {s['session_id'][:8]}...{task_info} ({s['time_ago']})")
@@ -273,8 +280,12 @@ def _render_status(data: dict) -> None:
         console.print(f"\n[bold]📋 Work Queue ({data['queue']['count']} items):[/bold]")
         next_task = data["queue"]["next"]
         if next_task:
-            parent_note = f" (subtask of {next_task['parent_id']})" if next_task.get("parent_id") else ""
-            console.print(f"   [green]Next:[/green] {next_task['id']} - {next_task['title']}{parent_note}")
+            parent_id = next_task.get("parent_id")
+            parent_note = f" (subtask of {parent_id})" if parent_id else ""
+            console.print(
+                f"   [green]Next:[/green] {next_task['id']} - "
+                f"{next_task['title']}{parent_note}"
+            )
 
         # Show a few more queue items
         for item in data["queue"]["items"][1:4]:
@@ -289,7 +300,13 @@ def _render_status(data: dict) -> None:
         console.print("\n[bold]📝 Recent Activity:[/bold]")
         for a in data["recent_activity"][:5]:
             event = a["event_type"]
-            note_str = f": {a['note'][:50]}..." if a.get("note") and len(a["note"]) > 50 else f": {a['note']}" if a.get("note") else ""
+            note = a.get("note")
+            if note and len(note) > 50:
+                note_str = f": {note[:50]}..."
+            elif note:
+                note_str = f": {note}"
+            else:
+                note_str = ""
             console.print(f"   • {a['task_id']} [{event}]{note_str} ({a['time_ago']})")
 
     # Section 7: Quick suggestions if no focus
@@ -298,7 +315,8 @@ def _render_status(data: dict) -> None:
         if p0_tasks:
             console.print(f"   • Critical P0 needs attention: [bold]{p0_tasks[0]['id']}[/bold]")
         elif data["queue"]["next"]:
-            console.print(f"   • Continue with queue: [bold]bloon focus {data['queue']['next']['id']}[/bold]")
+            next_id = data["queue"]["next"]["id"]
+            console.print(f"   • Continue with queue: [bold]bloon focus {next_id}[/bold]")
         elif p1_tasks:
             console.print(f"   • Start high priority: [bold]bloon focus {p1_tasks[0]['id']}[/bold]")
         else:

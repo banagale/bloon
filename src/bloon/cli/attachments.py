@@ -132,7 +132,8 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
                 storage_msg = "deduplicated, already stored"
 
             console.print(
-                f"Attached [green]{original_name}[/green] to [green]{task_id}[/green] ({storage_msg})"
+                f"Attached [green]{original_name}[/green] to "
+                f"[green]{task_id}[/green] ({storage_msg})"
             )
 
     except Exception as e:
@@ -268,7 +269,10 @@ def attachment_remove(task_id, hash_prefix):
 @attachment.command("export")
 @click.argument("hash_prefix")
 @click.argument("dest", type=click.Path())
-@click.option("--task", "task_id", type=TASK_ID, help="Task ID for original_name lookup when dest is directory")
+@click.option(
+    "--task", "task_id", type=TASK_ID,
+    help="Task ID for original_name lookup when dest is directory"
+)
 @click.option("--force", is_flag=True, help="Overwrite existing file")
 def attachment_export(hash_prefix, dest, task_id, force):
     """Export an attachment to a file.
@@ -320,21 +324,24 @@ def attachment_export(hash_prefix, dest, task_id, force):
         else:
             # Check how many different names this attachment has
             cursor = conn.execute(
-                "SELECT DISTINCT original_name FROM task_attachments WHERE hash = ? AND original_name IS NOT NULL",
+                "SELECT DISTINCT original_name FROM task_attachments "
+                "WHERE hash = ? AND original_name IS NOT NULL",
                 (full_hash,),
             )
             names = [r["original_name"] for r in cursor.fetchall()]
 
             if len(names) == 0:
                 console.print(
-                    "[red]No original name recorded for this attachment; provide explicit filename[/red]"
+                    "[red]No original name recorded for this attachment; "
+                    "provide explicit filename[/red]"
                 )
                 sys.exit(1)
             elif len(names) == 1:
                 original_name = names[0]
             else:
                 console.print(
-                    f"[red]Attachment has multiple names: {', '.join(names)}; use --task or explicit filename[/red]"
+                    f"[red]Attachment has multiple names: {', '.join(names)}; "
+                    "use --task or explicit filename[/red]"
                 )
                 sys.exit(1)
 

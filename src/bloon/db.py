@@ -19,13 +19,17 @@ ATTACHMENT_THRESHOLD = 524288
 # =============================================================================
 
 # State events (system-generated)
-STATE_EVENT_TYPES = {"created", "closed", "reopened", "status_changed", "priority_changed", "assigned"}
+STATE_EVENT_TYPES = {
+    "created", "closed", "reopened", "status_changed", "priority_changed", "assigned"
+}
 
 # Work events (session-linked)
 WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
 
 # Annotation events
-ANNOTATION_EVENT_TYPES = {"comment_added", "link_added", "link_removed", "ref_added", "attachment_added"}
+ANNOTATION_EVENT_TYPES = {
+    "comment_added", "link_added", "link_removed", "ref_added", "attachment_added"
+}
 
 # All known event types
 KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
@@ -196,8 +200,10 @@ CREATE TABLE IF NOT EXISTS task_activity (
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_activity_task_time ON task_activity(task_id, created_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_activity_session_time ON task_activity(session_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_task_time
+    ON task_activity(task_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_session_time
+    ON task_activity(session_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type);
 
 CREATE TABLE IF NOT EXISTS work_queue (
@@ -407,8 +413,12 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         """)
 
         # Create indexes
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_attachments_hash ON task_attachments(hash)"
+        )
 
         # Create files directory relative to database location
         # Get db_path from connection - need to handle this in the calling code
@@ -469,9 +479,15 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_task ON sessions(task_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type)"
+        )
 
         conn.execute("UPDATE schema_version SET version = 9")
 
@@ -620,7 +636,9 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
                 w.task_id,
                 CASE w.event_type WHEN 'completed' THEN 'closed' ELSE w.event_type END,
                 w.session_id,
-                CASE w.event_type WHEN 'completed' THEN '{"legacy_event_type":"completed"}' ELSE NULL END,
+                CASE w.event_type
+                    WHEN 'completed' THEN '{"legacy_event_type":"completed"}'
+                    ELSE NULL END,
                 w.note,
                 w.timestamp
             FROM task_work_log w
@@ -636,9 +654,17 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
         """)
 
     # 4. Create indexes (composite for query patterns)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_task_time ON task_activity(task_id, created_at DESC, id DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_session_time ON task_activity(session_id, created_at DESC, id DESC)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_task_time "
+        "ON task_activity(task_id, created_at DESC, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_session_time "
+        "ON task_activity(session_id, created_at DESC, id DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type)"
+    )
 
     # 5. Update schema version
     conn.execute("UPDATE schema_version SET version = 11")
@@ -845,10 +871,18 @@ def create_task(
 
     conn.execute(
         """
-        INSERT INTO tasks (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_in_session, created_at, updated_at)
+        INSERT INTO tasks (
+            id, title, project, status, priority, due, defer, owner, tags,
+            blocked_by, parent_id, notes, done_when, session_id, session_source,
+            created_in_session, created_at, updated_at
+        )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (id, title, project, status, priority, due, defer, owner, tags, blocked_by, parent_id, notes, done_when, session_id, session_source, created_in_session, now, now),
+        (
+            id, title, project, status, priority, due, defer, owner, tags,
+            blocked_by, parent_id, notes, done_when, session_id, session_source,
+            created_in_session, now, now,
+        ),
     )
     conn.commit()
 
@@ -900,7 +934,10 @@ SORT_FIELDS = {
     "due": "due",
     "title": "title",
     "id": "id",
-    "status": "CASE status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'done' THEN 2 WHEN 'archived' THEN 3 ELSE 4 END",
+    "status": (
+        "CASE status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 "
+        "WHEN 'done' THEN 2 WHEN 'archived' THEN 3 ELSE 4 END"
+    ),
 }
 
 # Sort aliases
@@ -1192,7 +1229,8 @@ def add_ref(
 ) -> None:
     """Add a reference to a task."""
     conn.execute(
-        "INSERT OR REPLACE INTO task_refs (task_id, ref_type, ref_value, label, description) VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO task_refs "
+        "(task_id, ref_type, ref_value, label, description) VALUES (?, ?, ?, ?, ?)",
         (task_id, ref_type, ref_value, label, description),
     )
     conn.commit()
@@ -1355,12 +1393,17 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
 
     # Update blocked_by references (comma-separated list)
-    cursor = conn.execute("SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",))
+    cursor = conn.execute(
+        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",)
+    )
     rows = cursor.fetchall()  # Fetch all before modifying
     for row in rows:
         blocked_list = row["blocked_by"].split(",")
         updated_list = [new_id if b.strip() == old_id else b for b in blocked_list]
-        conn.execute("UPDATE tasks SET blocked_by = ? WHERE id = ?", (",".join(updated_list), row["id"]))
+        conn.execute(
+            "UPDATE tasks SET blocked_by = ? WHERE id = ?",
+            (",".join(updated_list), row["id"]),
+        )
 
     # Update task_refs
     conn.execute("UPDATE task_refs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
@@ -1375,8 +1418,14 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     conn.execute("UPDATE task_activity SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
     # Update task_links (both source and target)
-    conn.execute("UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?", (new_id, old_id))
-    conn.execute("UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?", (new_id, old_id))
+    conn.execute(
+        "UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?",
+        (new_id, old_id),
+    )
+    conn.execute(
+        "UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?",
+        (new_id, old_id),
+    )
 
     # Update task_attachments
     conn.execute("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
@@ -1509,7 +1558,11 @@ def get_events(
 
     Get events for a task, most recent first.
     """
-    warnings.warn("get_events() is deprecated, use get_activity()", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "get_events() is deprecated, use get_activity()",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     return get_activity(conn, task_id, limit=limit)
 
 
@@ -2391,13 +2444,19 @@ def add_work_log(
     Returns:
         The ID of the created activity entry.
     """
-    warnings.warn("add_work_log() is deprecated, use add_activity()", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "add_work_log() is deprecated, use add_activity()",
+        DeprecationWarning,
+        stacklevel=2,
+    )
 
     # Map 'completed' to 'closed' for consistency
     if event_type == "completed":
         event_type = "closed"
 
-    result = add_activity(conn, task_id, event_type, session_id=session_id, note=note, allow_unknown=True)
+    result = add_activity(
+        conn, task_id, event_type, session_id=session_id, note=note, allow_unknown=True
+    )
     # Original add_work_log committed, maintain backward compatibility
     conn.commit()
     return result
@@ -2420,7 +2479,11 @@ def get_work_log(
     Returns:
         List of activity entries, most recent first.
     """
-    warnings.warn("get_work_log() is deprecated, use get_activity()", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "get_work_log() is deprecated, use get_activity()",
+        DeprecationWarning,
+        stacklevel=2,
+    )
 
     # Query from unified table but map field names for compatibility
     activities = get_activity(conn, task_id, limit=limit)
@@ -2457,7 +2520,11 @@ def get_recent_work_log(
     Returns:
         List of activity entries with task info, most recent first.
     """
-    warnings.warn("get_recent_work_log() is deprecated, use get_recent_activity()", DeprecationWarning, stacklevel=2)
+    warnings.warn(
+        "get_recent_work_log() is deprecated, use get_recent_activity()",
+        DeprecationWarning,
+        stacklevel=2,
+    )
 
     activities = get_recent_activity(conn, session_id=session_id, limit=limit)
 

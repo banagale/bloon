@@ -78,7 +78,10 @@ def session_start(task_id, session_id, transcript, model, json_output):
             else:
                 # Auto-detected task doesn't exist - proceed without task
                 if not json_output:
-                    error_console.print(f"[yellow]Warning: Auto-detected task {task_id} not found, proceeding without task[/yellow]")
+                    error_console.print(
+                        f"[yellow]Warning: Auto-detected task {task_id} not found, "
+                        "proceeding without task[/yellow]"
+                    )
                 task_id = None
 
     # Create session
@@ -279,7 +282,9 @@ def session_list(task_id, show_all, limit, json_output):
 
 
 @session.command("check")
-@click.option("--task", "task_id", type=TASK_ID, help="Check for interrupted sessions for this task")
+@click.option(
+    "--task", "task_id", type=TASK_ID, help="Check for interrupted sessions for this task"
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def session_check(task_id, json_output):
     """Check for interrupted (crashed) sessions.

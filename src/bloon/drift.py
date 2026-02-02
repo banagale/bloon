@@ -16,13 +16,12 @@ import logging
 import subprocess
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
-
-# Import session state utilities from common to avoid duplication
 from bloon.cli.common import (
     get_session_state,
     update_session_state,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def check_drift(
@@ -235,7 +234,10 @@ def format_drift_nudge(drift_result: dict) -> str | None:
 
     if alignment == "drifting":
         # Suggest checkpoint (AI action) rather than asking user to run commands
-        return f"Drift detected: {reason}\nConsider running checkpoint to capture progress, or confirm we're still on this task."
+        return (
+            f"Drift detected: {reason}\n"
+            "Consider running checkpoint to capture progress, or confirm we're still on this task."
+        )
 
     return None
 
