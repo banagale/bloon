@@ -9,6 +9,8 @@ from datetime import datetime
 import click
 
 from bloon.cli.main import main
+from pathlib import Path
+
 from bloon.cli.common import (
     console,
     error_console,
@@ -93,6 +95,9 @@ def focus(task_id, json_output):
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
+    # Get previous focus for transition logging
+    previous_focus = get_current_task()
+
     set_current_task(task_id)
 
     # Log focus event (only use session_id if it exists in DB)
@@ -113,6 +118,13 @@ def focus(task_id, json_output):
         alignment="unknown",  # Will be updated by pulse/drift detection
         last_focus_change=datetime.now().isoformat(),
     )
+
+    # Log state transition for focus inference tracking
+    try:
+        from bloon.focus_inference import log_focus_transition
+        log_focus_transition(previous_focus, task_id, source="manual")
+    except ImportError:
+        pass
 
     if json_output:
         output = {
@@ -145,6 +157,12 @@ def unfocus(json_output):
             alignment=None,
             last_focus_change=datetime.now().isoformat(),
         )
+        # Log state transition
+        try:
+            from bloon.focus_inference import log_focus_transition
+            log_focus_transition(current, None, source="manual")
+        except ImportError:
+            pass
         if json_output:
             click.echo(json.dumps({"cleared": current}))
         else:
@@ -367,5 +385,68 @@ def drift(json_output, update):
     nudge = format_drift_nudge(result)
     if nudge:
         console.print(f"\n{nudge}")
+
+    console.print()
+
+
+@main.command("focus-history")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def focus_history(json_output):
+    """Show focus transition history.
+
+    Displays recent focus changes with duration on each task.
+    Used for debugging focus inference and time tracking.
+
+    \b
+    Examples:
+        bloon focus-history          # Show history
+        bloon focus-history --json   # Machine-readable output
+    """
+    from bloon.focus_inference import (
+        format_focus_summary,
+        get_time_on_task,
+    )
+
+    state_file = Path.home() / ".bloon" / "session-state.json"
+    if not state_file.exists():
+        if json_output:
+            click.echo(json.dumps({"transitions": [], "focus": None}))
+        else:
+            console.print("[dim]No focus history yet[/dim]")
+        return
+
+    try:
+        state = json.loads(state_file.read_text())
+    except (json.JSONDecodeError, IOError):
+        if json_output:
+            click.echo(json.dumps({"error": "Failed to read session state"}))
+        else:
+            error_console.print("[red]Failed to read session state[/red]")
+        return
+
+    if json_output:
+        click.echo(json.dumps(state, indent=2))
+        return
+
+    # Display formatted summary
+    console.print("\n[bold]Focus History[/bold]")
+    console.print(format_focus_summary())
+
+    # Show time totals for recent tasks
+    transitions = state.get("transitions", [])
+    if transitions:
+        task_ids = set()
+        for t in transitions[-10:]:
+            if t.get("from"):
+                task_ids.add(t["from"])
+            if t.get("to"):
+                task_ids.add(t["to"])
+
+        if task_ids:
+            console.print("\n[bold]Time on Task:[/bold]")
+            for tid in sorted(task_ids):
+                seconds = get_time_on_task(tid)
+                minutes = seconds // 60
+                console.print(f"  {tid}: {minutes}min")
 
     console.print()
