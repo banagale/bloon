@@ -310,6 +310,8 @@ def bulk_add(project, prefix, json_output):
 @click.option("--session", help="Filter by session ID")
 @click.option("--source", help="Filter by session source (claude, codex, gemini, etc.)")
 @click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
+@click.option("--ref-type", help="Filter to tasks with refs of this type (e.g., pr, branch)")
+@click.option("--no-ref-type", help="Filter to tasks WITHOUT refs of this type")
 @click.option(
     "--format",
     "output_format",
@@ -342,6 +344,8 @@ def list_cmd(
     session,
     source,
     has_attachments,
+    ref_type,
+    no_ref_type,
     output_format,
     json_output,
     quiet,
@@ -352,6 +356,7 @@ def list_cmd(
     """List all tasks.
 
     Use --has-attachments to show only tasks with attached files.
+    Use --ref-type to filter by reference type (e.g., pr, branch).
 
     Output formats:
       table     Human-readable table (default)
@@ -366,6 +371,11 @@ def list_cmd(
       --sort newest        Alias for created:desc
       --sort due           By due date (soonest first)
       --sort status        By workflow state (open -> in_progress -> done)
+
+    Ref type examples:
+      --ref-type pr        Tasks with PR refs
+      --ref-type branch    Tasks with branch refs
+      --no-ref-type pr     Tasks WITHOUT PR refs
     """
     conn = get_db()
 
@@ -434,6 +444,8 @@ def list_cmd(
         session_id=session,
         session_source=source,
         has_attachments=has_attachments,
+        ref_type=ref_type,
+        no_ref_type=no_ref_type,
         sort_field=sort_field,
         sort_direction=sort_direction,
     )
