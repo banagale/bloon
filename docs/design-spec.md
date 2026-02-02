@@ -321,9 +321,205 @@ attachments:
   # threshold: 524288  # 512KB default, configurable in future versions
 ```
 
+### Project Config Schema (project-config.yaml)
+
+Per-project configuration lives in `project-config.yaml` at the project root:
+
+```yaml
+schema_version: 1
+repo: example
+description: Example project
+
+task:
+  default_priority: 2
+  autofocus: true  # Auto-set focus after bloon init (default: true)
+
+  # External PM integration (optional)
+  external:
+    linear:
+      team: PROJ                    # Linear team prefix
+      skill: linear-integration      # Skill to invoke for operations
+      user_id: "00000000-0000-0000-0000-000000000000..."        # Your user ID in Linear
+```
+
+The `task.autofocus` setting controls whether `bloon init` automatically sets focus to the highest priority task. Set to `false` to disable auto-focus and manually select tasks.
+
 ---
 
 ## CLI Commands
+
+### Project Initialization
+
+The `bloon init` command provides a unified entry point for project work alignment. It auto-detects project type and routes to the appropriate initialization flow.
+
+```bash
+bloon init [OPTIONS]
+
+Options:
+  --json          Output as JSON (for AI consumption)
+  --yes           Skip confirmation prompts (auto-yes)
+  --no-focus      Don't auto-set focus after initialization
+  --status TEXT   Filter external issues by status [default: in_progress]
+```
+
+**Detection Logic:**
+
+```
+bloon init
+    |
+    v
+[Check for project-config.yaml in cwd or ancestors]
+    |
+    +-- NOT FOUND --> [New/Unconfigured Project Flow]
+    |
+    +-- FOUND --> [Read project-config.yaml]
+                      |
+                      v
+                 [Check task.external.linear OR task.external.github]
+                      |
+                      +-- PRESENT --> [External PM Project Flow]
+                      |
+                      +-- ABSENT --> [Bloon-only Project Flow]
+```
+
+#### Flow 1: New/Unconfigured Project
+
+When no `project-config.yaml` is found, init guides creation of a new project:
+
+```
+$ bloon init
+No project configuration found.
+
+Project setup:
+  Repository name: [auto-detected from git remote or directory name]
+  Description: [prompt]
+  Task prefix: [suggest first 2 chars, validate uniqueness]
+
+Create project-config.yaml? [Y/n]
+```
+
+**Actions:**
+1. Detect git remote URL or use directory name as default repo name
+2. Prompt for repo name, description, prefix (unless `--yes`)
+3. Create `project-config.yaml` in cwd
+4. Register project in `~/.config/bloon/config.yaml` with path
+5. Offer to create first task (unless `--yes` which skips)
+
+#### Flow 2: External PM Project (Linear/GitHub)
+
+When `project-config.yaml` contains `task.external.linear` or `task.external.github`:
+
+```
+$ bloon init
+Project: product (Linear: PROJ)
+
+Work alignment will:
+  - Query your assigned issues from Linear
+  - Create local shadow tasks for tracking
+  - NOT modify any Linear issues
+
+Proceed? [Y/n]
+
+Syncing with Linear...
+  Found 5 assigned issues in progress
+  Creating shadows:
+    pd-22: Shadow: New feature X (PROJ-9012)
+    pd-23: Shadow: Bug fix Y (PROJ-9013)
+    ...
+
+  Stale shadows detected:
+    pd-14 -> PROJ-9007 (external: Done)
+    Consider closing with: bloon done pd-14
+
+Focus set to: pd-22 (highest priority in progress)
+```
+
+**Actions:**
+1. Load external PM config
+2. Show explanation message about what will happen
+3. Consent prompt (skipped with `--yes`)
+4. Query unshadowed issues from external PM
+5. Create shadows for each unshadowed issue
+6. Report stale shadows (external issues done but shadows open)
+7. Auto-set focus to highest priority task (unless `--no-focus` or `task.autofocus: false`)
+
+#### Flow 3: Bloon-only Project
+
+When `project-config.yaml` exists but no `task.external.*`:
+
+```
+$ bloon init
+Project: bloon (bloon-native)
+
+Analyzing project state...
+  Git branch: main-wb1
+  Open tasks: 12 (2 P1, 5 P2, 5 P3)
+
+Recent sessions (via Contextify):
+  - 2h ago: Working on bl-152, 87% context used
+  - Yesterday: Completed bl-147
+
+Suggested focus:
+  1. bl-158 (P1): Unified project work alignment [in progress]
+  2. bl-155 (P1): Improve session checkpoint recovery [open]
+
+Focus set to: bl-158
+```
+
+**Actions:**
+1. Get project info from current directory
+2. Get git context (branch, commit)
+3. Query Contextify for recent sessions (graceful degradation if unavailable)
+4. List open tasks by priority
+5. Select highest priority open/in_progress task
+6. Auto-set focus (unless `--no-focus` or `task.autofocus: false`)
+
+#### JSON Output Schema
+
+All flows output structured JSON with `--json`:
+
+```json
+{
+  "ok": true,
+  "project_type": "new|external_pm|bloon_only",
+  "project": "project_name",
+  "pm_type": "linear|github|null",
+
+  "created": {
+    "config_path": "/path/to/project-config.yaml",
+    "prefix": "ex"
+  },
+
+  "git": {
+    "branch": "main-wb1",
+    "commit": "ba9dd5f"
+  },
+
+  "sync_result": {
+    "unshadowed_found": 5,
+    "shadows_created": [],
+    "stale": [],
+    "errors": []
+  },
+
+  "recent_sessions": [],
+
+  "open_tasks": {
+    "p0": 0, "p1": 2, "p2": 5, "p3": 5, "total": 12
+  },
+
+  "suggestions": [],
+
+  "focus": {
+    "task_id": "bl-158",
+    "title": "...",
+    "reason": "highest_priority_in_progress|user_selected|none"
+  },
+
+  "warnings": [],
+  "error": null
+}
+```
 
 ### Task Creation
 
