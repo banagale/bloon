@@ -28,7 +28,7 @@ if [[ "$LOCAL" == "$REMOTE_HEAD" ]]; then
     : # Already in sync
 elif [[ "$BASE" == "$LOCAL" ]]; then
     # Behind - rebase
-    echo "⚠️  Behind origin/main - rebasing..."
+    echo "Behind origin/main - rebasing..."
     if git rebase origin/main --quiet; then
         echo "✓ Rebased. Push again."
         exit 1
@@ -39,7 +39,7 @@ elif [[ "$BASE" == "$LOCAL" ]]; then
     fi
 elif [[ "$BASE" != "$REMOTE_HEAD" ]]; then
     # Diverged - rebase
-    echo "⚠️  Diverged from origin/main - rebasing..."
+    echo "Diverged from origin/main - rebasing..."
     if git rebase origin/main --quiet; then
         echo "✓ Rebased. Push again."
         exit 1
