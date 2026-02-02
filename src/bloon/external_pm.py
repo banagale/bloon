@@ -285,6 +285,12 @@ class StaleCheckResult:
 # Maximum shadows to check per stale detection run (bounds latency)
 STALE_CHECK_CAP = 20
 
+# Total time budget for stale check pass (seconds) - bounds wall-clock time
+STALE_CHECK_BUDGET_SECONDS = 30
+
+# Per-issue timeout for status checks (seconds) - shorter than bulk fetches
+STALE_STATUS_TIMEOUT_SECONDS = 5
+
 
 def find_stale_shadows(
     conn: Connection, config: ExternalPMConfig, project: str | None = None
@@ -320,6 +326,8 @@ def find_stale_shadows(
     cursor = conn.execute(query, params)
     shadows = cursor.fetchall()
 
+    import time
+
     total_count = len(shadows)
     shadows_to_check = shadows[:STALE_CHECK_CAP]
     skipped = max(0, total_count - STALE_CHECK_CAP)
@@ -328,9 +336,18 @@ def find_stale_shadows(
     checked = 0
     first_error = None
     first_error_type = None
+    budget_exceeded = False
+    start_time = time.monotonic()
 
-    # Check each shadow against external status
+    # Check each shadow against external status (with time budget)
     for task_id, external_id, bloon_status in shadows_to_check:
+        # Check time budget before each request
+        elapsed = time.monotonic() - start_time
+        if elapsed >= STALE_CHECK_BUDGET_SECONDS:
+            budget_exceeded = True
+            skipped += len(shadows_to_check) - checked
+            break
+
         external_status = get_external_issue_status(config, external_id)
         checked += 1
 
@@ -343,6 +360,11 @@ def find_stale_shadows(
 
         if external_status == "done":
             stale.append((task_id, external_id, external_status))
+
+    # Note if budget was exceeded in error
+    if budget_exceeded and first_error is None:
+        first_error = f"Time budget exceeded after {checked} checks"
+        first_error_type = "budget_exceeded"
 
     return StaleCheckResult(
         stale=stale,
@@ -362,6 +384,9 @@ def get_external_issue_status(config: ExternalPMConfig, external_id: str) -> str
 
     Returns:
         Normalized status or None if not found
+
+    Note:
+        Uses STALE_STATUS_TIMEOUT_SECONDS (5s) for bounded latency.
     """
     if config.pm_type == "linear":
         try:
@@ -369,7 +394,7 @@ def get_external_issue_status(config: ExternalPMConfig, external_id: str) -> str
                 ["linearis", "issues", "read", external_id],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=STALE_STATUS_TIMEOUT_SECONDS,
             )
             if result.returncode == 0:
                 data = json.loads(result.stdout)

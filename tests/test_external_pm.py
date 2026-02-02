@@ -16,6 +16,8 @@ from bloon.external_pm import (
     get_unshadowed_issues,
     normalize_status,
     STALE_CHECK_CAP,
+    STALE_CHECK_BUDGET_SECONDS,
+    STALE_STATUS_TIMEOUT_SECONDS,
 )
 
 
@@ -318,3 +320,17 @@ class TestFindStaleShadows:
             assert len(result.stale) == STALE_CHECK_CAP
 
             del os.environ["BLOON_DB_PATH"]
+
+    def test_time_constants_are_reasonable(self):
+        """Verify that time constants are reasonable for SessionStart."""
+        # Per-issue timeout should be short
+        assert STALE_STATUS_TIMEOUT_SECONDS <= 10, "Per-issue timeout should be ≤10s"
+
+        # Total budget should bound wall-clock time
+        assert STALE_CHECK_BUDGET_SECONDS <= 60, "Total budget should be ≤60s"
+
+        # Worst case: cap * timeout should not exceed budget by much
+        # (budget is meant to be a hard stop, but this checks reasonable defaults)
+        worst_case = STALE_CHECK_CAP * STALE_STATUS_TIMEOUT_SECONDS
+        assert worst_case <= STALE_CHECK_BUDGET_SECONDS * 4, \
+            f"Worst case {worst_case}s exceeds 4x budget {STALE_CHECK_BUDGET_SECONDS}s"
