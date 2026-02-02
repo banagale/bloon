@@ -1344,3 +1344,58 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         result["error"] = str(e)
 
     click.echo(json.dumps(result, indent=2))
+
+
+@hook.command("alignment-update")
+@click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
+def hook_alignment_update(json_output):
+    """Lightweight alignment update for PostToolUse hooks (internal).
+
+    Updates session-state.json with current alignment based on drift detection.
+    Designed to be fast (< 1 second) for use in PostToolUse hooks.
+
+    This enables the status line to show dynamic alignment icons:
+    - 🟢 on_track: Recent activity, focused
+    - 🟡 uncertain: Single warning signal
+    - 🔴 drifting: Multiple warning signals
+    - ⚪ unknown: No focus set
+
+    ALWAYS outputs valid JSON, even on errors (fail-open for hook reliability).
+    """
+    result = {
+        "ok": True,
+        "alignment": "unknown",
+        "focus_task_id": None,
+        "signals": [],
+    }
+
+    try:
+        from bloon.cli.common import get_current_task, get_db
+        from bloon.drift import update_drift_state
+
+        # Get current focus
+        focus_id = get_current_task()
+        result["focus_task_id"] = focus_id
+
+        if focus_id:
+            # Get DB connection for activity queries
+            conn = get_db()
+
+            # Run lightweight drift detection and update session state
+            drift_result = update_drift_state(focus_id, conn, max_idle_minutes=30)
+
+            result["alignment"] = drift_result.get("alignment", "unknown")
+            result["signals"] = drift_result.get("signals", [])
+            result["drifting"] = drift_result.get("drifting", False)
+        else:
+            # No focus - set alignment to unknown
+            from bloon.cli.common import update_session_state
+            update_session_state(alignment="unknown")
+            result["alignment"] = "unknown"
+
+    except Exception as e:
+        # Fail-open: always emit valid JSON for hook reliability
+        result["ok"] = False
+        result["error"] = str(e)
+
+    click.echo(json.dumps(result, indent=2))
