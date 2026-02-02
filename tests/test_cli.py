@@ -539,6 +539,46 @@ def test_filter_by_tags():
         assert "Slow task" not in result.output
 
 
+def test_filter_by_ref_type():
+    """Test filtering by ref type."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Add tasks
+        result = runner.invoke(main, ["add", "Task with PR", "-p", "test", "--prefix", "te"])
+        task_with_pr = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task with branch", "-p", "test"])
+        task_with_branch = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Task no ref", "-p", "test"])
+        task_no_ref = _extract_task_id(result.output)
+
+        # Add refs
+        runner.invoke(main, ["ref", task_with_pr, "--add", "pr:https://github.com/org/repo/pull/1"])
+        runner.invoke(main, ["ref", task_with_branch, "--add", "branch:feature/test"])
+
+        # Filter by ref type: pr
+        result = runner.invoke(main, ["list", "-p", "test", "--ref-type", "pr"])
+        assert "Task with PR" in result.output
+        assert "Task with branch" not in result.output
+        assert "Task no ref" not in result.output
+
+        # Filter by ref type: branch
+        result = runner.invoke(main, ["list", "-p", "test", "--ref-type", "branch"])
+        assert "Task with PR" not in result.output
+        assert "Task with branch" in result.output
+        assert "Task no ref" not in result.output
+
+        # Filter by NO ref type: pr (tasks without PR refs)
+        result = runner.invoke(main, ["list", "-p", "test", "--no-ref-type", "pr"])
+        assert "Task with PR" not in result.output
+        assert "Task with branch" in result.output
+        assert "Task no ref" in result.output
+
+
 # =============================================================================
 # Schema V5 Tests - Comments, Events, Links
 # =============================================================================
