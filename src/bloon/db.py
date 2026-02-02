@@ -5,7 +5,6 @@ import sqlite3
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 # Schema version - increment when schema changes
 SCHEMA_VERSION = 12
@@ -219,7 +218,7 @@ def get_default_db_path() -> Path:
     return data_dir / "bloon.db"
 
 
-def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
+def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     """Get database connection with row factory."""
     if db_path is None:
         db_path = get_default_db_path()
@@ -654,9 +653,9 @@ def add_activity(
     conn: sqlite3.Connection,
     task_id: str,
     event_type: str,
-    session_id: Optional[str] = None,
-    metadata: Optional[dict] = None,
-    note: Optional[str] = None,
+    session_id: str | None = None,
+    metadata: dict | None = None,
+    note: str | None = None,
     allow_unknown: bool = False,
 ) -> int:
     """Add a task activity entry.
@@ -701,8 +700,8 @@ def add_activity(
 def get_activity(
     conn: sqlite3.Connection,
     task_id: str,
-    event_types: Optional[list[str]] = None,
-    session_id: Optional[str] = None,
+    event_types: list[str] | None = None,
+    session_id: str | None = None,
     limit: int = 50,
 ) -> list[dict]:
     """Get activity entries for a task.
@@ -760,8 +759,8 @@ def get_activity(
 
 def get_recent_activity(
     conn: sqlite3.Connection,
-    session_id: Optional[str] = None,
-    event_types: Optional[list[str]] = None,
+    session_id: str | None = None,
+    event_types: list[str] | None = None,
     limit: int = 20,
 ) -> list[dict]:
     """Get recent activity across all tasks.
@@ -829,17 +828,17 @@ def create_task(
     project: str,
     status: str = "open",
     priority: int = 2,
-    due: Optional[str] = None,
-    defer: Optional[str] = None,
-    owner: Optional[str] = None,
-    tags: Optional[str] = None,
-    blocked_by: Optional[str] = None,
-    parent_id: Optional[str] = None,
-    notes: Optional[str] = None,
-    done_when: Optional[str] = None,
-    session_id: Optional[str] = None,
-    session_source: Optional[str] = None,
-    created_in_session: Optional[str] = None,
+    due: str | None = None,
+    defer: str | None = None,
+    owner: str | None = None,
+    tags: str | None = None,
+    blocked_by: str | None = None,
+    parent_id: str | None = None,
+    notes: str | None = None,
+    done_when: str | None = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
+    created_in_session: str | None = None,
 ) -> dict:
     """Create a new task."""
     now = datetime.now().isoformat()
@@ -856,7 +855,7 @@ def create_task(
     return get_task(conn, id)
 
 
-def get_task(conn: sqlite3.Connection, id: str) -> Optional[dict]:
+def get_task(conn: sqlite3.Connection, id: str) -> dict | None:
     """Get a task by ID."""
     cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (id,))
     row = cursor.fetchone()
@@ -865,7 +864,7 @@ def get_task(conn: sqlite3.Connection, id: str) -> Optional[dict]:
     return dict(row)
 
 
-def update_task(conn: sqlite3.Connection, id: str, **fields) -> Optional[dict]:
+def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
     """Update task fields."""
     if not fields:
         return get_task(conn, id)
@@ -914,17 +913,17 @@ SORT_ALIASES = {
 
 def list_tasks(
     conn: sqlite3.Connection,
-    project: Optional[str] = None,
-    status: Optional[str] = None,
-    owner: Optional[str] = None,
-    priority: Optional[int] = None,
-    parent_id: Optional[str] = None,
+    project: str | None = None,
+    status: str | None = None,
+    owner: str | None = None,
+    priority: int | None = None,
+    parent_id: str | None = None,
     include_done: bool = False,
     include_archived: bool = False,
-    session_id: Optional[str] = None,
-    session_source: Optional[str] = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
     has_attachments: bool = False,
-    sort_field: Optional[str] = None,
+    sort_field: str | None = None,
     sort_direction: str = "asc",
 ) -> list[dict]:
     """List tasks with optional filters.
@@ -995,10 +994,10 @@ def list_tasks(
 
 def get_ready_tasks(
     conn: sqlite3.Connection,
-    project: Optional[str] = None,
-    owner: Optional[str] = None,
-    tags: Optional[list[str]] = None,
-    due_within_days: Optional[int] = None,
+    project: str | None = None,
+    owner: str | None = None,
+    tags: list[str] | None = None,
+    due_within_days: int | None = None,
 ) -> list[dict]:
     """Get tasks ready to work on (unblocked, not deferred, open, leaf tasks)."""
     conditions = [
@@ -1066,7 +1065,7 @@ def get_ready_tasks(
 
 def get_blocked_tasks(
     conn: sqlite3.Connection,
-    project: Optional[str] = None,
+    project: str | None = None,
 ) -> list[dict]:
     """Get blocked tasks."""
     conditions = [
@@ -1092,7 +1091,7 @@ def get_blocked_tasks(
 def search_tasks(
     conn: sqlite3.Connection,
     query: str,
-    project: Optional[str] = None,
+    project: str | None = None,
     has_attachments: bool = False,
 ) -> list[dict]:
     """Search tasks by title and notes."""
@@ -1188,8 +1187,8 @@ def add_ref(
     task_id: str,
     ref_type: str,
     ref_value: str,
-    label: Optional[str] = None,
-    description: Optional[str] = None,
+    label: str | None = None,
+    description: str | None = None,
 ) -> None:
     """Add a reference to a task."""
     conn.execute(
@@ -1226,7 +1225,7 @@ def get_refs(conn: sqlite3.Connection, task_id: str) -> list[dict]:
 def search_by_ref(
     conn: sqlite3.Connection,
     ref_pattern: str,
-    project: Optional[str] = None,
+    project: str | None = None,
 ) -> list[dict]:
     """Find tasks by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ').
 
@@ -1276,7 +1275,7 @@ def create_project(
     return get_project(conn, name)
 
 
-def get_project(conn: sqlite3.Connection, name: str) -> Optional[dict]:
+def get_project(conn: sqlite3.Connection, name: str) -> dict | None:
     """Get a project by name."""
     cursor = conn.execute("SELECT * FROM projects WHERE name = ?", (name,))
     row = cursor.fetchone()
@@ -1285,7 +1284,7 @@ def get_project(conn: sqlite3.Connection, name: str) -> Optional[dict]:
     return dict(row)
 
 
-def get_project_by_prefix(conn: sqlite3.Connection, prefix: str) -> Optional[dict]:
+def get_project_by_prefix(conn: sqlite3.Connection, prefix: str) -> dict | None:
     """Get a project by prefix."""
     cursor = conn.execute("SELECT * FROM projects WHERE prefix = ?", (prefix,))
     row = cursor.fetchone()
@@ -1303,7 +1302,7 @@ def list_projects(conn: sqlite3.Connection) -> list[dict]:
 def update_project_path(
     conn: sqlite3.Connection,
     name: str,
-    path: Optional[str],
+    path: str | None,
     has_project_config: bool = False,
 ) -> bool:
     """Update the path for a project. Returns True if project was found."""
@@ -1488,7 +1487,7 @@ def add_event(
     conn: sqlite3.Connection,
     task_id: str,
     event_type: str,
-    metadata: Optional[dict] = None,
+    metadata: dict | None = None,
 ) -> int:
     """DEPRECATED: Use add_activity() instead.
 
@@ -1656,7 +1655,7 @@ def compute_bytes_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def detect_mime_type(file_path: Path) -> Optional[str]:
+def detect_mime_type(file_path: Path) -> str | None:
     """Detect MIME type of a file.
 
     Returns None if detection fails.
@@ -1695,8 +1694,8 @@ def add_attachment(
         was newly created (not deduplicated).
     """
     import os
-    import tempfile
     import shutil
+    import tempfile
 
     # Get file size
     file_size = file_path.stat().st_size
@@ -1824,7 +1823,7 @@ def add_attachment_from_bytes(
     return file_hash, file_size, True
 
 
-def get_attachment(conn: sqlite3.Connection, file_hash: str) -> Optional[dict]:
+def get_attachment(conn: sqlite3.Connection, file_hash: str) -> dict | None:
     """Get attachment metadata by hash."""
     cursor = conn.execute(
         "SELECT * FROM attachments WHERE hash = ?",
@@ -1840,7 +1839,7 @@ def get_attachment_content(
     conn: sqlite3.Connection,
     file_hash: str,
     db_path: Path,
-) -> Optional[bytes]:
+) -> bytes | None:
     """Get the content of an attachment.
 
     Returns None if attachment doesn't exist or external file is missing.
@@ -1866,9 +1865,9 @@ def link_attachment(
     conn: sqlite3.Connection,
     task_id: str,
     file_hash: str,
-    label: Optional[str] = None,
-    original_name: Optional[str] = None,
-    mime_type: Optional[str] = None,
+    label: str | None = None,
+    original_name: str | None = None,
+    mime_type: str | None = None,
 ) -> None:
     """Link an attachment to a task.
 
@@ -1925,7 +1924,7 @@ def unlink_attachment(
 def get_task_attachments(
     conn: sqlite3.Connection,
     task_id: str,
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
 ) -> list[dict]:
     """Get all attachments for a task.
 
@@ -1972,7 +1971,7 @@ def get_task_attachments(
 
 def get_all_attachments(
     conn: sqlite3.Connection,
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
 ) -> list[dict]:
     """Get all attachments across all tasks."""
     cursor = conn.execute(
@@ -2069,7 +2068,7 @@ def lookup_attachment_by_prefix(
     conn: sqlite3.Connection,
     prefix: str,
     min_length: int = 4,
-) -> tuple[Optional[str], Optional[str]]:
+) -> tuple[str | None, str | None]:
     """Look up an attachment by hash prefix.
 
     Args:
@@ -2165,9 +2164,9 @@ def gc_attachments(
 def create_session(
     conn: sqlite3.Connection,
     session_id: str,
-    task_id: Optional[str] = None,
-    transcript_path: Optional[str] = None,
-    model: Optional[str] = None,
+    task_id: str | None = None,
+    transcript_path: str | None = None,
+    model: str | None = None,
 ) -> dict:
     """Create a new session record.
 
@@ -2196,7 +2195,7 @@ def create_session(
     return get_session(conn, session_id)
 
 
-def get_session(conn: sqlite3.Connection, session_id: str) -> Optional[dict]:
+def get_session(conn: sqlite3.Connection, session_id: str) -> dict | None:
     """Get a session by ID."""
     cursor = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
     row = cursor.fetchone()
@@ -2209,7 +2208,7 @@ def update_session(
     conn: sqlite3.Connection,
     session_id: str,
     **fields,
-) -> Optional[dict]:
+) -> dict | None:
     """Update session fields.
 
     Common updates:
@@ -2235,9 +2234,9 @@ def update_session(
 def end_session(
     conn: sqlite3.Connection,
     session_id: str,
-    context_used_pct: Optional[float] = None,
-    total_cost_usd: Optional[float] = None,
-) -> Optional[dict]:
+    context_used_pct: float | None = None,
+    total_cost_usd: float | None = None,
+) -> dict | None:
     """Mark a session as ended.
 
     Sets ended_at to current time. Called when session ends cleanly.
@@ -2254,7 +2253,7 @@ def end_session(
 
 def list_sessions(
     conn: sqlite3.Connection,
-    task_id: Optional[str] = None,
+    task_id: str | None = None,
     include_ended: bool = True,
     limit: int = 50,
 ) -> list[dict]:
@@ -2313,7 +2312,7 @@ def get_interrupted_sessions(conn: sqlite3.Connection) -> list[dict]:
 def get_active_session_for_task(
     conn: sqlite3.Connection,
     task_id: str,
-) -> Optional[dict]:
+) -> dict | None:
     """Get the currently active session for a task.
 
     Returns the most recent session for the task that hasn't ended.
@@ -2374,8 +2373,8 @@ def add_work_log(
     conn: sqlite3.Connection,
     task_id: str,
     event_type: str,
-    session_id: Optional[str] = None,
-    note: Optional[str] = None,
+    session_id: str | None = None,
+    note: str | None = None,
 ) -> int:
     """DEPRECATED: Use add_activity() instead.
 
@@ -2443,7 +2442,7 @@ def get_work_log(
 
 def get_recent_work_log(
     conn: sqlite3.Connection,
-    session_id: Optional[str] = None,
+    session_id: str | None = None,
     limit: int = 20,
 ) -> list[dict]:
     """DEPRECATED: Use get_recent_activity() instead.
@@ -2624,7 +2623,7 @@ def queue_list(
 
 def queue_next(
     conn: sqlite3.Connection,
-) -> Optional[dict]:
+) -> dict | None:
     """Get the next task to work on from the queue.
 
     Returns the first actionable task. Scans forward if first queue items are closed.

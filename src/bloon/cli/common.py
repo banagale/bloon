@@ -8,7 +8,6 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
 
 import click
 from rich.console import Console
@@ -22,7 +21,6 @@ from bloon.db import (
     list_projects,
     prefix_exists,
 )
-
 
 # =============================================================================
 # Console instances
@@ -132,7 +130,7 @@ def get_db():
 # =============================================================================
 
 
-def parse_date(date_str: str) -> Optional[str]:
+def parse_date(date_str: str) -> str | None:
     """Parse date string to ISO format.
 
     Supports:
@@ -184,7 +182,7 @@ def parse_due_within(due_within: str) -> int:
         return int(due_within)
 
 
-def format_date(date_str: Optional[str]) -> str:
+def format_date(date_str: str | None) -> str:
     """Format date for display."""
     if not date_str:
         return "-"
@@ -253,9 +251,9 @@ def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dic
 
 def task_to_dict(
     task: dict,
-    refs: Optional[list] = None,
-    attachments: Optional[list] = None,
-    comments: Optional[list] = None,
+    refs: list | None = None,
+    attachments: list | None = None,
+    comments: list | None = None,
 ) -> dict:
     """Convert task to JSON-serializable dict."""
     result = {
@@ -319,7 +317,7 @@ def format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
 
 
-def format_tasks_markdown(tasks: list[dict], project: Optional[str] = None) -> str:
+def format_tasks_markdown(tasks: list[dict], project: str | None = None) -> str:
     """Format tasks as GitHub-flavored markdown with checkboxes.
 
     Groups tasks by status (Open, In Progress, Done, Archived).
@@ -474,7 +472,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
 # =============================================================================
 
 
-def get_git_context() -> Optional[dict]:
+def get_git_context() -> dict | None:
     """Get current git commit and branch, or None if not in git repo."""
     try:
         commit = (
@@ -549,7 +547,7 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
 # =============================================================================
 
 
-def detect_session_info() -> tuple[Optional[str], Optional[str]]:
+def detect_session_info() -> tuple[str | None, str | None]:
     """Detect session ID and source from environment variables.
 
     Returns (session_id, session_source) tuple.
@@ -578,7 +576,7 @@ def get_current_task_file() -> Path:
     return claude_dir / "current-task"
 
 
-def get_current_task() -> Optional[str]:
+def get_current_task() -> str | None:
     """Read current task from .claude/current-task file."""
     task_file = get_current_task_file()
     if task_file.exists():
@@ -621,13 +619,13 @@ def get_session_state_file() -> Path:
     return bloon_dir / "session-state.json"
 
 
-def get_session_state() -> Optional[dict]:
+def get_session_state() -> dict | None:
     """Read session state from ~/.bloon/session-state.json."""
     state_file = get_session_state_file()
     if state_file.exists():
         try:
             return json.loads(state_file.read_text())
-        except (json.JSONDecodeError, IOError):
+        except (OSError, json.JSONDecodeError):
             return None
     return None
 

@@ -14,9 +14,8 @@ This module provides the foundation and heuristic signals.
 
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +24,6 @@ from bloon.cli.common import (
     get_session_state,
     update_session_state,
 )
-
 
 # =============================================================================
 # State Transition Types
@@ -38,10 +36,10 @@ TRANSITION_MAINTAINED = "maintained"  # bl-XX -> bl-XX (no change)
 
 
 def log_focus_transition(
-    old_focus: Optional[str],
-    new_focus: Optional[str],
+    old_focus: str | None,
+    new_focus: str | None,
     source: str = "manual",
-    note: Optional[str] = None,
+    note: str | None = None,
 ) -> dict:
     """Log a focus state transition.
 
@@ -178,8 +176,8 @@ def extract_task_ids_from_text(text: str) -> list[str]:
 
 
 def get_weak_focus_signals(
-    recent_files: Optional[list[str]] = None,
-    recent_commands: Optional[list[str]] = None,
+    recent_files: list[str] | None = None,
+    recent_commands: list[str] | None = None,
 ) -> list[dict]:
     """Collect weak signals for focus inference.
 
@@ -234,7 +232,7 @@ def get_weak_focus_signals(
 
 def check_extended_unfocused(
     unfocused_threshold_minutes: int = 10,
-) -> Optional[str]:
+) -> str | None:
     """Check if the session has been unfocused for too long.
 
     Returns a gentle prompt message if unfocused time exceeds threshold,

@@ -1,20 +1,17 @@
 """Bloon CLI - Status dashboard command."""
 
 import json
-import sys
 from datetime import datetime, timedelta
-from typing import Optional
 
 import click
 
-from bloon.cli.main import main
 from bloon.cli.common import (
     console,
-    error_console,
-    get_db,
-    get_current_task,
     format_duration,
+    get_current_task,
+    get_db,
 )
+from bloon.cli.main import main
 from bloon.db import (
     get_interrupted_sessions,
     get_recent_activity,
@@ -23,7 +20,6 @@ from bloon.db import (
     get_total_session_time,
     list_projects,
     list_tasks,
-    queue_count,
     queue_list,
     queue_next,
 )
@@ -263,12 +259,12 @@ def _render_status(data: dict) -> None:
     p1_tasks = data["priority_tasks"]["p1"]
 
     if p0_tasks:
-        console.print(f"\n[bold red]🔴 Critical (P0):[/bold red]")
+        console.print("\n[bold red]🔴 Critical (P0):[/bold red]")
         for t in p0_tasks[:3]:
             console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
 
     if p1_tasks:
-        console.print(f"\n[bold yellow]🟡 High Priority (P1):[/bold yellow]")
+        console.print("\n[bold yellow]🟡 High Priority (P1):[/bold yellow]")
         for t in p1_tasks[:5]:
             console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
 
@@ -290,7 +286,7 @@ def _render_status(data: dict) -> None:
 
     # Section 6: Recent Activity
     if data["recent_activity"]:
-        console.print(f"\n[bold]📝 Recent Activity:[/bold]")
+        console.print("\n[bold]📝 Recent Activity:[/bold]")
         for a in data["recent_activity"][:5]:
             event = a["event_type"]
             note_str = f": {a['note'][:50]}..." if a.get("note") and len(a["note"]) > 50 else f": {a['note']}" if a.get("note") else ""

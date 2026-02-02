@@ -8,25 +8,22 @@ from datetime import datetime
 
 import click
 
-from bloon.cli.main import main
-from pathlib import Path
-
 from bloon.cli.common import (
+    TASK_ID,
+    clear_current_task,
     console,
     error_console,
-    get_db,
-    get_current_task,
-    set_current_task,
-    clear_current_task,
-    get_current_task_file,
     format_duration,
+    get_current_task,
+    get_current_task_file,
+    get_db,
+    set_current_task,
     update_session_state,
-    TASK_ID,
 )
+from bloon.cli.main import main
 from bloon.db import (
     add_activity,
     get_activity,
-    get_recent_activity,
     get_session,
     get_task,
     get_total_session_time,
@@ -73,7 +70,7 @@ def time(task_id, json_output):
     if sessions:
         active = [s for s in sessions if not s["ended_at"]]
         if active:
-            console.print(f"  [yellow]Active session in progress[/yellow]")
+            console.print("  [yellow]Active session in progress[/yellow]")
 
 
 @main.command()
@@ -337,7 +334,7 @@ def drift(json_output, update):
         bloon drift --update # Check and update session state
         bloon drift --json   # Machine-readable output
     """
-    from bloon.drift import check_drift, update_drift_state, format_drift_nudge
+    from bloon.drift import check_drift, format_drift_nudge, update_drift_state
 
     conn = get_db()
 

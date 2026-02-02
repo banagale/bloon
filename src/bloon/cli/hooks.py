@@ -13,7 +13,6 @@ import click
 from bloon.cli.common import console, error_console
 from bloon.cli.main import main
 
-
 # =============================================================================
 # Constants
 # =============================================================================
@@ -377,20 +376,20 @@ def hooks_install(use_global, use_git, force, json_output):
     # Report daemon status
     if daemon_result:
         if daemon_result.get("installed") and daemon_result.get("loaded"):
-            console.print(f"[green]Installed artifact watcher daemon[/green]")
+            console.print("[green]Installed artifact watcher daemon[/green]")
         elif daemon_result.get("skipped"):
-            console.print(f"[yellow]Artifact watcher daemon already installed[/yellow] (use --force to reinstall)")
+            console.print("[yellow]Artifact watcher daemon already installed[/yellow] (use --force to reinstall)")
         elif daemon_result.get("installed"):
-            console.print(f"[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
+            console.print("[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
 
     # Report git hook status
     if use_git:
         if git_hook_result.get("installed"):
             console.print(f"[green]Installed git post-commit hook[/green] to {git_hook_result.get('path', '.git/hooks/post-commit')}")
         elif git_hook_result.get("skipped"):
-            console.print(f"[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
+            console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
         elif git_hook_result.get("not_git"):
-            console.print(f"[yellow]Not a git repository[/yellow] - skipping git hook")
+            console.print("[yellow]Not a git repository[/yellow] - skipping git hook")
 
     if errors:
         for err in errors:
@@ -751,16 +750,16 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
     }
 
     try:
-        from bloon.cli.common import get_db, get_current_task
+        from bloon.cli.common import get_current_task, get_db
         from bloon.db import (
-            list_tasks,
-            get_task,
-            get_interrupted_sessions,
+            add_activity,
+            create_session,
             get_comments,
+            get_interrupted_sessions,
+            get_task,
+            list_tasks,
             queue_list,
             queue_next,
-            create_session,
-            add_activity,
         )
 
         conn = get_db()
@@ -894,8 +893,8 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                 conn,
                 session_id=session_id,
                 task_id=result["task_id"],
-                transcript_path=transcript,
-                model=model,
+                transcript_path=transcript or None,  # Normalize "" to None
+                model=model or None,  # Normalize "" to None
             )
 
             # Log work event if task is linked
