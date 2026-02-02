@@ -960,6 +960,8 @@ def list_tasks(
     session_id: str | None = None,
     session_source: str | None = None,
     has_attachments: bool = False,
+    ref_type: str | None = None,
+    no_ref_type: str | None = None,
     sort_field: str | None = None,
     sort_direction: str = "asc",
 ) -> list[dict]:
@@ -968,6 +970,8 @@ def list_tasks(
     Args:
         sort_field: Field to sort by (priority, created, updated, due, title, id, status)
         sort_direction: 'asc' or 'desc'
+        ref_type: Filter to tasks with refs of this type (e.g., 'pr', 'branch')
+        no_ref_type: Filter to tasks WITHOUT refs of this type
     """
     conditions = []
     params = []
@@ -1006,6 +1010,14 @@ def list_tasks(
 
     if has_attachments:
         conditions.append("id IN (SELECT task_id FROM task_attachments)")
+
+    if ref_type:
+        conditions.append("id IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
+        params.append(ref_type)
+
+    if no_ref_type:
+        conditions.append("id NOT IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
+        params.append(no_ref_type)
 
     where = " AND ".join(conditions) if conditions else "1=1"
 
