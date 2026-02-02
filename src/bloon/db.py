@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     session_source TEXT,
     state_reason TEXT,
     created_in_session TEXT,
+    expectations TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
@@ -524,6 +525,14 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE task_attachments RENAME COLUMN original_name TO filename")
         conn.execute("UPDATE schema_version SET version = 13")
 
+    # Migration to v14: add expectations column to tasks
+    if current_version < 14:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "expectations" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN expectations TEXT")
+        conn.execute("UPDATE schema_version SET version = 14")
+
     conn.commit()
 
 
@@ -873,23 +882,27 @@ def create_task(
     session_id: str | None = None,
     session_source: str | None = None,
     created_in_session: str | None = None,
+    expectations: dict | None = None,
 ) -> dict:
     """Create a new task."""
+    import json as json_module
+
     now = datetime.now().isoformat()
+    expectations_json = json_module.dumps(expectations) if expectations else None
 
     conn.execute(
         """
         INSERT INTO tasks (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, notes, done_when, session_id, session_source,
-            created_in_session, created_at, updated_at
+            created_in_session, expectations, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, notes, done_when, session_id, session_source,
-            created_in_session, now, now,
+            created_in_session, expectations_json, now, now,
         ),
     )
     conn.commit()
@@ -932,6 +945,42 @@ def delete_task(conn: sqlite3.Connection, id: str) -> bool:
     cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
     conn.commit()
     return cursor.rowcount > 0
+
+
+def get_expectations(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    """Get expectations for a task.
+
+    Returns dict like {"needs_linear": True, "needs_pr": True} or None.
+    """
+    import json as json_module
+
+    cursor = conn.execute("SELECT expectations FROM tasks WHERE id = ?", (task_id,))
+    row = cursor.fetchone()
+    if not row or not row["expectations"]:
+        return None
+
+    try:
+        return json_module.loads(row["expectations"])
+    except json_module.JSONDecodeError:
+        return None
+
+
+def set_expectations(conn: sqlite3.Connection, task_id: str, expectations: dict | None) -> None:
+    """Set expectations for a task.
+
+    Args:
+        conn: Database connection
+        task_id: Task ID
+        expectations: Dict like {"needs_linear": True, "needs_pr": True}, or None to clear
+    """
+    import json as json_module
+
+    expectations_json = json_module.dumps(expectations) if expectations else None
+    conn.execute(
+        "UPDATE tasks SET expectations = ?, updated_at = ? WHERE id = ?",
+        (expectations_json, datetime.now().isoformat(), task_id),
+    )
+    conn.commit()
 
 
 # Sort field mappings for list_tasks
@@ -2194,9 +2243,9 @@ def lookup_attachment_by_task_and_filename(
     # Search for attachments matching the filename pattern
     cursor = conn.execute(
         """
-        SELECT ta.hash, ta.original_name
+        SELECT ta.hash, ta.filename
         FROM task_attachments ta
-        WHERE ta.task_id = ? AND ta.original_name LIKE ?
+        WHERE ta.task_id = ? AND ta.filename LIKE ?
         """,
         (task_id, f"%{filename_pattern}%"),
     )
@@ -2207,7 +2256,7 @@ def lookup_attachment_by_task_and_filename(
     elif len(rows) == 1:
         return rows[0]["hash"], None
     else:
-        names = [r["original_name"] for r in rows]
+        names = [r["filename"] for r in rows]
         return None, f"'{filename_pattern}' matches {len(rows)} attachments: {', '.join(names)}"
 
 
