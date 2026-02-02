@@ -22,7 +22,6 @@ from bloon.db import (
     list_projects,
     list_tasks,
     queue_list,
-    queue_next,
 )
 
 
@@ -156,11 +155,13 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
         for item in queue_items[:5]  # Top 5 items
     ]
 
-    # Get next task (respects project filter)
-    next_task = queue_next(conn)
-    if next_task:
-        # Only show if matches project filter
-        if not project or next_task.get("project") == project:
+    # Get next task from filtered queue items (first element)
+    # This ensures "next" is always consistent with the filtered queue
+    if queue_items:
+        first_item = queue_items[0]
+        # Need to fetch full task details for next task
+        next_task = get_task(conn, first_item["task_id"])
+        if next_task:
             data["queue"]["next"] = {
                 "id": next_task["id"],
                 "title": next_task["title"],
@@ -320,9 +321,14 @@ def _render_status(data: dict) -> None:
                 f"   [green]Next:[/green] {next_task['id']} - "
                 f"{next_task['title']}{parent_note}"
             )
+            # Skip items[0] since we just displayed it as "next"
+            remaining_items = data["queue"]["items"][1:4]
+        else:
+            # No next task (shouldn't happen if count > 0, but be safe)
+            remaining_items = data["queue"]["items"][0:3]
 
         # Show a few more queue items
-        for item in data["queue"]["items"][1:4]:
+        for item in remaining_items:
             console.print(f"   • {item['task_id']} - {item['title']}")
         if data["queue"]["count"] > 4:
             console.print(f"   [dim]... and {data['queue']['count'] - 4} more[/dim]")
