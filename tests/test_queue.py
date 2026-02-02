@@ -12,12 +12,14 @@ from bloon.db import (
     init_db,
     create_project,
     create_task,
+    update_task,
     queue_add,
     queue_remove,
     queue_list,
     queue_next,
     queue_clear,
     queue_count,
+    queue_reorder,
 )
 
 
@@ -200,6 +202,168 @@ class TestQueueDB:
             cleared = queue_clear(conn)
             assert cleared == 2
             assert queue_count(conn) == 0
+
+    def test_queue_reorder_move_up(self):
+        """Test reordering a task to an earlier position."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1")  # pos 0
+            queue_add(conn, "te-2")  # pos 1
+            queue_add(conn, "te-3")  # pos 2
+
+            # Move te-3 to position 0
+            result = queue_reorder(conn, "te-3", 0)
+            assert result is True
+
+            items = queue_list(conn)
+            assert items[0]["task_id"] == "te-3"
+            assert items[1]["task_id"] == "te-1"
+            assert items[2]["task_id"] == "te-2"
+
+    def test_queue_reorder_move_down(self):
+        """Test reordering a task to a later position."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1")  # pos 0
+            queue_add(conn, "te-2")  # pos 1
+            queue_add(conn, "te-3")  # pos 2
+
+            # Move te-1 to position 2
+            result = queue_reorder(conn, "te-1", 2)
+            assert result is True
+
+            items = queue_list(conn)
+            assert items[0]["task_id"] == "te-2"
+            assert items[1]["task_id"] == "te-3"
+            assert items[2]["task_id"] == "te-1"
+
+    def test_queue_reorder_same_position(self):
+        """Test reordering to same position is no-op."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            queue_add(conn, "te-1")
+
+            result = queue_reorder(conn, "te-1", 0)
+            assert result is True
+
+    def test_queue_reorder_not_in_queue(self):
+        """Test reordering a task not in queue returns False."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            result = queue_reorder(conn, "te-1", 0)
+            assert result is False
+
+    def test_queue_reorder_negative_position_raises(self):
+        """Test that negative position raises ValueError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            queue_add(conn, "te-1")
+
+            with pytest.raises(ValueError, match="must be non-negative"):
+                queue_reorder(conn, "te-1", -1)
+
+    def test_queue_reorder_beyond_end_clamps(self):
+        """Test that position beyond queue end is clamped."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+
+            queue_add(conn, "te-1")  # pos 0
+            queue_add(conn, "te-2")  # pos 1
+
+            # Move te-1 to position 100 (should clamp to 1)
+            result = queue_reorder(conn, "te-1", 100)
+            assert result is True
+
+            items = queue_list(conn)
+            assert items[0]["task_id"] == "te-2"
+            assert items[0]["position"] == 0
+            assert items[1]["task_id"] == "te-1"
+            assert items[1]["position"] == 1
+
+    def test_queue_next_skips_closed_tasks(self):
+        """Test that queue_next skips closed tasks."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1")  # pos 0
+            queue_add(conn, "te-2")  # pos 1
+            queue_add(conn, "te-3")  # pos 2
+
+            # Close the first task
+            update_task(conn, "te-1", status="done")
+
+            # queue_next should return te-2, not te-1
+            task = queue_next(conn)
+            assert task is not None
+            assert task["id"] == "te-2"
+
+    def test_queue_next_all_closed_returns_none(self):
+        """Test that queue_next returns None when all tasks are closed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+
+            queue_add(conn, "te-1")
+            queue_add(conn, "te-2")
+
+            # Close both tasks
+            update_task(conn, "te-1", status="done")
+            update_task(conn, "te-2", status="done")
+
+            task = queue_next(conn)
+            assert task is None
 
 
 class TestQueueCLI:

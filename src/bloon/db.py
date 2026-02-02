@@ -227,6 +227,7 @@ def get_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")  # 5 second busy timeout
     return conn
 
 
@@ -2505,26 +2506,32 @@ def queue_add(
     if not task:
         raise ValueError(f"Task {task_id} not found")
 
-    # Check not already in queue
-    cursor = conn.execute("SELECT 1 FROM work_queue WHERE task_id = ?", (task_id,))
-    if cursor.fetchone():
-        raise ValueError(f"Task {task_id} is already in the queue")
+    # Use explicit transaction for multi-statement operation
+    # All checks and mutations inside transaction to avoid TOCTOU race
+    try:
+        with conn:
+            # Check not already in queue (inside transaction)
+            cursor = conn.execute("SELECT 1 FROM work_queue WHERE task_id = ?", (task_id,))
+            if cursor.fetchone():
+                raise ValueError(f"Task {task_id} is already in the queue")
 
-    if top:
-        # Shift all positions up by 1
-        conn.execute("UPDATE work_queue SET position = position + 1")
-        position = 0
-    else:
-        # Get next position
-        cursor = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM work_queue")
-        position = cursor.fetchone()[0]
+            if top:
+                # Shift all positions up by 1
+                conn.execute("UPDATE work_queue SET position = position + 1")
+                position = 0
+            else:
+                # Get next position
+                cursor = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM work_queue")
+                position = cursor.fetchone()[0]
 
-    now = datetime.now().isoformat()
-    conn.execute(
-        "INSERT INTO work_queue (task_id, position, added_at) VALUES (?, ?, ?)",
-        (task_id, position, now),
-    )
-    conn.commit()
+            # Let SQLite use DEFAULT CURRENT_TIMESTAMP for added_at
+            conn.execute(
+                "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
+                (task_id, position),
+            )
+    except sqlite3.IntegrityError as e:
+        # Concurrent insert hit PRIMARY KEY constraint - convert to user-friendly error
+        raise ValueError(f"Task {task_id} is already in the queue") from e
     return position
 
 
@@ -2536,22 +2543,24 @@ def queue_remove(
 
     Returns True if task was removed, False if not in queue.
     """
-    cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
-    row = cursor.fetchone()
-    if not row:
-        return False
+    # Use explicit transaction for multi-statement operation
+    # All reads and mutations inside transaction to avoid TOCTOU race
+    with conn:
+        cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
 
-    position = row[0]
+        position = row[0]
 
-    # Delete the task
-    conn.execute("DELETE FROM work_queue WHERE task_id = ?", (task_id,))
+        # Delete the task
+        conn.execute("DELETE FROM work_queue WHERE task_id = ?", (task_id,))
 
-    # Shift positions down for all tasks after this one
-    conn.execute(
-        "UPDATE work_queue SET position = position - 1 WHERE position > ?",
-        (position,),
-    )
-    conn.commit()
+        # Shift positions down for all tasks after this one
+        conn.execute(
+            "UPDATE work_queue SET position = position - 1 WHERE position > ?",
+            (position,),
+        )
     return True
 
 
@@ -2568,7 +2577,7 @@ def queue_list(
                t.title, t.project, t.status, t.priority, t.parent_id
         FROM work_queue q
         JOIN tasks t ON q.task_id = t.id
-        ORDER BY q.position ASC
+        ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
         """
     )
     return [dict(row) for row in cursor.fetchall()]
@@ -2579,25 +2588,33 @@ def queue_next(
 ) -> Optional[dict]:
     """Get the next task to work on from the queue.
 
-    Returns the first actionable task (position 0, or first leaf task if umbrella).
-    Returns None if queue is empty.
+    Returns the first actionable task. Scans forward if first queue items are closed.
+    For umbrella tasks with open subtasks, returns the first ready subtask.
+    Returns None if queue is empty or has no actionable tasks.
     """
     queue = queue_list(conn)
     if not queue:
         return None
 
-    # Check first item - if it has open subtasks, return the first ready subtask
-    first = queue[0]
-    subtasks = get_subtasks(conn, first["task_id"])
-    open_subtasks = [s for s in subtasks if s["status"] == "open"]
+    # Scan forward to find first actionable task
+    for item in queue:
+        # Check for open subtasks first (umbrella task behavior)
+        subtasks = get_subtasks(conn, item["task_id"])
+        open_subtasks = [s for s in subtasks if s["status"] == "open"]
 
-    if open_subtasks:
-        # Return first open subtask (by priority, then created_at)
-        open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
-        return open_subtasks[0]
+        if open_subtasks:
+            # Return first open subtask (by priority, then created_at)
+            open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
+            return open_subtasks[0]
 
-    # No subtasks or all done - return the queue item itself
-    return get_task(conn, first["task_id"])
+        # If the queue item itself is open, return it
+        if item["status"] == "open":
+            return get_task(conn, item["task_id"])
+
+        # Otherwise, this item is closed with no open subtasks - skip it
+
+    # No actionable tasks found in queue
+    return None
 
 
 def queue_clear(
@@ -2621,45 +2638,64 @@ def queue_reorder(
 ) -> bool:
     """Move a task to a new position in the queue.
 
-    Returns True if moved, False if task not in queue.
+    Args:
+        conn: Database connection
+        task_id: Task ID to move
+        new_position: Target position (0-indexed). Clamped to valid range.
+
+    Returns:
+        True if moved, False if task not in queue.
+
+    Raises:
+        ValueError: If new_position is negative.
     """
-    cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
-    row = cursor.fetchone()
-    if not row:
-        return False
+    # Validate bounds (can do outside transaction - just input validation)
+    if new_position < 0:
+        raise ValueError(f"Position must be non-negative, got {new_position}")
 
-    old_position = row[0]
-    if old_position == new_position:
-        return True
+    # Use explicit transaction for all reads and mutations to avoid TOCTOU race
+    with conn:
+        cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
+        row = cursor.fetchone()
+        if not row:
+            return False
 
-    # Shift other tasks
-    if new_position < old_position:
-        # Moving up: shift tasks between new and old down
+        old_position = row[0]
+
+        # Clamp to valid range (0 to count-1)
+        count = queue_count(conn)
+        if new_position >= count:
+            new_position = count - 1
+
+        if old_position == new_position:
+            return True
+        # Shift other tasks
+        if new_position < old_position:
+            # Moving up: shift tasks between new and old down
+            conn.execute(
+                """
+                UPDATE work_queue
+                SET position = position + 1
+                WHERE position >= ? AND position < ?
+                """,
+                (new_position, old_position),
+            )
+        else:
+            # Moving down: shift tasks between old and new up
+            conn.execute(
+                """
+                UPDATE work_queue
+                SET position = position - 1
+                WHERE position > ? AND position <= ?
+                """,
+                (old_position, new_position),
+            )
+
+        # Set new position
         conn.execute(
-            """
-            UPDATE work_queue
-            SET position = position + 1
-            WHERE position >= ? AND position < ?
-            """,
-            (new_position, old_position),
+            "UPDATE work_queue SET position = ? WHERE task_id = ?",
+            (new_position, task_id),
         )
-    else:
-        # Moving down: shift tasks between old and new up
-        conn.execute(
-            """
-            UPDATE work_queue
-            SET position = position - 1
-            WHERE position > ? AND position <= ?
-            """,
-            (old_position, new_position),
-        )
-
-    # Set new position
-    conn.execute(
-        "UPDATE work_queue SET position = ? WHERE task_id = ?",
-        (new_position, task_id),
-    )
-    conn.commit()
     return True
 
 
