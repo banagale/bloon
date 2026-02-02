@@ -190,6 +190,10 @@ bloon project detect-path NAME      # Auto-detect project path
 Track focus and time across sessions. Detect interrupted sessions for crash recovery.
 
 ```bash
+bloon init                      # Initialize work alignment for current project
+bloon init --yes                # Skip confirmation prompts
+bloon init --no-focus           # Don't auto-set focus
+bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current task (writes .claude/current-task)
 bloon unfocus                   # Clear focus
 bloon time TASK_ID              # Total time spent across sessions
@@ -236,6 +240,8 @@ EOF
 
 ## Configuration
 
+### Global Config
+
 Config file: `~/.config/bloon/config.yaml`
 
 ```yaml
@@ -246,6 +252,18 @@ defaults:
 
 database:
   path: ~/.local/share/bloon/bloon.db
+```
+
+### Project Config
+
+Per-project settings in `project-config.yaml` (created by `bloon init`):
+
+```yaml
+repo: myproject
+description: My project description
+
+task:
+  autofocus: true  # Auto-set focus during bloon init (default: true)
 ```
 
 ## AI Integration
