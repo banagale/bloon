@@ -7,15 +7,15 @@ from datetime import datetime
 import click
 from rich.table import Table
 
-from bloon.cli.main import main
 from bloon.cli.common import (
+    TASK_ID,
     console,
     error_console,
-    get_db,
-    get_current_task,
     format_duration,
-    TASK_ID,
+    get_current_task,
+    get_db,
 )
+from bloon.cli.main import main
 from bloon.db import (
     add_activity,
     create_session,
@@ -135,7 +135,7 @@ def session_end(session_id, context_pct, cost, json_output):
 
     # Log work event if task was linked
     if sess["task_id"]:
-        note = f"Session ended"
+        note = "Session ended"
         if context_pct:
             note += f" at {context_pct:.1f}% context"
         add_activity(conn, sess["task_id"], "paused", session_id=session_id, note=note)

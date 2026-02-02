@@ -5,22 +5,22 @@ import sys
 
 import click
 
-from bloon.cli.main import main
 from bloon.cli.common import (
+    TASK_ID,
     console,
     error_console,
     get_db,
-    TASK_ID,
 )
+from bloon.cli.main import main
 from bloon.db import (
-    get_task,
     get_subtasks,
+    get_task,
     queue_add,
-    queue_remove,
-    queue_list,
-    queue_next,
     queue_clear,
     queue_count,
+    queue_list,
+    queue_next,
+    queue_remove,
 )
 
 

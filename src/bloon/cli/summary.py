@@ -14,21 +14,20 @@ from pathlib import Path
 
 import click
 
-from bloon.cli.main import main
 from bloon.cli.common import (
+    TASK_ID,
     console,
     error_console,
-    get_db,
-    get_current_task,
     format_duration,
+    get_current_task,
+    get_db,
     get_session_state,
-    TASK_ID,
 )
+from bloon.cli.main import main
 from bloon.db import (
     add_attachment_from_bytes,
     get_activity,
     get_comments,
-    get_session,
     get_task,
     get_total_session_time,
     link_attachment,

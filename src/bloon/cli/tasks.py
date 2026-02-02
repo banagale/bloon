@@ -10,6 +10,28 @@ import click
 from rich.table import Table
 from rich.tree import Tree
 
+from bloon.cli.common import (
+    PRIORITY,
+    TASK_ID,
+    clear_current_task,
+    console,
+    detect_session_info,
+    ensure_project_exists,
+    fetch_linear_issue,
+    format_date,
+    format_size,
+    format_tasks_csv,
+    format_tasks_markdown,
+    get_all_descendants,
+    get_current_task,
+    get_db,
+    get_git_context,
+    parse_date,
+    parse_due_within,
+    parse_ref,
+    task_to_dict,
+)
+from bloon.cli.main import main
 from bloon.config import (
     get_db_path,
     get_default_owner,
@@ -17,16 +39,18 @@ from bloon.config import (
     get_project_for_linear_team,
 )
 from bloon.db import (
+    SORT_ALIASES,
+    SORT_FIELDS,
+    VALID_LINK_TYPES,
     add_activity,
     add_comment,
-    add_event,
     add_link,
     add_ref,
-    add_work_log,
+    create_task,
+    delete_task,
     get_activity,
     get_blocked_tasks,
     get_comments,
-    get_events,
     get_links,
     get_next_task_id,
     get_project,
@@ -37,7 +61,6 @@ from bloon.db import (
     get_subtasks,
     get_task,
     get_task_attachments,
-    get_work_log,
     list_tasks,
     move_task,
     remove_link,
@@ -45,38 +68,8 @@ from bloon.db import (
     search_by_ref,
     search_tasks,
     update_task,
-    VALID_LINK_TYPES,
-    create_task,
-    delete_task,
 )
-from bloon.db import SORT_ALIASES, SORT_FIELDS
 from bloon.ids import is_valid_id
-
-from bloon.cli.common import (
-    console,
-    error_console,
-    get_db,
-    PRIORITY,
-    TASK_ID,
-    parse_date,
-    parse_due_within,
-    format_date,
-    format_duration,
-    parse_ref,
-    get_all_descendants,
-    task_to_dict,
-    format_size,
-    format_tasks_markdown,
-    format_tasks_csv,
-    get_git_context,
-    ensure_project_exists,
-    detect_session_info,
-    get_current_task,
-    clear_current_task,
-    fetch_linear_issue,
-)
-from bloon.cli.main import main
-
 
 # =============================================================================
 # Task commands
@@ -1026,7 +1019,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         if current_focus == task_id:
             clear_current_task()
             if not json_output:
-                console.print(f"  Cleared focus (was current task)")
+                console.print("  Cleared focus (was current task)")
 
         if json_output:
             output = task_to_dict(updated)
@@ -1177,7 +1170,7 @@ def ref(task_id, add_ref_str, rm_ref_str):
         if remove_ref(conn, task_id, ref_type, ref_value):
             console.print(f"Removed [{ref_type}] {ref_value} from [green]{task_id}[/green]")
         else:
-            console.print(f"[yellow]Reference not found[/yellow]")
+            console.print("[yellow]Reference not found[/yellow]")
 
     else:
         # List refs
@@ -1551,7 +1544,7 @@ def link(source_id, link_type, target_id):
         )
     except Exception as e:
         if "UNIQUE constraint failed" in str(e):
-            console.print(f"[yellow]Link already exists[/yellow]")
+            console.print("[yellow]Link already exists[/yellow]")
         else:
             console.print(f"[red]Error: {e}[/red]")
             sys.exit(1)
@@ -1581,7 +1574,7 @@ def unlink(source_id, link_type, target_id):
             f"Unlinked: [green]{source_id}[/green] no longer {display_type} [green]{target_id}[/green]"
         )
     else:
-        console.print(f"[yellow]Link not found[/yellow]")
+        console.print("[yellow]Link not found[/yellow]")
 
 
 @main.command()
@@ -2157,11 +2150,11 @@ def shadow(linear_id, project, prefix, title, note, json_output):
         if not project:
             console.print(f"[red]Error: No project found with Linear team '{team_prefix}'[/red]")
             console.print(
-                f"[dim]To configure a project for this team, add to project-config.yaml:[/dim]"
+                "[dim]To configure a project for this team, add to project-config.yaml:[/dim]"
             )
-            console.print(f"[dim]  task:[/dim]")
-            console.print(f"[dim]    external:[/dim]")
-            console.print(f"[dim]      linear:[/dim]")
+            console.print("[dim]  task:[/dim]")
+            console.print("[dim]    external:[/dim]")
+            console.print("[dim]      linear:[/dim]")
             console.print(f"[dim]        team: {team_prefix}[/dim]")
             sys.exit(1)
 
@@ -2196,7 +2189,7 @@ def shadow(linear_id, project, prefix, title, note, json_output):
             sys.exit(1)
         except FileNotFoundError:
             console.print(
-                f"[red]Error: linearis CLI not found. Install it or provide --title[/red]"
+                "[red]Error: linearis CLI not found. Install it or provide --title[/red]"
             )
             sys.exit(1)
         except json.JSONDecodeError:

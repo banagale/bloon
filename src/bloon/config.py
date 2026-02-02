@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-from typing import Optional
 
 import yaml
 
@@ -83,7 +82,7 @@ def get_default_priority() -> int:
     return config["defaults"]["priority"]
 
 
-def get_default_owner() -> Optional[str]:
+def get_default_owner() -> str | None:
     """Get default owner from config."""
     config = load_config()
     return config["defaults"].get("owner")
@@ -145,7 +144,7 @@ database:
 # ─────────────────────────────────────────────────────────────────
 
 
-def find_project_config(start_path: Path) -> Optional[Path]:
+def find_project_config(start_path: Path) -> Path | None:
     """Find project-config.yaml by walking up from start_path.
 
     Returns the path to project-config.yaml if found, None otherwise.
@@ -241,7 +240,7 @@ def get_project_settings(project_name: str) -> dict:
     return defaults
 
 
-def get_project_from_cwd() -> Optional[str]:
+def get_project_from_cwd() -> str | None:
     """Try to determine project name from current working directory.
 
     Looks for project-config.yaml and reads the 'repo' field.
@@ -256,7 +255,7 @@ def get_project_from_cwd() -> Optional[str]:
     return None
 
 
-def get_project_for_linear_team(team: str) -> Optional[str]:
+def get_project_for_linear_team(team: str) -> str | None:
     """Find project name that has this Linear team configured.
 
     Scans all registered projects' project-config.yaml files looking for

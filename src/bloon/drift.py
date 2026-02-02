@@ -14,9 +14,7 @@ Nudge delivery:
 
 import logging
 import subprocess
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Optional
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +26,7 @@ from bloon.cli.common import (
 
 
 def check_drift(
-    focus_task_id: Optional[str],
+    focus_task_id: str | None,
     db_conn=None,
     max_idle_minutes: int = 30,
 ) -> dict:
@@ -86,12 +84,14 @@ def check_drift(
                         "type": "idle",
                         "message": f"No checkpoint for {int(minutes_since_cp)} min",
                         "severity": "warning" if minutes_since_cp > 60 else "info",
+                        "minutes": int(minutes_since_cp),
                     })
             elif minutes_elapsed > max_idle_minutes:
                 signals.append({
                     "type": "idle",
                     "message": f"Focused for {int(minutes_elapsed)} min, no checkpoints",
                     "severity": "warning" if minutes_elapsed > 60 else "info",
+                    "minutes": int(minutes_elapsed),
                 })
         except (ValueError, TypeError):
             pass
@@ -168,11 +168,9 @@ def check_drift(
     very_long_idle = False
     if has_idle:
         for sig in idle_signals:
-            msg = sig.get("message", "")
-            # Parse minutes from message like "No checkpoint for 150 min"
-            import re
-            match = re.search(r"(\d+)\s*min", msg)
-            if match and int(match.group(1)) > 120:
+            # Use numeric minutes field for robustness (avoids text parsing)
+            minutes = sig.get("minutes", 0)
+            if minutes > 120:
                 very_long_idle = True
                 break
 
@@ -201,7 +199,7 @@ def check_drift(
 
 
 def update_drift_state(
-    focus_task_id: Optional[str],
+    focus_task_id: str | None,
     db_conn=None,
     max_idle_minutes: int = 30,
 ) -> dict:
@@ -221,7 +219,7 @@ def update_drift_state(
     return drift_result
 
 
-def format_drift_nudge(drift_result: dict) -> Optional[str]:
+def format_drift_nudge(drift_result: dict) -> str | None:
     """Format a drift nudge message for additionalContext.
 
     Returns None if no nudge needed.

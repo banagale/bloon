@@ -1,0 +1,39 @@
+#!/bin/bash
+# Pre-push hook: Run checks before pushing to origin/main
+
+# Read push info from stdin
+while read local_ref local_sha remote_ref remote_sha; do
+    # Only check pushes to main
+    if [[ "$remote_ref" == "refs/heads/main" ]]; then
+        echo "Pushing to main - running syntax check..."
+
+        # Syntax check all Python files
+        syntax_errors=0
+        while IFS= read -r pyfile; do
+            if ! python -m py_compile "$pyfile" 2>&1; then
+                syntax_errors=$((syntax_errors + 1))
+            fi
+        done < <(find src -name "*.py" -type f)
+
+        if [ "$syntax_errors" -gt 0 ]; then
+            echo "❌ Syntax errors found. Fix before pushing to main."
+            exit 1
+        fi
+
+        echo "✓ Syntax check passed"
+
+        # Optional: full lint check (uncomment when lint errors are fixed)
+        # if ! uv run ruff check src/; then
+        #     echo "❌ Ruff check failed. Fix errors before pushing to main."
+        #     exit 1
+        # fi
+
+        # Optional: run tests (uncomment if desired)
+        # if ! uv run pytest -x -q; then
+        #     echo "❌ Tests failed. Fix before pushing to main."
+        #     exit 1
+        # fi
+    fi
+done
+
+exit 0

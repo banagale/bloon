@@ -7,6 +7,8 @@ from pathlib import Path
 import click
 from rich.table import Table
 
+from bloon.cli.common import console, get_db
+from bloon.cli.main import main
 from bloon.config import get_project_settings
 from bloon.db import (
     create_project,
@@ -19,9 +21,6 @@ from bloon.db import (
     update_project_path,
     update_task_id,
 )
-
-from bloon.cli.common import console, get_db
-from bloon.cli.main import main
 
 
 def check_hooks_installed(project_path: str | None) -> str:
@@ -80,7 +79,7 @@ def project_add(name, prefix):
             # Only suggest hooks install if not already installed
             hooks_dir = Path(cwd) / ".claude" / "hooks"
             if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
-                console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+                console.print("Run [cyan]bloon hooks install[/cyan] to set up hooks.")
             return
 
     # Check if project already exists
@@ -105,7 +104,7 @@ def project_add(name, prefix):
                     default_prefix = alt
                     break
 
-        prefix = click.prompt(f"Project prefix", default=default_prefix)
+        prefix = click.prompt("Project prefix", default=default_prefix)
 
     prefix = prefix.lower()
 
@@ -128,7 +127,7 @@ def project_add(name, prefix):
             # Only suggest hooks install if not already installed
             hooks_dir = Path(cwd) / ".claude" / "hooks"
             if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
-                console.print(f"Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+                console.print("Run [cyan]bloon hooks install[/cyan] to set up hooks.")
             return
 
         # Show helpful error with path context
@@ -299,7 +298,7 @@ def project_detect_path(name, do_set):
         update_project_path(conn, name, str(found_path), has_config)
         console.print(f"[green]Path set for {name}[/green]")
     else:
-        console.print(f"[dim]Run with --set to save, or:[/dim]")
+        console.print("[dim]Run with --set to save, or:[/dim]")
         console.print(f"  bloon project set-path {name} {found_path}")
 
 

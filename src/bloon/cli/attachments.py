@@ -7,19 +7,19 @@ from pathlib import Path
 import click
 from rich.table import Table
 
-from bloon.cli.main import main
 from bloon.cli.common import (
+    TASK_ID,
     console,
     error_console,
-    get_db,
     format_size,
-    TASK_ID,
+    get_db,
 )
+from bloon.cli.main import main
 from bloon.config import get_db_path
 from bloon.db import (
+    ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
-    ATTACHMENT_THRESHOLD,
     detect_mime_type,
     get_all_attachments,
     get_attachment,
@@ -370,7 +370,7 @@ def attachment_show(hash_prefix):
     # Get content
     content = get_attachment_content(conn, full_hash, db_path)
     if content is None:
-        error_console.print(f"[red]Attachment content not found[/red]")
+        error_console.print("[red]Attachment content not found[/red]")
         sys.exit(1)
 
     # Write to stdout (binary mode)
