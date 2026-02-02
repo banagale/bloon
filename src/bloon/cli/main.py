@@ -42,6 +42,8 @@ class AliasedGroup(click.Group):
         # Status variations
         "blocked-by": "blocked",
         "blockers": "blocked",
+        # Tree visualization
+        "roadmap": "tree",
     }
 
     def get_command(self, ctx, cmd_name):

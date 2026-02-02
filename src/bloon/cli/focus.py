@@ -25,6 +25,7 @@ from bloon.db import (
     add_activity,
     get_activity,
     get_session,
+    get_subtasks,
     get_task,
     get_total_session_time,
     list_sessions,
@@ -134,6 +135,26 @@ def focus(task_id, json_output):
     else:
         console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
         console.print(f"  [dim]Wrote to {get_current_task_file()}[/dim]")
+
+        # Show roadmap if task has parent or children
+        subtasks = get_subtasks(conn, task_id)
+        parent = task.get("parent_id")
+
+        if subtasks or parent:
+            console.print()
+            # Find root of hierarchy
+            root_id = task_id
+            if parent:
+                current = task
+                while current and current.get("parent_id"):
+                    current = get_task(conn, current["parent_id"])
+                if current:
+                    root_id = current["id"]
+
+            # Display tree from root
+            console.print("[dim]Roadmap:[/dim]")
+            from bloon.cli.tasks import display_tree_from
+            display_tree_from(conn, root_id, highlight=task_id)
 
 
 @main.command()
