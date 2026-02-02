@@ -68,6 +68,19 @@ def log_focus_transition(
     else:
         transition_type = "unknown"
 
+    # Skip logging maintained transitions - they're noise and cause time overcounting
+    # (each "maintained" event would contribute full elapsed time since started_at)
+    if transition_type == TRANSITION_MAINTAINED:
+        return {
+            "timestamp": now.isoformat(),
+            "type": transition_type,
+            "from": old_focus,
+            "to": new_focus,
+            "source": source,
+            "duration_seconds": None,
+            "note": note,
+        }
+
     # Calculate duration on previous focus
     duration_seconds = None
     state = get_session_state() or {}

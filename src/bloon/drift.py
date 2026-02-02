@@ -61,7 +61,10 @@ def check_drift(
     # Read session state
     state = get_session_state() or {}
     focus_info = state.get("focus", {})
-    last_checkpoint = state.get("last_checkpoint")
+
+    # Use per-task checkpoint if available, fall back to global
+    checkpoints_by_task = state.get("last_checkpoint_by_task", {})
+    last_checkpoint = checkpoints_by_task.get(focus_task_id) or state.get("last_checkpoint")
 
     signals = []
 
@@ -73,7 +76,7 @@ def check_drift(
             minutes_elapsed = elapsed.total_seconds() / 60
 
             if last_checkpoint:
-                # Time since last checkpoint
+                # Time since last checkpoint for THIS task
                 last_cp = datetime.fromisoformat(last_checkpoint)
                 since_checkpoint = datetime.now() - last_cp
                 minutes_since_cp = since_checkpoint.total_seconds() / 60
@@ -190,6 +193,9 @@ def format_drift_nudge(drift_result: dict) -> Optional[str]:
     """Format a drift nudge message for additionalContext.
 
     Returns None if no nudge needed.
+
+    RFC Principle: Zero manual overhead - user should not need to run commands.
+    Suggest checkpoint or confirm the current focus rather than asking user to act.
     """
     if not drift_result.get("drifting"):
         return None
@@ -198,7 +204,8 @@ def format_drift_nudge(drift_result: dict) -> Optional[str]:
     reason = drift_result.get("reason", "")
 
     if alignment == "drifting":
-        return f"🟡 Drift detected: {reason}\nConsider running 'bloon checkpoint' or 'bloon focus' to realign."
+        # Suggest checkpoint (AI action) rather than asking user to run commands
+        return f"Drift detected: {reason}\nConsider running checkpoint to capture progress, or confirm we're still on this task."
 
     return None
 
@@ -207,9 +214,19 @@ def log_checkpoint(task_id: str) -> None:
     """Log a checkpoint event and reset drift timers.
 
     Called when user runs checkpoint commands.
+    Stores checkpoint timestamp per-task to avoid incorrectly resetting
+    the idle timer when checkpointing a different task.
     """
+    now = datetime.now().isoformat()
+    state = get_session_state() or {}
+
+    # Store last_checkpoint per task
+    checkpoints_by_task = state.get("last_checkpoint_by_task", {})
+    checkpoints_by_task[task_id] = now
+
     update_session_state(
-        last_checkpoint=datetime.now().isoformat(),
+        last_checkpoint=now,  # Keep global for backward compat
+        last_checkpoint_by_task=checkpoints_by_task,
         alignment="on_track",
         drift_signals=[],
     )

@@ -227,8 +227,10 @@ def summary(task_id, context_pct, attach, json_output):
     )
 
     # Write to /tmp/
-    date_str = datetime.now().strftime("%Y%m%d")
-    filename = f"session-summary-{task_id}-{date_str}.md"
+    # Include timestamp to seconds and session ID prefix to avoid collision
+    timestamp_str = datetime.now().strftime("%Y%m%d-%H%M%S")
+    session_prefix = session_id[:8] if session_id != "unknown" else "local"
+    filename = f"session-summary-{task_id}-{timestamp_str}-{session_prefix}.md"
     output_path = Path("/tmp") / filename
     output_path.write_text(content)
 

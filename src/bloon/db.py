@@ -2506,33 +2506,72 @@ def queue_add(
     if not task:
         raise ValueError(f"Task {task_id} not found")
 
-    # Use explicit transaction for multi-statement operation
-    # All checks and mutations inside transaction to avoid TOCTOU race
+    # Use BEGIN IMMEDIATE to acquire write lock early, preventing concurrent
+    # position races. Combined with busy_timeout, this provides serialized access.
+    #
+    # IMPORTANT: Only start and commit/rollback transaction if we're NOT already
+    # in one. This prevents accidentally committing a caller's outer transaction.
+    started_tx = False
+    if not conn.in_transaction:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            started_tx = True
+        except sqlite3.OperationalError as e:
+            # "database is locked" is a real error - re-raise
+            # Only swallow "cannot start a transaction within a transaction"
+            if "within a transaction" not in str(e).lower():
+                raise
+
     try:
-        with conn:
-            # Check not already in queue (inside transaction)
-            cursor = conn.execute("SELECT 1 FROM work_queue WHERE task_id = ?", (task_id,))
-            if cursor.fetchone():
-                raise ValueError(f"Task {task_id} is already in the queue")
+        # Check not already in queue (inside transaction)
+        cursor = conn.execute("SELECT 1 FROM work_queue WHERE task_id = ?", (task_id,))
+        if cursor.fetchone():
+            if started_tx:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.OperationalError:
+                    pass
+            raise ValueError(f"Task {task_id} is already in the queue")
 
-            if top:
-                # Shift all positions up by 1
-                conn.execute("UPDATE work_queue SET position = position + 1")
-                position = 0
-            else:
-                # Get next position
-                cursor = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM work_queue")
-                position = cursor.fetchone()[0]
-
-            # Let SQLite use DEFAULT CURRENT_TIMESTAMP for added_at
+        if top:
+            # Shift all positions up by 1
+            conn.execute("UPDATE work_queue SET position = position + 1")
+            position = 0
             conn.execute(
                 "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
                 (task_id, position),
             )
+        else:
+            # Use single-statement INSERT with subquery to atomically get next position
+            # This avoids race between SELECT MAX and INSERT
+            conn.execute(
+                """
+                INSERT INTO work_queue (task_id, position)
+                SELECT ?, COALESCE(MAX(position), -1) + 1 FROM work_queue
+                """,
+                (task_id,),
+            )
+            cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
+            position = cursor.fetchone()[0]
+
+        if started_tx:
+            conn.execute("COMMIT")
+        return position
     except sqlite3.IntegrityError as e:
+        if started_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
         # Concurrent insert hit PRIMARY KEY constraint - convert to user-friendly error
         raise ValueError(f"Task {task_id} is already in the queue") from e
-    return position
+    except Exception:
+        if started_tx:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.OperationalError:
+                pass
+        raise
 
 
 def queue_remove(
