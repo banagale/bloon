@@ -2177,9 +2177,11 @@ def shadow(linear_id, project, prefix, title, note, force, json_output):
     existing_shadow = find_shadow_for_external_id(conn, linear_id, "linear")
     if existing_shadow and not force:
         if json_output:
-            click.echo(json.dumps({"error": "duplicate", "existing_task": existing_shadow, "linear_id": linear_id}))
+            err = {"error": "duplicate", "existing_task": existing_shadow, "linear_id": linear_id}
+            click.echo(json.dumps(err))
         else:
-            console.print(f"[yellow]Shadow already exists:[/yellow] {existing_shadow} → linear:{linear_id}")
+            console.print(f"[yellow]Shadow already exists:[/yellow] {existing_shadow}")
+            console.print(f"  Linked to: linear:{linear_id}")
             console.print("[dim]Use --force to create anyway[/dim]")
         sys.exit(1)
 
@@ -2302,11 +2304,11 @@ def sync(project, status_opt, create, json_output):
         bloon sync -p product --create     # Auto-create missing shadows
         bloon sync --status all            # Include todo items
     """
-    from bloon.config import get_project_settings, get_project_from_cwd
+    from bloon.config import get_project_from_cwd, get_project_settings
     from bloon.external_pm import (
+        find_stale_shadows,
         get_external_pm_config,
         get_unshadowed_issues,
-        find_stale_shadows,
     )
 
     conn = get_db()
@@ -2316,7 +2318,8 @@ def sync(project, status_opt, create, json_output):
         project = get_project_from_cwd()
         if not project:
             if json_output:
-                click.echo(json.dumps({"error": "no_project", "message": "No project specified and none detected from cwd"}))
+                err = {"error": "no_project", "message": "No project specified and none detected"}
+                click.echo(json.dumps(err))
             else:
                 console.print("[red]Error: No project specified and none detected from cwd[/red]")
             sys.exit(1)
@@ -2402,7 +2405,7 @@ def sync(project, status_opt, create, json_output):
                     # Create shadow in transaction
                     task_id = get_next_task_id(conn, project)
                     title = f"Shadow: {issue.title}"
-                    task = create_task(
+                    create_task(
                         conn,
                         id=task_id,
                         title=title,
@@ -2430,7 +2433,8 @@ def sync(project, status_opt, create, json_output):
 
         if stale_result.skipped_count > 0:
             console.print()
-            console.print(f"[dim]Note: {stale_result.skipped_count} additional shadows not checked (cap reached)[/dim]")
+            skipped = stale_result.skipped_count
+            console.print(f"[dim]Note: {skipped} shadows not checked (cap reached)[/dim]")
 
         if stale_result.error:
             console.print()

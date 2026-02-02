@@ -35,7 +35,7 @@ class FetchResult:
     Distinguishes between "no issues found" and "failed to query".
     """
 
-    issues: list["ExternalIssue"] = field(default_factory=list)
+    issues: list[ExternalIssue] = field(default_factory=list)
     error: str | None = None
     error_type: str | None = None  # "cli_not_found", "timeout", "parse_error", "api_error"
 
@@ -178,12 +178,15 @@ def fetch_assigned_issues_linear(
         issues = []
 
         for item in issues_data:
+            parent = item.get("parent")
+            parent_id = parent.get("identifier") if parent else None
+            state_name = item.get("state", {}).get("name", "")
             issues.append(
                 ExternalIssue(
                     id=item.get("identifier", ""),
                     title=item.get("title", ""),
-                    status=normalize_status(item.get("state", {}).get("name", ""), "linear"),
-                    parent_id=item.get("parent", {}).get("identifier") if item.get("parent") else None,
+                    status=normalize_status(state_name, "linear"),
+                    parent_id=parent_id,
                     url=item.get("url"),
                     priority=item.get("priority"),
                     raw=item,
@@ -209,7 +212,9 @@ def fetch_assigned_issues_linear(
         )
 
 
-def fetch_assigned_issues(config: ExternalPMConfig, status_filter: str | None = "in_progress") -> FetchResult:
+def fetch_assigned_issues(
+    config: ExternalPMConfig, status_filter: str | None = "in_progress"
+) -> FetchResult:
     """Fetch assigned issues from external PM.
 
     Args:
@@ -271,7 +276,8 @@ class StaleCheckResult:
     Distinguishes between "no stale shadows" and "failed to check".
     """
 
-    stale: list[tuple[str, str, str]] = field(default_factory=list)  # (task_id, external_id, external_status)
+    # Each tuple: (task_id, external_id, external_status)
+    stale: list[tuple[str, str, str]] = field(default_factory=list)
     checked_count: int = 0
     skipped_count: int = 0  # Shadows not checked due to cap
     error: str | None = None
