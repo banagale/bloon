@@ -896,6 +896,45 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                 for t in p1_tasks[:3]
             ]
 
+        # External PM sync check (bl-152)
+        result["external_pm"] = None
+        try:
+            from bloon.config import get_project_from_cwd, get_project_settings
+            from bloon.external_pm import (
+                get_external_pm_config,
+                get_unshadowed_issues,
+                find_stale_shadows,
+            )
+
+            project = get_project_from_cwd()
+            if project:
+                settings = get_project_settings(project)
+                pm_config = get_external_pm_config(settings)
+
+                if pm_config:
+                    # Only check "in_progress" issues for auto-sync
+                    unshadowed = get_unshadowed_issues(conn, pm_config, "in_progress")
+                    stale = find_stale_shadows(conn, pm_config)
+
+                    if unshadowed or stale:
+                        result["external_pm"] = {
+                            "project": project,
+                            "pm_type": pm_config.pm_type,
+                            "unshadowed_count": len(unshadowed),
+                            "unshadowed": [
+                                {"id": i.id, "title": i.title[:60]}
+                                for i in unshadowed[:5]
+                            ],
+                            "stale_count": len(stale),
+                            "stale": [
+                                {"task_id": t[0], "external_id": t[1]}
+                                for t in stale[:3]
+                            ],
+                        }
+        except Exception:
+            # Don't let external PM errors break the hook
+            pass
+
         # Start the session
         try:
             sess = create_session(
