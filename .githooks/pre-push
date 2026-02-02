@@ -22,11 +22,13 @@ while read local_ref local_sha remote_ref remote_sha; do
 
         echo "✓ Syntax check passed"
 
-        # Optional: full lint check (uncomment when lint errors are fixed)
-        # if ! uv run ruff check src/; then
-        #     echo "❌ Ruff check failed. Fix errors before pushing to main."
-        #     exit 1
-        # fi
+        # Full lint check
+        if ! uv run ruff check src/; then
+            echo "❌ Ruff check failed. Fix errors before pushing to main."
+            exit 1
+        fi
+
+        echo "✓ Lint check passed"
 
         # Optional: run tests (uncomment if desired)
         # if ! uv run pytest -x -q; then
