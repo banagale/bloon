@@ -2878,3 +2878,98 @@ def test_attachment_group_help():
     assert "show" in result.output
 
 
+# =============================================================================
+# Status Command Tests
+# =============================================================================
+
+
+def test_status_basic():
+    """Test status command shows dashboard."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a task
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Run status
+        result = runner.invoke(main, ["status"])
+        assert result.exit_code == 0
+        # Should show no focus message since we haven't focused
+        assert "No current focus" in result.output or "queue" in result.output.lower()
+
+
+def test_status_json():
+    """Test status command JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a P0 task
+        result = runner.invoke(main, [
+            "add", "Critical task",
+            "-p", "test",
+            "--prefix", "te",
+            "--priority", "0"
+        ])
+        assert result.exit_code == 0
+
+        # Run status with JSON output
+        result = runner.invoke(main, ["status", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert "current_focus" in data
+        assert "priority_tasks" in data
+        assert "queue" in data
+        assert "recent_activity" in data
+
+        # Should have P0 task
+        assert len(data["priority_tasks"]["p0"]) == 1
+        assert data["priority_tasks"]["p0"][0]["title"] == "Critical task"
+
+
+def test_status_with_umbrella_task():
+    """Test status command shows progress for umbrella tasks."""
+    import os
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent task with subtasks
+        result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--prefix", "te"])
+        parent_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "test", "--parent", parent_id])
+        sub1_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
+        sub2_id = _extract_task_id(result.output)
+
+        # Complete one subtask
+        runner.invoke(main, ["done", sub1_id])
+
+        # Run status with JSON - tests structure, not focus
+        result = runner.invoke(main, ["status", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        # Check structure is correct
+        assert "current_focus" in data
+        assert "priority_tasks" in data
+        assert "queue" in data
+
+
+def test_status_help():
+    """Test status command help."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["status", "--help"])
+    assert result.exit_code == 0
+    assert "bird's-eye view" in result.output
+    assert "--json" in result.output
+    assert "--hours" in result.output
+

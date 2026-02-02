@@ -1,0 +1,345 @@
+"""Bloon CLI - Status dashboard command."""
+
+import json
+import sys
+from datetime import datetime, timedelta
+from typing import Optional
+
+import click
+
+from bloon.cli.main import main
+from bloon.cli.common import (
+    console,
+    error_console,
+    get_db,
+    get_current_task,
+    format_duration,
+)
+from bloon.db import (
+    get_interrupted_sessions,
+    get_recent_activity,
+    get_subtask_progress,
+    get_task,
+    get_total_session_time,
+    list_projects,
+    list_tasks,
+    queue_count,
+    queue_list,
+    queue_next,
+)
+
+
+def _format_time_ago(timestamp_str: str) -> str:
+    """Format a timestamp as relative time (e.g., '2 hours ago')."""
+    try:
+        # Handle ISO format with or without timezone
+        ts = timestamp_str.replace("Z", "+00:00").replace(" ", "T")
+        if "+" not in ts and "-" not in ts[10:]:
+            # No timezone info, assume local
+            dt = datetime.fromisoformat(ts)
+            now = datetime.now()
+        else:
+            dt = datetime.fromisoformat(ts)
+            now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+
+        delta = now - dt
+        seconds = delta.total_seconds()
+
+        if seconds < 60:
+            return "just now"
+        elif seconds < 3600:
+            minutes = int(seconds / 60)
+            return f"{minutes}m ago"
+        elif seconds < 86400:
+            hours = int(seconds / 3600)
+            return f"{hours}h ago"
+        else:
+            days = int(seconds / 86400)
+            return f"{days}d ago"
+    except Exception:
+        return timestamp_str[:16]
+
+
+def _get_priority_tasks(conn, max_priority: int = 1) -> list[dict]:
+    """Get open P0/P1 tasks across all projects."""
+    all_high_priority = []
+    for priority in range(0, max_priority + 1):
+        tasks = list_tasks(conn, priority=priority, status="open")
+        # Filter to only top-level tasks (not subtasks)
+        top_level = [t for t in tasks if not t.get("parent_id")]
+        all_high_priority.extend(top_level)
+    return all_high_priority
+
+
+def _build_status_data(conn, hours: int = 24) -> dict:
+    """Build the complete status dashboard data."""
+    data = {
+        "current_focus": None,
+        "focus_task": None,
+        "umbrella_progress": None,
+        "queue": {
+            "count": 0,
+            "next": None,
+            "items": [],
+        },
+        "priority_tasks": {
+            "p0": [],
+            "p1": [],
+        },
+        "recent_activity": [],
+        "interrupted_sessions": [],
+        "projects": [],
+    }
+
+    # Current focus
+    focus_id = get_current_task()
+    if focus_id:
+        data["current_focus"] = focus_id
+        focus_task = get_task(conn, focus_id)
+        if focus_task:
+            data["focus_task"] = {
+                "id": focus_task["id"],
+                "title": focus_task["title"],
+                "status": focus_task["status"],
+                "priority": focus_task["priority"],
+                "project": focus_task["project"],
+            }
+
+            # Check if focus is on a subtask - show parent progress
+            if focus_task.get("parent_id"):
+                parent_id = focus_task["parent_id"]
+                parent_task = get_task(conn, parent_id)
+                if parent_task:
+                    done, total = get_subtask_progress(conn, parent_id)
+                    percent = (done / total * 100) if total > 0 else 0
+                    data["umbrella_progress"] = {
+                        "parent_id": parent_id,
+                        "parent_title": parent_task["title"],
+                        "completed": done,
+                        "total": total,
+                        "percent": percent,
+                    }
+            else:
+                # Check if focus itself has subtasks
+                done, total = get_subtask_progress(conn, focus_id)
+                if total > 0:
+                    percent = (done / total * 100) if total > 0 else 0
+                    data["umbrella_progress"] = {
+                        "parent_id": focus_id,
+                        "parent_title": focus_task["title"],
+                        "completed": done,
+                        "total": total,
+                        "percent": percent,
+                    }
+
+            # Add time spent on focus
+            total_seconds = get_total_session_time(conn, focus_id)
+            if total_seconds:
+                data["focus_task"]["time_spent"] = format_duration(total_seconds)
+
+    # Work queue
+    queue_items = queue_list(conn)
+    data["queue"]["count"] = len(queue_items)
+    data["queue"]["items"] = [
+        {
+            "position": item["position"],
+            "task_id": item["task_id"],
+            "title": item["title"],
+            "priority": item["priority"],
+        }
+        for item in queue_items[:5]  # Top 5 items
+    ]
+
+    next_task = queue_next(conn)
+    if next_task:
+        data["queue"]["next"] = {
+            "id": next_task["id"],
+            "title": next_task["title"],
+            "priority": next_task["priority"],
+            "parent_id": next_task.get("parent_id"),
+        }
+
+    # Priority tasks (P0 and P1 across all projects)
+    p0_tasks = list_tasks(conn, priority=0, status="open")
+    p1_tasks = list_tasks(conn, priority=1, status="open")
+
+    # Filter to top-level tasks only
+    data["priority_tasks"]["p0"] = [
+        {"id": t["id"], "title": t["title"], "project": t["project"]}
+        for t in p0_tasks
+        if not t.get("parent_id")
+    ]
+    data["priority_tasks"]["p1"] = [
+        {"id": t["id"], "title": t["title"], "project": t["project"]}
+        for t in p1_tasks
+        if not t.get("parent_id")
+    ]
+
+    # Recent activity (last N hours)
+    activity = get_recent_activity(conn, limit=20)
+    cutoff = datetime.now() - timedelta(hours=hours)
+    recent = []
+    for a in activity:
+        try:
+            ts = a["created_at"].replace("Z", "+00:00").replace(" ", "T")
+            if "+" not in ts and "-" not in ts[10:]:
+                dt = datetime.fromisoformat(ts)
+            else:
+                dt = datetime.fromisoformat(ts)
+                if dt.tzinfo:
+                    cutoff = datetime.now(dt.tzinfo) - timedelta(hours=hours)
+
+            if dt >= cutoff:
+                recent.append({
+                    "task_id": a["task_id"],
+                    "task_title": a.get("task_title", ""),
+                    "event_type": a["event_type"],
+                    "note": a.get("note"),
+                    "time_ago": _format_time_ago(a["created_at"]),
+                    "created_at": a["created_at"],
+                })
+        except Exception:
+            continue
+
+    data["recent_activity"] = recent[:10]  # Limit to 10
+
+    # Interrupted sessions
+    interrupted = get_interrupted_sessions(conn)
+    data["interrupted_sessions"] = [
+        {
+            "session_id": s["id"],
+            "task_id": s.get("task_id"),
+            "started_at": s["started_at"],
+            "time_ago": _format_time_ago(s["started_at"]),
+        }
+        for s in interrupted[:5]  # Limit to 5
+    ]
+
+    # Projects summary
+    projects = list_projects(conn)
+    data["projects"] = [
+        {"name": p["name"], "prefix": p["prefix"]}
+        for p in projects
+    ]
+
+    return data
+
+
+def _render_status(data: dict) -> None:
+    """Render status dashboard to console."""
+    console.print()
+
+    # Section 1: Current Focus
+    if data["current_focus"]:
+        focus = data["focus_task"]
+        if focus:
+            priority_str = f"P{focus['priority']}"
+            console.print(f"[bold cyan]📍 Current Focus:[/bold cyan] {focus['id']} - {focus['title']} ({priority_str})")
+            if focus.get("time_spent"):
+                console.print(f"   [dim]Time spent: {focus['time_spent']}[/dim]")
+        else:
+            console.print(f"[bold cyan]📍 Current Focus:[/bold cyan] {data['current_focus']} [red](not found)[/red]")
+    else:
+        console.print("[dim]No current focus set[/dim]")
+
+    # Section 2: Umbrella Progress (if applicable)
+    if data["umbrella_progress"]:
+        prog = data["umbrella_progress"]
+        bar_filled = int(prog["percent"] / 10)
+        bar_empty = 10 - bar_filled
+        bar = "█" * bar_filled + "░" * bar_empty
+        console.print(f"\n[bold]📊 Progress:[/bold] {prog['parent_id']} - {prog['parent_title']}")
+        console.print(f"   [{bar}] {prog['completed']}/{prog['total']} ({prog['percent']:.0f}%)")
+
+    # Section 3: Interrupted Sessions (show first if any)
+    if data["interrupted_sessions"]:
+        console.print(f"\n[bold yellow]⚠️  Interrupted Sessions ({len(data['interrupted_sessions'])}):[/bold yellow]")
+        for s in data["interrupted_sessions"][:3]:
+            task_info = f" on {s['task_id']}" if s.get("task_id") else ""
+            console.print(f"   • {s['session_id'][:8]}...{task_info} ({s['time_ago']})")
+
+    # Section 4: Priority Tasks (P0s are critical)
+    p0_tasks = data["priority_tasks"]["p0"]
+    p1_tasks = data["priority_tasks"]["p1"]
+
+    if p0_tasks:
+        console.print(f"\n[bold red]🔴 Critical (P0):[/bold red]")
+        for t in p0_tasks[:3]:
+            console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
+
+    if p1_tasks:
+        console.print(f"\n[bold yellow]🟡 High Priority (P1):[/bold yellow]")
+        for t in p1_tasks[:5]:
+            console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
+
+    # Section 5: Work Queue
+    if data["queue"]["count"] > 0:
+        console.print(f"\n[bold]📋 Work Queue ({data['queue']['count']} items):[/bold]")
+        next_task = data["queue"]["next"]
+        if next_task:
+            parent_note = f" (subtask of {next_task['parent_id']})" if next_task.get("parent_id") else ""
+            console.print(f"   [green]Next:[/green] {next_task['id']} - {next_task['title']}{parent_note}")
+
+        # Show a few more queue items
+        for item in data["queue"]["items"][1:4]:
+            console.print(f"   • {item['task_id']} - {item['title']}")
+        if data["queue"]["count"] > 4:
+            console.print(f"   [dim]... and {data['queue']['count'] - 4} more[/dim]")
+    else:
+        console.print("\n[dim]Work queue is empty[/dim]")
+
+    # Section 6: Recent Activity
+    if data["recent_activity"]:
+        console.print(f"\n[bold]📝 Recent Activity:[/bold]")
+        for a in data["recent_activity"][:5]:
+            event = a["event_type"]
+            note_str = f": {a['note'][:50]}..." if a.get("note") and len(a["note"]) > 50 else f": {a['note']}" if a.get("note") else ""
+            console.print(f"   • {a['task_id']} [{event}]{note_str} ({a['time_ago']})")
+
+    # Section 7: Quick suggestions if no focus
+    if not data["current_focus"]:
+        console.print("\n[bold]💡 Suggestions:[/bold]")
+        if p0_tasks:
+            console.print(f"   • Critical P0 needs attention: [bold]{p0_tasks[0]['id']}[/bold]")
+        elif data["queue"]["next"]:
+            console.print(f"   • Continue with queue: [bold]bloon focus {data['queue']['next']['id']}[/bold]")
+        elif p1_tasks:
+            console.print(f"   • Start high priority: [bold]bloon focus {p1_tasks[0]['id']}[/bold]")
+        else:
+            console.print("   • Run [bold]bloon list[/bold] to see all tasks")
+
+    console.print()
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--hours", default=24, help="Hours of recent activity to show (default: 24)")
+def status(json_output, hours):
+    """Show bird's-eye view of work status.
+
+    Displays a dashboard with:
+    - Current focus task
+    - Umbrella/roadmap progress (if working on subtasks)
+    - Critical (P0) and high priority (P1) tasks across all projects
+    - Work queue state
+    - Recent activity
+    - Interrupted sessions needing recovery
+
+    Unlike 'pulse' which checks alignment for ONE task, 'status' shows
+    where you are in the overall flow of work across many tasks.
+
+    \b
+    Examples:
+        bloon status          # Full dashboard
+        bloon status --json   # Machine-readable output
+        bloon status --hours 48  # Show 48h of activity
+    """
+    conn = get_db()
+
+    data = _build_status_data(conn, hours=hours)
+
+    if json_output:
+        click.echo(json.dumps(data, indent=2))
+        return
+
+    _render_status(data)
