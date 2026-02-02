@@ -333,8 +333,9 @@ def test_hook_alignment_update_with_focus():
             result = runner.invoke(main, ["focus", task_id])
             assert result.exit_code == 0
 
-            # Run alignment update
-            result = runner.invoke(main, ["hook", "alignment-update", "--json"])
+            # Run alignment update - must pass --task-id explicitly since
+            # alignment-update no longer falls back to cwd-based lookup (bl-185)
+            result = runner.invoke(main, ["hook", "alignment-update", "--task-id", task_id, "--json"])
             assert result.exit_code == 0
             data = json.loads(result.output)
             assert data["ok"] is True
