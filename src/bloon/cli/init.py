@@ -10,12 +10,18 @@ import click
 from bloon.cli.main import main
 from bloon.cli.common import console, get_db, get_git_context, set_current_task
 from bloon.config import (
+    create_project_config,
     find_project_config,
+    get_default_owner,
+    get_default_priority,
     get_project_settings,
     get_task_autofocus,
     load_project_config,
+    register_project_in_config,
+    suggest_project_prefix,
 )
-from bloon.config import get_default_owner, get_default_priority
+from bloon.cli.common import ensure_project_exists
+from bloon.db import list_projects
 from bloon.db import add_ref, create_task, get_next_task_id, get_project
 from bloon.external_pm import (
     find_stale_shadows,
@@ -85,15 +91,129 @@ def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dic
 
 def _handle_new_project(json_output: bool, yes: bool) -> dict:
     """Handle new/unconfigured project."""
-    if not json_output:
-        console.print("[yellow]No project configuration found.[/yellow]")
-        console.print("\nNew project initialization will be implemented in next step.")
+    import subprocess
+
+    cwd = Path.cwd()
+
+    # Detect default repo name from git or directory
+    repo_name = _detect_repo_name(cwd)
+
+    if json_output:
+        # In JSON mode, just return detection info without prompting
+        return {
+            "ok": True,
+            "project_type": "new",
+            "action": "detected",
+            "suggested_repo": repo_name,
+            "path": str(cwd)
+        }
+
+    # Interactive setup
+    console.print("[yellow]No project configuration found.[/yellow]")
+    console.print()
+    console.print("[bold]Project setup:[/bold]")
+
+    # Prompt for repo name
+    if yes:
+        repo = repo_name
+    else:
+        repo = click.prompt("  Repository name", default=repo_name)
+
+    # Prompt for description
+    if yes:
+        description = f"{repo} project"
+    else:
+        description = click.prompt("  Description", default=f"{repo} project")
+
+    # Suggest and validate prefix
+    existing_prefixes = _get_existing_prefixes()
+    suggested_prefix = suggest_project_prefix(repo, existing_prefixes)
+
+    if yes:
+        prefix = suggested_prefix
+    else:
+        while True:
+            prefix = click.prompt("  Task prefix", default=suggested_prefix)
+            prefix = prefix.lower()
+            if prefix not in existing_prefixes:
+                break
+            console.print(f"  [red]Prefix '{prefix}' already in use. Try another.[/red]")
+
+    # Confirm creation
+    console.print()
+    if not yes:
+        create = click.prompt(
+            "Create project-config.yaml?",
+            type=click.Choice(["Y", "n"], case_sensitive=False),
+            default="Y"
+        )
+        if create.upper() != "Y":
+            return {
+                "ok": False,
+                "project_type": "new",
+                "error": "User cancelled"
+            }
+
+    # Create config file
+    config_path = create_project_config(cwd, repo, description)
+    console.print(f"[green]Created:[/green] {config_path}")
+
+    # Register in global config
+    register_project_in_config(repo, str(cwd), prefix)
+
+    # Ensure project exists in database
+    conn = get_db()
+    ensure_project_exists(conn, repo, prefix)
+    conn.commit()
+
+    console.print(f"[green]Registered:[/green] {repo} (prefix: {prefix})")
+    console.print()
+    console.print(f"Create your first task with: [cyan]bloon add \"Your task\" -p {repo}[/cyan]")
 
     return {
         "ok": True,
         "project_type": "new",
-        "action": "not_implemented_yet"
+        "action": "created",
+        "project": {
+            "name": repo,
+            "prefix": prefix,
+            "path": str(cwd)
+        },
+        "config_path": str(config_path)
     }
+
+
+def _detect_repo_name(path: Path) -> str:
+    """Detect repository name from git remote or directory name."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+
+        if result.returncode == 0:
+            # Parse repo name from git URL
+            url = result.stdout.strip()
+            # Handle git@github.com:user/repo.git or https://github.com/user/repo.git
+            repo = url.rstrip("/").rstrip(".git").split("/")[-1]
+            return repo
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    # Fall back to directory name
+    return path.name
+
+
+def _get_existing_prefixes() -> list[str]:
+    """Get list of existing project prefixes from database."""
+    conn = get_db()
+    projects = list_projects(conn)
+    return [p["prefix"] for p in projects if p.get("prefix")]
 
 
 def _handle_external_pm_project(
