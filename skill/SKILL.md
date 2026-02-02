@@ -1,6 +1,6 @@
 ---
 name: bloon
-description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, attachments, or says "what should I work on", "add a task", "mark done", "attach file to issue", "bloon".
+description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, attachments, shadow tickets, linking to Linear/GitHub, or says "what should I work on", "add a task", "mark done", "attach file to issue", "link to PROJ-XXX", "bloon".
 ---
 
 # Bloon Task Management
@@ -18,6 +18,9 @@ Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a 
 - "check my P0s"
 - "attach [file] to the task/issue"
 - "add screenshot to bl-xxxx"
+- "link to linear" / "connect to PROJ-XXX"
+- "make this a shadow of..."
+- "shadow ticket for [external issue]"
 
 ## Preconditions
 
@@ -655,6 +658,20 @@ bloon shadow PROJ-XXX -p product --note "Initial investigation notes"
 # Shadow a GitHub issue
 bloon shadow owner/repo#123 -p project-name
 ```
+
+### Linking an Existing Task to Linear
+
+If you already have a bloon task and want to link it to a Linear issue (making it a shadow):
+
+```bash
+# Link existing task to Linear issue
+bloon ref pd-38 --add "linear:PROJ-9011|Meeting automation builder"
+
+# Verify the link
+bloon show pd-38  # Shows refs including linear:PROJ-9011
+```
+
+This is how shadow association works under the hood - `bloon shadow` just creates a task and adds the ref in one step. Use `bloon ref --add` when you need to link after the fact.
 
 ### Working with Shadow Tickets
 
