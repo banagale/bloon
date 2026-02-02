@@ -1133,9 +1133,9 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         try:
             from bloon.config import get_project_from_cwd, get_project_settings
             from bloon.external_pm import (
+                find_stale_shadows,
                 get_external_pm_config,
                 get_unshadowed_issues,
-                find_stale_shadows,
             )
 
             project = get_project_from_cwd()
