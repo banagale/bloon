@@ -59,15 +59,34 @@ NORMALIZED_PROMPT=$(echo "$PROMPT" | \
 TASK_PATTERN='[a-zA-Z]{2,4}-[0-9]{1,4}'
 
 # P1 Fix: Preserve mention order with awk instead of sort -u (lexicographic)
-# Extract all task IDs mentioned in the normalized prompt, preserving order
-MENTIONED_TASKS=$(echo "$NORMALIZED_PROMPT" | grep -oE "$TASK_PATTERN" | tr '[:upper:]' '[:lower:]' | awk '!seen[$0]++' | head -5)
+# Extract all potential task IDs mentioned in the normalized prompt, preserving order
+POTENTIAL_TASKS=$(echo "$NORMALIZED_PROMPT" | grep -oE "$TASK_PATTERN" | tr '[:upper:]' '[:lower:]' | awk '!seen[$0]++' | head -5)
 
-if [ -z "$MENTIONED_TASKS" ]; then
-    # No task IDs found in prompt
+if [ -z "$POTENTIAL_TASKS" ]; then
+    # No potential task IDs found in prompt
     exit 0
 fi
 
-# Count how many unique tasks were mentioned
+# Validate each potential task against bloon (filter out false positives like iter-01, aude-501)
+MENTIONED_TASKS=""
+for POTENTIAL in $POTENTIAL_TASKS; do
+    # Quick existence check - only add if bloon knows about it
+    if bloon show "$POTENTIAL" --json >/dev/null 2>&1; then
+        if [ -z "$MENTIONED_TASKS" ]; then
+            MENTIONED_TASKS="$POTENTIAL"
+        else
+            MENTIONED_TASKS="$MENTIONED_TASKS
+$POTENTIAL"
+        fi
+    fi
+done
+
+if [ -z "$MENTIONED_TASKS" ]; then
+    # No valid task IDs found after validation
+    exit 0
+fi
+
+# Count how many validated tasks were mentioned
 TASK_COUNT=$(echo "$MENTIONED_TASKS" | wc -l | tr -d ' ')
 
 # P2 Fix: Only auto-focus when exactly one task ID is mentioned
