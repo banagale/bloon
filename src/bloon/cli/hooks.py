@@ -812,81 +812,81 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
             for t in p0_tasks[:3]
         ]
 
-    # Check for interrupted sessions
-    interrupted = get_interrupted_sessions(conn)
+        # Check for interrupted sessions
+        interrupted = get_interrupted_sessions(conn)
 
-    # If we have a current task, filter to that task's interrupted sessions
-    if result["task_id"]:
-        interrupted = [s for s in interrupted if s.get("task_id") == result["task_id"]]
+        # If we have a current task, filter to that task's interrupted sessions
+        if result["task_id"]:
+            interrupted = [s for s in interrupted if s.get("task_id") == result["task_id"]]
 
-    for sess in interrupted[:2]:
-        session_info = {
-            "session_id": sess["id"],
-            "task_id": sess.get("task_id"),
-            "started_at": sess["started_at"],
-            "context_used_pct": sess.get("context_used_pct"),
-        }
+        for sess in interrupted[:2]:
+            session_info = {
+                "session_id": sess["id"],
+                "task_id": sess.get("task_id"),
+                "started_at": sess["started_at"],
+                "context_used_pct": sess.get("context_used_pct"),
+            }
 
-        # Add task context
-        if sess.get("task_id"):
-            int_task = get_task(conn, sess["task_id"])
-            if int_task:
-                session_info["task"] = {
-                    "id": int_task["id"],
-                    "title": int_task["title"],
-                    "done_when": int_task.get("done_when"),
-                }
-                # Get recent checkpoints
-                comments = get_comments(conn, sess["task_id"])
-                session_info["recent_comments"] = [
-                    {"body": c["body"], "created_at": c["created_at"]}
-                    for c in comments[-3:]
-                ]
+            # Add task context
+            if sess.get("task_id"):
+                int_task = get_task(conn, sess["task_id"])
+                if int_task:
+                    session_info["task"] = {
+                        "id": int_task["id"],
+                        "title": int_task["title"],
+                        "done_when": int_task.get("done_when"),
+                    }
+                    # Get recent checkpoints
+                    comments = get_comments(conn, sess["task_id"])
+                    session_info["recent_comments"] = [
+                        {"body": c["body"], "created_at": c["created_at"]}
+                        for c in comments[-3:]
+                    ]
 
-        result["interrupted_sessions"].append(session_info)
+            result["interrupted_sessions"].append(session_info)
 
-        # If no current task and we have an interrupted session, suggest resuming
-        if not result["task_id"] and sess.get("task_id"):
-            result["task_id"] = sess["task_id"]
-            task = get_task(conn, sess["task_id"])
-            if task:
-                result["focus"] = {
-                    "id": task["id"],
-                    "title": task["title"],
-                    "status": task["status"],
-                    "project": task["project"],
-                    "parent_id": task.get("parent_id"),
-                    "notes": task.get("notes"),
-                    "done_when": task.get("done_when"),
-                }
+            # If no current task and we have an interrupted session, suggest resuming
+            if not result["task_id"] and sess.get("task_id"):
+                result["task_id"] = sess["task_id"]
+                task = get_task(conn, sess["task_id"])
+                if task:
+                    result["focus"] = {
+                        "id": task["id"],
+                        "title": task["title"],
+                        "status": task["status"],
+                        "project": task["project"],
+                        "parent_id": task.get("parent_id"),
+                        "notes": task.get("notes"),
+                        "done_when": task.get("done_when"),
+                    }
 
-    # Get queue state
-    queue_items = queue_list(conn)
-    result["queue"]["count"] = len(queue_items)
-    result["queue"]["items"] = [
-        {"task_id": item["task_id"], "title": item.get("title", ""), "position": item["position"]}
-        for item in queue_items[:5]
-    ]
-
-    # Get next actionable task
-    next_task = queue_next(conn)
-    if next_task:
-        result["queue"]["next"] = {
-            "id": next_task["id"],
-            "title": next_task["title"],
-            "parent_id": next_task.get("parent_id"),
-        }
-
-    # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
-    if (not result["task_id"] and
-        not result["p0_tasks"] and
-        not result["interrupted_sessions"] and
-        result["queue"]["count"] == 0):
-        p1_tasks = list_tasks(conn, priority=1, status="open")
-        result["p1_suggestions"] = [
-            {"id": t["id"], "title": t["title"], "project": t["project"]}
-            for t in p1_tasks[:3]
+        # Get queue state
+        queue_items = queue_list(conn)
+        result["queue"]["count"] = len(queue_items)
+        result["queue"]["items"] = [
+            {"task_id": item["task_id"], "title": item.get("title", ""), "position": item["position"]}
+            for item in queue_items[:5]
         ]
+
+        # Get next actionable task
+        next_task = queue_next(conn)
+        if next_task:
+            result["queue"]["next"] = {
+                "id": next_task["id"],
+                "title": next_task["title"],
+                "parent_id": next_task.get("parent_id"),
+            }
+
+        # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
+        if (not result["task_id"] and
+            not result["p0_tasks"] and
+            not result["interrupted_sessions"] and
+            result["queue"]["count"] == 0):
+            p1_tasks = list_tasks(conn, priority=1, status="open")
+            result["p1_suggestions"] = [
+                {"id": t["id"], "title": t["title"], "project": t["project"]}
+                for t in p1_tasks[:3]
+            ]
 
         # Start the session
         try:
