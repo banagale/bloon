@@ -10,6 +10,9 @@
 # 2. Make it executable: chmod +x .claude/hooks/bloon-prompt-detect.sh
 # 3. Add to .claude/settings.json under hooks.UserPromptSubmit
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 # Fail-open: hooks must never break the prompt flow
 # We do NOT use set -e; instead we guard commands and always exit 0
 

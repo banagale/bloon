@@ -8,6 +8,9 @@
 #
 # Install via: bloon hooks install
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 set -e
 
 # Read JSON input

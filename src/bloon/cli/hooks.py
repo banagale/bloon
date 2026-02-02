@@ -2,6 +2,7 @@
 
 import importlib.resources
 import json
+import re
 import shutil
 import stat
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import click
 
+from bloon import __version__ as BLOON_VERSION
 from bloon.cli.common import console, error_console
 from bloon.cli.main import main
 
@@ -166,6 +168,27 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
     return result
 
 
+def get_hook_version(hooks_dir: Path) -> str | None:
+    """Extract version from installed hooks.
+
+    Reads bloon-session-start.sh as the canonical version source.
+    Returns the version string or None if not found/unreadable.
+    """
+    hook_file = hooks_dir / "bloon-session-start.sh"
+    if not hook_file.exists():
+        return None
+
+    try:
+        content = hook_file.read_text()
+        match = re.search(r'^BLOON_HOOKS_VERSION="([^"]*)"', content, re.MULTILINE)
+        if match:
+            return match.group(1)
+    except Exception:
+        pass
+
+    return None
+
+
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
     """Install git post-commit hook to current repo.
 
@@ -276,7 +299,7 @@ def hooks_install(use_global, use_git, force, json_output):
     # Create hooks directory
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy hook files
+    # Copy hook files with version injection
     for hook_file in HOOK_FILES:
         source_path = source_dir / hook_file
         target_path = hooks_dir / hook_file
@@ -290,7 +313,20 @@ def hooks_install(use_global, use_git, force, json_output):
             continue
 
         try:
-            shutil.copy2(source_path, target_path)
+            # Read source content and inject current version
+            content = source_path.read_text()
+
+            # Replace version marker with current package version
+            content = re.sub(
+                r'^BLOON_HOOKS_VERSION="[^"]*"',
+                f'BLOON_HOOKS_VERSION="{BLOON_VERSION}"',
+                content,
+                flags=re.MULTILINE
+            )
+
+            # Write modified content
+            target_path.write_text(content)
+
             # Make executable
             mode = target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
             target_path.chmod(mode)
@@ -405,6 +441,176 @@ def hooks_install(use_global, use_git, force, json_output):
         console.print("[green]Done![/green] Restart Claude Code for hooks to take effect.")
 
 
+@hooks.command("version")
+@click.option("--bundled", is_flag=True, help="Output only bundled version (for shell consumption)")
+@click.option("--json", "json_output", is_flag=True, help="Full JSON output with all version info")
+def hooks_version(bundled, json_output):
+    """Show hook version information.
+
+    Reports the bundled hooks version and installed versions.
+
+    \\b
+    Examples:
+        bloon hooks version           # Human-readable output
+        bloon hooks version --bundled # Just the version string
+        bloon hooks version --json    # Full JSON with all info
+    """
+    project_hooks_dir = Path.cwd() / ".claude" / "hooks"
+    global_hooks_dir = Path.home() / ".claude" / "hooks"
+
+    project_version = get_hook_version(project_hooks_dir)
+    global_version = get_hook_version(global_hooks_dir)
+
+    if bundled:
+        # Shell-friendly output: just the version string
+        click.echo(BLOON_VERSION)
+        return
+
+    if json_output:
+        result = {
+            "bundled": BLOON_VERSION,
+            "project": project_version,
+            "global": global_version,
+            "project_stale": project_version is not None and project_version != BLOON_VERSION,
+            "global_stale": global_version is not None and global_version != BLOON_VERSION,
+        }
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    # Human-readable output
+    console.print(f"Bundled hooks version: [bold]{BLOON_VERSION}[/bold]")
+
+    if project_version:
+        if project_version == BLOON_VERSION:
+            console.print(f"Project hooks: [green]{project_version}[/green] (current)")
+        else:
+            console.print(f"Project hooks: [yellow]{project_version}[/yellow] (stale)")
+    else:
+        console.print("Project hooks: [dim]not installed[/dim]")
+
+    if global_version:
+        if global_version == BLOON_VERSION:
+            console.print(f"Global hooks: [green]{global_version}[/green] (current)")
+        else:
+            console.print(f"Global hooks: [yellow]{global_version}[/yellow] (stale)")
+    else:
+        console.print("Global hooks: [dim]not installed[/dim]")
+
+
+@hooks.command("check")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def hooks_check(json_output):
+    """Check for stale hooks.
+
+    Compares installed hook versions against the bundled version
+    and provides recommendations for updating.
+
+    \\b
+    Examples:
+        bloon hooks check        # Human-readable output
+        bloon hooks check --json # JSON output
+    """
+    project_hooks_dir = Path.cwd() / ".claude" / "hooks"
+    global_hooks_dir = Path.home() / ".claude" / "hooks"
+
+    def check_hooks_dir(hooks_dir: Path) -> dict:
+        """Check all hooks in a directory for version info."""
+        result = {
+            "path": str(hooks_dir),
+            "exists": hooks_dir.exists(),
+            "hooks": {},
+            "any_stale": False,
+            "any_missing_marker": False,
+        }
+
+        if not hooks_dir.exists():
+            return result
+
+        for hook_file in HOOK_FILES:
+            hook_path = hooks_dir / hook_file
+            if not hook_path.exists():
+                continue
+
+            try:
+                content = hook_path.read_text()
+                match = re.search(r'^BLOON_HOOKS_VERSION="([^"]*)"', content, re.MULTILINE)
+                if match:
+                    version = match.group(1)
+                    stale = version != BLOON_VERSION
+                    result["hooks"][hook_file] = {
+                        "version": version,
+                        "stale": stale,
+                    }
+                    if stale:
+                        result["any_stale"] = True
+                else:
+                    result["hooks"][hook_file] = {
+                        "version": None,
+                        "stale": None,
+                    }
+                    result["any_missing_marker"] = True
+            except Exception:
+                result["hooks"][hook_file] = {
+                    "version": None,
+                    "stale": None,
+                    "error": "unreadable",
+                }
+
+        return result
+
+    project_result = check_hooks_dir(project_hooks_dir)
+    global_result = check_hooks_dir(global_hooks_dir)
+
+    # Determine recommendation
+    recommendation = None
+    if project_result["any_stale"] or project_result["any_missing_marker"]:
+        recommendation = "bloon hooks install --force"
+    elif global_result["any_stale"] or global_result["any_missing_marker"]:
+        recommendation = "bloon hooks install --global --force"
+
+    if json_output:
+        result = {
+            "bundled_version": BLOON_VERSION,
+            "project": project_result,
+            "global": global_result,
+            "recommendation": recommendation,
+        }
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    # Human-readable output
+    console.print(f"Bundled version: [bold]{BLOON_VERSION}[/bold]")
+    console.print()
+
+    def print_hooks_status(label: str, result: dict):
+        console.print(f"[bold]{label}[/bold] ({result['path']}):")
+        if not result["exists"]:
+            console.print("  [dim]Not installed[/dim]")
+            return
+
+        if not result["hooks"]:
+            console.print("  [dim]No hooks found[/dim]")
+            return
+
+        for hook_file, info in result["hooks"].items():
+            version = info.get("version")
+            stale = info.get("stale")
+            if version is None:
+                console.print(f"  {hook_file}: [yellow](no version marker)[/yellow]")
+            elif stale:
+                console.print(f"  {hook_file}: [yellow]{version}[/yellow] (stale)")
+            else:
+                console.print(f"  {hook_file}: [green]{version}[/green] (current)")
+
+    print_hooks_status("Project hooks", project_result)
+    console.print()
+    print_hooks_status("Global hooks", global_result)
+
+    if recommendation:
+        console.print()
+        console.print(f"[yellow]Recommendation:[/yellow] Run '{recommendation}' to update hooks.")
+
+
 @hooks.command("list")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def hooks_list(json_output):
@@ -449,7 +655,8 @@ def hooks_list(json_output):
 def hooks_status(json_output):
     """Check hook installation status.
 
-    Shows which hooks are installed in the current project.
+    Shows which hooks are installed in the current project,
+    including version information.
     """
     project_dir = Path.cwd() / ".claude"
     global_dir = Path.home() / ".claude"
@@ -464,6 +671,9 @@ def hooks_status(json_output):
             "hooks_dir_exists": hooks_dir.exists(),
             "settings_exists": settings_file.exists(),
             "installed_hooks": [],
+            "version": None,
+            "bundled_version": BLOON_VERSION,
+            "stale": None,
         }
 
         if hooks_dir.exists():
@@ -471,6 +681,12 @@ def hooks_status(json_output):
                 hook_path = hooks_dir / hook_file
                 if hook_path.exists():
                     result["installed_hooks"].append(hook_file)
+
+            # Get version from installed hooks
+            version = get_hook_version(hooks_dir)
+            result["version"] = version
+            if version is not None:
+                result["stale"] = version != BLOON_VERSION
 
         return result
 
@@ -492,7 +708,23 @@ def hooks_status(json_output):
 
         if status["installed_hooks"]:
             installed_count = len(status['installed_hooks'])
-            console.print(f"  [green]Hooks installed:[/green] {installed_count}/{len(HOOK_FILES)}")
+
+            # Build version suffix
+            version = status.get("version")
+            if version is None:
+                version_suffix = " (no version marker)"
+                version_color = "yellow"
+            elif status.get("stale"):
+                version_suffix = f" (version: {version}, stale)"
+                version_color = "yellow"
+            else:
+                version_suffix = f" (version: {version}, current)"
+                version_color = "green"
+
+            console.print(
+                f"  [{version_color}]Hooks installed:[/{version_color}] "
+                f"{installed_count}/{len(HOOK_FILES)}{version_suffix}"
+            )
             for h in status["installed_hooks"]:
                 console.print(f"    [dim]+ {h}[/dim]")
             missing = set(HOOK_FILES) - set(status["installed_hooks"])

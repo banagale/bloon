@@ -5,6 +5,9 @@
 # Install via: bloon hooks install --git
 # Or manually: cp bloon-git-post-commit.sh .git/hooks/post-commit
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 set -e
 
 # Find the current task from .claude/current-task
