@@ -59,10 +59,28 @@ class AliasedGroup(click.Group):
                 parts = alias_target.split()
                 subcmd = click.Group.get_command(self, ctx, parts[0])
                 if subcmd and hasattr(subcmd, "get_command"):
-                    return subcmd.get_command(ctx, parts[1])
-            return click.Group.get_command(self, ctx, alias_target)
+                    target_cmd = subcmd.get_command(ctx, parts[1])
+                    canonical = f"{parts[0]} {parts[1]}"
+                else:
+                    return None
+            else:
+                target_cmd = click.Group.get_command(self, ctx, alias_target)
+                canonical = alias_target
+
+            if target_cmd:
+                return self._wrap_with_alias_note(target_cmd, cmd_name, canonical)
 
         return None
+
+    def _wrap_with_alias_note(self, cmd, alias_name, canonical_name):
+        """Wrap a command to show alias info in help."""
+        # Add note to epilog
+        alias_note = f"\nNote: '{alias_name}' is an alias for 'bloon {canonical_name}'."
+        if cmd.epilog:
+            cmd.epilog = cmd.epilog + alias_note
+        else:
+            cmd.epilog = alias_note
+        return cmd
 
     def resolve_command(self, ctx, args):
         """Override to provide helpful error messages for unknown commands."""
