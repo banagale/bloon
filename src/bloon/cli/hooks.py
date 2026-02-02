@@ -1140,9 +1140,11 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         # Track whether task was explicitly provided vs auto-detected
         task_from_arg = task_id is not None
 
-        # Use provided task_id or read from current-task file
-        if not task_id:
-            task_id = get_current_task()
+        # NOTE: We do NOT fall back to get_current_task() here because:
+        # 1. The shell hook already reads from $CWD/.claude/current-task (project-scoped)
+        # 2. Python's get_current_task() uses Path.cwd() which may differ from hook's CWD
+        # 3. This caused focus to "bleed" across projects (bl-185)
+        # If shell hook didn't find a task, we shouldn't try to find one either.
 
         # Validate task exists if provided
         if task_id:
@@ -1347,8 +1349,9 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
 
 @hook.command("alignment-update")
+@click.option("--task-id", help="Current task ID (from .claude/current-task)")
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
-def hook_alignment_update(json_output):
+def hook_alignment_update(task_id, json_output):
     """Lightweight alignment update for PostToolUse hooks (internal).
 
     Updates session-state.json with current alignment based on drift detection.
@@ -1361,6 +1364,9 @@ def hook_alignment_update(json_output):
     - ⚪ unknown: No focus set
 
     ALWAYS outputs valid JSON, even on errors (fail-open for hook reliability).
+
+    NOTE: The shell hooks should pass --task-id explicitly since Python's cwd
+    may differ from the hook's CWD (bl-185).
     """
     result = {
         "ok": True,
@@ -1370,11 +1376,14 @@ def hook_alignment_update(json_output):
     }
 
     try:
-        from bloon.cli.common import get_current_task, get_db
+        from bloon.cli.common import get_db
         from bloon.drift import update_drift_state
 
-        # Get current focus
-        focus_id = get_current_task()
+        # NOTE: We do NOT fall back to get_current_task() here because:
+        # 1. The shell hook should read from $CWD/.claude/current-task (project-scoped)
+        # 2. Python's get_current_task() uses Path.cwd() which may differ from hook's CWD
+        # 3. This caused focus to "bleed" across projects (bl-185)
+        focus_id = task_id
         result["focus_task_id"] = focus_id
 
         if focus_id:
