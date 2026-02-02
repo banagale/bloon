@@ -946,3 +946,200 @@ def test_cli_attach_json_output():
         assert data["status"] == "attached"
         assert "hash" in data
         assert len(data["hash"]) == 64  # SHA-256 hex length
+
+
+def test_cli_attachment_show_by_hash():
+    """Test showing attachment by hash prefix."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show hash test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "showme.txt"
+        content = "show by hash content"
+        test_file.write_text(content)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        hash_prefix = data["hash"][:8]
+
+        # Show by hash prefix
+        result = runner.invoke(main, ["attachment", "show", hash_prefix])
+        assert result.exit_code == 0
+        assert result.output == content
+
+
+def test_cli_attachment_show_by_task_and_filename():
+    """Test showing attachment by task ID and filename."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show task+file test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "design-spec.md"
+        content = "# Design Spec\n\nThis is the design spec."
+        test_file.write_text(content)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+        assert result.exit_code == 0
+
+        # Show by task ID and filename (full match)
+        result = runner.invoke(main, ["attachment", "show", task_id, "design-spec.md"])
+        assert result.exit_code == 0
+        assert result.output == content
+
+
+def test_cli_attachment_show_by_task_and_partial_filename():
+    """Test showing attachment by task ID and partial filename."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show partial test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "design-spec.md"
+        content = "# Partial Match Test"
+        test_file.write_text(content)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+        assert result.exit_code == 0
+
+        # Show by task ID and partial filename
+        result = runner.invoke(main, ["attachment", "show", task_id, "design"])
+        assert result.exit_code == 0
+        assert result.output == content
+
+
+def test_cli_attachment_show_colon_syntax():
+    """Test showing attachment using colon syntax (task:filename)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show colon test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "notes.txt"
+        content = "Notes content"
+        test_file.write_text(content)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+        assert result.exit_code == 0
+
+        # Show using colon syntax
+        result = runner.invoke(main, ["attachment", "show", f"{task_id}:notes.txt"])
+        assert result.exit_code == 0
+        assert result.output == content
+
+
+def test_cli_attachment_show_multiple_matches_error():
+    """Test that multiple matching filenames produces helpful error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show multi test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach multiple files with similar names
+        test_file1 = Path(tmpdir) / "design-v1.md"
+        test_file1.write_text("Version 1")
+        test_file2 = Path(tmpdir) / "design-v2.md"
+        test_file2.write_text("Version 2")
+
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file1)])
+        runner.invoke(main, ["attachment", "add", task_id, str(test_file2)])
+
+        # Try to show with ambiguous pattern
+        result = runner.invoke(main, ["attachment", "show", task_id, "design"])
+        assert result.exit_code == 1
+        assert "matches 2 attachments" in result.output
+
+
+def test_cli_attachment_show_not_found_error():
+    """Test helpful error when attachment not found by filename."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Show notfound test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Try to show non-existent attachment
+        result = runner.invoke(main, ["attachment", "show", task_id, "nonexistent.txt"])
+        assert result.exit_code == 1
+        assert "no attachment matching" in result.output
+
+
+def test_lookup_attachment_by_task_and_filename():
+    """Test the lookup_attachment_by_task_and_filename function."""
+    from bloon.db import (
+        create_project,
+        create_task,
+        get_connection,
+        init_db,
+        lookup_attachment_by_task_and_filename,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Test task", "test")
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "readme.md"
+        test_file.write_bytes(b"readme content")
+
+        file_hash, _, _ = add_attachment(conn, test_file, db_path)
+        link_attachment(conn, "te-1", file_hash, original_name="readme.md")
+
+        # Look up by exact name
+        found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-1", "readme.md")
+        assert error is None
+        assert found_hash == file_hash
+
+        # Look up by partial name
+        found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-1", "read")
+        assert error is None
+        assert found_hash == file_hash
+
+        # Look up with wrong task
+        found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-999", "readme")
+        assert found_hash is None
+        assert "not found" in error
+
+        # Look up non-existent file
+        found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-1", "nonexistent")
+        assert found_hash is None
+        assert "no attachment matching" in error
