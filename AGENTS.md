@@ -74,6 +74,25 @@ By default, `bloon init` auto-sets focus to the highest priority in-progress tas
 - `--no-focus` flag to skip auto-focus
 - `task.autofocus: false` in project-config.yaml to disable permanently for a project
 
+### /work-alignment Skill
+
+For deeper project state analysis, use the `/work-alignment` skill. This provides LLM-powered synthesis of multiple data sources into a workflow roadmap.
+
+**Trigger phrases:**
+- `/work-alignment`
+- "where are we at"
+- "help me get oriented"
+- "workflow roadmap"
+
+The skill gathers data from `bloon init --json`, git history, and optionally Contextify, then produces a synthesized report with:
+- Project state summary
+- Recent context and commit themes
+- Current focus analysis
+- Recommended next steps
+- Context gaps
+
+Use this when returning to a project after time away, feeling lost, or needing AI-synthesized recommendations beyond raw data.
+
 ## Claude Code Hooks
 
 Bloon integrates with Claude Code via lifecycle hooks for session tracking.
