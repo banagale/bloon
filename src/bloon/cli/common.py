@@ -605,8 +605,14 @@ def clear_current_task() -> None:
 # Session state file utilities
 # =============================================================================
 
-import fcntl
 import tempfile
+
+# fcntl is POSIX-only; guard for Windows compatibility
+try:
+    import fcntl
+    HAS_FCNTL = True
+except ImportError:
+    HAS_FCNTL = False
 
 
 def get_session_state_file() -> Path:
@@ -626,11 +632,32 @@ def get_session_state() -> Optional[dict]:
     return None
 
 
+def _atomic_write_state(state_file: Path, state: dict) -> None:
+    """Write state to file atomically using temp file + rename."""
+    fd, temp_path = tempfile.mkstemp(
+        dir=state_file.parent,
+        prefix=".session-state-",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f, indent=2)
+        os.replace(temp_path, state_file)
+    except Exception:
+        # Clean up temp file on error
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+
+
 def update_session_state(**updates) -> dict:
     """Update session state file atomically, merging with existing state.
 
-    Uses file locking to prevent concurrent write corruption and
-    atomic rename to prevent partial writes.
+    Uses file locking (POSIX) to prevent concurrent write corruption and
+    atomic rename to prevent partial writes. On Windows, uses atomic rename
+    only (best-effort concurrent safety).
 
     Args:
         **updates: Key-value pairs to merge into state
@@ -641,47 +668,33 @@ def update_session_state(**updates) -> dict:
     state_file = get_session_state_file()
     state_file.parent.mkdir(parents=True, exist_ok=True)
 
-    lock_file = state_file.parent / "session-state.lock"
+    def do_update() -> dict:
+        """Read, merge, and write state."""
+        state = get_session_state() or {}
 
-    # Use file locking for safe concurrent access
-    with open(lock_file, "w") as lock:
-        try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        for key, value in updates.items():
+            if value is None:
+                state.pop(key, None)
+            elif isinstance(value, dict) and isinstance(state.get(key), dict):
+                state[key] = {**state[key], **value}
+            else:
+                state[key] = value
 
-            # Read existing state
-            state = get_session_state() or {}
+        _atomic_write_state(state_file, state)
+        return state
 
-            # Merge updates
-            for key, value in updates.items():
-                if value is None:
-                    state.pop(key, None)
-                elif isinstance(value, dict) and isinstance(state.get(key), dict):
-                    # Deep merge for nested dicts
-                    state[key] = {**state[key], **value}
-                else:
-                    state[key] = value
-
-            # Atomic write: write to temp file then rename
-            fd, temp_path = tempfile.mkstemp(
-                dir=state_file.parent,
-                prefix=".session-state-",
-                suffix=".tmp",
-            )
+    if HAS_FCNTL:
+        # POSIX: use file locking for concurrent safety
+        lock_file = state_file.parent / "session-state.lock"
+        with open(lock_file, "w") as lock:
             try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(state, f, indent=2)
-                os.replace(temp_path, state_file)
-            except Exception:
-                # Clean up temp file on error
-                try:
-                    os.unlink(temp_path)
-                except OSError:
-                    pass
-                raise
-
-            return state
-        finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                return do_update()
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    else:
+        # Windows/fallback: atomic write only (no locking)
+        return do_update()
 
 
 def clear_session_state() -> None:

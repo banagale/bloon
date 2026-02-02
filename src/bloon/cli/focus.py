@@ -98,6 +98,14 @@ def focus(task_id, json_output):
     # Get previous focus for transition logging
     previous_focus = get_current_task()
 
+    # Log state transition BEFORE updating session state (P0 fix: preserves
+    # old started_at for accurate duration calculation)
+    try:
+        from bloon.focus_inference import log_focus_transition
+        log_focus_transition(previous_focus, task_id, source="manual")
+    except ImportError:
+        pass
+
     set_current_task(task_id)
 
     # Log focus event (only use session_id if it exists in DB)
@@ -107,7 +115,7 @@ def focus(task_id, json_output):
     add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
 
-    # Update session state file for status bar
+    # Update session state file for status bar (AFTER transition logging)
     update_session_state(
         session_id=session_id,
         focus={
@@ -118,13 +126,6 @@ def focus(task_id, json_output):
         alignment="unknown",  # Will be updated by pulse/drift detection
         last_focus_change=datetime.now().isoformat(),
     )
-
-    # Log state transition for focus inference tracking
-    try:
-        from bloon.focus_inference import log_focus_transition
-        log_focus_transition(previous_focus, task_id, source="manual")
-    except ImportError:
-        pass
 
     if json_output:
         output = {
@@ -150,19 +151,21 @@ def unfocus(json_output):
     current = get_current_task()
 
     if current:
-        clear_current_task()
-        # Update session state to clear focus
-        update_session_state(
-            focus=None,
-            alignment=None,
-            last_focus_change=datetime.now().isoformat(),
-        )
-        # Log state transition
+        # Log state transition BEFORE clearing focus (P0 fix: preserves
+        # old started_at for accurate duration calculation)
         try:
             from bloon.focus_inference import log_focus_transition
             log_focus_transition(current, None, source="manual")
         except ImportError:
             pass
+
+        clear_current_task()
+        # Update session state to clear focus (AFTER transition logging)
+        update_session_state(
+            focus=None,
+            alignment=None,
+            last_focus_change=datetime.now().isoformat(),
+        )
         if json_output:
             click.echo(json.dumps({"cleared": current}))
         else:
@@ -402,26 +405,20 @@ def focus_history(json_output):
         bloon focus-history          # Show history
         bloon focus-history --json   # Machine-readable output
     """
+    from bloon.cli.common import get_session_state, get_session_state_file
     from bloon.focus_inference import (
         format_focus_summary,
         get_time_on_task,
     )
 
-    state_file = Path.home() / ".bloon" / "session-state.json"
-    if not state_file.exists():
+    state_file = get_session_state_file()
+    state = get_session_state()
+
+    if state is None:
         if json_output:
             click.echo(json.dumps({"transitions": [], "focus": None}))
         else:
-            console.print("[dim]No focus history yet[/dim]")
-        return
-
-    try:
-        state = json.loads(state_file.read_text())
-    except (json.JSONDecodeError, IOError):
-        if json_output:
-            click.echo(json.dumps({"error": "Failed to read session state"}))
-        else:
-            error_console.print("[red]Failed to read session state[/red]")
+            console.print(f"[dim]No focus history yet ({state_file})[/dim]")
         return
 
     if json_output:
