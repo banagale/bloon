@@ -312,6 +312,13 @@ if [ -n "$CLAUDE_ENV_FILE" ]; then
     fi
 fi
 
+# ============================================================================
+# Initialize alignment state for status line (bl-179)
+# Runs in background so it doesn't slow down session start
+# ============================================================================
+
+(bloon hook alignment-update --json >/dev/null 2>&1) &
+
 # Prepend stale warning to context if present (bl-168)
 if [ -n "$STALE_WARNING" ]; then
     CONTEXT="${STALE_WARNING}

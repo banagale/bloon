@@ -280,3 +280,65 @@ def test_remove_project_local_bloon_hooks_missing_file():
 
         assert result["cleaned"] is False
         assert result["error"] is None
+
+
+def test_hook_alignment_update_no_focus():
+    """Test alignment update with no focus set (bl-179)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        bloon_dir = Path(tmpdir) / ".bloon"
+        bloon_dir.mkdir()
+
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "HOME": tmpdir,
+        }
+
+        # Run alignment update with no focus
+        with runner.isolated_filesystem(temp_dir=tmpdir):
+            result = runner.invoke(main, ["hook", "alignment-update", "--json"])
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["ok"] is True
+            assert data["alignment"] == "unknown"
+            assert data["focus_task_id"] is None
+
+
+def test_hook_alignment_update_with_focus():
+    """Test alignment update with a focused task (bl-179)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        bloon_dir = Path(tmpdir) / ".bloon"
+        bloon_dir.mkdir()
+
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "HOME": tmpdir,
+        }
+
+        with runner.isolated_filesystem(temp_dir=tmpdir):
+            # Create a task and project
+            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Extract task ID
+            import re
+            match = re.search(r"(te-\d+)", result.output)
+            assert match is not None
+            task_id = match.group(1)
+
+            # Focus on the task
+            result = runner.invoke(main, ["focus", task_id])
+            assert result.exit_code == 0
+
+            # Run alignment update
+            result = runner.invoke(main, ["hook", "alignment-update", "--json"])
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["ok"] is True
+            assert data["focus_task_id"] == task_id
+            # Alignment should be "on_track" since we just focused (no time has passed)
+            assert data["alignment"] in ("on_track", "unknown")
+            assert "signals" in data
