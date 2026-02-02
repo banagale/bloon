@@ -12,8 +12,9 @@ from pathlib import Path
 import click
 
 from bloon import __version__ as BLOON_VERSION
-from bloon.cli.common import console, error_console
+from bloon.cli.common import console, error_console, get_db
 from bloon.cli.main import main
+from bloon.db import list_projects
 
 # =============================================================================
 # Constants
@@ -187,6 +188,117 @@ def get_hook_version(hooks_dir: Path) -> str | None:
         pass
 
     return None
+
+
+def remove_project_local_bloon_hooks(settings_path: Path) -> dict:
+    """Remove bloon hook references from a project's settings.json.
+
+    This is called during --global install to clean up project-local
+    hook references that would conflict with global hooks.
+
+    Returns dict with:
+        - cleaned: bool - whether any hooks were removed
+        - hooks_removed: int - count of hook entries removed
+        - error: str | None - error message if failed
+    """
+    result = {"cleaned": False, "hooks_removed": 0, "error": None}
+
+    if not settings_path.exists():
+        return result
+
+    try:
+        with open(settings_path) as f:
+            settings = json.load(f)
+    except Exception as e:
+        result["error"] = f"Failed to read: {e}"
+        return result
+
+    if "hooks" not in settings:
+        return result
+
+    # Pattern to match bloon hook commands
+    # e.g., "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh
+    bloon_hook_pattern = re.compile(
+        r'\$CLAUDE_PROJECT_DIR["\']?/\.claude/hooks/bloon-'
+    )
+
+    hooks_removed = 0
+    modified = False
+
+    for hook_type, hook_entries in list(settings["hooks"].items()):
+        new_entries = []
+        for entry in hook_entries:
+            new_hooks = []
+            for hook in entry.get("hooks", []):
+                command = hook.get("command", "")
+                if bloon_hook_pattern.search(command):
+                    hooks_removed += 1
+                    modified = True
+                else:
+                    new_hooks.append(hook)
+
+            if new_hooks:
+                new_entries.append({**entry, "hooks": new_hooks})
+            elif entry.get("hooks"):
+                # Entry had hooks but all were removed
+                modified = True
+
+        if new_entries:
+            settings["hooks"][hook_type] = new_entries
+        else:
+            # All entries removed for this hook type
+            del settings["hooks"][hook_type]
+            modified = True
+
+    # Clean up empty hooks dict
+    if not settings["hooks"]:
+        del settings["hooks"]
+        modified = True
+
+    if modified:
+        try:
+            with open(settings_path, "w") as f:
+                json.dump(settings, f, indent=2)
+                f.write("\n")
+            result["cleaned"] = True
+            result["hooks_removed"] = hooks_removed
+        except Exception as e:
+            result["error"] = f"Failed to write: {e}"
+
+    return result
+
+
+def cleanup_project_local_hooks() -> list[dict]:
+    """Scan all registered projects and clean up local bloon hook references.
+
+    Returns list of dicts describing what was cleaned up in each project.
+    """
+    results = []
+
+    try:
+        conn = get_db()
+        projects = list_projects(conn)
+    except Exception:
+        return results
+
+    for project in projects:
+        project_path = project.get("path")
+        if not project_path:
+            continue
+
+        settings_path = Path(project_path) / ".claude" / "settings.json"
+        if not settings_path.exists():
+            continue
+
+        cleanup_result = remove_project_local_bloon_hooks(settings_path)
+        if cleanup_result["cleaned"] or cleanup_result["error"]:
+            results.append({
+                "project": project["name"],
+                "path": str(settings_path),
+                **cleanup_result,
+            })
+
+    return results
 
 
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
@@ -374,6 +486,16 @@ def hooks_install(use_global, use_git, force, json_output):
         if git_hook_result.get("error"):
             errors.append(f"Git hook: {git_hook_result['error']}")
 
+    # Clean up project-local hook references when installing globally
+    # This prevents conflicts where projects have settings.json pointing to
+    # non-existent local hooks (bl-172)
+    cleanup_results = []
+    if use_global:
+        cleanup_results = cleanup_project_local_hooks()
+        for cr in cleanup_results:
+            if cr.get("error"):
+                errors.append(f"Cleanup {cr['project']}: {cr['error']}")
+
     result = {
         "target_dir": str(target_dir),
         "hooks_installed": installed,
@@ -384,6 +506,7 @@ def hooks_install(use_global, use_git, force, json_output):
         "daemon_loaded": daemon_result.get("loaded") if daemon_result else False,
         "git_hook_installed": git_hook_result.get("installed", False),
         "git_hook_skipped": git_hook_result.get("skipped", False),
+        "projects_cleaned": [cr for cr in cleanup_results if cr.get("cleaned")],
         "errors": errors,
     }
 
@@ -428,6 +551,19 @@ def hooks_install(use_global, use_git, force, json_output):
             console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
         elif git_hook_result.get("not_git"):
             console.print("[yellow]Not a git repository[/yellow] - skipping git hook")
+
+    # Report project cleanup (global install only)
+    cleaned_projects = [cr for cr in cleanup_results if cr.get("cleaned")]
+    if cleaned_projects:
+        console.print()
+        console.print(
+            f"[green]Cleaned up local hook references[/green] in "
+            f"{len(cleaned_projects)} project(s):"
+        )
+        for cr in cleaned_projects:
+            console.print(
+                f"  [dim]- {cr['project']}: removed {cr['hooks_removed']} hook ref(s)[/dim]"
+            )
 
     if errors:
         for err in errors:
