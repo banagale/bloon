@@ -81,11 +81,11 @@ def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dic
 
     if pm_config:
         return _handle_external_pm_project(
-            project_name, pm_config, json_output, yes, no_focus, status
+            project_name, pm_config, project_config, json_output, yes, no_focus, status
         )
     else:
         return _handle_bloon_only_project(
-            project_name, json_output, yes, no_focus
+            project_name, project_config, json_output, yes, no_focus
         )
 
 
@@ -216,9 +216,25 @@ def _get_existing_prefixes() -> list[str]:
     return [p["prefix"] for p in projects if p.get("prefix")]
 
 
+def _get_autofocus_from_config(project_config: dict) -> bool:
+    """Get autofocus setting from project config, defaulting to True.
+
+    Args:
+        project_config: Dict loaded from project-config.yaml
+
+    Returns:
+        True if autofocus is enabled (default), False if disabled
+    """
+    task_config = project_config.get("task", {})
+    if not isinstance(task_config, dict):
+        return True
+    return task_config.get("autofocus", True)
+
+
 def _handle_external_pm_project(
     project_name: str,
     pm_config,
+    project_config: dict,
     json_output: bool,
     yes: bool,
     no_focus: bool,
@@ -293,8 +309,8 @@ def _handle_external_pm_project(
     focus_task = _select_focus_task(conn, project_name)
 
     # Determine if we should auto-set focus
-    project_settings = get_project_settings(project_name)
-    autofocus_enabled = get_task_autofocus(project_settings)
+    # Use project_config directly since it was loaded from cwd
+    autofocus_enabled = _get_autofocus_from_config(project_config)
     should_focus = focus_task and not no_focus and autofocus_enabled
 
     # Set focus if appropriate
@@ -378,6 +394,7 @@ def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
 
 def _handle_bloon_only_project(
     project_name: str,
+    project_config: dict,
     json_output: bool,
     yes: bool,
     no_focus: bool
@@ -395,8 +412,8 @@ def _handle_bloon_only_project(
     focus_task = _select_focus_task(conn, project_name)
 
     # Determine if we should auto-set focus
-    project_settings = get_project_settings(project_name)
-    autofocus_enabled = get_task_autofocus(project_settings)
+    # Use project_config directly since it was loaded from cwd
+    autofocus_enabled = _get_autofocus_from_config(project_config)
     should_focus = focus_task and not no_focus and autofocus_enabled
 
     # Set focus if appropriate
