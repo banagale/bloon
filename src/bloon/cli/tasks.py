@@ -759,7 +759,7 @@ def show(task_id, json_output, full):
         console.print(f"\n[bold]Attachments ({len(attachments)}):[/bold]")
         for att in attachments:
             hash_prefix = att["hash"][:8]
-            name = att.get("original_name") or "(unnamed)"
+            name = att.get("filename") or att.get("original_name") or "(unnamed)"
             label = f' "{att["label"]}"' if att.get("label") else ""
             size = format_size(att["size"])
             storage = att.get("storage", "unknown")

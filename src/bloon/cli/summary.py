@@ -237,13 +237,19 @@ def summary(task_id, context_pct, attach, json_output):
     attachment_hash = None
     if attach:
         try:
-            file_hash = add_attachment_from_bytes(
+            from bloon.config import get_db_path
+            db_path = get_db_path()
+            file_hash, _, _ = add_attachment_from_bytes(
                 conn,
                 content.encode("utf-8"),
-                original_name=filename,
+                db_path,
+            )
+            link_attachment(
+                conn, task_id, file_hash,
+                label="Session Summary",
+                filename=filename,
                 mime_type="text/markdown",
             )
-            link_attachment(conn, task_id, file_hash, label="Session Summary")
             conn.commit()
             attachment_hash = file_hash[:8]
         except Exception as e:
