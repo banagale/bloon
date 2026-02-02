@@ -2155,8 +2155,9 @@ def context(task_id, json_output, markdown_output):
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
 @click.option("--note", help="Initial notes")
+@click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def shadow(linear_id, project, prefix, title, note, json_output):
+def shadow(linear_id, project, prefix, title, note, force, json_output):
     """Create a shadow task linked to a Linear issue.
 
     Convenience command to create tasks that track Linear issues.
@@ -2168,7 +2169,19 @@ def shadow(linear_id, project, prefix, title, note, json_output):
         bloon shadow PROJ-9008 -p product "Optional notes"
         bloon shadow PROJ-9008  # auto-detect project from PROJ team mapping
     """
+    from bloon.external_pm import find_shadow_for_external_id
+
     conn = get_db()
+
+    # Check for existing shadow (duplicate detection)
+    existing_shadow = find_shadow_for_external_id(conn, linear_id, "linear")
+    if existing_shadow and not force:
+        if json_output:
+            click.echo(json.dumps({"error": "duplicate", "existing_task": existing_shadow, "linear_id": linear_id}))
+        else:
+            console.print(f"[yellow]Shadow already exists:[/yellow] {existing_shadow} → linear:{linear_id}")
+            console.print("[dim]Use --force to create anyway[/dim]")
+        sys.exit(1)
 
     # Auto-detect project from Linear team if not provided
     if not project:
@@ -2266,3 +2279,119 @@ def shadow(linear_id, project, prefix, title, note, json_output):
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
         console.print(f"  Linked to [cyan]linear:{linear_id}[/cyan]")
+
+
+@main.command()
+@click.option("-p", "--project", help="Project to sync (auto-detected from cwd if not provided)")
+@click.option("--status", default="in_progress", help="Filter external issues by status (in_progress, todo, all)")
+@click.option("--create", is_flag=True, help="Auto-create shadows for unshadowed issues")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def sync(project, status, create, json_output):
+    """Sync shadows with external PM system.
+
+    Checks for:
+    - Assigned issues without shadows (unshadowed)
+    - Shadows where external issue is done (stale)
+
+    Use at session start to see what needs attention.
+
+    Example:
+        bloon sync -p product              # Check sync status
+        bloon sync -p product --create     # Auto-create missing shadows
+        bloon sync --status all            # Include todo items
+    """
+    from bloon.config import get_project_settings, get_project_from_cwd
+    from bloon.external_pm import (
+        ExternalPMConfig,
+        get_external_pm_config,
+        get_unshadowed_issues,
+        find_stale_shadows,
+    )
+
+    conn = get_db()
+
+    # Auto-detect project from cwd if not provided
+    if not project:
+        project = get_project_from_cwd()
+        if not project:
+            if json_output:
+                click.echo(json.dumps({"error": "no_project", "message": "No project specified and none detected from cwd"}))
+            else:
+                console.print("[red]Error: No project specified and none detected from cwd[/red]")
+            sys.exit(1)
+
+    # Get project settings and external PM config
+    settings = get_project_settings(project)
+    pm_config = get_external_pm_config(settings)
+
+    if not pm_config:
+        if json_output:
+            click.echo(json.dumps({"error": "no_external_pm", "project": project}))
+        else:
+            console.print(f"[yellow]No external PM configured for project '{project}'[/yellow]")
+        sys.exit(0)
+
+    # Determine status filter
+    status_filter = None if status == "all" else status
+
+    # Get unshadowed issues
+    unshadowed = get_unshadowed_issues(conn, pm_config, status_filter)
+
+    # Get stale shadows
+    stale = find_stale_shadows(conn, pm_config)
+
+    if json_output:
+        result = {
+            "project": project,
+            "pm_type": pm_config.pm_type,
+            "unshadowed": [
+                {"id": i.id, "title": i.title, "status": i.status}
+                for i in unshadowed
+            ],
+            "stale": [
+                {"task_id": t[0], "external_id": t[1], "external_status": t[2]}
+                for t in stale
+            ],
+        }
+        click.echo(json.dumps(result, indent=2))
+    else:
+        console.print(f"[bold]Sync status for {project}[/bold] ({pm_config.pm_type})")
+        console.print()
+
+        if unshadowed:
+            console.print(f"[yellow]Unshadowed issues ({len(unshadowed)}):[/yellow]")
+            for issue in unshadowed:
+                console.print(f"  • {issue.id}: {issue.title[:60]}...")
+
+            if create:
+                console.print()
+                for issue in unshadowed:
+                    # Create shadow
+                    task_id = get_next_task_id(conn, project)
+                    title = f"Shadow: {issue.title}"
+                    task = create_task(
+                        conn,
+                        id=task_id,
+                        title=title,
+                        project=project,
+                        priority=get_default_priority(),
+                        owner=get_default_owner(),
+                    )
+                    add_ref(conn, task_id, pm_config.pm_type, issue.id)
+                    console.print(f"  [green]Created {task_id}[/green] → {issue.id}")
+            else:
+                console.print()
+                console.print("[dim]Use --create to auto-create shadows[/dim]")
+        else:
+            console.print("[green]All assigned issues have shadows[/green]")
+
+        if stale:
+            console.print()
+            console.print(f"[yellow]Stale shadows ({len(stale)}):[/yellow]")
+            for task_id, external_id, external_status in stale:
+                console.print(f"  • {task_id} → {external_id} (external: {external_status})")
+            console.print()
+            console.print("[dim]Consider closing these tasks with 'bloon done <task>'[/dim]")
+
+        if not unshadowed and not stale:
+            console.print("[green]Everything in sync![/green]")

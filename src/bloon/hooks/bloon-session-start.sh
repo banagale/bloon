@@ -256,6 +256,39 @@ $MORE_ITEMS"
 fi
 
 # ============================================================================
+# External PM sync check (bl-152)
+# ============================================================================
+
+EXTERNAL_PM=$(echo "$HOOK_DATA" | jq -r '.external_pm // empty' 2>/dev/null) || EXTERNAL_PM=""
+
+if [ -n "$EXTERNAL_PM" ] && [ "$EXTERNAL_PM" != "null" ]; then
+    PM_TYPE=$(echo "$HOOK_DATA" | jq -r '.external_pm.pm_type // empty' 2>/dev/null) || PM_TYPE=""
+    UNSHADOWED_COUNT=$(echo "$HOOK_DATA" | jq -r '.external_pm.unshadowed_count // 0' 2>/dev/null) || UNSHADOWED_COUNT=0
+    STALE_COUNT=$(echo "$HOOK_DATA" | jq -r '.external_pm.stale_count // 0' 2>/dev/null) || STALE_COUNT=0
+
+    if [ "$UNSHADOWED_COUNT" -gt 0 ] 2>/dev/null; then
+        UNSHADOWED_ITEMS=$(echo "$HOOK_DATA" | jq -r '.external_pm.unshadowed[0:3] | .[] | "  - \(.id): \(.title)"' 2>/dev/null) || UNSHADOWED_ITEMS=""
+        CONTEXT="${CONTEXT}🔄 External PM ($PM_TYPE) - $UNSHADOWED_COUNT new assigned issues without shadows:
+$UNSHADOWED_ITEMS"
+        if [ "$UNSHADOWED_COUNT" -gt 3 ]; then
+            CONTEXT="$CONTEXT
+  (+$((UNSHADOWED_COUNT - 3)) more)"
+        fi
+        CONTEXT="$CONTEXT
+  Run 'bloon sync --create' to create shadows
+"
+    fi
+
+    if [ "$STALE_COUNT" -gt 0 ] 2>/dev/null; then
+        STALE_ITEMS=$(echo "$HOOK_DATA" | jq -r '.external_pm.stale[0:3] | .[] | "  - \(.task_id) → \(.external_id) (external: done)"' 2>/dev/null) || STALE_ITEMS=""
+        CONTEXT="${CONTEXT}⚠️ Stale shadows ($STALE_COUNT) - external issues done but shadows open:
+$STALE_ITEMS
+  Consider closing with 'bloon done <task>'
+"
+    fi
+fi
+
+# ============================================================================
 # SCENARIO B/C: Current focus or fresh start
 # ============================================================================
 

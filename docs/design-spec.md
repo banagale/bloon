@@ -145,6 +145,88 @@ bloon context pd-1 --json
 
 The shadow ticket workflow keeps sensitive notes local while maintaining traceability to the original issue via the ref.
 
+### External PM Adapter (bl-152)
+
+The external PM adapter provides an abstraction layer for integrating with external project management systems (Linear, GitHub Issues, Jira, etc.).
+
+**Architecture:**
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        External PM Adapter                          │
+│                      (src/bloon/external_pm.py)                     │
+│                                                                     │
+│   • Abstract interface for PM operations                            │
+│   • Delegates to project-specific skills                            │
+│   • Normalizes status/data across systems                           │
+└─────────────────────────────────────────────────────────────────────┘
+        │                    │                    │
+        ▼                    ▼                    ▼
+   ┌─────────┐         ┌─────────┐         ┌─────────┐
+   │ Linear  │         │ GitHub  │         │  Jira   │
+   │  Skill  │         │  Skill  │         │  Skill  │
+   └─────────┘         └─────────┘         └─────────┘
+```
+
+**Project Configuration:**
+
+```yaml
+# project-config.yaml
+task:
+  external:
+    linear:
+      team: PROJ                    # Linear team prefix
+      skill: linear-integration      # Skill to invoke for operations
+      user_id: "00000000-0000-0000-0000-000000000000..."        # Your user ID in Linear
+```
+
+**Skill Contract:**
+
+External PM skills should support these operations (not all required):
+
+| Operation | Description | Required |
+|-----------|-------------|----------|
+| `list_assigned(status)` | Fetch issues assigned to user | Yes |
+| `read(id)` | Get issue details | Yes |
+| `get_status(id)` | Get current status | Yes |
+| `create(title, ...)` | Create new issue | No (approval required) |
+| `update(id, ...)` | Update issue | No (approval required) |
+
+**Auto-sync at Session Start:**
+
+The SessionStart hook checks for:
+1. **Unshadowed issues**: Assigned issues in external PM without bloon shadows
+2. **Stale shadows**: External issues marked Done but shadow still open
+
+```
+🔄 External PM (linear) - 3 new assigned issues without shadows:
+  - PROJ-9008: Implement endpoint
+  - PROJ-9009: Fix validation
+  Run 'bloon sync --create' to create shadows
+
+⚠️ Stale shadows (1) - external issues done but shadows open:
+  - pd-5 → PROJ-9007 (external: done)
+  Consider closing with 'bloon done pd-5'
+```
+
+**Commands:**
+
+```bash
+bloon sync -p PROJECT            # Check sync status
+bloon sync -p PROJECT --create   # Auto-create missing shadows
+bloon sync --status all          # Include todo items (not just in_progress)
+bloon shadow PROJ-XXX           # Create shadow for specific issue
+bloon shadow PROJ-XXX --force   # Create even if shadow exists (duplicate)
+```
+
+**Design Decisions:**
+
+1. **Only auto-shadow "In Progress" issues** - Reduces noise from backlog
+2. **Prompt for shadow creation** - Don't auto-create without user approval
+3. **Stale detection alerts** - Notify but don't auto-close shadows
+4. **Flat structure** - Don't mirror external hierarchy, store parent in metadata
+5. **Read ops auto-run, write ops need approval** - Protect external system
+
 ---
 
 ## Data Model
