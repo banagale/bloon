@@ -15,6 +15,17 @@
 # B) Resuming - Previous session context + queue state
 # C) Fresh Start - Show open issues and queue
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
+# Extract version from a hook file (for staleness detection)
+extract_version() {
+    local file="$1"
+    if [ -f "$file" ]; then
+        grep '^BLOON_HOOKS_VERSION=' "$file" 2>/dev/null | cut -d'"' -f2 | tr -d '\r'
+    fi
+}
+
 # Fail-open helper: always output valid JSON and exit 0
 # NOTE: msg must be a constant string without quotes, newlines, or backslashes.
 # The JSON is built via string interpolation, so special chars will break it.
@@ -49,6 +60,55 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
 # Validate session_id
 if [ -z "$SESSION_ID" ]; then
     fail_open "Bloon: No session ID in hook input"
+fi
+
+# ============================================================================
+# Version staleness check (bl-168)
+# Fail-open: never crash on version check failure
+# NOTE: Runs AFTER parsing input so we use the correct CWD from hook input
+# ============================================================================
+
+STALE_WARNING=""
+
+# Get bundled version from bloon CLI (fail-open if unavailable)
+BUNDLED_VERSION=$(bloon hooks version --bundled 2>/dev/null) || BUNDLED_VERSION=""
+
+# Only check if we can get the bundled version
+if [ -n "$BUNDLED_VERSION" ]; then
+    # Determine which hooks location is active (project-local takes precedence)
+    # Use CWD from hook input, fall back to PWD if not available
+    _CHECK_CWD="${CWD:-${PWD:-$(pwd)}}"
+    PROJECT_HOOKS_DIR="$_CHECK_CWD/.claude/hooks"
+    GLOBAL_HOOKS_DIR="$HOME/.claude/hooks"
+
+    INSTALLED_VERSION=""
+    HOOKS_LOCATION=""
+
+    if [ -d "$PROJECT_HOOKS_DIR" ]; then
+        INSTALLED_VERSION=$(extract_version "$PROJECT_HOOKS_DIR/bloon-session-start.sh")
+        HOOKS_LOCATION="project"
+    elif [ -d "$GLOBAL_HOOKS_DIR" ]; then
+        INSTALLED_VERSION=$(extract_version "$GLOBAL_HOOKS_DIR/bloon-session-start.sh")
+        HOOKS_LOCATION="global"
+    fi
+
+    # Compare versions if we have an installed version
+    if [ -n "$INSTALLED_VERSION" ]; then
+        if [ "$INSTALLED_VERSION" != "$BUNDLED_VERSION" ]; then
+            if [ "$HOOKS_LOCATION" = "project" ]; then
+                STALE_WARNING="Bloon hooks outdated (${INSTALLED_VERSION} -> ${BUNDLED_VERSION}). Run: bloon hooks install --force"
+            else
+                STALE_WARNING="Bloon hooks outdated (${INSTALLED_VERSION} -> ${BUNDLED_VERSION}). Run: bloon hooks install --global --force"
+            fi
+        fi
+    elif [ -d "$PROJECT_HOOKS_DIR" ] || [ -d "$GLOBAL_HOOKS_DIR" ]; then
+        # Hooks directory exists but no version marker found
+        if [ "$HOOKS_LOCATION" = "project" ] || [ -d "$PROJECT_HOOKS_DIR" ]; then
+            STALE_WARNING="Bloon hooks may be outdated (no version marker). Run: bloon hooks install --force"
+        else
+            STALE_WARNING="Bloon hooks may be outdated (no version marker). Run: bloon hooks install --global --force"
+        fi
+    fi
 fi
 
 # Check for current task file (set by `bloon focus`)
@@ -250,6 +310,13 @@ if [ -n "$CLAUDE_ENV_FILE" ]; then
     if [ -n "$TASK_ID" ]; then
         echo "export BLOON_CURRENT_TASK=\"$TASK_ID\"" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
     fi
+fi
+
+# Prepend stale warning to context if present (bl-168)
+if [ -n "$STALE_WARNING" ]; then
+    CONTEXT="${STALE_WARNING}
+
+${CONTEXT}"
 fi
 
 # Output as JSON with additional context

@@ -829,7 +829,7 @@ def get_recent_activity(
 
     cursor = conn.execute(
         f"""
-        SELECT a.*, t.title as task_title
+        SELECT a.*, t.title as task_title, t.project as task_project
         FROM task_activity a
         JOIN tasks t ON a.task_id = t.id
         WHERE {where}

@@ -8,6 +8,9 @@
 # Installation: Part of `bloon hooks install`
 # Config: Add PostToolUse matcher for "Write" in settings.json
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 set -e
 
 INPUT=$(cat)

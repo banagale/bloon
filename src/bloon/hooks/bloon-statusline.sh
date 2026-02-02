@@ -27,6 +27,9 @@
 #      }
 #    }
 
+# Version marker - synced with bloon Python package
+BLOON_HOOKS_VERSION="0.1.0"
+
 # ANSI color codes
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'

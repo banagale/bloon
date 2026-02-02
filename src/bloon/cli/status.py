@@ -12,6 +12,7 @@ from bloon.cli.common import (
     get_db,
 )
 from bloon.cli.main import main
+from bloon.config import get_project_from_cwd
 from bloon.db import (
     get_interrupted_sessions,
     get_recent_activity,
@@ -21,7 +22,6 @@ from bloon.db import (
     list_projects,
     list_tasks,
     queue_list,
-    queue_next,
 )
 
 
@@ -67,8 +67,14 @@ def _get_priority_tasks(conn, max_priority: int = 1) -> list[dict]:
     return all_high_priority
 
 
-def _build_status_data(conn, hours: int = 24) -> dict:
-    """Build the complete status dashboard data."""
+def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dict:
+    """Build the complete status dashboard data.
+
+    Args:
+        conn: Database connection
+        hours: Hours of recent activity to include
+        project: Filter to specific project (None = all projects)
+    """
     data = {
         "current_focus": None,
         "focus_task": None,
@@ -85,6 +91,7 @@ def _build_status_data(conn, hours: int = 24) -> dict:
         "recent_activity": [],
         "interrupted_sessions": [],
         "projects": [],
+        "filtered_project": project,  # Track what filter is applied
     }
 
     # Current focus
@@ -133,8 +140,10 @@ def _build_status_data(conn, hours: int = 24) -> dict:
             if total_seconds:
                 data["focus_task"]["time_spent"] = format_duration(total_seconds)
 
-    # Work queue
+    # Work queue - filtered by project if specified
     queue_items = queue_list(conn)
+    if project:
+        queue_items = [q for q in queue_items if q.get("project") == project]
     data["queue"]["count"] = len(queue_items)
     data["queue"]["items"] = [
         {
@@ -146,18 +155,23 @@ def _build_status_data(conn, hours: int = 24) -> dict:
         for item in queue_items[:5]  # Top 5 items
     ]
 
-    next_task = queue_next(conn)
-    if next_task:
-        data["queue"]["next"] = {
-            "id": next_task["id"],
-            "title": next_task["title"],
-            "priority": next_task["priority"],
-            "parent_id": next_task.get("parent_id"),
-        }
+    # Get next task from filtered queue items (first element)
+    # This ensures "next" is always consistent with the filtered queue
+    if queue_items:
+        first_item = queue_items[0]
+        # Need to fetch full task details for next task
+        next_task = get_task(conn, first_item["task_id"])
+        if next_task:
+            data["queue"]["next"] = {
+                "id": next_task["id"],
+                "title": next_task["title"],
+                "priority": next_task["priority"],
+                "parent_id": next_task.get("parent_id"),
+            }
 
-    # Priority tasks (P0 and P1 across all projects)
-    p0_tasks = list_tasks(conn, priority=0, status="open")
-    p1_tasks = list_tasks(conn, priority=1, status="open")
+    # Priority tasks (P0 and P1) - filtered by project if specified
+    p0_tasks = list_tasks(conn, priority=0, status="open", project=project)
+    p1_tasks = list_tasks(conn, priority=1, status="open", project=project)
 
     # Filter to top-level tasks only
     data["priority_tasks"]["p0"] = [
@@ -171,11 +185,15 @@ def _build_status_data(conn, hours: int = 24) -> dict:
         if not t.get("parent_id")
     ]
 
-    # Recent activity (last N hours)
-    activity = get_recent_activity(conn, limit=20)
+    # Recent activity (last N hours) - filtered by project if specified
+    activity = get_recent_activity(conn, limit=50)  # Fetch more to allow filtering
     cutoff = datetime.now() - timedelta(hours=hours)
     recent = []
     for a in activity:
+        # Filter by project if specified
+        if project and a.get("task_project") != project:
+            continue
+
         try:
             ts = a["created_at"].replace("Z", "+00:00").replace(" ", "T")
             if "+" not in ts and "-" not in ts[10:]:
@@ -189,6 +207,7 @@ def _build_status_data(conn, hours: int = 24) -> dict:
                 recent.append({
                     "task_id": a["task_id"],
                     "task_title": a.get("task_title", ""),
+                    "project": a.get("task_project", ""),
                     "event_type": a["event_type"],
                     "note": a.get("note"),
                     "time_ago": _format_time_ago(a["created_at"]),
@@ -199,17 +218,25 @@ def _build_status_data(conn, hours: int = 24) -> dict:
 
     data["recent_activity"] = recent[:10]  # Limit to 10
 
-    # Interrupted sessions
+    # Interrupted sessions - filtered by project if specified
     interrupted = get_interrupted_sessions(conn)
-    data["interrupted_sessions"] = [
-        {
+    filtered_sessions = []
+    for s in interrupted:
+        task_id = s.get("task_id")
+        # Filter by project if specified
+        if project and task_id:
+            task = get_task(conn, task_id)
+            if task and task.get("project") != project:
+                continue
+        filtered_sessions.append({
             "session_id": s["id"],
-            "task_id": s.get("task_id"),
+            "task_id": task_id,
             "started_at": s["started_at"],
             "time_ago": _format_time_ago(s["started_at"]),
-        }
-        for s in interrupted[:5]  # Limit to 5
-    ]
+        })
+        if len(filtered_sessions) >= 5:
+            break
+    data["interrupted_sessions"] = filtered_sessions
 
     # Projects summary
     projects = list_projects(conn)
@@ -223,6 +250,14 @@ def _build_status_data(conn, hours: int = 24) -> dict:
 
 def _render_status(data: dict) -> None:
     """Render status dashboard to console."""
+    console.print()
+
+    # Show project scope indicator
+    filtered_project = data.get("filtered_project")
+    if filtered_project:
+        console.print(f"[dim]Showing: {filtered_project} (use --global for all projects)[/dim]")
+    else:
+        console.print("[dim]Showing: all projects[/dim]")
     console.print()
 
     # Section 1: Current Focus
@@ -286,9 +321,14 @@ def _render_status(data: dict) -> None:
                 f"   [green]Next:[/green] {next_task['id']} - "
                 f"{next_task['title']}{parent_note}"
             )
+            # Skip items[0] since we just displayed it as "next"
+            remaining_items = data["queue"]["items"][1:4]
+        else:
+            # No next task (shouldn't happen if count > 0, but be safe)
+            remaining_items = data["queue"]["items"][0:3]
 
         # Show a few more queue items
-        for item in data["queue"]["items"][1:4]:
+        for item in remaining_items:
             console.print(f"   • {item['task_id']} - {item['title']}")
         if data["queue"]["count"] > 4:
             console.print(f"   [dim]... and {data['queue']['count'] - 4} more[/dim]")
@@ -326,31 +366,50 @@ def _render_status(data: dict) -> None:
 
 
 @main.command()
+@click.option("-p", "--project", help="Filter to specific project")
+@click.option("-g", "--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--hours", default=24, help="Hours of recent activity to show (default: 24)")
-def status(json_output, hours):
+def status(project, show_global, json_output, hours):
     """Show bird's-eye view of work status.
 
     Displays a dashboard with:
     - Current focus task
     - Umbrella/roadmap progress (if working on subtasks)
-    - Critical (P0) and high priority (P1) tasks across all projects
+    - P0 and P1 priority tasks
     - Work queue state
     - Recent activity
     - Interrupted sessions needing recovery
+
+    By default, auto-detects current project from working directory and
+    filters to that project. Use --global to see all projects, or
+    --project to specify a different project.
 
     Unlike 'pulse' which checks alignment for ONE task, 'status' shows
     where you are in the overall flow of work across many tasks.
 
     \b
     Examples:
-        bloon status          # Full dashboard
-        bloon status --json   # Machine-readable output
-        bloon status --hours 48  # Show 48h of activity
+        bloon status              # Auto-detect project from cwd
+        bloon status --global     # Show all projects
+        bloon status -p bloon     # Filter to bloon project
+        bloon status --hours 48   # Show 48h of activity
     """
     conn = get_db()
 
-    data = _build_status_data(conn, hours=hours)
+    # Determine project filter
+    if show_global:
+        # Explicit global flag - show everything
+        effective_project = None
+    elif project:
+        # Explicit project specified
+        effective_project = project
+    else:
+        # Try to auto-detect from cwd
+        effective_project = get_project_from_cwd()
+        # If no project detected, fall back to global view
+
+    data = _build_status_data(conn, hours=hours, project=effective_project)
 
     if json_output:
         click.echo(json.dumps(data, indent=2))

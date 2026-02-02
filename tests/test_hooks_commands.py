@@ -173,3 +173,110 @@ def test_hooks_status_json():
             assert "project" in data
             assert "global" in data
             assert len(data["project"]["installed_hooks"]) == 11
+
+
+def test_remove_project_local_bloon_hooks():
+    """Test cleanup of project-local bloon hook references."""
+    from bloon.cli.hooks import remove_project_local_bloon_hooks
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        settings_path = Path(tmpdir) / "settings.json"
+
+        # Create settings with bloon hooks and other hooks mixed
+        settings = {
+            "statusLine": {
+                "type": "command",
+                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-statusline.sh',
+            },
+            "hooks": {
+                "SessionStart": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh',
+                            },
+                            {
+                                "type": "command",
+                                "command": "some-other-hook.sh",
+                            },
+                        ]
+                    }
+                ],
+                "SessionEnd": [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-end.sh',
+                            }
+                        ]
+                    }
+                ],
+            },
+        }
+        with open(settings_path, "w") as f:
+            json.dump(settings, f)
+
+        # Run cleanup
+        result = remove_project_local_bloon_hooks(settings_path)
+
+        assert result["cleaned"] is True
+        assert result["hooks_removed"] == 2  # session-start and session-end
+        assert result["error"] is None
+
+        # Verify the file was modified correctly
+        with open(settings_path) as f:
+            cleaned = json.load(f)
+
+        # statusLine should be preserved (not in hooks section)
+        assert "statusLine" in cleaned
+
+        # The other hook should remain
+        assert "hooks" in cleaned
+        assert "SessionStart" in cleaned["hooks"]
+        assert len(cleaned["hooks"]["SessionStart"]) == 1
+        assert len(cleaned["hooks"]["SessionStart"][0]["hooks"]) == 1
+        assert "some-other-hook.sh" in cleaned["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+
+        # SessionEnd should be removed (had only bloon hook)
+        assert "SessionEnd" not in cleaned["hooks"]
+
+
+def test_remove_project_local_bloon_hooks_no_hooks():
+    """Test cleanup when no bloon hooks present."""
+    from bloon.cli.hooks import remove_project_local_bloon_hooks
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        settings_path = Path(tmpdir) / "settings.json"
+
+        # Create settings without bloon hooks
+        settings = {
+            "model": "opus",
+            "hooks": {
+                "SessionStart": [
+                    {"hooks": [{"type": "command", "command": "other-hook.sh"}]}
+                ]
+            },
+        }
+        with open(settings_path, "w") as f:
+            json.dump(settings, f)
+
+        # Run cleanup
+        result = remove_project_local_bloon_hooks(settings_path)
+
+        assert result["cleaned"] is False
+        assert result["hooks_removed"] == 0
+
+
+def test_remove_project_local_bloon_hooks_missing_file():
+    """Test cleanup when settings file doesn't exist."""
+    from bloon.cli.hooks import remove_project_local_bloon_hooks
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        settings_path = Path(tmpdir) / "nonexistent.json"
+
+        result = remove_project_local_bloon_hooks(settings_path)
+
+        assert result["cleaned"] is False
+        assert result["error"] is None

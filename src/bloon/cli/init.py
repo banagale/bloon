@@ -1,0 +1,515 @@
+"""Initialize work alignment for current project."""
+
+import json
+from pathlib import Path
+
+import click
+
+from bloon.cli.common import (
+    console,
+    ensure_project_exists,
+    get_db,
+    get_git_context,
+    set_current_task,
+)
+from bloon.cli.main import main
+from bloon.config import (
+    create_project_config,
+    find_project_config,
+    get_default_owner,
+    get_default_priority,
+    get_project_settings,
+    load_project_config,
+    register_project_in_config,
+    suggest_project_prefix,
+)
+from bloon.db import add_ref, create_task, get_next_task_id, list_projects
+from bloon.external_pm import (
+    find_stale_shadows,
+    get_external_pm_config,
+    get_unshadowed_issues,
+)
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--yes", is_flag=True, help="Skip confirmation prompts")
+@click.option("--no-focus", is_flag=True, help="Don't auto-set focus")
+@click.option("--status", default="in_progress", help="Filter external issues by status")
+def init(json_output: bool, yes: bool, no_focus: bool, status: str):
+    """Initialize work alignment for current project.
+
+    Auto-detects project type and performs appropriate initialization:
+    - New project: Guide through project-config.yaml creation
+    - External PM: Sync with Linear/GitHub to create shadows
+    - Bloon-only: Analyze tasks and suggest focus
+    """
+    try:
+        result = _init_impl(json_output, yes, no_focus, status)
+        if json_output:
+            click.echo(json.dumps(result, indent=2))
+        return 0 if result.get("ok", True) else 1
+    except Exception as e:
+        if json_output:
+            click.echo(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            console.print(f"[red]Error:[/red] {e}")
+        return 1
+
+
+def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dict:
+    """Core implementation logic."""
+    # Detect project type
+    config_path = find_project_config(Path.cwd())
+
+    if config_path is None:
+        return _handle_new_project(json_output, yes)
+
+    # Load existing project config
+    project_config = load_project_config(config_path)
+    project_name = project_config.get("repo")
+
+    if not project_name:
+        # Config exists but no repo name - treat as invalid
+        if not json_output:
+            console.print("[yellow]project-config.yaml exists but has no 'repo' field[/yellow]")
+        return _handle_new_project(json_output, yes)
+
+    # Check for external PM configuration
+    # Need to get full project settings to check external PM
+    project_settings = get_project_settings(project_name)
+    pm_config = get_external_pm_config(project_settings)
+
+    if pm_config:
+        return _handle_external_pm_project(
+            project_name, pm_config, project_config, json_output, yes, no_focus, status
+        )
+    else:
+        return _handle_bloon_only_project(project_name, project_config, json_output, yes, no_focus)
+
+
+def _handle_new_project(json_output: bool, yes: bool) -> dict:
+    """Handle new/unconfigured project."""
+
+    cwd = Path.cwd()
+
+    # Detect default repo name from git or directory
+    repo_name = _detect_repo_name(cwd)
+
+    if json_output:
+        # In JSON mode, just return detection info without prompting
+        return {
+            "ok": True,
+            "project_type": "new",
+            "action": "detected",
+            "suggested_repo": repo_name,
+            "path": str(cwd),
+        }
+
+    # Interactive setup
+    console.print("[yellow]No project configuration found.[/yellow]")
+    console.print()
+    console.print("[bold]Project setup:[/bold]")
+
+    # Prompt for repo name
+    if yes:
+        repo = repo_name
+    else:
+        repo = click.prompt("  Repository name", default=repo_name)
+
+    # Prompt for description
+    if yes:
+        description = f"{repo} project"
+    else:
+        description = click.prompt("  Description", default=f"{repo} project")
+
+    # Suggest and validate prefix
+    existing_prefixes = _get_existing_prefixes()
+    suggested_prefix = suggest_project_prefix(repo, existing_prefixes)
+
+    if yes:
+        prefix = suggested_prefix
+    else:
+        while True:
+            prefix = click.prompt("  Task prefix", default=suggested_prefix)
+            prefix = prefix.lower()
+            if prefix not in existing_prefixes:
+                break
+            console.print(f"  [red]Prefix '{prefix}' already in use. Try another.[/red]")
+
+    # Confirm creation
+    console.print()
+    if not yes:
+        create = click.prompt(
+            "Create project-config.yaml?",
+            type=click.Choice(["Y", "n"], case_sensitive=False),
+            default="Y",
+        )
+        if create.upper() != "Y":
+            return {"ok": False, "project_type": "new", "error": "User cancelled"}
+
+    # Create config file
+    config_path = create_project_config(cwd, repo, description)
+    console.print(f"[green]Created:[/green] {config_path}")
+
+    # Register in global config
+    register_project_in_config(repo, str(cwd), prefix)
+
+    # Ensure project exists in database
+    conn = get_db()
+    ensure_project_exists(conn, repo, prefix)
+    conn.commit()
+
+    console.print(f"[green]Registered:[/green] {repo} (prefix: {prefix})")
+    console.print()
+    console.print(f'Create your first task with: [cyan]bloon add "Your task" -p {repo}[/cyan]')
+
+    return {
+        "ok": True,
+        "project_type": "new",
+        "action": "created",
+        "project": {"name": repo, "prefix": prefix, "path": str(cwd)},
+        "config_path": str(config_path),
+    }
+
+
+def _detect_repo_name(path: Path) -> str:
+    """Detect repository name from git remote or directory name."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+
+        if result.returncode == 0:
+            # Parse repo name from git URL
+            url = result.stdout.strip()
+            # Handle git@github.com:user/repo.git or https://github.com/user/repo.git
+            repo = url.rstrip("/").rstrip(".git").split("/")[-1]
+            return repo
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    # Fall back to directory name
+    return path.name
+
+
+def _get_existing_prefixes() -> list[str]:
+    """Get list of existing project prefixes from database."""
+    conn = get_db()
+    projects = list_projects(conn)
+    return [p["prefix"] for p in projects if p.get("prefix")]
+
+
+def _get_autofocus_from_config(project_config: dict) -> bool:
+    """Get autofocus setting from project config, defaulting to True.
+
+    Args:
+        project_config: Dict loaded from project-config.yaml
+
+    Returns:
+        True if autofocus is enabled (default), False if disabled
+    """
+    task_config = project_config.get("task", {})
+    if not isinstance(task_config, dict):
+        return True
+    return task_config.get("autofocus", True)
+
+
+def _handle_external_pm_project(
+    project_name: str,
+    pm_config,
+    project_config: dict,
+    json_output: bool,
+    yes: bool,
+    no_focus: bool,
+    status: str,
+) -> dict:
+    """Handle project with external PM integration."""
+    conn = get_db()
+    pm_type = pm_config.pm_type
+
+    # Show consent prompt unless --yes or --json
+    if not yes and not json_output:
+        if not _show_external_pm_consent(project_name, pm_type):
+            return {
+                "ok": False,
+                "project_type": "external_pm",
+                "project": project_name,
+                "error": "User cancelled",
+            }
+
+    # Get git context
+    git_info = get_git_context() or {}
+
+    # Query unshadowed issues
+    if not json_output:
+        console.print(f"\n[cyan]Syncing with {pm_type}...[/cyan]")
+
+    # Map status filter
+    status_filter = None if status == "all" else status
+
+    unshadowed_result = get_unshadowed_issues(conn, pm_config, status_filter)
+    stale_result = find_stale_shadows(conn, pm_config, project_name)
+
+    # Create shadows for unshadowed issues
+    shadows_created = []
+    if unshadowed_result.success and unshadowed_result.issues:
+        for issue in unshadowed_result.issues:
+            task_id = _create_shadow_task(conn, project_name, issue, pm_config)
+            shadows_created.append(
+                {"task_id": task_id, "external_id": issue.id, "title": issue.title}
+            )
+
+            if not json_output:
+                console.print(f"  [green]+[/green] {task_id}: Shadow: {issue.title} ({issue.id})")
+
+        conn.commit()
+
+    # Show stale shadows
+    stale_list = []
+    if stale_result.success and stale_result.stale:
+        if not json_output:
+            console.print("\n[yellow]Stale shadows detected:[/yellow]")
+
+        for task_id, external_id, external_status in stale_result.stale:
+            stale_list.append(
+                {"task_id": task_id, "external_id": external_id, "external_status": external_status}
+            )
+            if not json_output:
+                console.print(f"  {task_id} -> {external_id} (external: {external_status})")
+
+        if not json_output:
+            console.print("\n  Consider closing with: [cyan]bloon done <task-id>[/cyan]")
+
+    # Get focus task
+    focus_task = _select_focus_task(conn, project_name)
+
+    # Determine if we should auto-set focus
+    # Use project_config directly since it was loaded from cwd
+    autofocus_enabled = _get_autofocus_from_config(project_config)
+    should_focus = focus_task and not no_focus and autofocus_enabled
+
+    # Set focus if appropriate
+    focus_info = None
+    if should_focus:
+        set_current_task(focus_task["id"])
+        focus_info = {
+            "task_id": focus_task["id"],
+            "title": focus_task["title"],
+            "reason": "highest_priority_in_progress",
+        }
+
+        if not json_output:
+            console.print(f"\n[green]Focus set to:[/green] {focus_task['id']}")
+
+    # Build result
+    errors = []
+    if not unshadowed_result.success:
+        errors.append(unshadowed_result.error_type)
+    if not stale_result.success:
+        errors.append(stale_result.error_type)
+
+    return {
+        "ok": True,
+        "project_type": "external_pm",
+        "pm_type": pm_type,
+        "project": project_name,
+        "git": git_info if git_info else None,
+        "sync_result": {
+            "unshadowed_found": len(unshadowed_result.issues) if unshadowed_result.success else 0,
+            "shadows_created": shadows_created,
+            "stale": stale_list,
+            "errors": [e for e in errors if e],
+        },
+        "focus": focus_info,
+    }
+
+
+def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
+    """Show consent prompt for external PM operations."""
+    console.print(f"[cyan]Project:[/cyan] {project_name} ({pm_type})")
+    console.print()
+    console.print("Work alignment will:")
+    console.print(f"  - Query your assigned issues from {pm_type}")
+    console.print("  - Create local shadow tasks for tracking")
+    console.print(f"  - [bold]NOT[/bold] modify any {pm_type} issues")
+    console.print()
+
+    response = click.prompt(
+        "Proceed?", type=click.Choice(["Y", "n"], case_sensitive=False), default="Y"
+    )
+    return response.upper() == "Y"
+
+
+def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
+    """Create a shadow task for an external issue."""
+    # Map external priority to bloon priority (default to P2)
+    priority = get_default_priority()
+    if issue.priority is not None:
+        # Linear uses 0-4, map to 0-3
+        priority = min(issue.priority, 3) if issue.priority <= 4 else 2
+
+    # Create task
+    task_id = get_next_task_id(conn, project)
+    create_task(
+        conn,
+        id=task_id,
+        title=f"Shadow: {issue.title}",
+        project=project,
+        priority=priority,
+        owner=get_default_owner(),
+    )
+
+    # Add external reference
+    add_ref(conn, task_id, pm_config.pm_type, issue.id)
+
+    return task_id
+
+
+def _handle_bloon_only_project(
+    project_name: str, project_config: dict, json_output: bool, yes: bool, no_focus: bool
+) -> dict:
+    """Handle bloon-only project (no external PM)."""
+    conn = get_db()
+
+    # Get git context
+    git_info = get_git_context() or {}
+
+    # Get task statistics by priority
+    task_stats = _get_task_statistics(conn, project_name)
+
+    # Get suggested focus task
+    focus_task = _select_focus_task(conn, project_name)
+
+    # Determine if we should auto-set focus
+    # Use project_config directly since it was loaded from cwd
+    autofocus_enabled = _get_autofocus_from_config(project_config)
+    should_focus = focus_task and not no_focus and autofocus_enabled
+
+    # Set focus if appropriate
+    focus_info = None
+    if should_focus:
+        set_current_task(focus_task["id"])
+        reason = (
+            "highest_priority_in_progress"
+            if focus_task["status"] == "in_progress"
+            else "highest_priority_open"
+        )
+        focus_info = {"task_id": focus_task["id"], "title": focus_task["title"], "reason": reason}
+
+    # Build result
+    result = {
+        "ok": True,
+        "project_type": "bloon_only",
+        "project": project_name,
+        "git": git_info if git_info else None,
+        "open_tasks": task_stats,
+        "focus": focus_info,
+    }
+
+    # Display human-readable output
+    if not json_output:
+        _display_bloon_only_output(project_name, git_info, task_stats, focus_task, should_focus)
+
+    return result
+
+
+def _get_task_statistics(conn, project: str) -> dict:
+    """Get task counts by priority."""
+    stats = {"p0": 0, "p1": 0, "p2": 0, "p3": 0, "total": 0}
+
+    cursor = conn.execute(
+        """
+        SELECT priority, COUNT(*) as count
+        FROM tasks
+        WHERE project = ? AND status IN ('open', 'in_progress')
+        GROUP BY priority
+        """,
+        (project,),
+    )
+
+    for row in cursor:
+        priority = row[0]
+        count = row[1]
+        if 0 <= priority <= 3:
+            stats[f"p{priority}"] = count
+        stats["total"] += count
+
+    return stats
+
+
+def _select_focus_task(conn, project: str) -> dict | None:
+    """Select highest priority task for focus.
+
+    Priority order:
+    1. In-progress tasks (P0 > P1 > P2 > P3)
+    2. Open tasks (P0 > P1 > P2 > P3)
+    """
+    for status in ["in_progress", "open"]:
+        for priority in range(4):
+            cursor = conn.execute(
+                """
+                SELECT id, title, priority, status
+                FROM tasks
+                WHERE project = ? AND status = ? AND priority = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (project, status, priority),
+            )
+            row = cursor.fetchone()
+            if row:
+                return {"id": row[0], "title": row[1], "priority": row[2], "status": row[3]}
+
+    return None
+
+
+def _display_bloon_only_output(
+    project_name: str, git_info: dict, stats: dict, focus_task: dict | None, focused: bool
+):
+    """Display human-readable output for bloon-only projects."""
+    console.print(f"[cyan]Project:[/cyan] {project_name} (bloon-native)")
+    console.print()
+
+    # Git context
+    if git_info.get("branch"):
+        console.print(f"  Git branch: {git_info['branch']}")
+
+    # Task statistics
+    if stats["total"] > 0:
+        parts = []
+        for priority in range(4):
+            count = stats[f"p{priority}"]
+            if count > 0:
+                parts.append(f"{count} P{priority}")
+
+        console.print(f"  Open tasks: {stats['total']} ({', '.join(parts)})")
+    else:
+        console.print("  [yellow]No open tasks[/yellow]")
+
+    console.print()
+
+    # Focus suggestion
+    if focus_task:
+        status_display = (
+            "[yellow]in progress[/yellow]"
+            if focus_task["status"] == "in_progress"
+            else "[blue]open[/blue]"
+        )
+        console.print("Suggested focus:")
+        console.print(
+            f"  {focus_task['id']} (P{focus_task['priority']}): "
+            f"{focus_task['title']} [{status_display}]"
+        )
+        console.print()
+
+        if focused:
+            console.print(f"[green]Focus set to:[/green] {focus_task['id']}")
+        else:
+            console.print(f"Run [cyan]bloon focus {focus_task['id']}[/cyan] to set focus")

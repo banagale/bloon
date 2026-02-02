@@ -240,6 +240,19 @@ def get_project_settings(project_name: str) -> dict:
     return defaults
 
 
+def get_task_autofocus(project_settings: dict) -> bool:
+    """Get autofocus setting for project, defaulting to True.
+
+    Args:
+        project_settings: Dict from get_project_settings()
+
+    Returns:
+        True if autofocus is enabled (default), False if disabled
+    """
+    task_config = project_settings.get("task", {})
+    return task_config.get("autofocus", True)
+
+
 def get_project_from_cwd() -> str | None:
     """Try to determine project name from current working directory.
 
@@ -334,3 +347,94 @@ def discover_projects_from_paths(scan_paths: list[str]) -> dict:
                     }
 
     return discovered
+
+
+# ─────────────────────────────────────────────────────────────────
+# Project Config Creation
+# ─────────────────────────────────────────────────────────────────
+
+
+def create_project_config(path: Path, repo: str, description: str) -> Path:
+    """Create a new project-config.yaml file.
+
+    Args:
+        path: Directory to create the config in
+        repo: Repository/project name
+        description: Project description
+
+    Returns:
+        Path to the created config file
+    """
+    config = {
+        "schema_version": 1,
+        "repo": repo,
+        "description": description,
+        "task": {
+            "default_priority": 2,
+            "autofocus": True,
+        }
+    }
+
+    config_path = path / "project-config.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+
+    return config_path
+
+
+def register_project_in_config(project_name: str, path: str, prefix: str) -> None:
+    """Add project to ~/.config/bloon/config.yaml.
+
+    Args:
+        project_name: Name of the project
+        path: Filesystem path to the project
+        prefix: Task ID prefix for the project
+    """
+    config_path = get_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    config = load_config()
+
+    if "projects" not in config:
+        config["projects"] = {}
+
+    config["projects"][project_name] = {
+        "path": path,
+        "prefix": prefix,
+    }
+
+    with open(config_path, "w") as f:
+        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+
+
+def suggest_project_prefix(project_name: str, existing_prefixes: list[str]) -> str:
+    """Suggest a unique prefix for a project.
+
+    Args:
+        project_name: Project name to derive prefix from
+        existing_prefixes: List of already-used prefixes
+
+    Returns:
+        A suggested unique prefix
+    """
+    # Try first 2 chars
+    candidate = project_name[:2].lower()
+    if candidate not in existing_prefixes:
+        return candidate
+
+    # Try first 3 chars
+    if len(project_name) >= 3:
+        candidate = project_name[:3].lower()
+        if candidate not in existing_prefixes:
+            return candidate
+
+    # Try first char + number
+    for i in range(1, 10):
+        candidate = f"{project_name[0].lower()}{i}"
+        if candidate not in existing_prefixes:
+            return candidate
+
+    # Fall back to random
+    import random
+    import string
+    return ''.join(random.choices(string.ascii_lowercase, k=2))

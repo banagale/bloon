@@ -62,6 +62,18 @@ bloon focus <task>                            # Set current task focus
 bloon unfocus                                 # Clear task focus
 ```
 
+## Work Alignment
+
+Run `bloon init` at the start of a work session to align with the current project. It auto-detects the project type and performs appropriate initialization:
+
+- **New project**: Creates `project-config.yaml`, registers project in bloon, suggests task prefix
+- **External PM** (Linear/GitHub): Syncs assigned issues, creates shadow tasks, detects stale shadows
+- **Bloon-only**: Shows task statistics by priority, suggests focus task
+
+By default, `bloon init` auto-sets focus to the highest priority in-progress task (or open if none in progress). Control this with:
+- `--no-focus` flag to skip auto-focus
+- `task.autofocus: false` in project-config.yaml to disable permanently for a project
+
 ## Claude Code Hooks
 
 Bloon integrates with Claude Code via lifecycle hooks for session tracking.
@@ -145,3 +157,42 @@ def test_example():
 - Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`
 - Keep commits atomic
 - No AI attribution in commits
+
+## Working Files and Artifact Watcher
+
+**Working files go to `/tmp/`, not `docs/`.** Research, prompts, analyses, audits, and other temporary material should never be committed to the repo.
+
+The **artifact watcher** (launchd daemon, runs every 5 minutes) automatically attaches files from `/tmp/` to bloon tasks. Use these conventions for auto-attachment:
+
+**Option 1: Task ID in filename**
+```bash
+# File: /tmp/bl-152-research-notes.md
+# Auto-attaches to: bl-152
+```
+
+**Option 2: task_id in frontmatter**
+```yaml
+---
+session_id: <session-id>
+task_id: bl-152
+date: 2026-02-02
+---
+```
+
+**Option 3: session_id in frontmatter** (attaches to session's focused task)
+```yaml
+---
+session_id: <session-id>
+date: 2026-02-02
+---
+```
+
+**What goes where:**
+| Content | Location |
+|---------|----------|
+| Research, prompts, analyses | `/tmp/` with task ID |
+| Permanent user documentation | `docs/` |
+| Design specs (product docs) | `docs/` |
+| Session-specific working files | `/tmp/` |
+
+**Never manually attach** files that follow these conventions - the watcher handles it. Only use `bloon attachment add` for files outside `/tmp/` or when you need immediate attachment.
