@@ -2170,6 +2170,47 @@ def lookup_attachment_by_prefix(
         return None, f"prefix '{prefix}' matches {len(rows)} attachments; provide more characters"
 
 
+def lookup_attachment_by_task_and_filename(
+    conn: sqlite3.Connection,
+    task_id: str,
+    filename_pattern: str,
+) -> tuple[str | None, str | None]:
+    """Look up an attachment by task ID and filename (partial match).
+
+    Args:
+        conn: Database connection
+        task_id: Task ID (e.g., 'bl-150')
+        filename_pattern: Filename or partial filename to match (case-insensitive contains)
+
+    Returns:
+        Tuple of (hash, error_message). If found, hash is set and error is None.
+        If ambiguous or not found, hash is None and error is set.
+    """
+    # Check task exists
+    task = get_task(conn, task_id)
+    if not task:
+        return None, f"task {task_id} not found"
+
+    # Search for attachments matching the filename pattern
+    cursor = conn.execute(
+        """
+        SELECT ta.hash, ta.original_name
+        FROM task_attachments ta
+        WHERE ta.task_id = ? AND ta.original_name LIKE ?
+        """,
+        (task_id, f"%{filename_pattern}%"),
+    )
+    rows = cursor.fetchall()
+
+    if len(rows) == 0:
+        return None, f"no attachment matching '{filename_pattern}' found for task {task_id}"
+    elif len(rows) == 1:
+        return rows[0]["hash"], None
+    else:
+        names = [r["original_name"] for r in rows]
+        return None, f"'{filename_pattern}' matches {len(rows)} attachments: {', '.join(names)}"
+
+
 def verify_attachments(
     conn: sqlite3.Connection,
     db_path: Path,

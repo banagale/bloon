@@ -29,6 +29,7 @@ from bloon.db import (
     get_task_attachments,
     link_attachment,
     lookup_attachment_by_prefix,
+    lookup_attachment_by_task_and_filename,
     unlink_attachment,
 )
 
@@ -358,9 +359,17 @@ def attachment_export(hash_prefix, dest, task_id, force):
 
 
 @attachment.command("show")
-@click.argument("hash_prefix")
-def attachment_show(hash_prefix):
+@click.argument("identifier")
+@click.argument("filename", required=False)
+def attachment_show(identifier, filename):
     """Output attachment content to stdout.
+
+    IDENTIFIER can be:
+      - A hash prefix (e.g., 'c152f8d2')
+      - A task ID with FILENAME as second argument (e.g., 'bl-150 design.md')
+      - A task ID and filename with colon syntax (e.g., 'bl-150:design.md')
+
+    When using task ID + filename, the filename can be a partial match.
 
     Useful for piping to other commands or inspecting text-based attachments.
     Binary content is written directly to stdout.
@@ -368,8 +377,36 @@ def attachment_show(hash_prefix):
     conn = get_db()
     db_path = get_db_path()
 
-    # Look up hash by prefix
-    full_hash, error = lookup_attachment_by_prefix(conn, hash_prefix)
+    full_hash = None
+    error = None
+
+    # Check for colon syntax: task_id:filename
+    if filename is None and ":" in identifier:
+        parts = identifier.split(":", 1)
+        if len(parts) == 2 and parts[1]:
+            task_id, filename = parts
+            full_hash, error = lookup_attachment_by_task_and_filename(conn, task_id, filename)
+
+    # If filename argument is provided, treat as task_id + filename
+    if full_hash is None and error is None and filename is not None:
+        full_hash, error = lookup_attachment_by_task_and_filename(conn, identifier, filename)
+
+    # Check if identifier is a task ID with exactly one attachment
+    if full_hash is None and error is None and filename is None:
+        task = get_task(conn, identifier)
+        if task:
+            attachments = get_task_attachments(conn, identifier)
+            if len(attachments) == 1:
+                full_hash = attachments[0]["hash"]
+            elif len(attachments) > 1:
+                error = f"task {identifier} has {len(attachments)} attachments, specify filename"
+            else:
+                error = f"task {identifier} has no attachments"
+
+    # Fall back to hash prefix lookup
+    if full_hash is None and error is None:
+        full_hash, error = lookup_attachment_by_prefix(conn, identifier)
+
     if error:
         error_console.print(f"[red]Error: {error}[/red]")
         sys.exit(1)

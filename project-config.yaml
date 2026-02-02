@@ -12,11 +12,27 @@ hooks:
   post_sync_all: null
   pre_sync: null
   post_sync: null
-  post_init: /Users/user/code/projects/agent-setup/utils/gitops/hooks/setup-worktree.sh
+  post_init:
+  - /Users/user/code/projects/agent-setup/utils/gitops/hooks/setup-worktree.sh
+  - /Users/user/code/projects/agent-setup/utils/gitops/hooks/post-init-color.sh
 worktrees:
 - name: primary
   path: ~/code/projects/bloon
   landing_branch: main
+  meta:
+    color: '#FBBF24'
 - name: wb1
   path: /Users/user/code/projects/bloon-wb1
   landing_branch: main-wb1
+  meta:
+    color: '#22C55E'
+- name: wb2
+  path: /Users/user/code/projects/bloon-wb2
+  landing_branch: main-wb2
+  meta:
+    color: '#3B82F6'
+- name: wb3
+  path: /Users/user/code/projects/bloon-wb3
+  landing_branch: main-wb3
+  meta:
+    color: '#F97316'
