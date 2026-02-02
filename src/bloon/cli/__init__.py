@@ -6,6 +6,7 @@ import bloon.cli.attachments  # noqa: F401
 import bloon.cli.focus  # noqa: F401
 import bloon.cli.hooks  # noqa: F401
 import bloon.cli.maintenance  # noqa: F401
+import bloon.cli.init  # noqa: F401  # After maintenance to override old init
 import bloon.cli.projects  # noqa: F401
 import bloon.cli.queue  # noqa: F401
 import bloon.cli.sessions  # noqa: F401
