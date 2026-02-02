@@ -12,9 +12,7 @@ The actual LLM-based classification is deferred to bl-140 (async pulse analysis)
 This module provides the foundation and heuristic signals.
 """
 
-import json
 import logging
-import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,40 +20,11 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-
-def get_session_state_file() -> Path:
-    """Get path to ~/.bloon/session-state.json file."""
-    return Path.home() / ".bloon" / "session-state.json"
-
-
-def get_session_state() -> Optional[dict]:
-    """Read session state from ~/.bloon/session-state.json."""
-    state_file = get_session_state_file()
-    if state_file.exists():
-        try:
-            return json.loads(state_file.read_text())
-        except (json.JSONDecodeError, IOError):
-            return None
-    return None
-
-
-def update_session_state(**updates) -> dict:
-    """Update session state file, merging with existing state."""
-    state_file = get_session_state_file()
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-
-    state = get_session_state() or {}
-
-    for key, value in updates.items():
-        if value is None:
-            state.pop(key, None)
-        elif isinstance(value, dict) and isinstance(state.get(key), dict):
-            state[key] = {**state[key], **value}
-        else:
-            state[key] = value
-
-    state_file.write_text(json.dumps(state, indent=2))
-    return state
+# Import session state utilities from common to avoid duplication
+from bloon.cli.common import (
+    get_session_state,
+    update_session_state,
+)
 
 
 # =============================================================================

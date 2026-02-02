@@ -507,3 +507,185 @@ def hooks_status(json_output):
     print_status("Project", project_status)
     console.print()
     print_status("Global", global_status)
+
+
+# =============================================================================
+# Daemon management commands
+# =============================================================================
+
+
+@main.group()
+def daemon():
+    """Manage the artifact watcher daemon.
+
+    The artifact watcher runs in the background via launchd, collecting
+    markdown files from /tmp/ and attaching them to relevant tasks.
+    """
+    pass
+
+
+@daemon.command("status")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def daemon_status(json_output):
+    """Check if the artifact watcher daemon is running.
+
+    \b
+    Examples:
+        bloon daemon status
+        bloon daemon status --json
+    """
+    if sys.platform != "darwin":
+        if json_output:
+            click.echo(json.dumps({"error": "Daemon only supported on macOS"}))
+        else:
+            error_console.print("[red]Daemon is only supported on macOS[/red]")
+        return
+
+    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
+
+    result = {
+        "installed": plist_path.exists(),
+        "running": False,
+        "plist_path": str(plist_path),
+    }
+
+    if plist_path.exists():
+        # Check if loaded and running
+        try:
+            check = subprocess.run(
+                ["launchctl", "list", "com.bloon.artifact-watcher"],
+                capture_output=True,
+                text=True,
+            )
+            result["running"] = check.returncode == 0
+            if check.returncode == 0:
+                # Parse PID from output
+                lines = check.stdout.strip().split("\n")
+                if lines:
+                    parts = lines[-1].split()
+                    if len(parts) >= 1 and parts[0] != "-":
+                        result["pid"] = int(parts[0])
+        except Exception:
+            pass
+
+    if json_output:
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    if not result["installed"]:
+        console.print("[yellow]Artifact watcher not installed[/yellow]")
+        console.print("[dim]Run: bloon hooks install --global[/dim]")
+        return
+
+    if result["running"]:
+        pid_str = f" (PID: {result.get('pid', '?')})" if result.get("pid") else ""
+        console.print(f"[green]Artifact watcher is running{pid_str}[/green]")
+    else:
+        console.print("[yellow]Artifact watcher is installed but not running[/yellow]")
+        console.print("[dim]Run: launchctl load ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist[/dim]")
+
+
+@daemon.command("logs")
+@click.option("--lines", "-n", default=20, help="Number of lines to show (default: 20)")
+@click.option("--follow", "-f", is_flag=True, help="Follow log output")
+@click.option("--errors", "-e", is_flag=True, help="Show error log instead")
+def daemon_logs(lines, follow, errors):
+    """View artifact watcher logs.
+
+    \b
+    Examples:
+        bloon daemon logs           # Last 20 lines
+        bloon daemon logs -n 50     # Last 50 lines
+        bloon daemon logs -f        # Follow log
+        bloon daemon logs -e        # Show error log
+    """
+    log_file = Path.home() / ".bloon" / ("artifact-watcher.error.log" if errors else "artifact-watcher.log")
+
+    if not log_file.exists():
+        console.print(f"[dim]Log file not found: {log_file}[/dim]")
+        console.print("[dim]The daemon may not have run yet.[/dim]")
+        return
+
+    if follow:
+        # Use tail -f for following
+        try:
+            subprocess.run(["tail", "-f", str(log_file)])
+        except KeyboardInterrupt:
+            pass
+    else:
+        # Show last N lines
+        try:
+            result = subprocess.run(
+                ["tail", f"-{lines}", str(log_file)],
+                capture_output=True,
+                text=True,
+            )
+            if result.stdout:
+                console.print(result.stdout)
+            else:
+                console.print("[dim]Log is empty[/dim]")
+        except Exception as e:
+            error_console.print(f"[red]Error reading log: {e}[/red]")
+
+
+@daemon.command("start")
+def daemon_start():
+    """Start the artifact watcher daemon.
+
+    Loads the launchd plist if not already running.
+    """
+    if sys.platform != "darwin":
+        error_console.print("[red]Daemon is only supported on macOS[/red]")
+        return
+
+    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
+
+    if not plist_path.exists():
+        error_console.print("[red]Artifact watcher not installed[/red]")
+        console.print("[dim]Run: bloon hooks install --global[/dim]")
+        return
+
+    result = subprocess.run(
+        ["launchctl", "load", str(plist_path)],
+        capture_output=True,
+        text=True,
+    )
+
+    if result.returncode == 0:
+        console.print("[green]Artifact watcher started[/green]")
+    else:
+        if "already loaded" in result.stderr.lower():
+            console.print("[yellow]Artifact watcher is already running[/yellow]")
+        else:
+            error_console.print(f"[red]Failed to start: {result.stderr}[/red]")
+
+
+@daemon.command("stop")
+def daemon_stop():
+    """Stop the artifact watcher daemon.
+
+    Unloads the launchd plist.
+    """
+    if sys.platform != "darwin":
+        error_console.print("[red]Daemon is only supported on macOS[/red]")
+        return
+
+    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
+
+    if not plist_path.exists():
+        error_console.print("[red]Artifact watcher not installed[/red]")
+        return
+
+    result = subprocess.run(
+        ["launchctl", "unload", str(plist_path)],
+        capture_output=True,
+        text=True,
+    )
+
+    if result.returncode == 0:
+        console.print("[green]Artifact watcher stopped[/green]")
+    else:
+        if "could not find" in result.stderr.lower():
+            console.print("[yellow]Artifact watcher was not running[/yellow]")
+        else:
+            error_console.print(f"[red]Failed to stop: {result.stderr}[/red]")

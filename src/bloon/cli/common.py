@@ -605,6 +605,9 @@ def clear_current_task() -> None:
 # Session state file utilities
 # =============================================================================
 
+import fcntl
+import tempfile
+
 
 def get_session_state_file() -> Path:
     """Get path to ~/.bloon/session-state.json file."""
@@ -624,7 +627,10 @@ def get_session_state() -> Optional[dict]:
 
 
 def update_session_state(**updates) -> dict:
-    """Update session state file, merging with existing state.
+    """Update session state file atomically, merging with existing state.
+
+    Uses file locking to prevent concurrent write corruption and
+    atomic rename to prevent partial writes.
 
     Args:
         **updates: Key-value pairs to merge into state
@@ -635,22 +641,47 @@ def update_session_state(**updates) -> dict:
     state_file = get_session_state_file()
     state_file.parent.mkdir(parents=True, exist_ok=True)
 
-    # Read existing state
-    state = get_session_state() or {}
+    lock_file = state_file.parent / "session-state.lock"
 
-    # Merge updates
-    for key, value in updates.items():
-        if value is None:
-            state.pop(key, None)
-        elif isinstance(value, dict) and isinstance(state.get(key), dict):
-            # Deep merge for nested dicts
-            state[key] = {**state[key], **value}
-        else:
-            state[key] = value
+    # Use file locking for safe concurrent access
+    with open(lock_file, "w") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
 
-    # Write back
-    state_file.write_text(json.dumps(state, indent=2))
-    return state
+            # Read existing state
+            state = get_session_state() or {}
+
+            # Merge updates
+            for key, value in updates.items():
+                if value is None:
+                    state.pop(key, None)
+                elif isinstance(value, dict) and isinstance(state.get(key), dict):
+                    # Deep merge for nested dicts
+                    state[key] = {**state[key], **value}
+                else:
+                    state[key] = value
+
+            # Atomic write: write to temp file then rename
+            fd, temp_path = tempfile.mkstemp(
+                dir=state_file.parent,
+                prefix=".session-state-",
+                suffix=".tmp",
+            )
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(state, f, indent=2)
+                os.replace(temp_path, state_file)
+            except Exception:
+                # Clean up temp file on error
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+                raise
+
+            return state
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def clear_session_state() -> None:
