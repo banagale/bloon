@@ -242,6 +242,65 @@ $STALE_ITEMS
 fi
 
 # ============================================================================
+# Project config validation (bl-156)
+# ============================================================================
+
+PROJECT_REGISTERED="false"
+PROJECT_PATH_SET="false"
+IS_WORKTREE="false"
+PRIMARY_PATH=""
+
+# Check if current directory is a registered project
+if [ -n "$CWD" ]; then
+    # Get all projects with paths
+    PROJECT_LIST=$(bloon project list --json 2>/dev/null) || PROJECT_LIST="[]"
+
+    # Check if CWD matches any registered project path
+    MATCHED_PROJECT=$(echo "$PROJECT_LIST" | jq -r --arg cwd "$CWD" \
+        '.[] | select(.path == $cwd) | .name' 2>/dev/null) || MATCHED_PROJECT=""
+
+    if [ -n "$MATCHED_PROJECT" ]; then
+        PROJECT_REGISTERED="true"
+        PROJECT_PATH_SET="true"
+    else
+        # Check if CWD is a worktree (ends with -wb followed by digits)
+        CWD_BASENAME=$(basename "$CWD")
+        if echo "$CWD_BASENAME" | grep -qE '\-wb[0-9]+$'; then
+            IS_WORKTREE="true"
+            # Derive primary path by removing -wb[N] suffix
+            PRIMARY_BASENAME=$(echo "$CWD_BASENAME" | sed 's/-wb[0-9]*$//')
+            PRIMARY_PATH=$(dirname "$CWD")/"$PRIMARY_BASENAME"
+        fi
+    fi
+fi
+
+# Add warning if project not registered or path not set
+if [ "$PROJECT_PATH_SET" = "false" ] && [ -n "$CWD" ]; then
+    if [ "$IS_WORKTREE" = "true" ]; then
+        CONTEXT="${CONTEXT}Setup: Working in worktree. For bloon config, use primary directory:
+  cd $PRIMARY_PATH
+  bloon project set-path <project-name> $PRIMARY_PATH
+
+"
+    else
+        # Check if project-config.yaml exists (might be unregistered project)
+        if [ -f "$CWD/project-config.yaml" ]; then
+            CONTEXT="${CONTEXT}Setup: Directory has project-config.yaml but is not registered with bloon.
+  Run: bloon init
+  Or:  bloon project set-path <project-name> $CWD
+
+"
+        else
+            CONTEXT="${CONTEXT}Setup: Directory is not a registered bloon project.
+  Run: bloon init
+  Or:  bloon project add <name> && bloon project set-path <name> $CWD
+
+"
+        fi
+    fi
+fi
+
+# ============================================================================
 # SCENARIO B/C: Current focus or fresh start
 # ============================================================================
 
