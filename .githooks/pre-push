@@ -1,69 +1,75 @@
 #!/bin/bash
 # Pre-push hook: Auto-rebase if behind, run checks before pushing to origin/main
+#
+# Git doesn't provide push info via stdin when it knows push will fail.
+# So we always fetch and check if rebase is needed.
 
-# Read push info from stdin and save for potential replay
-PUSH_INFO=$(cat)
+# Args: $1 = remote name, $2 = remote URL
+REMOTE="$1"
+REMOTE_URL="$2"
 
-echo "$PUSH_INFO" | while read local_ref local_sha remote_ref remote_sha; do
-    # Only check pushes to main
-    if [[ "$remote_ref" == "refs/heads/main" ]]; then
+# Only act on pushes to origin
+[[ "$REMOTE" != "origin" ]] && exit 0
 
-        # Fetch latest and check if we're behind
-        git fetch origin main --quiet 2>/dev/null
+# Check current branch
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ "$BRANCH" != "main" ]] && exit 0
 
-        LOCAL=$(git rev-parse HEAD)
-        REMOTE=$(git rev-parse origin/main)
-        BASE=$(git merge-base HEAD origin/main)
+echo "Pushing to main..."
 
-        if [[ "$LOCAL" != "$REMOTE" && "$BASE" == "$LOCAL" ]]; then
-            # We're behind - local is ancestor of remote
-            echo "⚠️  Behind origin/main - rebasing automatically..."
-            if git rebase origin/main --quiet; then
-                echo "✓ Rebased successfully - push again"
-                exit 1  # Abort this push, user pushes again with rebased commits
-            else
-                echo "❌ Rebase failed - resolve conflicts manually"
-                git rebase --abort 2>/dev/null
-                exit 1
-            fi
-        elif [[ "$BASE" != "$REMOTE" && "$BASE" != "$LOCAL" ]]; then
-            # Diverged - need to rebase
-            echo "⚠️  Diverged from origin/main - rebasing automatically..."
-            if git rebase origin/main --quiet; then
-                echo "✓ Rebased successfully - push again"
-                exit 1
-            else
-                echo "❌ Rebase failed - resolve conflicts manually"
-                git rebase --abort 2>/dev/null
-                exit 1
-            fi
-        fi
+# Fetch latest
+git fetch origin main --quiet 2>/dev/null || true
 
-        echo "Pushing to main - running checks..."
+LOCAL=$(git rev-parse HEAD)
+REMOTE_HEAD=$(git rev-parse origin/main 2>/dev/null) || exit 0
+BASE=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
 
-        # Syntax check all Python files
-        syntax_errors=0
-        while IFS= read -r pyfile; do
-            if ! python -m py_compile "$pyfile" 2>&1; then
-                syntax_errors=$((syntax_errors + 1))
-            fi
-        done < <(find src -name "*.py" -type f)
-
-        if [ "$syntax_errors" -gt 0 ]; then
-            echo "❌ Syntax errors found. Fix before pushing to main."
-            exit 1
-        fi
-
-        echo "✓ Syntax check passed"
-
-        # Full lint check
-        if ! uv run ruff check src/; then
-            echo "❌ Ruff check failed. Fix errors before pushing to main."
-            exit 1
-        fi
-
-        echo "✓ Lint check passed"
+if [[ "$LOCAL" == "$REMOTE_HEAD" ]]; then
+    : # Already in sync
+elif [[ "$BASE" == "$LOCAL" ]]; then
+    # Behind - rebase
+    echo "⚠️  Behind origin/main - rebasing..."
+    if git rebase origin/main --quiet; then
+        echo "✓ Rebased. Push again."
+        exit 1
+    else
+        echo "❌ Rebase conflict - resolve manually"
+        git rebase --abort 2>/dev/null || true
+        exit 1
     fi
-done
+elif [[ "$BASE" != "$REMOTE_HEAD" ]]; then
+    # Diverged - rebase
+    echo "⚠️  Diverged from origin/main - rebasing..."
+    if git rebase origin/main --quiet; then
+        echo "✓ Rebased. Push again."
+        exit 1
+    else
+        echo "❌ Rebase conflict - resolve manually"
+        git rebase --abort 2>/dev/null || true
+        exit 1
+    fi
+fi
+
+# Run checks
+echo "Running checks..."
+
+syntax_errors=0
+while IFS= read -r pyfile; do
+    if ! python -m py_compile "$pyfile" 2>&1; then
+        syntax_errors=$((syntax_errors + 1))
+    fi
+done < <(find src -name "*.py" -type f)
+
+if [ "$syntax_errors" -gt 0 ]; then
+    echo "❌ Syntax errors"
+    exit 1
+fi
+echo "✓ Syntax OK"
+
+if ! uv run ruff check src/ --quiet; then
+    echo "❌ Lint errors"
+    exit 1
+fi
+echo "✓ Lint OK"
 
 exit 0
