@@ -298,7 +298,12 @@ def bulk_add(project, prefix, json_output):
 @click.option("--status", help="Filter by status")
 @click.option("--owner", help="Filter by owner")
 @click.option("--priority", type=PRIORITY, help="Filter by priority (0-3, p1, high)")
-@click.option("--parent", "parent_filter", type=TASK_ID, help="Filter by parent task ID (direct children only)")
+@click.option(
+    "--parent",
+    "parent_filter",
+    type=TASK_ID,
+    help="Filter by parent task ID (direct children only)",
+)
 @click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
 @click.option("--include-parents", is_flag=True, help="Show parent tasks")
@@ -312,7 +317,9 @@ def bulk_add(project, prefix, json_output):
     default=None,
     help="Output format (default: table)",
 )
-@click.option("--json", "json_output", is_flag=True, help="Output as JSON (shorthand for --format json)")
+@click.option(
+    "--json", "json_output", is_flag=True, help="Output as JSON (shorthand for --format json)"
+)
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
@@ -409,7 +416,10 @@ def list_cmd(
 
         # Validate sort direction
         if sort_direction not in ("asc", "desc"):
-            console.print(f"[red]Error: Invalid sort direction '{sort_direction}'. Use 'asc' or 'desc'[/red]")
+            console.print(
+                f"[red]Error: Invalid sort direction '{sort_direction}'. "
+                "Use 'asc' or 'desc'[/red]"
+            )
             sys.exit(1)
 
     tasks = list_tasks(
@@ -1011,7 +1021,14 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         if session_id and not get_session(conn, session_id):
             session_id = None
 
-        add_activity(conn, task_id, "closed", session_id=session_id, metadata=event_metadata, note=note or "Task completed")
+        add_activity(
+            conn,
+            task_id,
+            "closed",
+            session_id=session_id,
+            metadata=event_metadata,
+            note=note or "Task completed",
+        )
         conn.commit()
 
         # Clear focus if this task was the current focus
@@ -1291,7 +1308,11 @@ def checkpoint(task_id, message, json_output):
     else:
         console.print(f"Checkpoint logged for [green]{task_id}[/green]: {message}")
         if session_missing:
-            console.print(f"[yellow]Warning: Session {os.environ.get('CLAUDE_SESSION_ID')} not found in DB (checkpoint not linked to session)[/yellow]")
+            env_session = os.environ.get('CLAUDE_SESSION_ID')
+            console.print(
+                f"[yellow]Warning: Session {env_session} not found in DB "
+                "(checkpoint not linked to session)[/yellow]"
+            )
 
 
 @main.command()
@@ -1571,7 +1592,8 @@ def unlink(source_id, link_type, target_id):
     if removed:
         display_type = link_type.replace("_", " ").replace("-", " ")
         console.print(
-            f"Unlinked: [green]{source_id}[/green] no longer {display_type} [green]{target_id}[/green]"
+            f"Unlinked: [green]{source_id}[/green] no longer {display_type} "
+            f"[green]{target_id}[/green]"
         )
     else:
         console.print("[yellow]Link not found[/yellow]")
@@ -1733,7 +1755,8 @@ def audit(project, json_output):
             console.print(f"[green]Audit passed for {project}[/green] ({len(tasks)} tasks checked)")
         else:
             console.print(
-                f"[yellow]Audit found issues in {project}[/yellow] ({len(issues)}/{len(tasks)} tasks)"
+                f"[yellow]Audit found issues in {project}[/yellow] "
+                f"({len(issues)}/{len(tasks)} tasks)"
             )
             console.print()
 
@@ -2140,7 +2163,8 @@ def shadow(linear_id, project, prefix, title, note, json_output):
         # Extract team prefix from linear_id (e.g., "PROJ" from "PROJ-9008")
         if "-" not in linear_id:
             console.print(
-                f"[red]Error: Invalid Linear ID format '{linear_id}'. Expected format: TEAM-123[/red]"
+                f"[red]Error: Invalid Linear ID format '{linear_id}'. "
+                "Expected format: TEAM-123[/red]"
             )
             sys.exit(1)
 

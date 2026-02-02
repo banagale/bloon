@@ -137,7 +137,10 @@ def project_add(name, prefix):
         if existing_path:
             console.print(f"  Path: {existing_path}")
         else:
-            console.print(f"  [dim](no path set - use 'bloon project set-path {existing_proj} <path>')[/dim]")
+            console.print(
+                f"  [dim](no path set - use "
+                f"'bloon project set-path {existing_proj} <path>')[/dim]"
+            )
         sys.exit(1)
 
     # Create project

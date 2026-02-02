@@ -265,4 +265,6 @@ def summary(task_id, context_pct, attach, json_output):
         if attachment_hash:
             console.print(f"  Attached as: {attachment_hash}")
         if context_pct >= 85:
-            console.print(f"  [yellow]Context at {context_pct:.1f}% - consider wrapping up[/yellow]")
+            console.print(
+                f"  [yellow]Context at {context_pct:.1f}% - consider wrapping up[/yellow]"
+            )

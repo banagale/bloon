@@ -17,13 +17,12 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
-# Import session state utilities from common to avoid duplication
 from bloon.cli.common import (
     get_session_state,
     update_session_state,
 )
+
+logger = logging.getLogger(__name__)
 
 # =============================================================================
 # State Transition Types

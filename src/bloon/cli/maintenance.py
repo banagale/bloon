@@ -26,7 +26,7 @@ def init():
     console.print(f"Config initialized at [green]{config_path}[/green]")
 
     # Also ensure DB is created
-    conn = get_db()
+    get_db()
     console.print(f"Database ready at [green]{get_db_path()}[/green]")
 
 
@@ -45,7 +45,8 @@ def gc(gc_attachments_flag, dry_run):
     """
     if not gc_attachments_flag:
         console.print(
-            "[yellow]No action specified. Use --attachments to garbage collect attachments.[/yellow]"
+            "[yellow]No action specified. "
+            "Use --attachments to garbage collect attachments.[/yellow]"
         )
         return
 

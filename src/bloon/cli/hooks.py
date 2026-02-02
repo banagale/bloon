@@ -43,13 +43,8 @@ def get_hooks_source_dir() -> Path:
     """Get the source directory for bundled hook files."""
     # Use importlib.resources to find bundled hooks
     try:
-        if sys.version_info >= (3, 11):
-            files = importlib.resources.files("bloon") / "hooks"
-            return Path(str(files))
-        else:
-            # Fallback for older Python
-            import pkg_resources
-            return Path(pkg_resources.resource_filename("bloon", "hooks"))
+        files = importlib.resources.files("bloon") / "hooks"
+        return Path(str(files))
     except Exception:
         # Development fallback - look relative to this file
         # cli/hooks.py -> cli/ -> bloon/
@@ -237,7 +232,9 @@ def hooks():
 
 
 @hooks.command("install")
-@click.option("--global", "use_global", is_flag=True, help="Install to ~/.claude/ instead of project")
+@click.option(
+    "--global", "use_global", is_flag=True, help="Install to ~/.claude/ instead of project"
+)
 @click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
 @click.option("--force", is_flag=True, help="Overwrite existing hooks")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -295,7 +292,8 @@ def hooks_install(use_global, use_git, force, json_output):
         try:
             shutil.copy2(source_path, target_path)
             # Make executable
-            target_path.chmod(target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            mode = target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+            target_path.chmod(mode)
             installed.append(hook_file)
         except Exception as e:
             errors.append(f"Failed to copy {hook_file}: {e}")
@@ -364,7 +362,8 @@ def hooks_install(use_global, use_git, force, json_output):
             console.print(f"  [dim]+ {h}[/dim]")
 
     if skipped:
-        console.print(f"[yellow]Skipped {len(skipped)} existing hook(s)[/yellow] (use --force to overwrite)")
+        msg = f"[yellow]Skipped {len(skipped)} existing hook(s)[/yellow] (use --force to overwrite)"
+        console.print(msg)
         for h in skipped:
             console.print(f"  [dim]~ {h}[/dim]")
 
@@ -378,14 +377,17 @@ def hooks_install(use_global, use_git, force, json_output):
         if daemon_result.get("installed") and daemon_result.get("loaded"):
             console.print("[green]Installed artifact watcher daemon[/green]")
         elif daemon_result.get("skipped"):
-            console.print("[yellow]Artifact watcher daemon already installed[/yellow] (use --force to reinstall)")
+            msg = "[yellow]Artifact watcher daemon already installed[/yellow] "
+            msg += "(use --force to reinstall)"
+            console.print(msg)
         elif daemon_result.get("installed"):
             console.print("[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
 
     # Report git hook status
     if use_git:
         if git_hook_result.get("installed"):
-            console.print(f"[green]Installed git post-commit hook[/green] to {git_hook_result.get('path', '.git/hooks/post-commit')}")
+            hook_path = git_hook_result.get('path', '.git/hooks/post-commit')
+            console.print(f"[green]Installed git post-commit hook[/green] to {hook_path}")
         elif git_hook_result.get("skipped"):
             console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
         elif git_hook_result.get("not_git"):
@@ -489,7 +491,8 @@ def hooks_status(json_output):
             return
 
         if status["installed_hooks"]:
-            console.print(f"  [green]Hooks installed:[/green] {len(status['installed_hooks'])}/{len(HOOK_FILES)}")
+            installed_count = len(status['installed_hooks'])
+            console.print(f"  [green]Hooks installed:[/green] {installed_count}/{len(HOOK_FILES)}")
             for h in status["installed_hooks"]:
                 console.print(f"    [dim]+ {h}[/dim]")
             missing = set(HOOK_FILES) - set(status["installed_hooks"])
@@ -581,7 +584,8 @@ def daemon_status(json_output):
         console.print(f"[green]Artifact watcher is running{pid_str}[/green]")
     else:
         console.print("[yellow]Artifact watcher is installed but not running[/yellow]")
-        console.print("[dim]Run: launchctl load ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist[/dim]")
+        load_cmd = "launchctl load ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist"
+        console.print(f"[dim]Run: {load_cmd}[/dim]")
 
 
 @daemon.command("logs")
@@ -598,7 +602,8 @@ def daemon_logs(lines, follow, errors):
         bloon daemon logs -f        # Follow log
         bloon daemon logs -e        # Show error log
     """
-    log_file = Path.home() / ".bloon" / ("artifact-watcher.error.log" if errors else "artifact-watcher.log")
+    log_name = "artifact-watcher.error.log" if errors else "artifact-watcher.log"
+    log_file = Path.home() / ".bloon" / log_name
 
     if not log_file.exists():
         console.print(f"[dim]Log file not found: {log_file}[/dim]")
@@ -863,7 +868,11 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         queue_items = queue_list(conn)
         result["queue"]["count"] = len(queue_items)
         result["queue"]["items"] = [
-            {"task_id": item["task_id"], "title": item.get("title", ""), "position": item["position"]}
+            {
+                "task_id": item["task_id"],
+                "title": item.get("title", ""),
+                "position": item["position"],
+            }
             for item in queue_items[:5]
         ]
 
@@ -899,7 +908,10 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
             # Log work event if task is linked
             if result["task_id"]:
-                add_activity(conn, result["task_id"], "started", session_id=session_id, note="Session started")
+                add_activity(
+                    conn, result["task_id"], "started",
+                    session_id=session_id, note="Session started"
+                )
             conn.commit()
 
             result["session_started"] = True
