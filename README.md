@@ -202,6 +202,8 @@ bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
 ```
 
+For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
+
 ### Hooks
 
 Install Claude Code hooks for automatic session tracking:

@@ -310,3 +310,83 @@ This prefers continuing existing work over starting new work, and higher priorit
 | External PM API error | Shows partial results if available |
 | Database error | Exits with error message |
 | Prefix collision | Prompts for alternative prefix |
+
+## /work-alignment Skill
+
+For deeper project state analysis beyond `bloon init`, use the `/work-alignment` skill. This provides LLM-powered synthesis of multiple data sources into a workflow roadmap.
+
+### Trigger Phrases
+
+- `/work-alignment`
+- "where are we at"
+- "what's the state of this project"
+- "help me get oriented"
+- "workflow roadmap"
+
+### When to Use
+
+Use this skill when:
+- Starting work on a project after time away
+- Feeling lost or unclear on priorities
+- Need to understand project state holistically
+- Want AI-synthesized recommendations (not just raw data)
+
+For quick structured data without analysis, use `bloon init --json` directly.
+
+### Data Sources
+
+The skill gathers data from:
+
+1. **bloon init --json** (required) - Project type, task counts, focus, git info
+2. **git history** (required) - Recent commits and branch information
+3. **Contextify** (optional) - Recent session topics if available
+4. **Current task details** (if focused) - Full task context
+
+### Output
+
+The skill produces a markdown report with:
+
+- **Project State Summary** - Name, type, task counts, external PM status
+- **Recent Context** - Commit themes, Contextify sessions, patterns
+- **Current Focus Analysis** - Task details, progress, blockers
+- **Recommended Next Steps** - Prioritized action items
+- **Context Gaps** - What information was unavailable
+
+### Example Output
+
+```markdown
+## Workflow Roadmap: my-project
+
+### Project State
+- **Type:** Bloon-native
+- **Open:** 26 tasks (5 P1, 17 P2, 4 P3)
+- **Branch:** main (last commit: 2h ago)
+
+### Recent Context
+Last 10 commits focused on:
+- Feature X implementation
+- Bug fixes for login flow
+
+### Current Focus
+**mp-42: Implement user auth** (P1)
+- Progress: In progress, auth service integrated
+- Blockers: None
+
+### Recommended Next Steps
+1. Complete mp-42 (current focus)
+2. Then mp-45 (next P1)
+3. Address stale shadows from external PM
+
+### Notes
+- Contextify not available
+```
+
+### Comparison: bloon init vs /work-alignment
+
+| Aspect | `bloon init` | `/work-alignment` |
+|--------|--------------|-------------------|
+| Speed | Fast (seconds) | Slower (LLM analysis) |
+| Output | Structured data | Synthesized narrative |
+| Analysis | None (raw data) | AI-powered insights |
+| Best for | Quick status check | Deep orientation |
+| Dependencies | None | bloon init, git |
