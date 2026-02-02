@@ -1,11 +1,16 @@
 #!/bin/bash
-# Bloon SessionStart Hook
-# Reads JSON from stdin, starts a session, and checks for interrupted sessions
+# Bloon SessionStart Hook - Cold Start Flow
+# RFC Section 3.4 - Orient AI on session start with priority and queue context
 #
 # Installation:
 # 1. Copy this file to your project's .claude/hooks/ directory
 # 2. Make it executable: chmod +x .claude/hooks/bloon-session-start.sh
 # 3. Add to .claude/settings.json (see hooks/settings-template.json)
+#
+# Cold Start Scenarios:
+# A) P0 Override - Critical issues take priority
+# B) Resuming - Previous session context + queue state
+# C) Fresh Start - Show open issues and queue
 
 set -e
 
@@ -32,76 +37,181 @@ if [ -f "$TASK_FILE" ]; then
     TASK_ID=$(cat "$TASK_FILE" | tr -d '[:space:]')
 fi
 
-# Build output context
+# Initialize context parts
 CONTEXT=""
+HAS_P0=false
+HAS_INTERRUPTED=false
 
 # ============================================================================
-# CRITICAL: Check for interrupted sessions BEFORE starting new session
-# Context exhaustion is the primary failure mode - detect and report it
+# SCENARIO A: Check for P0 critical issues (highest priority override)
+# ============================================================================
+
+P0_CHECK=$(bloon list --priority 0 --json 2>/dev/null || echo '[]')
+P0_COUNT=$(echo "$P0_CHECK" | jq 'length')
+
+if [ "$P0_COUNT" -gt 0 ]; then
+    HAS_P0=true
+    P0_ID=$(echo "$P0_CHECK" | jq -r '.[0].id')
+    P0_TITLE=$(echo "$P0_CHECK" | jq -r '.[0].title')
+    P0_PROJECT=$(echo "$P0_CHECK" | jq -r '.[0].project')
+
+    CONTEXT="⚠️ CRITICAL: P0 issue needs attention
+  $P0_ID - $P0_TITLE ($P0_PROJECT)"
+
+    if [ "$P0_COUNT" -gt 1 ]; then
+        CONTEXT="$CONTEXT
+  (+$((P0_COUNT - 1)) more P0 issues)"
+    fi
+    CONTEXT="$CONTEXT
+"
+fi
+
+# ============================================================================
+# Check for interrupted sessions (context exhaustion detection)
 # ============================================================================
 
 INTERRUPTED_CHECK=$(bloon session check --json 2>/dev/null || echo '{"interrupted": false}')
-HAS_INTERRUPTED=$(echo "$INTERRUPTED_CHECK" | jq -r '.interrupted // false')
+HAS_INTERRUPTED_RAW=$(echo "$INTERRUPTED_CHECK" | jq -r '.interrupted // false')
 
-if [ "$HAS_INTERRUPTED" = "true" ]; then
-    # Extract interrupted session info
+if [ "$HAS_INTERRUPTED_RAW" = "true" ]; then
+    HAS_INTERRUPTED=true
     INT_SESSION_ID=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].session_id // empty')
     INT_TASK_ID=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task_id // empty')
     INT_TASK_TITLE=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.title // empty')
     INT_CONTEXT_PCT=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].context_used_pct // empty')
-    INT_STARTED=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].started_at // empty')
     INT_DONE_WHEN=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.done_when // empty')
-    INT_NOTES=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].task.notes // empty')
 
-    # Get recent checkpoints
-    RECENT_CHECKPOINTS=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].recent_comments | if . then (.[].body | "  - " + .) else "" end' 2>/dev/null || echo "")
+    # Get recent checkpoints for recovery context
+    RECENT_CHECKPOINTS=$(echo "$INTERRUPTED_CHECK" | jq -r '.sessions[0].recent_comments | if . then (.[0:3] | .[].body | "  - " + .) else "" end' 2>/dev/null || echo "")
 
-    # Build warning message
-    CONTEXT="⚠️ INTERRUPTED SESSION DETECTED
-
-A previous session crashed (likely context exhaustion).
-
-Previous Session: ${INT_SESSION_ID:0:8}...
-Task: ${INT_TASK_ID} - ${INT_TASK_TITLE}
-Started: $INT_STARTED"
+    CONTEXT="${CONTEXT}⚠️ INTERRUPTED SESSION DETECTED
+Previous: ${INT_SESSION_ID:0:8}... on $INT_TASK_ID - $INT_TASK_TITLE"
 
     if [ -n "$INT_CONTEXT_PCT" ]; then
-        CONTEXT="$CONTEXT
-Last known context usage: ${INT_CONTEXT_PCT}%"
+        CONTEXT="$CONTEXT (context: ${INT_CONTEXT_PCT}%)"
     fi
 
     if [ -n "$INT_DONE_WHEN" ]; then
         CONTEXT="$CONTEXT
-
 Done when: $INT_DONE_WHEN"
-    fi
-
-    if [ -n "$INT_NOTES" ]; then
-        CONTEXT="$CONTEXT
-
-Task notes:
-$INT_NOTES"
     fi
 
     if [ -n "$RECENT_CHECKPOINTS" ]; then
         CONTEXT="$CONTEXT
-
-Recent checkpoints:
+Recent progress:
 $RECENT_CHECKPOINTS"
     fi
 
     CONTEXT="$CONTEXT
-
-RECOMMENDED ACTIONS:
-1. Review the transcript at ${TRANSCRIPT_PATH:-'previous session transcript'}
-2. Check git log for recent commits
-3. Continue work on $INT_TASK_ID or use 'bloon show $INT_TASK_ID --full' for context
-
-ACTION REQUIRED: Run 'bloon focus $INT_TASK_ID' now to resume tracking this task.
 "
-    # If interrupted session had a task, use it as current focus suggestion
+
+    # Suggest resuming interrupted task if no current focus
     if [ -z "$TASK_ID" ] && [ -n "$INT_TASK_ID" ]; then
         TASK_ID="$INT_TASK_ID"
+    fi
+fi
+
+# ============================================================================
+# Check for uncommitted /tmp/ artifacts with session frontmatter
+# ============================================================================
+
+UNCOMMITTED_ARTIFACTS=""
+if [ -d "/tmp" ]; then
+    # Look for recent markdown files with session_id in frontmatter
+    for f in /tmp/*.md; do
+        [ -f "$f" ] || continue
+        # Check if file has session_id in frontmatter and was modified in last 24h
+        if [ "$(find "$f" -mtime -1 2>/dev/null)" ]; then
+            if head -20 "$f" 2>/dev/null | grep -q "^session_id:"; then
+                ARTIFACT_NAME=$(basename "$f")
+                UNCOMMITTED_ARTIFACTS="${UNCOMMITTED_ARTIFACTS}  - $ARTIFACT_NAME
+"
+            fi
+        fi
+    done
+fi
+
+if [ -n "$UNCOMMITTED_ARTIFACTS" ]; then
+    CONTEXT="${CONTEXT}📎 Uncommitted artifacts:
+$UNCOMMITTED_ARTIFACTS"
+fi
+
+# ============================================================================
+# Get work queue state
+# ============================================================================
+
+QUEUE_JSON=$(bloon queue list --json 2>/dev/null || echo '[]')
+QUEUE_COUNT=$(echo "$QUEUE_JSON" | jq 'length')
+
+if [ "$QUEUE_COUNT" -gt 0 ]; then
+    QUEUE_NEXT=$(bloon queue next --json 2>/dev/null || echo '{}')
+    NEXT_ID=$(echo "$QUEUE_NEXT" | jq -r '.id // empty')
+    NEXT_TITLE=$(echo "$QUEUE_NEXT" | jq -r '.title // empty')
+    NEXT_PARENT=$(echo "$QUEUE_NEXT" | jq -r '.parent_id // empty')
+
+    CONTEXT="${CONTEXT}📋 Work queue ($QUEUE_COUNT items):"
+
+    if [ -n "$NEXT_ID" ]; then
+        if [ -n "$NEXT_PARENT" ]; then
+            CONTEXT="$CONTEXT
+  Next: $NEXT_ID - $NEXT_TITLE (in $NEXT_PARENT)"
+        else
+            CONTEXT="$CONTEXT
+  Next: $NEXT_ID - $NEXT_TITLE"
+        fi
+    fi
+
+    # Show a couple more items
+    MORE_ITEMS=$(echo "$QUEUE_JSON" | jq -r '.[1:3] | .[] | "  - \(.task_id): \(.title)"' 2>/dev/null || echo "")
+    if [ -n "$MORE_ITEMS" ]; then
+        CONTEXT="$CONTEXT
+$MORE_ITEMS"
+    fi
+
+    CONTEXT="$CONTEXT
+"
+fi
+
+# ============================================================================
+# SCENARIO B/C: Current focus or fresh start
+# ============================================================================
+
+if [ -n "$TASK_ID" ]; then
+    # Get task info
+    TASK_INFO=$(bloon show "$TASK_ID" --json 2>/dev/null || echo '{}')
+    TASK_TITLE=$(echo "$TASK_INFO" | jq -r '.title // empty')
+    TASK_STATUS=$(echo "$TASK_INFO" | jq -r '.status // empty')
+    TASK_PARENT=$(echo "$TASK_INFO" | jq -r '.parent_id // empty')
+
+    if [ -n "$TASK_TITLE" ]; then
+        CONTEXT="${CONTEXT}📍 Current focus: $TASK_ID - $TASK_TITLE"
+
+        if [ -n "$TASK_PARENT" ]; then
+            # Get parent progress
+            PARENT_INFO=$(bloon show "$TASK_PARENT" --json 2>/dev/null || echo '{}')
+            PARENT_TITLE=$(echo "$PARENT_INFO" | jq -r '.title // empty')
+            # Note: subtask progress would need a separate query - keeping it simple
+            if [ -n "$PARENT_TITLE" ]; then
+                CONTEXT="$CONTEXT
+  Part of: $TASK_PARENT - $PARENT_TITLE"
+            fi
+        fi
+    fi
+else
+    # No current focus - show fresh start suggestions
+    if [ "$HAS_P0" = "false" ] && [ "$HAS_INTERRUPTED" = "false" ] && [ "$QUEUE_COUNT" -eq 0 ]; then
+        # Truly fresh start - show P1 tasks
+        P1_TASKS=$(bloon list --priority 1 --json 2>/dev/null | jq -r '.[0:3] | .[] | "  P1: \(.id) - \(.title) (\(.project))"' 2>/dev/null || echo "")
+
+        if [ -n "$P1_TASKS" ]; then
+            CONTEXT="${CONTEXT}No active work detected. High priority issues:
+$P1_TASKS
+
+What would you like to work on?"
+        else
+            CONTEXT="${CONTEXT}No active work or high priority tasks.
+Run 'bloon list' to see all tasks or 'bloon add' to create a new task."
+        fi
     fi
 fi
 
@@ -116,30 +226,20 @@ if [ -n "$TASK_ID" ]; then
         ${TRANSCRIPT_PATH:+--transcript "$TRANSCRIPT_PATH"} \
         ${MODEL:+--model "$MODEL"} \
         --json 2>&1) || true
-
-    # Get task title for context
-    TASK_TITLE=$(bloon show "$TASK_ID" --json 2>/dev/null | jq -r '.title // empty' || echo "")
-
-    # Check if successful
-    if echo "$RESULT" | jq -e '.id' > /dev/null 2>&1; then
-        CONTEXT="${CONTEXT}Bloon session tracking active.
-Current focus: $TASK_ID${TASK_TITLE:+ - $TASK_TITLE}
-
-ACTION REQUIRED: Run 'bloon focus $TASK_ID' now to confirm you are working on this task."
-    else
-        CONTEXT="${CONTEXT}Bloon: Session started (task $TASK_ID may not exist in database)"
-    fi
 else
-    # Session without task - still track it
+    # Session without task
     RESULT=$(bloon session start \
         --session-id "$SESSION_ID" \
         ${TRANSCRIPT_PATH:+--transcript "$TRANSCRIPT_PATH"} \
         ${MODEL:+--model "$MODEL"} \
         --json 2>&1) || true
+fi
 
-    CONTEXT="${CONTEXT}Bloon session tracking active (no task focused).
+# Add action hint if no focus
+if [ -z "$TASK_ID" ]; then
+    CONTEXT="${CONTEXT}
 
-When the user mentions a task ID (like 'bl-XX', 'ct-XX', etc.) or says 'work on', 'continue', 'let's do' followed by a task reference, run 'bloon focus <task-id>' to set the current task."
+When a task ID is mentioned (like 'bl-XX', 'ct-XX'), run 'bloon focus <id>' to track work."
 fi
 
 # ============================================================================
@@ -153,7 +253,7 @@ if [ -n "$CLAUDE_ENV_FILE" ]; then
     fi
 fi
 
-# Output as JSON with additional context (using hookSpecificOutput per docs)
+# Output as JSON with additional context
 cat <<EOF
 {
   "hookSpecificOutput": {
