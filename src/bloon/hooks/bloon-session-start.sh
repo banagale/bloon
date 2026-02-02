@@ -312,6 +312,18 @@ if [ -n "$CLAUDE_ENV_FILE" ]; then
     fi
 fi
 
+# ============================================================================
+# Initialize alignment state for status line (bl-179)
+# Runs in background so it doesn't slow down session start
+# Pass task-id explicitly to avoid cwd mismatch (bl-185)
+# ============================================================================
+
+if [ -n "$TASK_ID" ]; then
+    (bloon hook alignment-update --task-id "$TASK_ID" --json >/dev/null 2>&1) &
+else
+    (bloon hook alignment-update --json >/dev/null 2>&1) &
+fi
+
 # Prepend stale warning to context if present (bl-168)
 if [ -n "$STALE_WARNING" ]; then
     CONTEXT="${STALE_WARNING}
