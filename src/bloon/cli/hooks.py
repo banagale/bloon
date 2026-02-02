@@ -765,41 +765,52 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
         conn = get_db()
 
-    # Use provided task_id or read from current-task file
-    if not task_id:
-        task_id = get_current_task()
+        # Track whether task was explicitly provided vs auto-detected
+        task_from_arg = task_id is not None
 
-    # Validate task exists if provided
-    if task_id:
-        task = get_task(conn, task_id)
-        if task:
-            result["task_id"] = task_id
-            result["focus"] = {
-                "id": task["id"],
-                "title": task["title"],
-                "status": task["status"],
-                "project": task["project"],
-                "parent_id": task.get("parent_id"),
-                "notes": task.get("notes"),
-                "done_when": task.get("done_when"),
-            }
+        # Use provided task_id or read from current-task file
+        if not task_id:
+            task_id = get_current_task()
 
-            # Get parent info if subtask
-            if task.get("parent_id"):
-                parent = get_task(conn, task["parent_id"])
-                if parent:
-                    result["parent"] = {
-                        "id": parent["id"],
-                        "title": parent["title"],
-                        "status": parent["status"],
-                    }
+        # Validate task exists if provided
+        if task_id:
+            task = get_task(conn, task_id)
+            if task:
+                result["task_id"] = task_id
+                result["focus"] = {
+                    "id": task["id"],
+                    "title": task["title"],
+                    "status": task["status"],
+                    "project": task["project"],
+                    "parent_id": task.get("parent_id"),
+                    "notes": task.get("notes"),
+                    "done_when": task.get("done_when"),
+                }
 
-    # Check for P0 tasks
-    p0_tasks = list_tasks(conn, priority=0, status="open")
-    result["p0_tasks"] = [
-        {"id": t["id"], "title": t["title"], "project": t["project"]}
-        for t in p0_tasks[:3]
-    ]
+                # Get parent info if subtask
+                if task.get("parent_id"):
+                    parent = get_task(conn, task["parent_id"])
+                    if parent:
+                        result["parent"] = {
+                            "id": parent["id"],
+                            "title": parent["title"],
+                            "status": parent["status"],
+                        }
+            elif not task_from_arg:
+                # Auto-detected task doesn't exist - add warning
+                result["warnings"].append({
+                    "code": "AUTO_TASK_NOT_FOUND",
+                    "task_id": task_id,
+                    "message": f"Auto-detected task {task_id} not found in database",
+                })
+                task_id = None  # Clear so we don't try to link session
+
+        # Check for P0 tasks
+        p0_tasks = list_tasks(conn, priority=0, status="open")
+        result["p0_tasks"] = [
+            {"id": t["id"], "title": t["title"], "project": t["project"]}
+            for t in p0_tasks[:3]
+        ]
 
     # Check for interrupted sessions
     interrupted = get_interrupted_sessions(conn)

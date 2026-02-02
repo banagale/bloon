@@ -390,6 +390,9 @@ class TestQueueDB:
             # Verify we're still in a transaction
             assert conn.in_transaction, "queue_add() committed the outer transaction!"
 
+            # Verify the queue item was written (inside transaction)
+            assert queue_count(conn) == 1, "queue_add() didn't write to queue"
+
             # Rollback the outer transaction
             conn.execute("ROLLBACK")
 
