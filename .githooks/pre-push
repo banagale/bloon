@@ -1,11 +1,45 @@
 #!/bin/bash
-# Pre-push hook: Run checks before pushing to origin/main
+# Pre-push hook: Auto-rebase if behind, run checks before pushing to origin/main
 
-# Read push info from stdin
-while read local_ref local_sha remote_ref remote_sha; do
+# Read push info from stdin and save for potential replay
+PUSH_INFO=$(cat)
+
+echo "$PUSH_INFO" | while read local_ref local_sha remote_ref remote_sha; do
     # Only check pushes to main
     if [[ "$remote_ref" == "refs/heads/main" ]]; then
-        echo "Pushing to main - running syntax check..."
+
+        # Fetch latest and check if we're behind
+        git fetch origin main --quiet 2>/dev/null
+
+        LOCAL=$(git rev-parse HEAD)
+        REMOTE=$(git rev-parse origin/main)
+        BASE=$(git merge-base HEAD origin/main)
+
+        if [[ "$LOCAL" != "$REMOTE" && "$BASE" == "$LOCAL" ]]; then
+            # We're behind - local is ancestor of remote
+            echo "⚠️  Behind origin/main - rebasing automatically..."
+            if git rebase origin/main --quiet; then
+                echo "✓ Rebased successfully - push again"
+                exit 1  # Abort this push, user pushes again with rebased commits
+            else
+                echo "❌ Rebase failed - resolve conflicts manually"
+                git rebase --abort 2>/dev/null
+                exit 1
+            fi
+        elif [[ "$BASE" != "$REMOTE" && "$BASE" != "$LOCAL" ]]; then
+            # Diverged - need to rebase
+            echo "⚠️  Diverged from origin/main - rebasing automatically..."
+            if git rebase origin/main --quiet; then
+                echo "✓ Rebased successfully - push again"
+                exit 1
+            else
+                echo "❌ Rebase failed - resolve conflicts manually"
+                git rebase --abort 2>/dev/null
+                exit 1
+            fi
+        fi
+
+        echo "Pushing to main - running checks..."
 
         # Syntax check all Python files
         syntax_errors=0
@@ -29,12 +63,6 @@ while read local_ref local_sha remote_ref remote_sha; do
         fi
 
         echo "✓ Lint check passed"
-
-        # Optional: run tests (uncomment if desired)
-        # if ! uv run pytest -x -q; then
-        #     echo "❌ Tests failed. Fix before pushing to main."
-        #     exit 1
-        # fi
     fi
 done
 
