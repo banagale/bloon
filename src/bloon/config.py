@@ -1,5 +1,6 @@
 """Configuration loader for bloon."""
 
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -7,7 +8,13 @@ import yaml
 
 
 def get_config_path() -> Path:
-    """Get config file path."""
+    """Get config file path.
+
+    Respects BLOON_CONFIG_PATH environment variable for test isolation.
+    """
+    env_path = os.environ.get("BLOON_CONFIG_PATH")
+    if env_path:
+        return Path(env_path)
     return Path.home() / ".config" / "bloon" / "config.yaml"
 
 
