@@ -88,10 +88,12 @@ def merge_settings(target: dict, source: dict) -> dict:
                     if hh.get("command", "") not in existing_commands:
                         new_hooks.append(hh)
                 if new_hooks:
-                    result["hooks"][hook_type].append({
-                        **hook_entry,
-                        "hooks": new_hooks,
-                    })
+                    result["hooks"][hook_type].append(
+                        {
+                            **hook_entry,
+                            "hooks": new_hooks,
+                        }
+                    )
 
     return result
 
@@ -218,9 +220,7 @@ def remove_project_local_bloon_hooks(settings_path: Path) -> dict:
 
     # Pattern to match bloon hook commands
     # e.g., "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh
-    bloon_hook_pattern = re.compile(
-        r'\$CLAUDE_PROJECT_DIR["\']?/\.claude/hooks/bloon-'
-    )
+    bloon_hook_pattern = re.compile(r'\$CLAUDE_PROJECT_DIR["\']?/\.claude/hooks/bloon-')
 
     hooks_removed = 0
     modified = False
@@ -292,11 +292,13 @@ def cleanup_project_local_hooks() -> list[dict]:
 
         cleanup_result = remove_project_local_bloon_hooks(settings_path)
         if cleanup_result["cleaned"] or cleanup_result["error"]:
-            results.append({
-                "project": project["name"],
-                "path": str(settings_path),
-                **cleanup_result,
-            })
+            results.append(
+                {
+                    "project": project["name"],
+                    "path": str(settings_path),
+                    **cleanup_result,
+                }
+            )
 
     return results
 
@@ -433,7 +435,7 @@ def hooks_install(use_global, use_git, force, json_output):
                 r'^BLOON_HOOKS_VERSION="[^"]*"',
                 f'BLOON_HOOKS_VERSION="{BLOON_VERSION}"',
                 content,
-                flags=re.MULTILINE
+                flags=re.MULTILINE,
             )
 
             # Write modified content
@@ -545,7 +547,7 @@ def hooks_install(use_global, use_git, force, json_output):
     # Report git hook status
     if use_git:
         if git_hook_result.get("installed"):
-            hook_path = git_hook_result.get('path', '.git/hooks/post-commit')
+            hook_path = git_hook_result.get("path", ".git/hooks/post-commit")
             console.print(f"[green]Installed git post-commit hook[/green] to {hook_path}")
         elif git_hook_result.get("skipped"):
             console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
@@ -830,10 +832,15 @@ def hooks_status(json_output):
     global_status = check_dir(global_dir)
 
     if json_output:
-        click.echo(json.dumps({
-            "project": project_status,
-            "global": global_status,
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "project": project_status,
+                    "global": global_status,
+                },
+                indent=2,
+            )
+        )
         return
 
     def print_status(label: str, status: dict):
@@ -843,7 +850,7 @@ def hooks_status(json_output):
             return
 
         if status["installed_hooks"]:
-            installed_count = len(status['installed_hooks'])
+            installed_count = len(status["installed_hooks"])
 
             # Build version suffix
             version = status.get("version")
@@ -1123,7 +1130,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
     }
 
     try:
-        from bloon.cli.common import get_current_task, get_db
+        from bloon.cli.common import get_db
         from bloon.db import (
             add_activity,
             create_session,
@@ -1172,18 +1179,19 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                         }
             elif not task_from_arg:
                 # Auto-detected task doesn't exist - add warning
-                result["warnings"].append({
-                    "code": "AUTO_TASK_NOT_FOUND",
-                    "task_id": task_id,
-                    "message": f"Auto-detected task {task_id} not found in database",
-                })
+                result["warnings"].append(
+                    {
+                        "code": "AUTO_TASK_NOT_FOUND",
+                        "task_id": task_id,
+                        "message": f"Auto-detected task {task_id} not found in database",
+                    }
+                )
                 task_id = None  # Clear so we don't try to link session
 
         # Check for P0 tasks
         p0_tasks = list_tasks(conn, priority=0, status="open")
         result["p0_tasks"] = [
-            {"id": t["id"], "title": t["title"], "project": t["project"]}
-            for t in p0_tasks[:3]
+            {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p0_tasks[:3]
         ]
 
         # Check for interrupted sessions
@@ -1213,8 +1221,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                     # Get recent checkpoints
                     comments = get_comments(conn, sess["task_id"])
                     session_info["recent_comments"] = [
-                        {"body": c["body"], "created_at": c["created_at"]}
-                        for c in comments[-3:]
+                        {"body": c["body"], "created_at": c["created_at"]} for c in comments[-3:]
                     ]
 
             result["interrupted_sessions"].append(session_info)
@@ -1256,14 +1263,15 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
             }
 
         # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
-        if (not result["task_id"] and
-            not result["p0_tasks"] and
-            not result["interrupted_sessions"] and
-            result["queue"]["count"] == 0):
+        if (
+            not result["task_id"]
+            and not result["p0_tasks"]
+            and not result["interrupted_sessions"]
+            and result["queue"]["count"] == 0
+        ):
             p1_tasks = list_tasks(conn, priority=1, status="open")
             result["p1_suggestions"] = [
-                {"id": t["id"], "title": t["title"], "project": t["project"]}
-                for t in p1_tasks[:3]
+                {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p1_tasks[:3]
             ]
 
         # External PM sync check (bl-152)
@@ -1304,15 +1312,18 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
                     pm_result["stale_count"] = len(stale_result.stale)
                     pm_result["stale"] = [
-                        {"task_id": t[0], "external_id": t[1]}
-                        for t in stale_result.stale[:3]
+                        {"task_id": t[0], "external_id": t[1]} for t in stale_result.stale[:3]
                     ]
                     if stale_result.skipped_count > 0:
                         pm_result["stale_skipped"] = stale_result.skipped_count
 
                     # Only include if there's something to report
-                    if (unshadowed_result.issues or stale_result.stale or
-                        not unshadowed_result.success or stale_result.error):
+                    if (
+                        unshadowed_result.issues
+                        or stale_result.stale
+                        or not unshadowed_result.success
+                        or stale_result.error
+                    ):
                         result["external_pm"] = pm_result
         except Exception:
             # Don't let external PM errors break the hook
@@ -1331,8 +1342,11 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
             # Log work event if task is linked
             if result["task_id"]:
                 add_activity(
-                    conn, result["task_id"], "started",
-                    session_id=session_id, note="Session started"
+                    conn,
+                    result["task_id"],
+                    "started",
+                    session_id=session_id,
+                    note="Session started",
                 )
             conn.commit()
 
@@ -1399,6 +1413,7 @@ def hook_alignment_update(task_id, json_output):
         else:
             # No focus - set alignment to unknown
             from bloon.cli.common import update_session_state
+
             update_session_state(alignment="unknown")
             result["alignment"] = "unknown"
 
