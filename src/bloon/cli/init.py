@@ -1,29 +1,28 @@
 """Initialize work alignment for current project."""
 
 import json
+import sqlite3
 from pathlib import Path
+from typing import Optional
 
 import click
 
-from bloon.cli.common import (
-    console,
-    ensure_project_exists,
-    get_db,
-    get_git_context,
-    set_current_task,
-)
 from bloon.cli.main import main
+from bloon.cli.common import console, get_db, get_git_context, set_current_task
 from bloon.config import (
     create_project_config,
     find_project_config,
     get_default_owner,
     get_default_priority,
     get_project_settings,
+    get_task_autofocus,
     load_project_config,
     register_project_in_config,
     suggest_project_prefix,
 )
-from bloon.db import add_ref, create_task, get_next_task_id, list_projects
+from bloon.cli.common import ensure_project_exists
+from bloon.db import list_projects
+from bloon.db import add_ref, create_task, get_next_task_id, get_project
 from bloon.external_pm import (
     find_stale_shadows,
     get_external_pm_config,
@@ -85,11 +84,14 @@ def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dic
             project_name, pm_config, project_config, json_output, yes, no_focus, status
         )
     else:
-        return _handle_bloon_only_project(project_name, project_config, json_output, yes, no_focus)
+        return _handle_bloon_only_project(
+            project_name, project_config, json_output, yes, no_focus
+        )
 
 
 def _handle_new_project(json_output: bool, yes: bool) -> dict:
     """Handle new/unconfigured project."""
+    import subprocess
 
     cwd = Path.cwd()
 
@@ -103,7 +105,7 @@ def _handle_new_project(json_output: bool, yes: bool) -> dict:
             "project_type": "new",
             "action": "detected",
             "suggested_repo": repo_name,
-            "path": str(cwd),
+            "path": str(cwd)
         }
 
     # Interactive setup
@@ -143,10 +145,14 @@ def _handle_new_project(json_output: bool, yes: bool) -> dict:
         create = click.prompt(
             "Create project-config.yaml?",
             type=click.Choice(["Y", "n"], case_sensitive=False),
-            default="Y",
+            default="Y"
         )
         if create.upper() != "Y":
-            return {"ok": False, "project_type": "new", "error": "User cancelled"}
+            return {
+                "ok": False,
+                "project_type": "new",
+                "error": "User cancelled"
+            }
 
     # Create config file
     config_path = create_project_config(cwd, repo, description)
@@ -162,14 +168,18 @@ def _handle_new_project(json_output: bool, yes: bool) -> dict:
 
     console.print(f"[green]Registered:[/green] {repo} (prefix: {prefix})")
     console.print()
-    console.print(f'Create your first task with: [cyan]bloon add "Your task" -p {repo}[/cyan]')
+    console.print(f"Create your first task with: [cyan]bloon add \"Your task\" -p {repo}[/cyan]")
 
     return {
         "ok": True,
         "project_type": "new",
         "action": "created",
-        "project": {"name": repo, "prefix": prefix, "path": str(cwd)},
-        "config_path": str(config_path),
+        "project": {
+            "name": repo,
+            "prefix": prefix,
+            "path": str(cwd)
+        },
+        "config_path": str(config_path)
     }
 
 
@@ -183,7 +193,7 @@ def _detect_repo_name(path: Path) -> str:
             cwd=path,
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=5
         )
 
         if result.returncode == 0:
@@ -228,7 +238,7 @@ def _handle_external_pm_project(
     json_output: bool,
     yes: bool,
     no_focus: bool,
-    status: str,
+    status: str
 ) -> dict:
     """Handle project with external PM integration."""
     conn = get_db()
@@ -241,7 +251,7 @@ def _handle_external_pm_project(
                 "ok": False,
                 "project_type": "external_pm",
                 "project": project_name,
-                "error": "User cancelled",
+                "error": "User cancelled"
             }
 
     # Get git context
@@ -262,12 +272,16 @@ def _handle_external_pm_project(
     if unshadowed_result.success and unshadowed_result.issues:
         for issue in unshadowed_result.issues:
             task_id = _create_shadow_task(conn, project_name, issue, pm_config)
-            shadows_created.append(
-                {"task_id": task_id, "external_id": issue.id, "title": issue.title}
-            )
+            shadows_created.append({
+                "task_id": task_id,
+                "external_id": issue.id,
+                "title": issue.title
+            })
 
             if not json_output:
-                console.print(f"  [green]+[/green] {task_id}: Shadow: {issue.title} ({issue.id})")
+                console.print(
+                    f"  [green]+[/green] {task_id}: Shadow: {issue.title} ({issue.id})"
+                )
 
         conn.commit()
 
@@ -275,17 +289,21 @@ def _handle_external_pm_project(
     stale_list = []
     if stale_result.success and stale_result.stale:
         if not json_output:
-            console.print("\n[yellow]Stale shadows detected:[/yellow]")
+            console.print(f"\n[yellow]Stale shadows detected:[/yellow]")
 
         for task_id, external_id, external_status in stale_result.stale:
-            stale_list.append(
-                {"task_id": task_id, "external_id": external_id, "external_status": external_status}
-            )
+            stale_list.append({
+                "task_id": task_id,
+                "external_id": external_id,
+                "external_status": external_status
+            })
             if not json_output:
-                console.print(f"  {task_id} -> {external_id} (external: {external_status})")
+                console.print(
+                    f"  {task_id} -> {external_id} (external: {external_status})"
+                )
 
         if not json_output:
-            console.print("\n  Consider closing with: [cyan]bloon done <task-id>[/cyan]")
+            console.print(f"\n  Consider closing with: [cyan]bloon done <task-id>[/cyan]")
 
     # Get focus task
     focus_task = _select_focus_task(conn, project_name)
@@ -302,7 +320,7 @@ def _handle_external_pm_project(
         focus_info = {
             "task_id": focus_task["id"],
             "title": focus_task["title"],
-            "reason": "highest_priority_in_progress",
+            "reason": "highest_priority_in_progress"
         }
 
         if not json_output:
@@ -325,9 +343,9 @@ def _handle_external_pm_project(
             "unshadowed_found": len(unshadowed_result.issues) if unshadowed_result.success else 0,
             "shadows_created": shadows_created,
             "stale": stale_list,
-            "errors": [e for e in errors if e],
+            "errors": [e for e in errors if e]
         },
-        "focus": focus_info,
+        "focus": focus_info
     }
 
 
@@ -342,7 +360,9 @@ def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
     console.print()
 
     response = click.prompt(
-        "Proceed?", type=click.Choice(["Y", "n"], case_sensitive=False), default="Y"
+        "Proceed?",
+        type=click.Choice(["Y", "n"], case_sensitive=False),
+        default="Y"
     )
     return response.upper() == "Y"
 
@@ -373,7 +393,11 @@ def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
 
 
 def _handle_bloon_only_project(
-    project_name: str, project_config: dict, json_output: bool, yes: bool, no_focus: bool
+    project_name: str,
+    project_config: dict,
+    json_output: bool,
+    yes: bool,
+    no_focus: bool
 ) -> dict:
     """Handle bloon-only project (no external PM)."""
     conn = get_db()
@@ -401,7 +425,11 @@ def _handle_bloon_only_project(
             if focus_task["status"] == "in_progress"
             else "highest_priority_open"
         )
-        focus_info = {"task_id": focus_task["id"], "title": focus_task["title"], "reason": reason}
+        focus_info = {
+            "task_id": focus_task["id"],
+            "title": focus_task["title"],
+            "reason": reason
+        }
 
     # Build result
     result = {
@@ -410,12 +438,14 @@ def _handle_bloon_only_project(
         "project": project_name,
         "git": git_info if git_info else None,
         "open_tasks": task_stats,
-        "focus": focus_info,
+        "focus": focus_info
     }
 
     # Display human-readable output
     if not json_output:
-        _display_bloon_only_output(project_name, git_info, task_stats, focus_task, should_focus)
+        _display_bloon_only_output(
+            project_name, git_info, task_stats, focus_task, should_focus
+        )
 
     return result
 
@@ -431,7 +461,7 @@ def _get_task_statistics(conn, project: str) -> dict:
         WHERE project = ? AND status IN ('open', 'in_progress')
         GROUP BY priority
         """,
-        (project,),
+        (project,)
     )
 
     for row in cursor:
@@ -444,7 +474,7 @@ def _get_task_statistics(conn, project: str) -> dict:
     return stats
 
 
-def _select_focus_task(conn, project: str) -> dict | None:
+def _select_focus_task(conn, project: str) -> Optional[dict]:
     """Select highest priority task for focus.
 
     Priority order:
@@ -461,17 +491,26 @@ def _select_focus_task(conn, project: str) -> dict | None:
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
-                (project, status, priority),
+                (project, status, priority)
             )
             row = cursor.fetchone()
             if row:
-                return {"id": row[0], "title": row[1], "priority": row[2], "status": row[3]}
+                return {
+                    "id": row[0],
+                    "title": row[1],
+                    "priority": row[2],
+                    "status": row[3]
+                }
 
     return None
 
 
 def _display_bloon_only_output(
-    project_name: str, git_info: dict, stats: dict, focus_task: dict | None, focused: bool
+    project_name: str,
+    git_info: dict,
+    stats: dict,
+    focus_task: Optional[dict],
+    focused: bool
 ):
     """Display human-readable output for bloon-only projects."""
     console.print(f"[cyan]Project:[/cyan] {project_name} (bloon-native)")
