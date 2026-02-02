@@ -913,24 +913,37 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
                 if pm_config:
                     # Only check "in_progress" issues for auto-sync
-                    unshadowed = get_unshadowed_issues(conn, pm_config, "in_progress")
-                    stale = find_stale_shadows(conn, pm_config)
+                    unshadowed_result = get_unshadowed_issues(conn, pm_config, "in_progress")
+                    # Project-scoped stale check with bounded latency
+                    stale_result = find_stale_shadows(conn, pm_config, project=project)
 
-                    if unshadowed or stale:
-                        result["external_pm"] = {
-                            "project": project,
-                            "pm_type": pm_config.pm_type,
-                            "unshadowed_count": len(unshadowed),
-                            "unshadowed": [
-                                {"id": i.id, "title": i.title[:60]}
-                                for i in unshadowed[:5]
-                            ],
-                            "stale_count": len(stale),
-                            "stale": [
-                                {"task_id": t[0], "external_id": t[1]}
-                                for t in stale[:3]
-                            ],
-                        }
+                    # Build result with error info if applicable
+                    pm_result = {
+                        "project": project,
+                        "pm_type": pm_config.pm_type,
+                    }
+
+                    if unshadowed_result.success:
+                        pm_result["unshadowed_count"] = len(unshadowed_result.issues)
+                        pm_result["unshadowed"] = [
+                            {"id": i.id, "title": i.title[:60]}
+                            for i in unshadowed_result.issues[:5]
+                        ]
+                    else:
+                        pm_result["unshadowed_error"] = unshadowed_result.error_type
+
+                    pm_result["stale_count"] = len(stale_result.stale)
+                    pm_result["stale"] = [
+                        {"task_id": t[0], "external_id": t[1]}
+                        for t in stale_result.stale[:3]
+                    ]
+                    if stale_result.skipped_count > 0:
+                        pm_result["stale_skipped"] = stale_result.skipped_count
+
+                    # Only include if there's something to report
+                    if (unshadowed_result.issues or stale_result.stale or
+                        not unshadowed_result.success or stale_result.error):
+                        result["external_pm"] = pm_result
         except Exception:
             # Don't let external PM errors break the hook
             pass

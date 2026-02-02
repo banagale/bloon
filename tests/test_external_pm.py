@@ -9,10 +9,13 @@ import pytest
 from bloon.external_pm import (
     ExternalIssue,
     ExternalPMConfig,
+    FetchResult,
     find_shadow_for_external_id,
+    find_stale_shadows,
     get_external_pm_config,
     get_unshadowed_issues,
     normalize_status,
+    STALE_CHECK_CAP,
 )
 
 
@@ -172,17 +175,146 @@ class TestGetUnshadowedIssues:
             add_ref(conn, "te-1", "linear", "PROJ-1234")
             conn.commit()
 
-            # Mock fetch returns two issues
-            mock_fetch.return_value = [
+            # Mock fetch returns FetchResult with two issues
+            mock_fetch.return_value = FetchResult(issues=[
                 ExternalIssue(id="PROJ-1234", title="Already shadowed", status="in_progress"),
                 ExternalIssue(id="PROJ-5678", title="Not shadowed", status="in_progress"),
-            ]
+            ])
 
             config = ExternalPMConfig(pm_type="linear", team="PROJ")
-            unshadowed = get_unshadowed_issues(conn, config, "in_progress")
+            result = get_unshadowed_issues(conn, config, "in_progress")
 
+            # Should succeed
+            assert result.success
             # Only PROJ-5678 should be returned (1234 is already shadowed)
-            assert len(unshadowed) == 1
-            assert unshadowed[0].id == "PROJ-5678"
+            assert len(result.issues) == 1
+            assert result.issues[0].id == "PROJ-5678"
+
+            del os.environ["BLOON_DB_PATH"]
+
+    @patch("bloon.external_pm.fetch_assigned_issues")
+    def test_propagates_fetch_errors(self, mock_fetch):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            import os
+            os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
+
+            from bloon.cli.common import get_db
+            from bloon.db import init_db
+
+            conn = get_db()
+            init_db(conn)
+
+            # Mock fetch returns error
+            mock_fetch.return_value = FetchResult(
+                error="linearis CLI not found",
+                error_type="cli_not_found"
+            )
+
+            config = ExternalPMConfig(pm_type="linear", team="PROJ")
+            result = get_unshadowed_issues(conn, config, "in_progress")
+
+            # Should propagate error
+            assert not result.success
+            assert result.error == "linearis CLI not found"
+            assert result.error_type == "cli_not_found"
+
+            del os.environ["BLOON_DB_PATH"]
+
+
+class TestFindStaleShadows:
+    """Tests for stale shadow detection."""
+
+    @patch("bloon.external_pm.get_external_issue_status")
+    def test_finds_stale_shadows_project_scoped(self, mock_status):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            import os
+            os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
+
+            from bloon.cli.common import get_db
+            from bloon.db import init_db, create_task, add_ref
+
+            conn = get_db()
+            init_db(conn)
+
+            # Register two projects
+            conn.execute(
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
+                ("project1", "p1", 3)
+            )
+            conn.execute(
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
+                ("project2", "p2", 2)
+            )
+
+            # Create shadows in different projects
+            create_task(conn, id="p1-1", title="Shadow1", project="project1", status="open")
+            add_ref(conn, "p1-1", "linear", "PROJ-111")
+            create_task(conn, id="p1-2", title="Shadow2", project="project1", status="open")
+            add_ref(conn, "p1-2", "linear", "PROJ-222")
+            create_task(conn, id="p2-1", title="Shadow3", project="project2", status="open")
+            add_ref(conn, "p2-1", "linear", "PROJ-333")
+            conn.commit()
+
+            # Mock: PROJ-111 and PROJ-333 are done, PROJ-222 is in progress
+            def mock_get_status(config, ext_id):
+                if ext_id == "PROJ-111":
+                    return "done"
+                if ext_id == "PROJ-333":
+                    return "done"
+                return "in_progress"
+
+            mock_status.side_effect = mock_get_status
+
+            config = ExternalPMConfig(pm_type="linear", team="PROJ")
+
+            # Check project1 only - should only find PROJ-111
+            result = find_stale_shadows(conn, config, project="project1")
+            assert result.success
+            assert len(result.stale) == 1
+            assert result.stale[0][0] == "p1-1"
+            assert result.stale[0][1] == "PROJ-111"
+
+            # Check project2 - should find PROJ-333
+            result2 = find_stale_shadows(conn, config, project="project2")
+            assert result2.success
+            assert len(result2.stale) == 1
+            assert result2.stale[0][0] == "p2-1"
+
+            del os.environ["BLOON_DB_PATH"]
+
+    @patch("bloon.external_pm.get_external_issue_status")
+    def test_respects_check_cap(self, mock_status):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            import os
+            os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
+
+            from bloon.cli.common import get_db
+            from bloon.db import init_db, create_task, add_ref
+
+            conn = get_db()
+            init_db(conn)
+
+            # Register project
+            conn.execute(
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
+                ("test", "te", STALE_CHECK_CAP + 10)
+            )
+
+            # Create more shadows than the cap
+            for i in range(STALE_CHECK_CAP + 5):
+                create_task(conn, id=f"te-{i+1}", title=f"Shadow{i}", project="test", status="open")
+                add_ref(conn, f"te-{i+1}", "linear", f"PROJ-{i+1}")
+            conn.commit()
+
+            # All issues are done
+            mock_status.return_value = "done"
+
+            config = ExternalPMConfig(pm_type="linear", team="PROJ")
+            result = find_stale_shadows(conn, config, project="test")
+
+            # Should only check up to the cap
+            assert result.checked_count == STALE_CHECK_CAP
+            assert result.skipped_count == 5
+            assert len(result.stale) == STALE_CHECK_CAP
 
             del os.environ["BLOON_DB_PATH"]
