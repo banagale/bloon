@@ -332,3 +332,4 @@ uv run ruff check --fix src/  # Auto-fix what's possible
 ## License
 
 MIT
+
