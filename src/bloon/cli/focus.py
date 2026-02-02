@@ -297,3 +297,75 @@ def pulse(task_id, json_output, days):
 
         if not contextify_available:
             console.print("\n[dim]Install Contextify for richer alignment analysis[/dim]")
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.option("--update", is_flag=True, help="Update session state with drift status")
+def drift(json_output, update):
+    """Check for drift from the current focused task.
+
+    Uses heuristics to detect if work has drifted away from the focused task:
+    - Time since last checkpoint
+    - Activity on other tasks
+    - Git commits not referencing focused task
+
+    \b
+    Examples:
+        bloon drift          # Check drift status
+        bloon drift --update # Check and update session state
+        bloon drift --json   # Machine-readable output
+    """
+    from bloon.drift import check_drift, update_drift_state, format_drift_nudge
+
+    conn = get_db()
+
+    # Get current focus
+    focus_id = get_current_task()
+
+    if update:
+        result = update_drift_state(focus_id, conn)
+    else:
+        result = check_drift(focus_id, conn)
+
+    if json_output:
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    alignment = result.get("alignment", "unknown")
+    signals = result.get("signals", [])
+
+    # Alignment icon
+    icons = {
+        "on_track": "🟢",
+        "drifting": "🟡",
+        "blocked": "🔴",
+        "unknown": "⚪",
+    }
+    icon = icons.get(alignment, "⚪")
+
+    console.print(f"\n[bold]Alignment:[/bold] {icon} {alignment}")
+
+    if focus_id:
+        console.print(f"[bold]Focus:[/bold] {focus_id}")
+    else:
+        console.print("[dim]No task currently focused[/dim]")
+
+    if result.get("reason"):
+        console.print(f"[bold]Reason:[/bold] {result['reason']}")
+
+    if signals:
+        console.print("\n[bold]Signals:[/bold]")
+        for signal in signals:
+            severity = signal.get("severity", "info")
+            if severity == "warning":
+                console.print(f"  [yellow]⚠[/yellow] {signal['message']}")
+            else:
+                console.print(f"  [dim]•[/dim] {signal['message']}")
+
+    # Show nudge if drifting
+    nudge = format_drift_nudge(result)
+    if nudge:
+        console.print(f"\n{nudge}")
+
+    console.print()
