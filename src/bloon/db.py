@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +200,15 @@ CREATE TABLE IF NOT EXISTS task_activity (
 CREATE INDEX IF NOT EXISTS idx_activity_task_time ON task_activity(task_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_session_time ON task_activity(session_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type);
+
+CREATE TABLE IF NOT EXISTS work_queue (
+    task_id TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position);
 """
 
 
@@ -477,6 +486,19 @@ def migrate_db(conn: sqlite3.Connection) -> None:
     # Migration to v11: unified task_activity table
     if current_version < 11:
         migrate_v10_to_v11(conn)
+
+    # Migration to v12: work_queue table
+    if current_version < 12:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS work_queue (
+                task_id TEXT PRIMARY KEY,
+                position INTEGER NOT NULL,
+                added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position)")
+        conn.execute("UPDATE schema_version SET version = 12")
 
     conn.commit()
 
@@ -2453,3 +2475,195 @@ def get_recent_work_log(
         }
         results.append(result)
     return results
+
+
+# =============================================================================
+# Work Queue operations
+# =============================================================================
+
+
+def queue_add(
+    conn: sqlite3.Connection,
+    task_id: str,
+    top: bool = False,
+) -> int:
+    """Add a task to the work queue.
+
+    Args:
+        conn: Database connection
+        task_id: Task ID to add
+        top: If True, add at position 0 (front of queue)
+
+    Returns:
+        The position in the queue.
+
+    Raises:
+        ValueError: If task doesn't exist or is already in queue.
+    """
+    # Check task exists
+    task = get_task(conn, task_id)
+    if not task:
+        raise ValueError(f"Task {task_id} not found")
+
+    # Check not already in queue
+    cursor = conn.execute("SELECT 1 FROM work_queue WHERE task_id = ?", (task_id,))
+    if cursor.fetchone():
+        raise ValueError(f"Task {task_id} is already in the queue")
+
+    if top:
+        # Shift all positions up by 1
+        conn.execute("UPDATE work_queue SET position = position + 1")
+        position = 0
+    else:
+        # Get next position
+        cursor = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM work_queue")
+        position = cursor.fetchone()[0]
+
+    now = datetime.now().isoformat()
+    conn.execute(
+        "INSERT INTO work_queue (task_id, position, added_at) VALUES (?, ?, ?)",
+        (task_id, position, now),
+    )
+    conn.commit()
+    return position
+
+
+def queue_remove(
+    conn: sqlite3.Connection,
+    task_id: str,
+) -> bool:
+    """Remove a task from the work queue.
+
+    Returns True if task was removed, False if not in queue.
+    """
+    cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
+    row = cursor.fetchone()
+    if not row:
+        return False
+
+    position = row[0]
+
+    # Delete the task
+    conn.execute("DELETE FROM work_queue WHERE task_id = ?", (task_id,))
+
+    # Shift positions down for all tasks after this one
+    conn.execute(
+        "UPDATE work_queue SET position = position - 1 WHERE position > ?",
+        (position,),
+    )
+    conn.commit()
+    return True
+
+
+def queue_list(
+    conn: sqlite3.Connection,
+) -> list[dict]:
+    """Get all tasks in the work queue, ordered by position.
+
+    Returns list of queue entries with task details.
+    """
+    cursor = conn.execute(
+        """
+        SELECT q.task_id, q.position, q.added_at,
+               t.title, t.project, t.status, t.priority, t.parent_id
+        FROM work_queue q
+        JOIN tasks t ON q.task_id = t.id
+        ORDER BY q.position ASC
+        """
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def queue_next(
+    conn: sqlite3.Connection,
+) -> Optional[dict]:
+    """Get the next task to work on from the queue.
+
+    Returns the first actionable task (position 0, or first leaf task if umbrella).
+    Returns None if queue is empty.
+    """
+    queue = queue_list(conn)
+    if not queue:
+        return None
+
+    # Check first item - if it has open subtasks, return the first ready subtask
+    first = queue[0]
+    subtasks = get_subtasks(conn, first["task_id"])
+    open_subtasks = [s for s in subtasks if s["status"] == "open"]
+
+    if open_subtasks:
+        # Return first open subtask (by priority, then created_at)
+        open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
+        return open_subtasks[0]
+
+    # No subtasks or all done - return the queue item itself
+    return get_task(conn, first["task_id"])
+
+
+def queue_clear(
+    conn: sqlite3.Connection,
+) -> int:
+    """Clear the entire work queue.
+
+    Returns the number of items removed.
+    """
+    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+    count = cursor.fetchone()[0]
+    conn.execute("DELETE FROM work_queue")
+    conn.commit()
+    return count
+
+
+def queue_reorder(
+    conn: sqlite3.Connection,
+    task_id: str,
+    new_position: int,
+) -> bool:
+    """Move a task to a new position in the queue.
+
+    Returns True if moved, False if task not in queue.
+    """
+    cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
+    row = cursor.fetchone()
+    if not row:
+        return False
+
+    old_position = row[0]
+    if old_position == new_position:
+        return True
+
+    # Shift other tasks
+    if new_position < old_position:
+        # Moving up: shift tasks between new and old down
+        conn.execute(
+            """
+            UPDATE work_queue
+            SET position = position + 1
+            WHERE position >= ? AND position < ?
+            """,
+            (new_position, old_position),
+        )
+    else:
+        # Moving down: shift tasks between old and new up
+        conn.execute(
+            """
+            UPDATE work_queue
+            SET position = position - 1
+            WHERE position > ? AND position <= ?
+            """,
+            (old_position, new_position),
+        )
+
+    # Set new position
+    conn.execute(
+        "UPDATE work_queue SET position = ? WHERE task_id = ?",
+        (new_position, task_id),
+    )
+    conn.commit()
+    return True
+
+
+def queue_count(conn: sqlite3.Connection) -> int:
+    """Get the number of items in the work queue."""
+    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+    return cursor.fetchone()[0]

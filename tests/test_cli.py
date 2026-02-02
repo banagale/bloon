@@ -836,8 +836,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v11():
-    """Test that fresh install creates all v11 tables correctly."""
+def test_fresh_install_schema_v12():
+    """Test that fresh install creates all v12 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -846,7 +846,7 @@ def test_fresh_install_schema_v11():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 11
+        assert version == 12
 
         # Check all tables exist
         cursor = conn.execute(
@@ -861,6 +861,7 @@ def test_fresh_install_schema_v11():
         assert "sessions" in tables
         assert "task_work_log" in tables
         assert "task_activity" in tables  # New in v11
+        assert "work_queue" in tables  # New in v12
 
         # Check state_reason column exists in tasks
         cursor = conn.execute("PRAGMA table_info(tasks)")

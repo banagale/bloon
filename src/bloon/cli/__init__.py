@@ -9,6 +9,7 @@ import bloon.cli.focus  # noqa: F401
 import bloon.cli.hooks  # noqa: F401
 import bloon.cli.maintenance  # noqa: F401
 import bloon.cli.projects  # noqa: F401
+import bloon.cli.queue  # noqa: F401
 import bloon.cli.sessions  # noqa: F401
 import bloon.cli.tasks  # noqa: F401
 
