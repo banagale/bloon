@@ -2283,10 +2283,12 @@ def shadow(linear_id, project, prefix, title, note, force, json_output):
 
 @main.command()
 @click.option("-p", "--project", help="Project to sync (auto-detected from cwd if not provided)")
-@click.option("--status", default="in_progress", help="Filter external issues by status (in_progress, todo, all)")
+@click.option("--status", "status_opt", default="in_progress",
+              type=click.Choice(["in_progress", "todo", "all"], case_sensitive=False),
+              help="Filter external issues by status")
 @click.option("--create", is_flag=True, help="Auto-create shadows for unshadowed issues")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def sync(project, status, create, json_output):
+def sync(project, status_opt, create, json_output):
     """Sync shadows with external PM system.
 
     Checks for:
@@ -2302,7 +2304,6 @@ def sync(project, status, create, json_output):
     """
     from bloon.config import get_project_settings, get_project_from_cwd
     from bloon.external_pm import (
-        ExternalPMConfig,
         get_external_pm_config,
         get_unshadowed_issues,
         find_stale_shadows,
@@ -2332,41 +2333,73 @@ def sync(project, status, create, json_output):
         sys.exit(0)
 
     # Determine status filter
-    status_filter = None if status == "all" else status
+    status_filter = None if status_opt == "all" else status_opt
 
-    # Get unshadowed issues
-    unshadowed = get_unshadowed_issues(conn, pm_config, status_filter)
+    # Get unshadowed issues (with error handling)
+    unshadowed_result = get_unshadowed_issues(conn, pm_config, status_filter)
 
-    # Get stale shadows
-    stale = find_stale_shadows(conn, pm_config)
+    # Get stale shadows (project-scoped)
+    stale_result = find_stale_shadows(conn, pm_config, project=project)
+
+    # Check for adapter errors
+    has_error = not unshadowed_result.success or not stale_result.success
 
     if json_output:
         result = {
             "project": project,
             "pm_type": pm_config.pm_type,
-            "unshadowed": [
-                {"id": i.id, "title": i.title, "status": i.status}
-                for i in unshadowed
-            ],
-            "stale": [
-                {"task_id": t[0], "external_id": t[1], "external_status": t[2]}
-                for t in stale
-            ],
         }
+
+        if unshadowed_result.success:
+            result["unshadowed"] = [
+                {"id": i.id, "title": i.title, "status": i.status}
+                for i in unshadowed_result.issues
+            ]
+        else:
+            result["unshadowed_error"] = {
+                "message": unshadowed_result.error,
+                "type": unshadowed_result.error_type,
+            }
+
+        if stale_result.success or stale_result.stale:  # Include partial results
+            result["stale"] = [
+                {"task_id": t[0], "external_id": t[1], "external_status": t[2]}
+                for t in stale_result.stale
+            ]
+            result["stale_checked"] = stale_result.checked_count
+            if stale_result.skipped_count > 0:
+                result["stale_skipped"] = stale_result.skipped_count
+        if stale_result.error:
+            result["stale_error"] = {
+                "message": stale_result.error,
+                "type": stale_result.error_type,
+            }
+
+        if has_error:
+            result["error"] = "external_pm_unavailable"
+
         click.echo(json.dumps(result, indent=2))
+
+        # Exit non-zero if adapter failed completely
+        if not unshadowed_result.success:
+            sys.exit(1)
     else:
         console.print(f"[bold]Sync status for {project}[/bold] ({pm_config.pm_type})")
         console.print()
 
-        if unshadowed:
-            console.print(f"[yellow]Unshadowed issues ({len(unshadowed)}):[/yellow]")
-            for issue in unshadowed:
+        # Handle unshadowed issues
+        if not unshadowed_result.success:
+            console.print(f"[red]Error querying external PM:[/red] {unshadowed_result.error}")
+            console.print("[dim]Cannot determine unshadowed issues[/dim]")
+        elif unshadowed_result.issues:
+            console.print(f"[yellow]Unshadowed issues ({len(unshadowed_result.issues)}):[/yellow]")
+            for issue in unshadowed_result.issues:
                 console.print(f"  • {issue.id}: {issue.title[:60]}...")
 
             if create:
                 console.print()
-                for issue in unshadowed:
-                    # Create shadow
+                for issue in unshadowed_result.issues:
+                    # Create shadow in transaction
                     task_id = get_next_task_id(conn, project)
                     title = f"Shadow: {issue.title}"
                     task = create_task(
@@ -2378,6 +2411,7 @@ def sync(project, status, create, json_output):
                         owner=get_default_owner(),
                     )
                     add_ref(conn, task_id, pm_config.pm_type, issue.id)
+                    conn.commit()  # Commit each shadow creation
                     console.print(f"  [green]Created {task_id}[/green] → {issue.id}")
             else:
                 console.print()
@@ -2385,13 +2419,26 @@ def sync(project, status, create, json_output):
         else:
             console.print("[green]All assigned issues have shadows[/green]")
 
-        if stale:
+        # Handle stale shadows
+        if stale_result.stale:
             console.print()
-            console.print(f"[yellow]Stale shadows ({len(stale)}):[/yellow]")
-            for task_id, external_id, external_status in stale:
+            console.print(f"[yellow]Stale shadows ({len(stale_result.stale)}):[/yellow]")
+            for task_id, external_id, external_status in stale_result.stale:
                 console.print(f"  • {task_id} → {external_id} (external: {external_status})")
             console.print()
             console.print("[dim]Consider closing these tasks with 'bloon done <task>'[/dim]")
 
-        if not unshadowed and not stale:
+        if stale_result.skipped_count > 0:
+            console.print()
+            console.print(f"[dim]Note: {stale_result.skipped_count} additional shadows not checked (cap reached)[/dim]")
+
+        if stale_result.error:
+            console.print()
+            console.print(f"[yellow]Warning:[/yellow] {stale_result.error}")
+
+        if unshadowed_result.success and not unshadowed_result.issues and not stale_result.stale:
             console.print("[green]Everything in sync![/green]")
+
+        # Exit non-zero if adapter failed completely
+        if not unshadowed_result.success:
+            sys.exit(1)

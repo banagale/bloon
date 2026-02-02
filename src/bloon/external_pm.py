@@ -13,11 +13,35 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
+
+
+class ExternalPMError(Exception):
+    """Error from external PM adapter operations."""
+
+    def __init__(self, message: str, error_type: str = "unknown"):
+        super().__init__(message)
+        self.error_type = error_type  # "cli_not_found", "timeout", "parse_error", "api_error"
+
+
+@dataclass
+class FetchResult:
+    """Result of fetching issues from external PM.
+
+    Distinguishes between "no issues found" and "failed to query".
+    """
+
+    issues: list["ExternalIssue"] = field(default_factory=list)
+    error: str | None = None
+    error_type: str | None = None  # "cli_not_found", "timeout", "parse_error", "api_error"
+
+    @property
+    def success(self) -> bool:
+        return self.error is None
 
 
 @dataclass
@@ -121,7 +145,7 @@ def normalize_status(status: str, pm_type: str) -> str:
 
 def fetch_assigned_issues_linear(
     team: str, user_id: str | None = None, status_filter: str | None = "In Progress"
-) -> list[ExternalIssue]:
+) -> FetchResult:
     """Fetch assigned Linear issues using linearis CLI.
 
     Args:
@@ -130,7 +154,7 @@ def fetch_assigned_issues_linear(
         status_filter: Status to filter by (e.g., "In Progress", "Todo")
 
     Returns:
-        List of ExternalIssue objects
+        FetchResult with issues list or error info
     """
     cmd = ["linearis", "issues", "search", ""]
     cmd.extend(["--team", team])
@@ -145,7 +169,10 @@ def fetch_assigned_issues_linear(
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
-            return []
+            return FetchResult(
+                error=f"linearis returned exit code {result.returncode}: {result.stderr[:200]}",
+                error_type="api_error",
+            )
 
         issues_data = json.loads(result.stdout)
         issues = []
@@ -163,13 +190,26 @@ def fetch_assigned_issues_linear(
                 )
             )
 
-        return issues
+        return FetchResult(issues=issues)
 
-    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
-        return []
+    except FileNotFoundError:
+        return FetchResult(
+            error="linearis CLI not found. Install with: pip install linearis",
+            error_type="cli_not_found",
+        )
+    except subprocess.TimeoutExpired:
+        return FetchResult(
+            error="linearis command timed out after 60s",
+            error_type="timeout",
+        )
+    except json.JSONDecodeError as e:
+        return FetchResult(
+            error=f"Failed to parse linearis output: {e}",
+            error_type="parse_error",
+        )
 
 
-def fetch_assigned_issues(config: ExternalPMConfig, status_filter: str | None = "in_progress") -> list[ExternalIssue]:
+def fetch_assigned_issues(config: ExternalPMConfig, status_filter: str | None = "in_progress") -> FetchResult:
     """Fetch assigned issues from external PM.
 
     Args:
@@ -177,7 +217,7 @@ def fetch_assigned_issues(config: ExternalPMConfig, status_filter: str | None = 
         status_filter: Filter by status ("todo", "in_progress", "done", or None for all)
 
     Returns:
-        List of ExternalIssue objects
+        FetchResult with issues list or error info
     """
     if config.pm_type == "linear":
         # Map bloon status to Linear status
@@ -199,7 +239,7 @@ def fetch_assigned_issues(config: ExternalPMConfig, status_filter: str | None = 
     # if config.pm_type == "github":
     #     return fetch_assigned_issues_github(...)
 
-    return []
+    return FetchResult(error=f"Unsupported PM type: {config.pm_type}", error_type="unsupported")
 
 
 def find_shadow_for_external_id(conn: Connection, external_id: str, pm_type: str) -> str | None:
@@ -224,38 +264,93 @@ def find_shadow_for_external_id(conn: Connection, external_id: str, pm_type: str
     return row[0] if row else None
 
 
-def find_stale_shadows(conn: Connection, config: ExternalPMConfig) -> list[tuple[str, str, str]]:
+@dataclass
+class StaleCheckResult:
+    """Result of stale shadow detection.
+
+    Distinguishes between "no stale shadows" and "failed to check".
+    """
+
+    stale: list[tuple[str, str, str]] = field(default_factory=list)  # (task_id, external_id, external_status)
+    checked_count: int = 0
+    skipped_count: int = 0  # Shadows not checked due to cap
+    error: str | None = None
+    error_type: str | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.error is None
+
+
+# Maximum shadows to check per stale detection run (bounds latency)
+STALE_CHECK_CAP = 20
+
+
+def find_stale_shadows(
+    conn: Connection, config: ExternalPMConfig, project: str | None = None
+) -> StaleCheckResult:
     """Find shadows where external issue is done but shadow is still open.
 
     Args:
         conn: Database connection
         config: External PM configuration
+        project: Project to scope check to (required for bounded operation)
 
     Returns:
-        List of (task_id, external_id, external_status) tuples
+        StaleCheckResult with stale shadows or error info
+
+    Note:
+        To bound latency, only checks up to STALE_CHECK_CAP shadows per run.
+        If more exist, skipped_count indicates how many were not checked.
     """
-    # Get all shadows for this PM type
-    cursor = conn.execute(
-        """
+    # Build query with optional project filter
+    query = """
         SELECT tr.task_id, tr.ref_value, t.status
         FROM task_refs tr
         JOIN tasks t ON tr.task_id = t.id
         WHERE tr.ref_type = ?
         AND t.status NOT IN ('done', 'archived')
-        """,
-        (config.pm_type,),
-    )
+    """
+    params: list = [config.pm_type]
 
+    if project:
+        query += " AND t.project = ?"
+        params.append(project)
+
+    cursor = conn.execute(query, params)
     shadows = cursor.fetchall()
+
+    total_count = len(shadows)
+    shadows_to_check = shadows[:STALE_CHECK_CAP]
+    skipped = max(0, total_count - STALE_CHECK_CAP)
+
     stale = []
+    checked = 0
+    first_error = None
+    first_error_type = None
 
     # Check each shadow against external status
-    for task_id, external_id, bloon_status in shadows:
+    for task_id, external_id, bloon_status in shadows_to_check:
         external_status = get_external_issue_status(config, external_id)
+        checked += 1
+
+        if external_status is None:
+            # Record first error but continue checking others
+            if first_error is None:
+                first_error = f"Failed to fetch status for {external_id}"
+                first_error_type = "status_fetch_failed"
+            continue
+
         if external_status == "done":
             stale.append((task_id, external_id, external_status))
 
-    return stale
+    return StaleCheckResult(
+        stale=stale,
+        checked_count=checked,
+        skipped_count=skipped,
+        error=first_error,
+        error_type=first_error_type,
+    )
 
 
 def get_external_issue_status(config: ExternalPMConfig, external_id: str) -> str | None:
@@ -286,9 +381,25 @@ def get_external_issue_status(config: ExternalPMConfig, external_id: str) -> str
     return None
 
 
+@dataclass
+class UnshadowedResult:
+    """Result of finding unshadowed issues.
+
+    Distinguishes between "no unshadowed issues" and "failed to query".
+    """
+
+    issues: list[ExternalIssue] = field(default_factory=list)
+    error: str | None = None
+    error_type: str | None = None
+
+    @property
+    def success(self) -> bool:
+        return self.error is None
+
+
 def get_unshadowed_issues(
     conn: Connection, config: ExternalPMConfig, status_filter: str | None = "in_progress"
-) -> list[ExternalIssue]:
+) -> UnshadowedResult:
     """Get assigned issues that don't have shadows yet.
 
     Args:
@@ -297,14 +408,17 @@ def get_unshadowed_issues(
         status_filter: Filter by status
 
     Returns:
-        List of ExternalIssue objects without shadows
+        UnshadowedResult with issues list or error info
     """
-    assigned = fetch_assigned_issues(config, status_filter)
-    unshadowed = []
+    fetch_result = fetch_assigned_issues(config, status_filter)
 
-    for issue in assigned:
+    if not fetch_result.success:
+        return UnshadowedResult(error=fetch_result.error, error_type=fetch_result.error_type)
+
+    unshadowed = []
+    for issue in fetch_result.issues:
         existing = find_shadow_for_external_id(conn, issue.id, config.pm_type)
         if not existing:
             unshadowed.append(issue)
 
-    return unshadowed
+    return UnshadowedResult(issues=unshadowed)
