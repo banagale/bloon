@@ -12,6 +12,7 @@ import bloon.cli.projects  # noqa: F401
 import bloon.cli.queue  # noqa: F401
 import bloon.cli.sessions  # noqa: F401
 import bloon.cli.status  # noqa: F401
+import bloon.cli.summary  # noqa: F401
 import bloon.cli.tasks  # noqa: F401
 
 __all__ = ["main"]
