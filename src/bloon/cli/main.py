@@ -35,6 +35,8 @@ class AliasedGroup(click.Group):
         "close": "done",
         "create": "add",
         "new": "add",
+        "update": "edit",
+        "modify": "edit",
         "rm": "delete",
         "remove": "delete",
         # Status variations
