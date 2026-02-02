@@ -240,6 +240,19 @@ def get_project_settings(project_name: str) -> dict:
     return defaults
 
 
+def get_task_autofocus(project_settings: dict) -> bool:
+    """Get autofocus setting for project, defaulting to True.
+
+    Args:
+        project_settings: Dict from get_project_settings()
+
+    Returns:
+        True if autofocus is enabled (default), False if disabled
+    """
+    task_config = project_settings.get("task", {})
+    return task_config.get("autofocus", True)
+
+
 def get_project_from_cwd() -> str | None:
     """Try to determine project name from current working directory.
 
