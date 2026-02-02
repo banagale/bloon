@@ -365,6 +365,37 @@ class TestQueueDB:
             task = queue_next(conn)
             assert task is None
 
+    def test_queue_add_respects_outer_transaction(self):
+        """Test that queue_add() doesn't commit caller's transaction.
+
+        Regression test for bl-125 iter-03 fix. When queue_add is called
+        from within an existing transaction, it should not commit that
+        transaction - otherwise the caller can't rollback on error.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            # Start an explicit outer transaction
+            conn.execute("BEGIN")
+            assert conn.in_transaction
+
+            # Add to queue - this should NOT commit the outer transaction
+            queue_add(conn, "te-1")
+
+            # Verify we're still in a transaction
+            assert conn.in_transaction, "queue_add() committed the outer transaction!"
+
+            # Rollback the outer transaction
+            conn.execute("ROLLBACK")
+
+            # Verify queue_add was rolled back too - queue should be empty
+            assert queue_count(conn) == 0, "queue_add() committed despite outer transaction"
+
 
 class TestQueueCLI:
     """Test queue CLI commands."""

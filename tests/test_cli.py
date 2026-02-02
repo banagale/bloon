@@ -1368,7 +1368,12 @@ def test_cli_shadow_no_project_no_mapping():
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        # Isolate both DB and config to avoid picking up real project mappings
+        config_path = Path(tmpdir) / "config.yaml"
+        runner.env = {
+            "BLOON_DB_PATH": str(db_path),
+            "BLOON_CONFIG_PATH": str(config_path),
+        }
 
         result = runner.invoke(main, ["shadow", "PROJ-123", "-t", "Test"])
         assert result.exit_code != 0
