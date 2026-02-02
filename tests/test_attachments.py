@@ -1143,3 +1143,77 @@ def test_lookup_attachment_by_task_and_filename():
         found_hash, error = lookup_attachment_by_task_and_filename(conn, "te-1", "nonexistent")
         assert found_hash is None
         assert "no attachment matching" in error
+
+
+def test_cli_attachment_show_task_id_single_attachment():
+    """Test showing attachment by task ID when task has exactly one attachment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Single attachment test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach file
+        test_file = Path(tmpdir) / "only-one.txt"
+        content = "single attachment content"
+        test_file.write_text(content)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file)])
+        assert result.exit_code == 0
+
+        # Show by task ID only (no filename needed since only one attachment)
+        result = runner.invoke(main, ["attachment", "show", task_id])
+        assert result.exit_code == 0
+        assert content in result.output
+
+
+def test_cli_attachment_show_task_id_multiple_attachments_error():
+    """Test error when showing by task ID with multiple attachments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Multi attachment test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create and attach two files
+        file1 = Path(tmpdir) / "first.txt"
+        file1.write_text("first content")
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file1)])
+        assert result.exit_code == 0
+
+        file2 = Path(tmpdir) / "second.txt"
+        file2.write_text("second content")
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file2)])
+        assert result.exit_code == 0
+
+        # Show by task ID only should fail with helpful error
+        result = runner.invoke(main, ["attachment", "show", task_id])
+        assert result.exit_code == 1
+        assert "has 2 attachments" in result.output
+        assert "specify filename" in result.output
+
+
+def test_cli_attachment_show_task_id_no_attachments_error():
+    """Test error when showing by task ID with no attachments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task with no attachments
+        result = runner.invoke(main, ["add", "No attachment test", "-p", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Show by task ID should fail
+        result = runner.invoke(main, ["attachment", "show", task_id])
+        assert result.exit_code == 1
+        assert "has no attachments" in result.output

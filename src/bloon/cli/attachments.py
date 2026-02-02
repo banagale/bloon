@@ -391,6 +391,18 @@ def attachment_show(identifier, filename):
     if full_hash is None and error is None and filename is not None:
         full_hash, error = lookup_attachment_by_task_and_filename(conn, identifier, filename)
 
+    # Check if identifier is a task ID with exactly one attachment
+    if full_hash is None and error is None and filename is None:
+        task = get_task(conn, identifier)
+        if task:
+            attachments = get_task_attachments(conn, identifier)
+            if len(attachments) == 1:
+                full_hash = attachments[0]["hash"]
+            elif len(attachments) > 1:
+                error = f"task {identifier} has {len(attachments)} attachments, specify filename"
+            else:
+                error = f"task {identifier} has no attachments"
+
     # Fall back to hash prefix lookup
     if full_hash is None and error is None:
         full_hash, error = lookup_attachment_by_prefix(conn, identifier)
