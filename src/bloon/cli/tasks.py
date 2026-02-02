@@ -2060,17 +2060,21 @@ def display_tree_from(
 
 
 @main.command()
-@click.option("-p", "--project", help="Filter by project")
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
 @click.option("--from", "from_task", type=TASK_ID, help="Show subtree from this task")
 @click.option("--no-refs", is_flag=True, help="Hide external references")
 @click.option("--depth", type=int, help="Limit tree depth")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def tree(project, show_all, from_task, no_refs, depth, json_output):
+def tree(project, show_global, show_all, from_task, no_refs, depth, json_output):
     """Display tasks in a tree hierarchy.
 
     Shows task hierarchies with status icons and optional external references.
     Use --from to focus on a specific task's subtree.
+
+    By default, shows tasks for the current project (detected from cwd).
+    Use --global to show all projects.
 
     \b
     Status icons:
@@ -2081,19 +2085,37 @@ def tree(project, show_all, from_task, no_refs, depth, json_output):
 
     \b
     Examples:
-      bloon tree                    # Show all open tasks as tree
-      bloon tree -p myproject       # Filter to one project
+      bloon tree                    # Show current project's tasks
+      bloon tree --global           # Show all projects
+      bloon tree -p myproject       # Filter to specific project
       bloon tree --from bl-75       # Show subtree starting at bl-75
       bloon tree --depth 1          # Show only top-level tasks
       bloon tree --no-refs          # Hide external references
       bloon tree --json             # JSON output for scripting
     """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd unless --global, -p, or --from specified
+    effective_project = project
+    if not project and not show_global and not from_task:
+        effective_project = get_project_from_cwd()
+        if not effective_project and not json_output:
+            console.print("[yellow]No project detected from current directory.[/yellow]")
+            console.print("[dim]Use --global to show all projects, or -p to specify one.[/dim]")
+            return
+
+    # If --from specified without project, use the task's project
+    if from_task and not project and not show_global:
+        root_task = get_task(conn, from_task)
+        if root_task:
+            effective_project = root_task.get("project")
 
     # Get tasks
     tasks = list_tasks(
         conn,
-        project=project,
+        project=effective_project,
         include_done=show_all,
         include_archived=show_all,
     )
