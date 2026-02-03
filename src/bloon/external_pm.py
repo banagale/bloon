@@ -269,6 +269,43 @@ def find_shadow_for_external_id(conn: Connection, external_id: str, pm_type: str
     return row[0] if row else None
 
 
+def search_shadows_by_external_id(
+    conn: Connection, search_term: str, pm_type: str | None = None
+) -> list[tuple[str, str, str]]:
+    """Search for shadows matching an external ID pattern.
+
+    Supports partial matching - searching for "9010" will find "PROJ-9010".
+
+    Args:
+        conn: Database connection
+        search_term: External ID or partial match (e.g., "PROJ-9010" or "9010")
+        pm_type: Optional filter to "linear" or "github" refs
+
+    Returns:
+        List of (task_id, ref_type, ref_value) tuples
+    """
+    if pm_type:
+        cursor = conn.execute(
+            """
+            SELECT task_id, ref_type, ref_value FROM task_refs
+            WHERE ref_type = ? AND ref_value LIKE ?
+            ORDER BY ref_value
+            """,
+            (pm_type, f"%{search_term}%"),
+        )
+    else:
+        # Search across linear and github refs
+        cursor = conn.execute(
+            """
+            SELECT task_id, ref_type, ref_value FROM task_refs
+            WHERE ref_type IN ('linear', 'github') AND ref_value LIKE ?
+            ORDER BY ref_type, ref_value
+            """,
+            (f"%{search_term}%",),
+        )
+    return cursor.fetchall()
+
+
 @dataclass
 class StaleCheckResult:
     """Result of stale shadow detection.

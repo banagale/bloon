@@ -2622,42 +2622,114 @@ def context(task_id, json_output, markdown_output):
 
 
 @main.command()
-@click.argument("linear_id")  # e.g., PROJ-9008
+@click.argument("external_id")  # e.g., PROJ-9008
+@click.option("--create", is_flag=True, help="Create shadow if not found")
+@click.option("--focus", is_flag=True, help="Set focus to found shadow")
+@click.option("--quiet", "-q", is_flag=True, help="Output only task ID (for scripting)")
 @click.option(
-    "-p", "--project", help="Project name (auto-detected from Linear team if not provided)"
+    "-p", "--project", help="Project name (for --create, auto-detected from team if not provided)"
 )
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
-@click.option("--note", help="Initial notes")
+@click.option("--note", help="Initial notes (for --create)")
 @click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def shadow(linear_id, project, prefix, title, note, force, json_output):
-    """Create a shadow task linked to a Linear issue.
+def shadow(external_id, create, focus, quiet, project, prefix, title, note, force, json_output):
+    """Find or create a shadow task for an external issue.
 
-    Convenience command to create tasks that track Linear issues.
-    If no title is provided, it will be fetched from Linear via linearis.
-    If no project is specified, it will be auto-detected from the Linear team
-    prefix (e.g., PROJ from PROJ-9008) using project-config.yaml mappings.
+    By default, looks up existing shadow for the given external ID (Linear or GitHub).
+    Supports partial matching - searching for "9010" will find "PROJ-9010".
 
-    Example:
-        bloon shadow PROJ-9008 -p product "Optional notes"
-        bloon shadow PROJ-9008  # auto-detect project from PROJ team mapping
+    Examples:
+        bloon shadow PROJ-9008           # Find shadow for PROJ-9008
+        bloon shadow PROJ-9008 --quiet   # Output just task ID
+        bloon shadow PROJ-9008 --focus   # Find and set focus
+        bloon shadow PROJ-9008 --create  # Create if not found
+        bloon shadow 2082                 # Partial match
     """
-    from bloon.external_pm import find_shadow_for_external_id
+    from bloon.external_pm import find_shadow_for_external_id, search_shadows_by_external_id
 
     conn = get_db()
 
-    # Check for existing shadow (duplicate detection)
-    existing_shadow = find_shadow_for_external_id(conn, linear_id, "linear")
-    if existing_shadow and not force:
-        if json_output:
-            err = {"error": "duplicate", "existing_task": existing_shadow, "linear_id": linear_id}
-            click.echo(json.dumps(err))
+    # First try exact match
+    existing_shadow = find_shadow_for_external_id(conn, external_id, "linear")
+    if not existing_shadow:
+        # Try github
+        existing_shadow = find_shadow_for_external_id(conn, external_id, "github")
+
+    # If no exact match, try partial matching
+    matches = []
+    if not existing_shadow:
+        matches = search_shadows_by_external_id(conn, external_id)
+        if len(matches) == 1:
+            existing_shadow = matches[0][0]  # task_id
+            external_id = matches[0][2]  # actual ref_value for display
+
+    if existing_shadow:
+        task = get_task(conn, existing_shadow)
+        if not task:
+            console.print(f"[red]Error: Shadow task {existing_shadow} not found in database[/red]")
+            sys.exit(1)
+
+        # Handle focus flag
+        if focus:
+            set_current_task(existing_shadow)
+            # Update session state if in a Claude session
+            if os.environ.get("CLAUDE_SESSION_ID"):
+                update_session_state(focused_task=existing_shadow)
+
+        # Output format
+        if quiet:
+            click.echo(existing_shadow)
+        elif json_output:
+            task_refs = get_refs(conn, existing_shadow)
+            output = task_to_dict(task, task_refs)
+            output["found"] = True
+            if focus:
+                output["focused"] = True
+            click.echo(json.dumps(output, indent=2))
         else:
-            console.print(f"[yellow]Shadow already exists:[/yellow] {existing_shadow}")
-            console.print(f"  Linked to: linear:{linear_id}")
-            console.print("[dim]Use --force to create anyway[/dim]")
+            console.print(f"[green]{existing_shadow}[/green]: {task['title']}")
+            console.print(f"  [dim]Status: {task['status']} | Project: {task['project']}[/dim]")
+            if focus:
+                console.print(f"  [cyan]Focus set to {existing_shadow}[/cyan]")
+        return
+
+    # Multiple matches - show them all
+    if len(matches) > 1:
+        if json_output:
+            output = {
+                "found": False,
+                "multiple_matches": [
+                    {"task_id": m[0], "ref_type": m[1], "ref_value": m[2]} for m in matches
+                ],
+            }
+            click.echo(json.dumps(output, indent=2))
+        else:
+            console.print(f"[yellow]Multiple shadows match '{external_id}':[/yellow]")
+            for task_id, ref_type, ref_value in matches:
+                task = get_task(conn, task_id)
+                if task:
+                    console.print(f"  {task_id}: {task['title']} [{ref_type}:{ref_value}]")
+            console.print("[dim]Use the full external ID to select one[/dim]")
         sys.exit(1)
+
+    # No shadow found
+    if not create:
+        if quiet:
+            sys.exit(1)
+        elif json_output:
+            click.echo(json.dumps({"found": False, "external_id": external_id}))
+            sys.exit(1)
+        else:
+            console.print(f"[yellow]No shadow found for {external_id}[/yellow]")
+            console.print("[dim]Use --create to create one[/dim]")
+            sys.exit(1)
+
+    # --- Creation mode (--create flag) ---
+
+    # For creation, we need a valid Linear ID format
+    linear_id = external_id
 
     # Auto-detect project from Linear team if not provided
     if not project:
@@ -2749,12 +2821,26 @@ def shadow(linear_id, project, prefix, title, note, force, json_output):
     # Add linear ref
     add_ref(conn, task_id, "linear", linear_id)
 
-    if json_output:
+    # Handle focus flag for newly created task
+    if focus:
+        set_current_task(task_id)
+        if os.environ.get("CLAUDE_SESSION_ID"):
+            update_session_state(focused_task=task_id)
+
+    if quiet:
+        click.echo(task_id)
+    elif json_output:
         task_refs = get_refs(conn, task_id)
-        click.echo(json.dumps(task_to_dict(task, task_refs), indent=2))
+        output = task_to_dict(task, task_refs)
+        output["created"] = True
+        if focus:
+            output["focused"] = True
+        click.echo(json.dumps(output, indent=2))
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
         console.print(f"  Linked to [cyan]linear:{linear_id}[/cyan]")
+        if focus:
+            console.print(f"  [cyan]Focus set to {task_id}[/cyan]")
 
 
 @main.command()

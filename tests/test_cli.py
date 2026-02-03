@@ -1335,9 +1335,10 @@ def test_cli_shadow_with_title():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        # Create shadow task with explicit title
+        # Create shadow task with explicit title (need --create flag)
         result = runner.invoke(main, [
             "shadow", "PROJ-9008",
+            "--create",
             "-p", "product",
             "--prefix", "gh",
             "-t", "Shadow: Test Linear Issue"
@@ -1363,6 +1364,7 @@ def test_cli_shadow_with_note():
 
         result = runner.invoke(main, [
             "shadow", "PROJ-9999",
+            "--create",
             "-p", "client",
             "--prefix", "op",
             "-t", "Shadow: Note Test",
@@ -1385,6 +1387,7 @@ def test_cli_shadow_json_output():
 
         result = runner.invoke(main, [
             "shadow", "PROJ-1234",
+            "--create",
             "-p", "test",
             "--prefix", "te",
             "-t", "Shadow: JSON Test",
@@ -1416,7 +1419,7 @@ def test_cli_shadow_no_project_no_mapping():
             "BLOON_CONFIG_PATH": str(config_path),
         }
 
-        result = runner.invoke(main, ["shadow", "PROJ-123", "-t", "Test"])
+        result = runner.invoke(main, ["shadow", "PROJ-123", "--create", "-t", "Test"])
         assert result.exit_code != 0
         # Should suggest how to configure the mapping
         assert "No project found with Linear team 'PROJ'" in result.output
@@ -1435,6 +1438,7 @@ def test_cli_shadow_no_title_no_linearis():
 
         result = runner.invoke(main, [
             "shadow", "PROJ-9999",
+            "--create",
             "-p", "test",
             "--prefix", "te"
         ])
@@ -1496,6 +1500,7 @@ def test_cli_shadow_auto_detect_project():
         # Create shadow task without -p flag - should auto-detect
         result = runner.invoke(main, [
             "shadow", "PROJ-9008",
+            "--create",
             "-t", "Auto-detected project test"
         ])
         assert result.exit_code == 0
@@ -1505,16 +1510,161 @@ def test_cli_shadow_auto_detect_project():
 
 
 def test_cli_shadow_invalid_linear_id_format():
-    """Test shadow command rejects invalid Linear ID format."""
+    """Test shadow command rejects invalid Linear ID format during creation."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        # No dash in ID
-        result = runner.invoke(main, ["shadow", "PROJ2082", "-t", "Test"])
+        # No dash in ID (with --create to trigger validation)
+        result = runner.invoke(main, ["shadow", "PROJ2082", "--create", "-t", "Test"])
         assert result.exit_code != 0
         assert "Invalid Linear ID format" in result.output
+
+
+def test_cli_shadow_lookup():
+    """Test shadow command lookup functionality (default behavior)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # First create a shadow
+        result = runner.invoke(main, [
+            "shadow", "PROJ-1234",
+            "--create",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: Test Issue"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Now lookup by external ID
+        result = runner.invoke(main, ["shadow", "PROJ-1234"])
+        assert result.exit_code == 0
+        assert task_id in result.output
+        assert "Shadow: Test Issue" in result.output
+
+
+def test_cli_shadow_lookup_quiet():
+    """Test shadow command lookup with --quiet flag."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a shadow
+        result = runner.invoke(main, [
+            "shadow", "PROJ-5555",
+            "--create",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: Quiet Test"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Lookup with --quiet
+        result = runner.invoke(main, ["shadow", "PROJ-5555", "--quiet"])
+        assert result.exit_code == 0
+        assert result.output.strip() == task_id
+
+
+def test_cli_shadow_lookup_partial_match():
+    """Test shadow command partial matching."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a shadow
+        result = runner.invoke(main, [
+            "shadow", "PROJ-7777",
+            "--create",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: Partial Match Test"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Lookup with partial match (just the number)
+        result = runner.invoke(main, ["shadow", "7777"])
+        assert result.exit_code == 0
+        assert task_id in result.output
+
+
+def test_cli_shadow_lookup_not_found():
+    """Test shadow command when no shadow exists."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Lookup non-existent shadow
+        result = runner.invoke(main, ["shadow", "PROJ-9999"])
+        assert result.exit_code == 1
+        assert "No shadow found" in result.output
+        assert "--create" in result.output
+
+
+def test_cli_shadow_lookup_json():
+    """Test shadow command lookup with --json output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a shadow
+        result = runner.invoke(main, [
+            "shadow", "PROJ-8888",
+            "--create",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: JSON Lookup Test"
+        ])
+        assert result.exit_code == 0
+
+        # Lookup with --json
+        result = runner.invoke(main, ["shadow", "PROJ-8888", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["found"] is True
+        assert data["title"] == "Shadow: JSON Lookup Test"
+        assert data["refs"][0]["value"] == "PROJ-8888"
+
+
+def test_cli_shadow_lookup_focus():
+    """Test shadow command lookup with --focus flag."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        claude_dir = Path(tmpdir) / ".claude"
+        claude_dir.mkdir()
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a shadow
+        result = runner.invoke(main, [
+            "shadow", "PROJ-6666",
+            "--create",
+            "-p", "test",
+            "--prefix", "te",
+            "-t", "Shadow: Focus Test"
+        ])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Lookup with --focus (in the tmpdir where .claude exists)
+        import os
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["shadow", "PROJ-6666", "--focus"])
+            assert result.exit_code == 0
+            assert "Focus set to" in result.output
+        finally:
+            os.chdir(old_cwd)
 
 
 # =============================================================================
