@@ -2,11 +2,14 @@
 
 import json
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import click
+import yaml
 
 from bloon.cli.common import (
     console,
+    error_console,
     format_duration,
     get_current_task,
     get_db,
@@ -14,6 +17,7 @@ from bloon.cli.common import (
 from bloon.cli.main import main
 from bloon.config import get_project_from_cwd
 from bloon.db import (
+    get_activity,
     get_interrupted_sessions,
     get_recent_activity,
     get_subtask_progress,
@@ -416,3 +420,168 @@ def status(project, show_global, json_output, hours):
         return
 
     _render_status(data)
+
+
+# =============================================================================
+# Worktrees command
+# =============================================================================
+
+
+def _get_project_config() -> dict | None:
+    """Load project-config.yaml from current directory."""
+    config_path = Path.cwd() / "project-config.yaml"
+    if not config_path.exists():
+        return None
+    try:
+        with open(config_path) as f:
+            return yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return None
+
+
+def _get_worktree_focus(worktree_path: str) -> str | None:
+    """Get focused task from a worktree's .claude/current-task file."""
+    # Expand ~ in path
+    path = Path(worktree_path).expanduser()
+    task_file = path / ".claude" / "current-task"
+    if task_file.exists():
+        try:
+            content = task_file.read_text().strip()
+            return content if content else None
+        except OSError:
+            return None
+    return None
+
+
+def _get_last_activity_time(conn, task_id: str) -> datetime | None:
+    """Get the timestamp of the most recent activity for a task."""
+    activity = get_activity(conn, task_id, limit=1)
+    if activity:
+        created_at = activity[0].get("created_at")
+        if created_at:
+            try:
+                # Handle both formats: with and without timezone
+                if "+" in created_at or created_at.endswith("Z"):
+                    return datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                return datetime.fromisoformat(created_at)
+            except (ValueError, TypeError):
+                pass
+    return None
+
+
+def _format_worktree_time_ago(last_activity: datetime | None) -> tuple[str, bool]:
+    """Format time since last activity and determine if stale.
+
+    Returns:
+        Tuple of (formatted_string, is_stale)
+        is_stale is True if > 4 hours
+    """
+    if last_activity is None:
+        return "unknown", False
+
+    now = datetime.now()
+    # Make both naive for comparison if needed
+    if last_activity.tzinfo is not None:
+        last_activity = last_activity.replace(tzinfo=None)
+
+    delta = now - last_activity
+    total_minutes = int(delta.total_seconds() / 60)
+    total_hours = total_minutes / 60
+
+    is_stale = total_hours > 4
+
+    if total_minutes < 60:
+        return f"{total_minutes}m", is_stale
+    elif total_hours < 24:
+        hours = int(total_hours)
+        return f"{hours}h", is_stale
+    else:
+        days = int(total_hours / 24)
+        return f"{days}d", is_stale
+
+
+@main.command()
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def worktrees(json_output):
+    """Show worktree status with focused tasks.
+
+    Reads worktree configuration from project-config.yaml and shows:
+    - Worktree name
+    - Currently focused task
+    - Time since last activity
+    - Staleness warning if > 4 hours inactive
+
+    \b
+    Example output:
+        Worktrees:
+          wb1      bl-107  4h stale
+          wb2      bl-99   active
+          primary  -       no focus
+    """
+    config = _get_project_config()
+
+    if not config:
+        if json_output:
+            click.echo(json.dumps({"error": "No project-config.yaml found"}))
+        else:
+            error_console.print("[red]No project-config.yaml found in current directory[/red]")
+        return
+
+    wt_list = config.get("worktrees", [])
+    if not wt_list:
+        if json_output:
+            click.echo(json.dumps({"error": "No worktrees configured"}))
+        else:
+            console.print("[dim]No worktrees configured in project-config.yaml[/dim]")
+        return
+
+    conn = get_db()
+    results = []
+
+    for wt in wt_list:
+        name = wt.get("name", "unknown")
+        path = wt.get("path", "")
+
+        focus = _get_worktree_focus(path)
+
+        if focus:
+            last_activity = _get_last_activity_time(conn, focus)
+            time_str, is_stale = _format_worktree_time_ago(last_activity)
+        else:
+            last_activity = None
+            time_str = None
+            is_stale = False
+
+        results.append({
+            "name": name,
+            "path": path,
+            "focus": focus,
+            "last_activity": last_activity.isoformat() if last_activity else None,
+            "time_ago": time_str,
+            "stale": is_stale,
+        })
+
+    if json_output:
+        click.echo(json.dumps({"worktrees": results}, indent=2))
+        return
+
+    # Console output
+    console.print("[bold]Worktrees:[/bold]")
+
+    # Find max name length for alignment
+    max_name = max(len(r["name"]) for r in results)
+    max_focus = max((len(r["focus"]) if r["focus"] else 1) for r in results)
+
+    for r in results:
+        name = r["name"].ljust(max_name)
+
+        if r["focus"]:
+            focus = r["focus"].ljust(max_focus)
+            if r["stale"]:
+                status_str = f"[yellow]{r['time_ago']} stale[/yellow]"
+            else:
+                status_str = "[green]active[/green]"
+            console.print(f"  {name}  {focus}  {status_str}")
+        else:
+            focus = "-".ljust(max_focus)
+            console.print(f"  {name}  {focus}  [dim]no focus[/dim]")
