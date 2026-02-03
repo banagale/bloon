@@ -1041,7 +1041,7 @@ def list_tasks(
         conditions.append("status = ?")
         params.append(status)
     elif not include_done and not include_archived:
-        conditions.append("status NOT IN ('done', 'archived')")
+        conditions.append("status NOT IN ('done', 'closed', 'archived')")
     elif not include_archived:
         conditions.append("status != 'archived'")
 
