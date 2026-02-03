@@ -128,6 +128,7 @@ bloon add "Task title" -p projectname --priority high # also valid
 - `bloon projects` → `bloon project list`
 - `bloon tasks` → `bloon list`
 - `bloon ls` → `bloon list`
+- `bloon roadmap` → `bloon tree` (with refs shown by default)
 
 **Complete example with project, priority, and note:**
 ```bash
@@ -226,6 +227,39 @@ bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
 bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 bloon move bl-xxxx otherproject        # Move to different project (ID changes)
 ```
+
+### Task hierarchy (roadmap/tree)
+
+Display tasks in a hierarchical tree with status icons and external references.
+
+```bash
+bloon roadmap                          # Show all open tasks as tree (with refs)
+bloon roadmap -p PROJECT               # Filter to one project
+bloon roadmap --from bl-75             # Show subtree starting at bl-75
+bloon roadmap --depth 1                # Show only top-level tasks
+bloon roadmap --no-refs                # Hide external references
+bloon roadmap --json                   # JSON output for scripting
+bloon tree                             # Same as roadmap (alias)
+bloon tree --no-refs                   # Tree without external references
+```
+
+**Status icons:**
+- `V` done (green)
+- `>` in progress (cyan)
+- `x` blocked (red)
+- `o` open (dim)
+
+**Example output:**
+```
+project
+├── x bl-98 Phase 6: Smart Assistance
+│   ├── o bl-99 Design: Drift pattern detection
+│   └── o bl-101 Implement accountability modes
+├── o bl-180 Implement roadmap command (PROJ-1234/#7890)
+└── V bl-45 File attachments
+```
+
+Refs display in compact format: `(PROJ-XXX/#PR)` - Linear ID and PR number.
 
 ### Blocking/dependencies
 

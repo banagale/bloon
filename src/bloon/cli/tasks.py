@@ -51,6 +51,7 @@ from bloon.db import (
     get_activity,
     get_blocked_tasks,
     get_comments,
+    get_expectations,
     get_links,
     get_next_task_id,
     get_project,
@@ -61,15 +62,84 @@ from bloon.db import (
     get_subtasks,
     get_task,
     get_task_attachments,
+    is_blocked_by_task,
     list_tasks,
     move_task,
     remove_link,
     remove_ref,
     search_by_ref,
     search_tasks,
+    set_expectations,
     update_task,
 )
 from bloon.ids import is_valid_id
+
+# =============================================================================
+# Helper functions for tree display
+# =============================================================================
+
+
+def format_refs_compact(refs: list[dict], expectations: dict | None) -> str:
+    """Format refs in compact display format.
+
+    Args:
+        refs: List of ref dicts from get_refs()
+        expectations: Dict like {"needs_linear": True, "needs_pr": True}
+
+    Returns:
+        Formatted string like "(PROJ-9011/#123)" or "(NEEDED)" or ""
+    """
+    parts = []
+    has_linear = False
+    has_pr = False
+
+    for ref in refs:
+        if ref["ref_type"] == "linear":
+            parts.append(ref["ref_value"])  # e.g., "PROJ-9011"
+            has_linear = True
+        elif ref["ref_type"] == "pr":
+            parts.append(f"#{ref['ref_value']}")  # e.g., "#123"
+            has_pr = True
+        elif ref["ref_type"] == "github":
+            parts.append(f"gh:{ref['ref_value']}")
+            has_linear = True  # github counts as external tracker
+
+    # Check expectations
+    if expectations:
+        if expectations.get("needs_linear") and not has_linear:
+            parts.append("NEEDED")
+        elif expectations.get("needs_pr") and not has_pr:
+            # Only show PR NEEDED if we have the external tracker
+            if has_linear:
+                parts.append("NEEDED")
+
+    if not parts:
+        return ""
+
+    return f"({'/'.join(parts)})"
+
+
+def get_task_status_icon(task: dict, conn) -> str:
+    """Get status icon for task, checking blocked status."""
+    if task["status"] in ("done", "closed"):
+        return "[green]V[/green]"
+
+    if task["status"] == "archived":
+        return "[dim]A[/dim]"
+
+    # Check if blocked via blocked_by field
+    if task.get("blocked_by"):
+        return "[red]x[/red]"
+
+    # Check if blocked via task_links
+    if is_blocked_by_task(conn, task["id"]):
+        return "[red]x[/red]"
+
+    if task["status"] == "in_progress":
+        return "[cyan]>[/cyan]"
+
+    return "[dim]o[/dim]"
+
 
 # =============================================================================
 # Task commands
@@ -89,6 +159,8 @@ from bloon.ids import is_valid_id
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
+@click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def add(
     title,
@@ -103,6 +175,8 @@ def add(
     parent,
     note,
     done_when,
+    needs_linear,
+    needs_pr,
     json_output,
 ):
     """Add a new task."""
@@ -137,6 +211,15 @@ def add(
     # Capture which session created this task (for Total Recall provenance)
     created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
+    # Build expectations dict
+    expectations = None
+    if needs_linear or needs_pr:
+        expectations = {}
+        if needs_linear:
+            expectations["needs_linear"] = True
+        if needs_pr:
+            expectations["needs_pr"] = True
+
     # Generate sequential ID for project
     task_id = get_next_task_id(conn, project)
     task = create_task(
@@ -155,6 +238,7 @@ def add(
         session_id=session_id,
         session_source=session_source,
         created_in_session=created_in_session,
+        expectations=expectations,
     )
 
     # Add refs
@@ -827,6 +911,10 @@ def show(task_id, json_output, full):
 @click.option("--note", help="Replace notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
+@click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
+@click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
+@click.option("--no-needs-linear", is_flag=True, help="Clear Linear expectation")
+@click.option("--no-needs-pr", is_flag=True, help="Clear PR expectation")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def edit(
     task_id,
@@ -842,6 +930,10 @@ def edit(
     note,
     done_when,
     parent,
+    needs_linear,
+    needs_pr,
+    no_needs_linear,
+    no_needs_pr,
     json_output,
 ):
     """Edit a task."""
@@ -901,11 +993,30 @@ def edit(
         current_tags = [t for t in current_tags if t != rm_tag]
         updates["tags"] = ",".join(current_tags) if current_tags else None
 
-    if not updates:
+    # Handle expectations
+    expectations_changed = needs_linear or needs_pr or no_needs_linear or no_needs_pr
+    if expectations_changed:
+        current_expectations = get_expectations(conn, task_id) or {}
+
+        if needs_linear:
+            current_expectations["needs_linear"] = True
+        if needs_pr:
+            current_expectations["needs_pr"] = True
+        if no_needs_linear:
+            current_expectations.pop("needs_linear", None)
+        if no_needs_pr:
+            current_expectations.pop("needs_pr", None)
+
+        set_expectations(conn, task_id, current_expectations if current_expectations else None)
+
+    if not updates and not expectations_changed:
         console.print("[yellow]No changes specified[/yellow]")
         return
 
-    updated = update_task(conn, task_id, **updates)
+    if updates:
+        updated = update_task(conn, task_id, **updates)
+    else:
+        updated = get_task(conn, task_id)
 
     if json_output:
         click.echo(json.dumps(task_to_dict(updated), indent=2))
@@ -1063,6 +1174,18 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                 console.print(f'  Added comment: "{note}"')
             if duplicate_of:
                 console.print(f"  Duplicate of: {duplicate_of}")
+
+            # Show updated roadmap if task has parent
+            if task.get("parent_id"):
+                console.print()
+                console.print("[dim]Updated roadmap:[/dim]")
+                # Find root of hierarchy
+                current = task
+                while current and current.get("parent_id"):
+                    current = get_task(conn, current["parent_id"])
+                root_id = current["id"] if current else task["parent_id"]
+
+                display_tree_from(conn, root_id, highlight=task_id)
 
         succeeded.append(task_id)
 
@@ -1805,24 +1928,54 @@ def audit(project, json_output):
         sys.exit(1)
 
 
-@main.command()
-@click.option("-p", "--project", help="Filter by project")
-@click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
-def tree(project, show_all):
-    """Display tasks in a tree hierarchy."""
-    conn = get_db()
+def display_tree_from(
+    conn,
+    root_id: str | None = None,
+    project: str | None = None,
+    include_done: bool = False,
+    show_refs: bool = True,
+    max_depth: int | None = None,
+    highlight: str | None = None,
+):
+    """Display task tree starting from root or filtering by project.
 
-    # Get all tasks (we need to build the tree ourselves)
+    Args:
+        conn: Database connection
+        root_id: If provided, show subtree from this task
+        project: If provided, filter to this project
+        include_done: Include completed/archived tasks
+        show_refs: Show external references inline
+        max_depth: Limit tree depth (None = unlimited)
+        highlight: Task ID to highlight (e.g., recently focused)
+    """
+    # Get tasks
     tasks = list_tasks(
         conn,
         project=project,
-        include_done=show_all,
-        include_archived=show_all,
+        include_done=include_done,
+        include_archived=include_done,
     )
 
     if not tasks:
         console.print("[dim]No tasks found[/dim]")
         return
+
+    # If --from specified, filter to that subtree
+    if root_id:
+        root_task = get_task(conn, root_id)
+        if not root_task:
+            console.print(f"[red]Task {root_id} not found[/red]")
+            return
+
+        # Get all descendants using existing tasks list
+        descendants = get_all_descendants(conn, root_id, tasks)
+        descendant_ids = {d["id"] for d in descendants}
+        all_ids = {root_id} | descendant_ids
+        tasks = [t for t in tasks if t["id"] in all_ids]
+
+        if not tasks:
+            console.print("[dim]No tasks found in subtree[/dim]")
+            return
 
     # Build task lookup and find roots
     task_map = {t["id"]: t for t in tasks}
@@ -1846,6 +1999,14 @@ def tree(project, show_all):
     for children in children_map.values():
         children.sort(key=sort_key)
 
+    # Batch-fetch refs and expectations for all tasks
+    task_refs = {}
+    task_expectations = {}
+    if show_refs:
+        for task in tasks:
+            task_refs[task["id"]] = get_refs(conn, task["id"])
+            task_expectations[task["id"]] = get_expectations(conn, task["id"])
+
     # Build tree for each project
     projects = {}
     for task in roots:
@@ -1854,23 +2015,240 @@ def tree(project, show_all):
             projects[proj] = []
         projects[proj].append(task)
 
-    def add_task_to_tree(tree_node, task, depth=0):
+    def add_task_to_tree(tree_node, task, current_depth=0):
         """Recursively add task and its children to tree."""
-        status_icon = "[green]V[/green]" if task["status"] == "done" else "[dim]o[/dim]"
+        status_icon = get_task_status_icon(task, conn)
         priority_color = {0: "red", 1: "yellow", 2: "white", 3: "dim"}.get(
             task["priority"], "white"
         )
 
-        label = f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] {task['title']}"
+        # Build label with task ID and title
+        task_id_display = task["id"]
+        if highlight and task["id"] == highlight:
+            task_id_display = f"[bold underline]{task['id']}[/bold underline]"
+        else:
+            task_id_display = f"[{priority_color}]{task['id']}[/{priority_color}]"
+
+        label = f"{status_icon} {task_id_display} {task['title']}"
+
+        # Add refs if showing
+        if show_refs:
+            refs = task_refs.get(task["id"], [])
+            expectations = task_expectations.get(task["id"])
+            ref_str = format_refs_compact(refs, expectations)
+            if ref_str:
+                label += f" [cyan]{ref_str}[/cyan]"
+
         if task["tags"]:
             label += f" [dim][{task['tags']}][/dim]"
 
         child_node = tree_node.add(label)
 
-        # Add children
-        if task["id"] in children_map:
-            for child in children_map[task["id"]]:
-                add_task_to_tree(child_node, child, depth + 1)
+        # Add children (respect depth limit)
+        if max_depth is None or current_depth < max_depth:
+            if task["id"] in children_map:
+                for child in children_map[task["id"]]:
+                    add_task_to_tree(child_node, child, current_depth + 1)
+
+    # Create tree for each project
+    for proj_name in sorted(projects.keys()):
+        proj_tree = Tree(f"[bold blue]{proj_name}[/bold blue]")
+        for task in projects[proj_name]:
+            add_task_to_tree(proj_tree, task)
+        console.print(proj_tree)
+        console.print()
+
+
+@main.command()
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
+@click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
+@click.option("--from", "from_task", type=TASK_ID, help="Show subtree from this task")
+@click.option("--no-refs", is_flag=True, help="Hide external references")
+@click.option("--depth", type=int, help="Limit tree depth")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def tree(project, show_global, show_all, from_task, no_refs, depth, json_output):
+    """Display tasks in a tree hierarchy.
+
+    Shows task hierarchies with status icons and optional external references.
+    Use --from to focus on a specific task's subtree.
+
+    By default, shows tasks for the current project (detected from cwd).
+    Use --global to show all projects.
+
+    \b
+    Status icons:
+      V  done (green)
+      >  in progress (cyan)
+      x  blocked (red)
+      o  open (dim)
+
+    \b
+    Examples:
+      bloon tree                    # Show current project's tasks
+      bloon tree --global           # Show all projects
+      bloon tree -p myproject       # Filter to specific project
+      bloon tree --from bl-75       # Show subtree starting at bl-75
+      bloon tree --depth 1          # Show only top-level tasks
+      bloon tree --no-refs          # Hide external references
+      bloon tree --json             # JSON output for scripting
+    """
+    from bloon.config import get_project_from_cwd
+
+    conn = get_db()
+
+    # Auto-detect project from cwd unless --global, -p, or --from specified
+    effective_project = project
+    if not project and not show_global and not from_task:
+        effective_project = get_project_from_cwd()
+        if not effective_project and not json_output:
+            console.print("[yellow]No project detected from current directory.[/yellow]")
+            console.print("[dim]Use --global to show all projects, or -p to specify one.[/dim]")
+            return
+
+    # If --from specified without project, use the task's project
+    if from_task and not project and not show_global:
+        root_task = get_task(conn, from_task)
+        if root_task:
+            effective_project = root_task.get("project")
+
+    # Get tasks
+    tasks = list_tasks(
+        conn,
+        project=effective_project,
+        include_done=show_all,
+        include_archived=show_all,
+    )
+
+    if not tasks:
+        if json_output:
+            click.echo(json.dumps({"tasks": []}))
+        else:
+            console.print("[dim]No tasks found[/dim]")
+        return
+
+    # If --from specified, filter to that subtree
+    if from_task:
+        root_task = get_task(conn, from_task)
+        if not root_task:
+            if json_output:
+                click.echo(json.dumps({"error": f"Task {from_task} not found"}))
+            else:
+                console.print(f"[red]Task {from_task} not found[/red]")
+            return
+
+        # Get all descendants using existing tasks list
+        descendants = get_all_descendants(conn, from_task, tasks)
+        descendant_ids = {d["id"] for d in descendants}
+        all_ids = {from_task} | descendant_ids
+        tasks = [t for t in tasks if t["id"] in all_ids]
+
+        if not tasks:
+            if json_output:
+                click.echo(json.dumps({"tasks": []}))
+            else:
+                console.print("[dim]No tasks found in subtree[/dim]")
+            return
+
+    # Build task lookup and find roots
+    task_map = {t["id"]: t for t in tasks}
+    children_map = {}  # parent_id -> list of children
+    roots = []
+
+    for task in tasks:
+        parent_id = task.get("parent_id")
+        if parent_id and parent_id in task_map:
+            if parent_id not in children_map:
+                children_map[parent_id] = []
+            children_map[parent_id].append(task)
+        else:
+            roots.append(task)
+
+    # Sort roots and children by priority, then by id
+    def sort_key(t):
+        return (t["priority"], t["id"])
+
+    roots.sort(key=sort_key)
+    for children in children_map.values():
+        children.sort(key=sort_key)
+
+    # Batch-fetch refs and expectations for all tasks
+    task_refs = {}
+    task_expectations = {}
+    if not no_refs:
+        for task in tasks:
+            task_refs[task["id"]] = get_refs(conn, task["id"])
+            task_expectations[task["id"]] = get_expectations(conn, task["id"])
+
+    # JSON output
+    if json_output:
+        def build_json_tree(task, current_depth=0):
+            """Recursively build JSON tree structure."""
+            refs = task_refs.get(task["id"], [])
+            expectations = task_expectations.get(task["id"])
+
+            task_json = {
+                "id": task["id"],
+                "title": task["title"],
+                "status": task["status"],
+                "priority": task["priority"],
+                "refs": [{"type": r["ref_type"], "value": r["ref_value"]} for r in refs],
+                "expectations": expectations,
+                "children": []
+            }
+
+            # Add children (respect depth limit)
+            if depth is None or current_depth < depth:
+                if task["id"] in children_map:
+                    for child in children_map[task["id"]]:
+                        task_json["children"].append(
+                            build_json_tree(child, current_depth + 1)
+                        )
+
+            return task_json
+
+        output = {"tasks": []}
+        for task in roots:
+            output["tasks"].append(build_json_tree(task))
+
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    # Build tree for each project
+    projects = {}
+    for task in roots:
+        proj = task["project"]
+        if proj not in projects:
+            projects[proj] = []
+        projects[proj].append(task)
+
+    def add_task_to_tree(tree_node, task, current_depth=0):
+        """Recursively add task and its children to tree."""
+        status_icon = get_task_status_icon(task, conn)
+        priority_color = {0: "red", 1: "yellow", 2: "white", 3: "dim"}.get(
+            task["priority"], "white"
+        )
+
+        label = f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] {task['title']}"
+
+        # Add refs if showing
+        if not no_refs:
+            refs = task_refs.get(task["id"], [])
+            expectations = task_expectations.get(task["id"])
+            ref_str = format_refs_compact(refs, expectations)
+            if ref_str:
+                label += f" [cyan]{ref_str}[/cyan]"
+
+        if task["tags"]:
+            label += f" [dim][{task['tags']}][/dim]"
+
+        child_node = tree_node.add(label)
+
+        # Add children (respect depth limit)
+        if depth is None or current_depth < depth:
+            if task["id"] in children_map:
+                for child in children_map[task["id"]]:
+                    add_task_to_tree(child_node, child, current_depth + 1)
 
     # Create tree for each project
     for proj_name in sorted(projects.keys()):

@@ -25,6 +25,7 @@ from bloon.db import (
     add_activity,
     get_activity,
     get_session,
+    get_subtasks,
     get_task,
     get_total_session_time,
     list_sessions,
@@ -134,6 +135,26 @@ def focus(task_id, json_output):
     else:
         console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
         console.print(f"  [dim]Wrote to {get_current_task_file()}[/dim]")
+
+        # Show context-aware roadmap
+        subtasks = get_subtasks(conn, task_id)
+        parent_id = task.get("parent_id")
+
+        from bloon.cli.tasks import display_tree_from
+        console.print()
+
+        if parent_id:
+            # Focusing a subtask: show parent's subtree for local context
+            console.print("[dim]Roadmap (parent context):[/dim]")
+            display_tree_from(conn, parent_id, highlight=task_id)
+        elif subtasks:
+            # Focusing a task with children: show its subtree
+            console.print("[dim]Roadmap:[/dim]")
+            display_tree_from(conn, task_id, highlight=task_id)
+        else:
+            # Focusing a leaf task: show project overview (depth=1)
+            console.print("[dim]Roadmap (project overview):[/dim]")
+            display_tree_from(conn, project=task["project"], max_depth=1, highlight=task_id)
 
 
 @main.command()
