@@ -459,6 +459,32 @@ def _get_worktree_focus(worktree_path: str) -> str | None:
     return None
 
 
+def get_tasks_focused_elsewhere() -> set[str]:
+    """Get task IDs focused in worktrees other than the current one.
+
+    Returns set of task IDs that are focused in other worktrees,
+    useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
+    """
+    config = _get_project_config()
+    if not config:
+        return set()
+
+    current_path = Path.cwd().resolve()
+    wt_list = config.get("worktrees", [])
+    focused_elsewhere = set()
+
+    for wt in wt_list:
+        wt_path = Path(wt.get("path", "")).expanduser().resolve()
+        # Skip current worktree
+        if wt_path == current_path:
+            continue
+        focus = _get_worktree_focus(wt.get("path", ""))
+        if focus:
+            focused_elsewhere.add(focus)
+
+    return focused_elsewhere
+
+
 def _get_last_activity_time(conn, task_id: str) -> datetime | None:
     """Get the timestamp of the most recent activity for a task."""
     activity = get_activity(conn, task_id, limit=1)
