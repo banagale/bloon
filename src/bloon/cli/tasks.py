@@ -609,8 +609,13 @@ def list_cmd(
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
-    """Show tasks ready to work on (unblocked, not deferred)."""
+@click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
+def ready(project, owner, tags, due_within, json_output, quiet, count, limit, all_worktrees):
+    """Show tasks ready to work on (unblocked, not deferred).
+
+    By default, excludes tasks that are focused in other worktrees.
+    Use --all-worktrees to include them.
+    """
     conn = get_db()
 
     tag_list = tags.split(",") if tags else None
@@ -623,6 +628,16 @@ def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
         tags=tag_list,
         due_within_days=due_days,
     )
+
+    # Filter out tasks focused in other worktrees (unless --all-worktrees)
+    if not all_worktrees:
+        try:
+            from bloon.cli.status import get_tasks_focused_elsewhere
+            focused_elsewhere = get_tasks_focused_elsewhere()
+            if focused_elsewhere:
+                tasks = [t for t in tasks if t["id"] not in focused_elsewhere]
+        except Exception:
+            pass  # Fail silently if worktree detection fails
 
     # Apply limit if specified
     if limit > 0:
