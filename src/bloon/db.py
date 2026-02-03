@@ -1447,6 +1447,186 @@ def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def count_tasks_for_project(conn: sqlite3.Connection, project: str) -> int:
+    """Count all tasks (including done/archived) for a project."""
+    cursor = conn.execute("SELECT COUNT(*) FROM tasks WHERE project = ?", (project,))
+    return cursor.fetchone()[0]
+
+
+def delete_project(conn: sqlite3.Connection, name: str) -> bool:
+    """Delete a project by name. Returns True if project was deleted."""
+    cursor = conn.execute("DELETE FROM projects WHERE name = ?", (name,))
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def rename_project(
+    conn: sqlite3.Connection,
+    old_name: str,
+    new_name: str,
+    new_prefix: str,
+) -> list[tuple[str, str]]:
+    """Rename a project and update all task IDs.
+
+    Args:
+        conn: Database connection
+        old_name: Current project name
+        new_name: New project name
+        new_prefix: New prefix for task IDs
+
+    Returns:
+        List of (old_task_id, new_task_id) tuples for all migrated tasks
+
+    Raises:
+        ValueError: If old project not found, new name/prefix already exists,
+                   or there would be ID collisions
+    """
+    # Get old project
+    old_project = get_project(conn, old_name)
+    if not old_project:
+        raise ValueError(f"Project '{old_name}' not found")
+
+    old_prefix = old_project["prefix"]
+
+    # Check if new name already exists (and is different from old)
+    if new_name != old_name:
+        existing = get_project(conn, new_name)
+        if existing:
+            raise ValueError(f"Project '{new_name}' already exists")
+
+    # Check if new prefix already exists (and is different from old)
+    if new_prefix != old_prefix:
+        if prefix_exists(conn, new_prefix):
+            existing_proj = get_project_by_prefix(conn, new_prefix)
+            raise ValueError(
+                f"Prefix '{new_prefix}' already used by project '{existing_proj['name']}'"
+            )
+
+    # Get all tasks for this project
+    cursor = conn.execute(
+        "SELECT id FROM tasks WHERE project = ? ORDER BY created_at",
+        (old_name,),
+    )
+    tasks = [row["id"] for row in cursor.fetchall()]
+
+    # Build ID mapping: old_id -> new_id
+    id_mapping = []
+    for old_id in tasks:
+        # Parse the sequence number from the old ID
+        if old_id.startswith(f"{old_prefix}-"):
+            try:
+                seq = int(old_id[len(old_prefix) + 1:])
+                new_id = f"{new_prefix}-{seq}"
+                id_mapping.append((old_id, new_id))
+            except ValueError:
+                # Non-numeric suffix, skip migration for this task
+                logger.warning(f"Skipping task {old_id}: non-numeric sequence")
+        else:
+            # Task ID doesn't match expected format
+            logger.warning(f"Skipping task {old_id}: unexpected format")
+
+    # Check for collisions with existing tasks in other projects
+    for old_id, new_id in id_mapping:
+        cursor = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,))
+        if cursor.fetchone():
+            raise ValueError(
+                f"Cannot rename: new ID '{new_id}' would collide with existing task"
+            )
+
+    # Temporarily disable foreign keys
+    conn.execute("PRAGMA foreign_keys = OFF")
+
+    try:
+        # Phase 1: Rename all task IDs to temporary IDs to avoid conflicts
+        temp_mapping = []
+        for old_id, new_id in id_mapping:
+            temp_id = f"__rename_temp__{old_id}"
+            temp_mapping.append((old_id, temp_id, new_id))
+
+            # Update all references to this task
+            _update_task_id_refs(conn, old_id, temp_id)
+
+        # Phase 2: Rename from temp IDs to final IDs
+        for old_id, temp_id, new_id in temp_mapping:
+            _update_task_id_refs(conn, temp_id, new_id)
+
+        # Update the project name and prefix
+        conn.execute(
+            "UPDATE projects SET name = ?, prefix = ? WHERE name = ?",
+            (new_name, new_prefix, old_name),
+        )
+
+        # Update project name in tasks table
+        conn.execute(
+            "UPDATE tasks SET project = ? WHERE project = ?",
+            (new_name, old_name),
+        )
+
+        conn.commit()
+
+    finally:
+        # Re-enable foreign keys
+        conn.execute("PRAGMA foreign_keys = ON")
+
+    return id_mapping
+
+
+def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+    """Update all references to a task ID (internal helper, no commit)."""
+    # Update parent_id references
+    conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
+
+    # Update blocked_by references (comma-separated list)
+    cursor = conn.execute(
+        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",)
+    )
+    rows = cursor.fetchall()
+    for row in rows:
+        blocked_list = row["blocked_by"].split(",")
+        updated_list = [new_id if b.strip() == old_id else b for b in blocked_list]
+        conn.execute(
+            "UPDATE tasks SET blocked_by = ? WHERE id = ?",
+            (",".join(updated_list), row["id"]),
+        )
+
+    # Update task_refs
+    conn.execute("UPDATE task_refs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_comments
+    conn.execute("UPDATE task_comments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_events
+    conn.execute("UPDATE task_events SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_activity
+    conn.execute("UPDATE task_activity SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_links (both source and target)
+    conn.execute(
+        "UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?",
+        (new_id, old_id),
+    )
+    conn.execute(
+        "UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?",
+        (new_id, old_id),
+    )
+
+    # Update task_attachments
+    conn.execute("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update sessions
+    conn.execute("UPDATE sessions SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_work_log
+    conn.execute("UPDATE task_work_log SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update work_queue
+    conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update the task itself
+    conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
+
+
 def get_distinct_projects_from_tasks(conn: sqlite3.Connection) -> list[str]:
     """Get all distinct project names from tasks table."""
     cursor = conn.execute("SELECT DISTINCT project FROM tasks ORDER BY project")
@@ -1498,6 +1678,15 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
 
     # Update task_attachments
     conn.execute("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update sessions
+    conn.execute("UPDATE sessions SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_work_log
+    conn.execute("UPDATE task_work_log SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update work_queue
+    conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))

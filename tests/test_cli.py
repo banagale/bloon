@@ -3022,3 +3022,414 @@ def test_status_help():
     assert "--json" in result.output
     assert "--hours" in result.output
 
+
+# =============================================================================
+# Project Delete Tests
+# =============================================================================
+
+
+def test_project_delete_empty():
+    """Test deleting a project with no tasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a project
+        result = runner.invoke(main, ["project", "add", "testproj", "--prefix", "tp"])
+        assert result.exit_code == 0
+        assert "Created project" in result.output
+
+        # Verify it exists
+        result = runner.invoke(main, ["project", "list"])
+        assert "testproj" in result.output
+
+        # Delete with --yes to skip prompt
+        result = runner.invoke(main, ["project", "delete", "testproj", "--yes"])
+        assert result.exit_code == 0
+        assert "Deleted project" in result.output
+
+        # Verify it's gone
+        result = runner.invoke(main, ["project", "list"])
+        assert "testproj" not in result.output
+
+
+def test_project_delete_not_found():
+    """Test deleting a non-existent project."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["project", "delete", "nonexistent", "--yes"])
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+
+def test_project_delete_with_tasks_blocked():
+    """Test that deleting a project with tasks is blocked without --force."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a project and add a task
+        result = runner.invoke(main, ["add", "Test task", "-p", "testproj", "--prefix", "tp"])
+        assert result.exit_code == 0
+
+        # Try to delete without --force
+        result = runner.invoke(main, ["project", "delete", "testproj", "--yes"])
+        assert result.exit_code == 1
+        assert "has 1 task(s)" in result.output
+        assert "--force" in result.output
+
+        # Verify project still exists
+        result = runner.invoke(main, ["project", "list"])
+        assert "testproj" in result.output
+
+
+def test_project_delete_with_tasks_force():
+    """Test that deleting a project with tasks works with --force."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a project and add tasks
+        result = runner.invoke(main, ["add", "Task 1", "-p", "testproj", "--prefix", "tp"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Task 2", "-p", "testproj"])
+        assert result.exit_code == 0
+
+        # Delete with --force and --yes
+        result = runner.invoke(main, ["project", "delete", "testproj", "--force", "--yes"])
+        assert result.exit_code == 0
+        assert "Deleted project" in result.output
+        assert "2 task(s) are now orphaned" in result.output
+
+        # Verify project is gone
+        result = runner.invoke(main, ["project", "list"])
+        assert "testproj" not in result.output
+
+        # But tasks still exist (orphaned)
+        result = runner.invoke(main, ["list", "-p", "testproj"])
+        assert "Task 1" in result.output
+        assert "Task 2" in result.output
+
+
+def test_project_delete_interactive_confirm():
+    """Test interactive confirmation for project delete."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a project
+        result = runner.invoke(main, ["project", "add", "testproj", "--prefix", "tp"])
+        assert result.exit_code == 0
+
+        # Say no to confirmation
+        result = runner.invoke(main, ["project", "delete", "testproj"], input="n\n")
+        assert "Cancelled" in result.output
+
+        # Project should still exist
+        result = runner.invoke(main, ["project", "list"])
+        assert "testproj" in result.output
+
+        # Say yes to confirmation
+        result = runner.invoke(main, ["project", "delete", "testproj"], input="y\n")
+        assert result.exit_code == 0
+        assert "Deleted project" in result.output
+
+
+
+def test_project_rename_basic():
+    """Test basic project rename."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project and tasks
+        result = runner.invoke(main, ["project", "add", "oldname", "--prefix", "ol"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["add", "Task 1", "-p", "oldname"])
+        assert result.exit_code == 0
+        assert "ol-1" in result.output
+
+        result = runner.invoke(main, ["add", "Task 2", "-p", "oldname"])
+        assert result.exit_code == 0
+        assert "ol-2" in result.output
+
+        # Rename the project
+        result = runner.invoke(
+            main,
+            ["project", "rename", "oldname", "newname", "--prefix", "nw", "--force"],
+        )
+        assert result.exit_code == 0
+        assert "Renamed project" in result.output
+        assert "oldname" in result.output
+        assert "newname" in result.output
+        assert "Migrated" in result.output
+
+        # Verify tasks have new IDs
+        result = runner.invoke(main, ["show", "px-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["id"] == "px-1"
+        assert data["title"] == "Task 1"
+        assert data["project"] == "newname"
+
+        result = runner.invoke(main, ["show", "px-2", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["id"] == "px-2"
+        assert data["title"] == "Task 2"
+
+        # Old IDs should not exist
+        result = runner.invoke(main, ["show", "ol-1"])
+        assert result.exit_code != 0
+
+        # Project list should show new name
+        result = runner.invoke(main, ["project", "list", "--json"])
+        assert result.exit_code == 0
+        projects = json.loads(result.output)
+        project_names = [p["name"] for p in projects]
+        assert "newname" in project_names
+        assert "oldname" not in project_names
+
+
+def test_project_rename_with_subtasks():
+    """Test that rename updates parent_id references."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project with parent and child tasks
+        result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
+        assert result.exit_code == 0
+
+        result = runner.invoke(main, ["add", "Parent task", "-p", "proj"])
+        assert result.exit_code == 0
+        assert "pr-1" in result.output
+
+        result = runner.invoke(main, ["add", "Child task", "-p", "proj", "--parent", "pr-1"])
+        assert result.exit_code == 0
+        assert "pr-2" in result.output
+
+        # Rename
+        result = runner.invoke(
+            main,
+            ["project", "rename", "proj", "renamed", "--prefix", "rn", "--force"],
+        )
+        assert result.exit_code == 0
+
+        # Verify parent_id was updated
+        result = runner.invoke(main, ["show", "rn-2", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["parent_id"] == "rn-1"
+
+
+def test_project_rename_with_links():
+    """Test that rename updates task_links references."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create project and tasks
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        create_task(conn, "pr-2", "Task 2", "proj")
+
+        # Create link between tasks
+        add_link(conn, "pr-1", "blocks", "pr-2")
+
+        # Verify link exists
+        links = get_links(conn, "pr-1")
+        assert len(links) == 1
+        assert links[0]["target_task_id"] == "pr-2"
+
+        # Rename project
+        from bloon.db import rename_project
+        id_mapping = rename_project(conn, "proj", "newproj", "np")
+
+        # Verify link was updated
+        links = get_links(conn, "np-1")
+        assert len(links) == 1
+        assert links[0]["source_task_id"] == "np-1"
+        assert links[0]["target_task_id"] == "np-2"
+
+
+def test_project_rename_with_comments():
+    """Test that rename updates task_comments references."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        add_comment(conn, "pr-1", "This is a comment")
+
+        # Verify comment exists
+        comments = get_comments(conn, "pr-1")
+        assert len(comments) == 1
+        assert comments[0]["body"] == "This is a comment"
+
+        # Rename project
+        from bloon.db import rename_project
+        rename_project(conn, "proj", "newproj", "np")
+
+        # Verify comment was updated
+        comments = get_comments(conn, "np-1")
+        assert len(comments) == 1
+        assert comments[0]["body"] == "This is a comment"
+
+
+def test_project_rename_conflict_name():
+    """Test rename fails if new name already exists."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two projects
+        result = runner.invoke(main, ["project", "add", "proj1", "--prefix", "p1"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "proj2", "--prefix", "p2"])
+        assert result.exit_code == 0
+
+        # Try to rename proj1 to proj2
+        result = runner.invoke(
+            main,
+            ["project", "rename", "proj1", "proj2", "--prefix", "xx", "--force"],
+        )
+        assert result.exit_code != 0
+        assert "already exists" in result.output
+
+
+def test_project_rename_conflict_prefix():
+    """Test rename fails if new prefix already exists."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two projects
+        result = runner.invoke(main, ["project", "add", "proj1", "--prefix", "p1"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "proj2", "--prefix", "p2"])
+        assert result.exit_code == 0
+
+        # Try to rename proj1 with proj2's prefix
+        result = runner.invoke(
+            main,
+            ["project", "rename", "proj1", "newname", "--prefix", "p2", "--force"],
+        )
+        assert result.exit_code != 0
+        assert "already used" in result.output
+
+
+def test_project_rename_not_found():
+    """Test rename fails if project doesn't exist."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(
+            main,
+            ["project", "rename", "nonexistent", "newname", "--force"],
+        )
+        assert result.exit_code != 0
+        assert "not found" in result.output
+
+
+def test_project_rename_json_output():
+    """Test rename with JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project and task
+        result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Task", "-p", "proj"])
+        assert result.exit_code == 0
+
+        # Rename with JSON output
+        result = runner.invoke(
+            main,
+            ["project", "rename", "proj", "newproj", "--prefix", "np", "--force", "--json"],
+        )
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert data["old_name"] == "proj"
+        assert data["new_name"] == "newproj"
+        assert data["old_prefix"] == "pr"
+        assert data["new_prefix"] == "np"
+        assert data["tasks_migrated"] == 1
+        assert len(data["id_mapping"]) == 1
+        assert data["id_mapping"][0]["old"] == "pr-1"
+        assert data["id_mapping"][0]["new"] == "np-1"
+
+
+def test_project_rename_same_name_different_prefix():
+    """Test renaming only the prefix, keeping the name."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project and task
+        result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Task", "-p", "proj"])
+        assert result.exit_code == 0
+
+        # Rename with same name but different prefix
+        result = runner.invoke(
+            main,
+            ["project", "rename", "proj", "proj", "--prefix", "xx", "--force"],
+        )
+        assert result.exit_code == 0
+
+        # Verify task ID was updated
+        result = runner.invoke(main, ["show", "xx-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["id"] == "xx-1"
+        assert data["project"] == "proj"
+
+
+def test_project_rename_empty_project():
+    """Test renaming a project with no tasks."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create empty project
+        result = runner.invoke(main, ["project", "add", "empty", "--prefix", "em"])
+        assert result.exit_code == 0
+
+        # Rename
+        result = runner.invoke(
+            main,
+            ["project", "rename", "empty", "renamed", "--prefix", "rn", "--force"],
+        )
+        assert result.exit_code == 0
+        assert "Migrated" not in result.output or "0" in result.output
+
+        # Verify project was renamed
+        result = runner.invoke(main, ["project", "list", "--json"])
+        projects = json.loads(result.output)
+        project_names = [p["name"] for p in projects]
+        assert "renamed" in project_names
+        assert "empty" not in project_names
