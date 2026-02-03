@@ -1741,6 +1741,96 @@ def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def find_next_focus_task(
+    conn: sqlite3.Connection,
+    completed_task_id: str,
+) -> str | None:
+    """Find the next task to focus on after completing a task.
+
+    Algorithm:
+    1. Get completed task's siblings (same parent_id, same project)
+    2. Filter to: status='open', not blocked, not deferred (defer > now)
+    3. Sort by priority ASC, created_at ASC
+    4. If found, return first matching task ID
+    5. If not found AND task has parent: traverse to parent's siblings
+    6. If still not found: return None
+
+    Args:
+        conn: Database connection
+        completed_task_id: ID of the task that was just completed
+
+    Returns:
+        Task ID of next task to focus on, or None if no suitable task
+    """
+    task = get_task(conn, completed_task_id)
+    if not task:
+        return None
+
+    current_parent_id = task["parent_id"]
+    project = task["project"]
+    visited_parents: set[str | None] = set()
+    excluded_task_id = completed_task_id
+
+    while True:
+        # Get siblings at current level
+        if current_parent_id is None:
+            # Root level: get all root tasks in same project
+            cursor = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE parent_id IS NULL
+                  AND project = ?
+                  AND status = 'open'
+                  AND id != ?
+                  AND (defer IS NULL OR defer <= date('now'))
+                ORDER BY priority ASC, created_at ASC
+                """,
+                (project, excluded_task_id),
+            )
+        else:
+            # Non-root: get siblings with same parent
+            cursor = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE parent_id = ?
+                  AND status = 'open'
+                  AND id != ?
+                  AND (defer IS NULL OR defer <= date('now'))
+                ORDER BY priority ASC, created_at ASC
+                """,
+                (current_parent_id, excluded_task_id),
+            )
+
+        siblings = [dict(row) for row in cursor.fetchall()]
+
+        # Filter out blocked tasks and return first unblocked
+        for sibling in siblings:
+            if not is_blocked_by_task(conn, sibling["id"]):
+                return sibling["id"]
+
+        # No unblocked sibling found, try parent's siblings
+        if current_parent_id is None:
+            # Already at root level, no more parents to try
+            return None
+
+        # Prevent infinite loops in case of circular references
+        if current_parent_id in visited_parents:
+            return None
+        visited_parents.add(current_parent_id)
+
+        # Move up to parent's level
+        parent = get_task(conn, current_parent_id)
+        if not parent:
+            return None
+
+        # Update excluded_task_id to current parent for next iteration
+        excluded_task_id = current_parent_id
+        current_parent_id = parent["parent_id"]
+
+
+# Future: --no-advance flag to opt out of auto-advance
+
+
 # =============================================================================
 # Attachment CRUD operations
 # =============================================================================
