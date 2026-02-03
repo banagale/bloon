@@ -806,6 +806,22 @@ def show(task_id, json_output, full):
     if task.get("created_in_session"):
         console.print(f"[bold]Created in:[/bold] {task['created_in_session']}")
 
+    # Check if task is focused in another worktree
+    try:
+        from bloon.cli.status import get_worktree_focus_info
+        wt_focus_info = get_worktree_focus_info(conn)
+        if task_id in wt_focus_info:
+            info = wt_focus_info[task_id]
+            wt_name = info["worktree_name"]
+            time_ago = info["time_ago"]
+            if info["stale"]:
+                status_str = f"({time_ago} stale)"
+            else:
+                status_str = "(active)"
+            console.print(f"\n[bold yellow]Focused in:[/bold yellow] {wt_name} {status_str}")
+    except Exception:
+        pass  # Fail silently if worktree detection fails
+
     # Display links grouped by type and direction
     if links:
         console.print("\n[bold]Links:[/bold]")
@@ -2107,7 +2123,7 @@ def display_tree_from(
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim][{task['tags']}][/dim]"
+            label += f" [dim]\\[{task['tags']}][/dim]"
 
         child_node = tree_node.add(label)
 
@@ -2281,6 +2297,14 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
         click.echo(json.dumps(output, indent=2))
         return
 
+    # Get worktree focus info for tasks focused in other worktrees
+    wt_focus_info = {}
+    try:
+        from bloon.cli.status import get_worktree_focus_info
+        wt_focus_info = get_worktree_focus_info(conn)
+    except Exception:
+        pass  # Fail silently if worktree detection fails
+
     # Build tree for each project
     projects = {}
     for task in roots:
@@ -2307,7 +2331,12 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim][{task['tags']}][/dim]"
+            label += f" [dim]\\[{task['tags']}][/dim]"
+
+        # Add worktree annotation if focused in another worktree
+        if task["id"] in wt_focus_info:
+            wt_name = wt_focus_info[task["id"]]["worktree_name"]
+            label += f" [yellow]\\[{wt_name}][/yellow]"
 
         child_node = tree_node.add(label)
 
