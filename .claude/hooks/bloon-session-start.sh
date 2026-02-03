@@ -22,7 +22,7 @@ BLOON_HOOKS_VERSION="0.1.0"
 extract_version() {
     local file="$1"
     if [ -f "$file" ]; then
-        grep '^BLOON_HOOKS_VERSION=' "$file" 2>/dev/null | cut -d'"' -f2
+        grep '^BLOON_HOOKS_VERSION=' "$file" 2>/dev/null | cut -d'"' -f2 | tr -d '\r'
     fi
 }
 
@@ -48,9 +48,24 @@ if ! command -v jq >/dev/null 2>&1; then
     fail_open "Bloon: jq not found, hook skipped"
 fi
 
+# Read JSON input from stdin
+INPUT=$(cat)
+
+# Extract fields from hook input with fallbacks
+SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null) || SESSION_ID=""
+TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null) || TRANSCRIPT_PATH=""
+MODEL=$(echo "$INPUT" | jq -r '.model // empty' 2>/dev/null) || MODEL=""
+CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
+
+# Validate session_id
+if [ -z "$SESSION_ID" ]; then
+    fail_open "Bloon: No session ID in hook input"
+fi
+
 # ============================================================================
 # Version staleness check (bl-168)
 # Fail-open: never crash on version check failure
+# NOTE: Runs AFTER parsing input so we use the correct CWD from hook input
 # ============================================================================
 
 STALE_WARNING=""
@@ -61,8 +76,8 @@ BUNDLED_VERSION=$(bloon hooks version --bundled 2>/dev/null) || BUNDLED_VERSION=
 # Only check if we can get the bundled version
 if [ -n "$BUNDLED_VERSION" ]; then
     # Determine which hooks location is active (project-local takes precedence)
-    # Note: CWD not yet available from input, use PWD as fallback
-    _CHECK_CWD="${PWD:-$(pwd)}"
+    # Use CWD from hook input, fall back to PWD if not available
+    _CHECK_CWD="${CWD:-${PWD:-$(pwd)}}"
     PROJECT_HOOKS_DIR="$_CHECK_CWD/.claude/hooks"
     GLOBAL_HOOKS_DIR="$HOME/.claude/hooks"
 
@@ -94,20 +109,6 @@ if [ -n "$BUNDLED_VERSION" ]; then
             STALE_WARNING="Bloon hooks may be outdated (no version marker). Run: bloon hooks install --global --force"
         fi
     fi
-fi
-
-# Read JSON input from stdin
-INPUT=$(cat)
-
-# Extract fields from hook input with fallbacks
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null) || SESSION_ID=""
-TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null) || TRANSCRIPT_PATH=""
-MODEL=$(echo "$INPUT" | jq -r '.model // empty' 2>/dev/null) || MODEL=""
-CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
-
-# Validate session_id
-if [ -z "$SESSION_ID" ]; then
-    fail_open "Bloon: No session ID in hook input"
 fi
 
 # Check for current task file (set by `bloon focus`)
@@ -309,6 +310,18 @@ if [ -n "$CLAUDE_ENV_FILE" ]; then
     if [ -n "$TASK_ID" ]; then
         echo "export BLOON_CURRENT_TASK=\"$TASK_ID\"" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
     fi
+fi
+
+# ============================================================================
+# Initialize alignment state for status line (bl-179)
+# Runs in background so it doesn't slow down session start
+# Pass task-id explicitly to avoid cwd mismatch (bl-185)
+# ============================================================================
+
+if [ -n "$TASK_ID" ]; then
+    (bloon hook alignment-update --task-id "$TASK_ID" --json >/dev/null 2>&1) &
+else
+    (bloon hook alignment-update --json >/dev/null 2>&1) &
 fi
 
 # Prepend stale warning to context if present (bl-168)
