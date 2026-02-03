@@ -1,4 +1,10 @@
-"""Bloon CLI - Status dashboard command."""
+"""Bloon CLI - Status dashboard command.
+
+# Future: Shipping velocity tracking
+# Detect "lulls" in productivity - no commits/PRs in N hours.
+# Could track: commits per day, PRs merged, tasks completed.
+# "Rubber hits the road" metric for actual code production vs. planning.
+"""
 
 import json
 from datetime import datetime, timedelta
