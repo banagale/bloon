@@ -2194,9 +2194,9 @@ def lookup_attachment_by_task_and_filename(
     # Search for attachments matching the filename pattern
     cursor = conn.execute(
         """
-        SELECT ta.hash, ta.original_name
+        SELECT ta.hash, ta.filename
         FROM task_attachments ta
-        WHERE ta.task_id = ? AND ta.original_name LIKE ?
+        WHERE ta.task_id = ? AND ta.filename LIKE ?
         """,
         (task_id, f"%{filename_pattern}%"),
     )
@@ -2207,7 +2207,7 @@ def lookup_attachment_by_task_and_filename(
     elif len(rows) == 1:
         return rows[0]["hash"], None
     else:
-        names = [r["original_name"] for r in rows]
+        names = [r["filename"] for r in rows]
         return None, f"'{filename_pattern}' matches {len(rows)} attachments: {', '.join(names)}"
 
 
