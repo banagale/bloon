@@ -29,7 +29,9 @@ from bloon.cli.common import (
     parse_date,
     parse_due_within,
     parse_ref,
+    set_current_task,
     task_to_dict,
+    update_session_state,
 )
 from bloon.cli.main import main
 from bloon.config import (
@@ -48,6 +50,7 @@ from bloon.db import (
     add_ref,
     create_task,
     delete_task,
+    find_next_focus_task,
     get_activity,
     get_blocked_tasks,
     get_comments,
@@ -1154,17 +1157,65 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         )
         conn.commit()
 
-        # Clear focus if this task was the current focus
+        # Auto-advance focus if this task was the current focus
+        # Future: --no-advance flag to opt out
+        focus_change = None  # Will be: {"advanced_to": task_id} or {"cleared": True}
         current_focus = get_current_task()
         if current_focus == task_id:
-            clear_current_task()
-            if not json_output:
-                console.print("  Cleared focus (was current task)")
+            next_task_id = find_next_focus_task(conn, task_id)
+            if next_task_id:
+                next_task = get_task(conn, next_task_id)
+                set_current_task(next_task_id)
+
+                # Log focus transition
+                try:
+                    from bloon.focus_inference import log_focus_transition
+                    log_focus_transition(task_id, next_task_id, source="auto_advance")
+                except ImportError:
+                    pass
+
+                # Update session state for statusline
+                update_session_state(
+                    focus={
+                        "issue": next_task_id,
+                        "title": next_task["title"],
+                        "started_at": datetime.now().isoformat(),
+                    },
+                    alignment="unknown",
+                    last_focus_change=datetime.now().isoformat(),
+                )
+
+                focus_change = {"advanced_to": next_task_id}
+                if not json_output:
+                    console.print(f"  Focus advanced to {next_task_id}: {next_task['title']}")
+            else:
+                # No suitable next task - clear focus
+                try:
+                    from bloon.focus_inference import log_focus_transition
+                    log_focus_transition(task_id, None, source="auto_advance")
+                except ImportError:
+                    pass
+
+                clear_current_task()
+                update_session_state(
+                    focus=None,
+                    alignment=None,
+                    last_focus_change=datetime.now().isoformat(),
+                )
+
+                focus_change = {"cleared": True}
+                if not json_output:
+                    console.print("  Focus cleared (no next task)")
 
         if json_output:
             output = task_to_dict(updated)
             if git_context:
                 output["git_context"] = git_context
+            if focus_change:
+                if "advanced_to" in focus_change:
+                    output["focus_advanced_to"] = focus_change["advanced_to"]
+                elif "cleared" in focus_change:
+                    output["focus_cleared"] = True
             click.echo(json.dumps(output, indent=2))
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
