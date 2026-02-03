@@ -11,12 +11,15 @@ from bloon.cli.common import console, get_db
 from bloon.cli.main import main
 from bloon.config import get_project_settings
 from bloon.db import (
+    count_tasks_for_project,
     create_project,
+    delete_project,
     get_distinct_projects_from_tasks,
     get_project,
     list_projects,
     list_tasks,
     prefix_exists,
+    rename_project,
     set_project_next_seq,
     update_project_path,
     update_task_id,
@@ -434,3 +437,174 @@ def project_migrate(dry_run):
     else:
         console.print()
         console.print(f"[green]Migration complete. {total_migrated} tasks updated.[/green]")
+
+
+@project.command("delete")
+@click.argument("name")
+@click.option("--force", is_flag=True, help="Delete even if project has tasks")
+@click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
+def project_delete(name, force, yes):
+    """Delete a registered project.
+
+    This removes the project from the registry. Tasks in the project are NOT
+    deleted but will become orphaned (no longer associated with a registered project).
+
+    Use --force to delete a project that still has tasks.
+    """
+    conn = get_db()
+
+    proj = get_project(conn, name)
+    if not proj:
+        console.print(f"[red]Project '{name}' not found[/red]")
+        sys.exit(1)
+
+    # Check for existing tasks
+    task_count = count_tasks_for_project(conn, name)
+
+    if task_count > 0 and not force:
+        console.print(
+            f"[yellow]Project '{name}' has {task_count} task(s).[/yellow]"
+        )
+        console.print(
+            "Use [cyan]--force[/cyan] to delete anyway (tasks will be orphaned)."
+        )
+        sys.exit(1)
+
+    # Confirm deletion
+    if not yes:
+        if task_count > 0:
+            msg = f"Delete project '{name}' with {task_count} task(s)? Tasks will be orphaned."
+        else:
+            msg = f"Delete project '{name}'?"
+
+        if not click.confirm(msg):
+            console.print("[dim]Cancelled[/dim]")
+            return
+
+    # Delete the project
+    delete_project(conn, name)
+    console.print(f"Deleted project [green]{name}[/green]")
+    if task_count > 0:
+        console.print(f"[dim]{task_count} task(s) are now orphaned[/dim]")
+
+
+@project.command("rename")
+@click.argument("old_name")
+@click.argument("new_name")
+@click.option("--prefix", help="New prefix for task IDs (default: first 2 chars of new name)")
+@click.option("--force", is_flag=True, help="Skip confirmation prompt")
+@click.option("--json", "json_output", is_flag=True, help="Output results as JSON")
+def project_rename(old_name, new_name, prefix, force, json_output):
+    """Rename a project and migrate all task IDs.
+
+    This command renames a project and updates all task IDs to use the new prefix.
+    For example, renaming 'bloon' (prefix 'bl') to 'balloon' (prefix 'ba') would
+    change task bl-1 to ba-1, bl-2 to ba-2, etc.
+
+    All references to tasks (parent_id, blocked_by, links, etc.) are updated.
+
+    This operation is destructive and cannot be undone. Use --force to skip
+    the confirmation prompt.
+    """
+    conn = get_db()
+
+    # Get old project
+    old_project = get_project(conn, old_name)
+    if not old_project:
+        if json_output:
+            click.echo(json.dumps({"error": f"Project '{old_name}' not found"}))
+        else:
+            console.print(f"[red]Project '{old_name}' not found[/red]")
+        sys.exit(1)
+
+    old_prefix = old_project["prefix"]
+
+    # Determine new prefix
+    if not prefix:
+        prefix = new_name[:2].lower()
+
+    prefix = prefix.lower()
+
+    # Check if new name already exists (unless same as old)
+    if new_name != old_name:
+        existing = get_project(conn, new_name)
+        if existing:
+            if json_output:
+                click.echo(json.dumps({"error": f"Project '{new_name}' already exists"}))
+            else:
+                console.print(f"[red]Project '{new_name}' already exists[/red]")
+            sys.exit(1)
+
+    # Check if new prefix already exists (unless same as old)
+    if prefix != old_prefix:
+        if prefix_exists(conn, prefix):
+            for p in list_projects(conn):
+                if p["prefix"] == prefix:
+                    if json_output:
+                        click.echo(json.dumps({
+                            "error": f"Prefix '{prefix}' already used by project '{p['name']}'"
+                        }))
+                    else:
+                        console.print(
+                            f"[red]Prefix '{prefix}' already used by project '{p['name']}'[/red]"
+                        )
+                    sys.exit(1)
+
+    # Count tasks to migrate
+    task_count = count_tasks_for_project(conn, old_name)
+
+    # Show what will happen
+    if not json_output and not force:
+        console.print("[bold]Rename project:[/bold]")
+        console.print(f"  Name: [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
+        console.print(f"  Prefix: [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
+        console.print(f"  Tasks to migrate: [yellow]{task_count}[/yellow]")
+        console.print()
+
+        if task_count > 0:
+            console.print(
+                "[yellow]Warning:[/yellow] This will update all task IDs "
+                f"from {old_prefix}-* to {prefix}-*"
+            )
+            console.print("This operation cannot be undone.")
+            console.print()
+
+        if not click.confirm("Proceed with rename?"):
+            console.print("[dim]Cancelled[/dim]")
+            return
+
+    # Perform the rename
+    try:
+        id_mapping = rename_project(conn, old_name, new_name, prefix)
+
+        if json_output:
+            result = {
+                "old_name": old_name,
+                "new_name": new_name,
+                "old_prefix": old_prefix,
+                "new_prefix": prefix,
+                "tasks_migrated": len(id_mapping),
+                "id_mapping": [{"old": old, "new": new} for old, new in id_mapping],
+            }
+            click.echo(json.dumps(result, indent=2))
+        else:
+            console.print(
+                f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]"
+            )
+            console.print(
+                f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]"
+            )
+            if id_mapping:
+                console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
+                # Show first few mappings
+                for old_id, new_id in id_mapping[:5]:
+                    console.print(f"  {old_id} -> {new_id}")
+                if len(id_mapping) > 5:
+                    console.print(f"  ... and {len(id_mapping) - 5} more")
+
+    except ValueError as e:
+        if json_output:
+            click.echo(json.dumps({"error": str(e)}))
+        else:
+            console.print(f"[red]Error: {e}[/red]")
+        sys.exit(1)
