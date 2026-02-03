@@ -433,16 +433,34 @@ def status(project, show_global, json_output, hours):
 # =============================================================================
 
 
-def _get_project_config() -> dict | None:
-    """Load project-config.yaml from current directory."""
+def _get_project_config() -> tuple[dict | None, str | None]:
+    """Load project-config.yaml from current directory.
+
+    Returns:
+        Tuple of (config_dict, error_message).
+        If successful: (config, None)
+        If file missing: (None, "missing")
+        If parse error: (None, "parse_error: <details>")
+        If schema error: (None, "schema_error: expected dict, got <type>")
+    """
     config_path = Path.cwd() / "project-config.yaml"
     if not config_path.exists():
-        return None
+        return None, "missing"
     try:
         with open(config_path) as f:
-            return yaml.safe_load(f)
-    except (OSError, yaml.YAMLError):
-        return None
+            config = yaml.safe_load(f)
+    except OSError as e:
+        return None, f"read_error: {e}"
+    except yaml.YAMLError as e:
+        return None, f"parse_error: {e}"
+
+    # Validate schema - must be a dict
+    if config is None:
+        return None, "schema_error: file is empty"
+    if not isinstance(config, dict):
+        return None, f"schema_error: expected dict, got {type(config).__name__}"
+
+    return config, None
 
 
 def _get_worktree_focus(worktree_path: str) -> str | None:
@@ -524,13 +542,26 @@ def worktrees(json_output):
           wb2      bl-99   active
           primary  -       no focus
     """
-    config = _get_project_config()
+    config, config_error = _get_project_config()
 
-    if not config:
-        if json_output:
-            click.echo(json.dumps({"error": "No project-config.yaml found"}))
+    if config is None:
+        # Differentiate error types
+        if config_error == "missing":
+            error_msg = "No project-config.yaml found in current directory"
+        elif config_error.startswith("parse_error:"):
+            error_msg = f"Invalid YAML in project-config.yaml: {config_error[12:]}"
+        elif config_error.startswith("schema_error:"):
+            error_msg = f"Invalid project-config.yaml: {config_error[13:]}"
+        elif config_error.startswith("read_error:"):
+            error_msg = f"Cannot read project-config.yaml: {config_error[11:]}"
         else:
-            error_console.print("[red]No project-config.yaml found in current directory[/red]")
+            error_msg = f"Error loading project-config.yaml: {config_error}"
+
+        if json_output:
+            error_type = config_error.split(":")[0] if ":" in config_error else config_error
+            click.echo(json.dumps({"error": error_msg, "error_type": error_type}))
+        else:
+            error_console.print(f"[red]{error_msg}[/red]")
         return
 
     wt_list = config.get("worktrees", [])
@@ -548,7 +579,18 @@ def worktrees(json_output):
         name = wt.get("name", "unknown")
         path = wt.get("path", "")
 
-        focus = _get_worktree_focus(path)
+        # Check if path exists (treat empty/whitespace-only as missing)
+        if not path or not str(path).strip():
+            path_exists = False
+            expanded_path = None
+        else:
+            expanded_path = Path(path).expanduser()
+            path_exists = expanded_path.exists() and expanded_path.is_dir()
+
+        if path_exists:
+            focus = _get_worktree_focus(path)
+        else:
+            focus = None
 
         if focus:
             last_activity = _get_last_activity_time(conn, focus)
@@ -561,6 +603,7 @@ def worktrees(json_output):
         results.append({
             "name": name,
             "path": path,
+            "path_exists": path_exists,
             "focus": focus,
             "last_activity": last_activity.isoformat() if last_activity else None,
             "time_ago": time_str,
@@ -581,7 +624,11 @@ def worktrees(json_output):
     for r in results:
         name = r["name"].ljust(max_name)
 
-        if r["focus"]:
+        if not r["path_exists"]:
+            # Path doesn't exist - show error
+            focus = "-".ljust(max_focus)
+            console.print(f"  {name}  {focus}  [red]missing path[/red]")
+        elif r["focus"]:
             focus = r["focus"].ljust(max_focus)
             if r["stale"]:
                 status_str = f"[yellow]{r['time_ago']} stale[/yellow]"
