@@ -1510,7 +1510,9 @@ def rename_project(
     tasks = [row["id"] for row in cursor.fetchall()]
 
     # Build ID mapping: old_id -> new_id
+    # Fail-fast if any task doesn't match expected format
     id_mapping = []
+    invalid_tasks = []
     for old_id in tasks:
         # Parse the sequence number from the old ID
         if old_id.startswith(f"{old_prefix}-"):
@@ -1519,11 +1521,22 @@ def rename_project(
                 new_id = f"{new_prefix}-{seq}"
                 id_mapping.append((old_id, new_id))
             except ValueError:
-                # Non-numeric suffix, skip migration for this task
-                logger.warning(f"Skipping task {old_id}: non-numeric sequence")
+                # Non-numeric suffix
+                invalid_tasks.append((old_id, "non-numeric sequence"))
         else:
             # Task ID doesn't match expected format
-            logger.warning(f"Skipping task {old_id}: unexpected format")
+            invalid_tasks.append((old_id, "unexpected format"))
+
+    if invalid_tasks:
+        # Show up to 5 offending tasks in the error message
+        examples = invalid_tasks[:5]
+        example_str = ", ".join(f"{tid} ({reason})" for tid, reason in examples)
+        if len(invalid_tasks) > 5:
+            example_str += f", ... ({len(invalid_tasks) - 5} more)"
+        raise ValueError(
+            f"Cannot rename project: {len(invalid_tasks)} task(s) have non-standard IDs "
+            f"that don't match prefix '{old_prefix}-': {example_str}"
+        )
 
     # Check for collisions with existing tasks in other projects
     for old_id, new_id in id_mapping:
@@ -1533,10 +1546,14 @@ def rename_project(
                 f"Cannot rename: new ID '{new_id}' would collide with existing task"
             )
 
-    # Temporarily disable foreign keys
+    # Store prior FK state and disable for migration
+    fk_state = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     conn.execute("PRAGMA foreign_keys = OFF")
 
     try:
+        # Begin explicit transaction
+        conn.execute("BEGIN IMMEDIATE")
+
         # Phase 1: Rename all task IDs to temporary IDs to avoid conflicts
         temp_mapping = []
         for old_id, new_id in id_mapping:
@@ -1562,11 +1579,30 @@ def rename_project(
             (new_name, old_name),
         )
 
-        conn.commit()
+        # Re-enable foreign keys before check
+        conn.execute(f"PRAGMA foreign_keys = {fk_state}")
+
+        # Run foreign key check to ensure integrity
+        fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_violations:
+            conn.execute("ROLLBACK")
+            raise ValueError(
+                f"Rename would violate foreign key constraints: {len(fk_violations)} violation(s)"
+            )
+
+        conn.execute("COMMIT")
+
+    except Exception:
+        # Rollback on any error
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass  # Already rolled back or no transaction
+        raise
 
     finally:
-        # Re-enable foreign keys
-        conn.execute("PRAGMA foreign_keys = ON")
+        # Restore FK state
+        conn.execute(f"PRAGMA foreign_keys = {fk_state}")
 
     return id_mapping
 
@@ -1977,17 +2013,18 @@ def find_next_focus_task(
                 (project, excluded_task_id),
             )
         else:
-            # Non-root: get siblings with same parent
+            # Non-root: get siblings with same parent AND same project
             cursor = conn.execute(
                 """
                 SELECT * FROM tasks
                 WHERE parent_id = ?
+                  AND project = ?
                   AND status = 'open'
                   AND id != ?
                   AND (defer IS NULL OR defer <= date('now'))
                 ORDER BY priority ASC, created_at ASC
                 """,
-                (current_parent_id, excluded_task_id),
+                (current_parent_id, project, excluded_task_id),
             )
 
         siblings = [dict(row) for row in cursor.fetchall()]
