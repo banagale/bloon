@@ -1,0 +1,455 @@
+"""Tests for auto-advance focus when task marked done (bl-178)."""
+
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from bloon.cli.main import main
+from bloon.db import (
+    add_link,
+    create_project,
+    create_task,
+    find_next_focus_task,
+    get_connection,
+    get_next_task_id,
+    get_task,
+    init_db,
+    update_task,
+)
+
+
+def _create_task(conn, title, project, **kwargs):
+    """Helper to create a task with auto-generated ID."""
+    task_id = get_next_task_id(conn, project)
+    create_task(conn, task_id, title, project, **kwargs)
+    return task_id
+
+
+class TestFindNextFocusTask:
+    """Unit tests for find_next_focus_task()."""
+
+    def test_find_next_focus_task_with_siblings(self):
+        """When completing a task with siblings, should return next sibling."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            # Create project
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            # Create parent and children
+            parent_id = _create_task(conn, "Parent task", "test")
+            child1_id = _create_task(conn, "Child 1", "test", parent_id=parent_id)
+            child2_id = _create_task(conn, "Child 2", "test", parent_id=parent_id)
+            child3_id = _create_task(conn, "Child 3", "test", parent_id=parent_id)
+            conn.commit()
+
+            # Complete child1 and check next focus
+            update_task(conn, child1_id, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, child1_id)
+            assert next_task == child2_id
+
+    def test_find_next_focus_task_priority_order(self):
+        """Should return highest priority (lowest number) sibling first."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            parent_id = _create_task(conn, "Parent", "test")
+            # Create children with different priorities (lower = higher priority)
+            child_low = _create_task(conn, "Low priority", "test", parent_id=parent_id, priority=3)
+            child_high = _create_task(conn, "High priority", "test", parent_id=parent_id, priority=1)
+            child_urgent = _create_task(conn, "Urgent", "test", parent_id=parent_id, priority=0)
+            completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=2)
+            conn.commit()
+
+            update_task(conn, completed, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, completed)
+            # Should return the urgent task (priority 0)
+            assert next_task == child_urgent
+
+    def test_find_next_focus_task_skips_blocked(self):
+        """Should skip siblings that are blocked by open tasks."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            parent_id = _create_task(conn, "Parent", "test")
+            completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=0)
+            blocked_child = _create_task(conn, "Blocked child", "test", parent_id=parent_id, priority=1)
+            unblocked_child = _create_task(conn, "Unblocked child", "test", parent_id=parent_id, priority=2)
+            blocker = _create_task(conn, "Blocker task", "test")  # Another task that blocks
+            conn.commit()
+
+            # Create blocking relationship
+            add_link(conn, blocker, "blocks", blocked_child)
+            conn.commit()
+
+            update_task(conn, completed, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, completed)
+            # Should skip blocked_child (priority 1) and return unblocked_child (priority 2)
+            assert next_task == unblocked_child
+
+    def test_find_next_focus_task_skips_deferred(self):
+        """Should skip siblings that are deferred to the future."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            parent_id = _create_task(conn, "Parent", "test")
+            completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=0)
+            deferred_child = _create_task(conn, "Deferred", "test", parent_id=parent_id, priority=1)
+            available_child = _create_task(conn, "Available", "test", parent_id=parent_id, priority=2)
+            conn.commit()
+
+            # Defer one child to future
+            future_date = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d")
+            update_task(conn, deferred_child, defer=future_date)
+            conn.commit()
+
+            update_task(conn, completed, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, completed)
+            # Should skip deferred_child and return available_child
+            assert next_task == available_child
+
+    def test_find_next_focus_task_traverses_to_parent(self):
+        """When no siblings, should traverse up to parent's siblings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            # Create two root tasks (siblings at root level)
+            parent1 = _create_task(conn, "Parent 1", "test")
+            parent2 = _create_task(conn, "Parent 2", "test")
+
+            # Parent1 has one child (no siblings for this child)
+            only_child = _create_task(conn, "Only child", "test", parent_id=parent1)
+            conn.commit()
+
+            update_task(conn, only_child, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, only_child)
+            # Should traverse up and return parent2 (sibling of parent1)
+            assert next_task == parent2
+
+    def test_find_next_focus_task_returns_none_at_root(self):
+        """When no siblings at root level, should return None."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            # Create single root task (no siblings)
+            only_task = _create_task(conn, "Only task", "test")
+            conn.commit()
+
+            update_task(conn, only_task, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, only_task)
+            assert next_task is None
+
+    def test_find_next_focus_task_all_siblings_blocked(self):
+        """When all siblings are blocked, should traverse up to parent's siblings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            parent = _create_task(conn, "Parent", "test")
+            completed = _create_task(conn, "Completed", "test", parent_id=parent)
+            sibling1 = _create_task(conn, "Sibling 1", "test", parent_id=parent)
+            sibling2 = _create_task(conn, "Sibling 2", "test", parent_id=parent)
+            blocker = _create_task(conn, "Blocker", "test")  # This is a root-level sibling of parent
+            conn.commit()
+
+            # Block all siblings of the completed task
+            add_link(conn, blocker, "blocks", sibling1)
+            add_link(conn, blocker, "blocks", sibling2)
+            conn.commit()
+
+            update_task(conn, completed, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, completed)
+            # No unblocked siblings at child level, so it traverses up.
+            # At root level, parent has a sibling (blocker), which is unblocked.
+            assert next_task == blocker
+
+    def test_find_next_focus_task_no_available_tasks(self):
+        """When no unblocked tasks exist anywhere, should return None."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            conn.commit()
+
+            # Create a single parent with a single child - no siblings anywhere
+            parent = _create_task(conn, "Parent", "test")
+            only_child = _create_task(conn, "Only child", "test", parent_id=parent)
+            conn.commit()
+
+            update_task(conn, only_child, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, only_child)
+            # Only sibling at root level is parent, but we exclude it
+            # because we traversed through it
+            assert next_task is None
+
+    def test_find_next_focus_task_nonexistent_task(self):
+        """Should return None for nonexistent task."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            next_task = find_next_focus_task(conn, "nonexistent-1")
+            assert next_task is None
+
+    def test_find_next_focus_task_respects_project_boundary(self):
+        """Should only consider siblings in the same project."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "proj1", "p1")
+            create_project(conn, "proj2", "p2")
+            conn.commit()
+
+            # Create task in proj1 (no siblings in same project)
+            task_proj1 = _create_task(conn, "Task in proj1", "proj1")
+            # Create task in proj2 (different project)
+            task_proj2 = _create_task(conn, "Task in proj2", "proj2")
+            conn.commit()
+
+            update_task(conn, task_proj1, status="done")
+            conn.commit()
+
+            next_task = find_next_focus_task(conn, task_proj1)
+            # Should not return task from different project
+            assert next_task is None
+
+
+class TestDoneAutoAdvanceFocus:
+    """Integration tests for bloon done auto-advance focus."""
+
+    def _set_focus(self, runner, task_id):
+        """Helper to set focus on a task."""
+        result = runner.invoke(main, ["focus", task_id])
+        assert result.exit_code == 0, f"Failed to set focus: {result.output}"
+
+    def _get_focus(self, tmpdir):
+        """Helper to read current focus from file."""
+        focus_file = Path(tmpdir) / ".claude" / "current-task"
+        if focus_file.exists():
+            return focus_file.read_text().strip()
+        return None
+
+    def test_done_advances_focus(self):
+        """When completing a focused task with siblings, focus should advance."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and tasks via CLI
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Create parent with children
+            result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
+            assert result.exit_code == 0
+            parent_id = "te-1"
+
+            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+            assert result.exit_code == 0
+            child1_id = "te-2"
+
+            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+            assert result.exit_code == 0
+            child2_id = "te-3"
+
+            # Focus on child1
+            self._set_focus(runner, child1_id)
+            assert self._get_focus(tmpdir) == child1_id
+
+            # Complete child1
+            result = runner.invoke(main, ["done", child1_id])
+            assert result.exit_code == 0
+            assert "Focus advanced to" in result.output
+            assert child2_id in result.output
+
+            # Verify focus is now on child2
+            assert self._get_focus(tmpdir) == child2_id
+
+    def test_done_clears_focus_when_no_next(self):
+        """When completing a focused task with no siblings, focus should clear."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and single task
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+            assert result.exit_code == 0
+            task_id = "te-1"
+
+            # Focus on task
+            self._set_focus(runner, task_id)
+            assert self._get_focus(tmpdir) == task_id
+
+            # Complete task
+            result = runner.invoke(main, ["done", task_id])
+            assert result.exit_code == 0
+            assert "Focus cleared" in result.output
+            assert "no next task" in result.output
+
+            # Verify focus is cleared
+            assert self._get_focus(tmpdir) is None
+
+    def test_done_no_change_when_not_focused(self):
+        """When completing an unfocused task, no focus messages should appear."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and task
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+            assert result.exit_code == 0
+            task_id = "te-1"
+
+            # Complete task without focus
+            result = runner.invoke(main, ["done", task_id])
+            assert result.exit_code == 0
+            assert "Focus advanced" not in result.output
+            assert "Focus cleared" not in result.output
+
+    def test_done_json_output_includes_focus_advanced(self):
+        """JSON output should include focus_advanced_to field when focus advances."""
+        import json as json_module
+
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and tasks
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+            assert result.exit_code == 0
+            parent_id = "te-1"
+
+            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+            assert result.exit_code == 0
+            child1_id = "te-2"
+
+            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+            assert result.exit_code == 0
+            child2_id = "te-3"
+
+            # Focus and complete with JSON output
+            self._set_focus(runner, child1_id)
+            result = runner.invoke(main, ["done", child1_id, "--json"])
+            assert result.exit_code == 0
+
+            output = json_module.loads(result.output)
+            assert output.get("focus_advanced_to") == child2_id
+
+    def test_done_json_output_includes_focus_cleared(self):
+        """JSON output should include focus_cleared field when focus clears."""
+        import json as json_module
+
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and single task
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+            assert result.exit_code == 0
+            task_id = "te-1"
+
+            # Focus and complete with JSON output
+            self._set_focus(runner, task_id)
+            result = runner.invoke(main, ["done", task_id, "--json"])
+            assert result.exit_code == 0
+
+            output = json_module.loads(result.output)
+            assert output.get("focus_cleared") is True
+
+    def test_done_json_output_no_focus_change_when_not_focused(self):
+        """JSON output should not include focus fields when task was not focused."""
+        import json as json_module
+
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create project and task
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+            assert result.exit_code == 0
+            task_id = "te-1"
+
+            # Complete without focus
+            result = runner.invoke(main, ["done", task_id, "--json"])
+            assert result.exit_code == 0
+
+            output = json_module.loads(result.output)
+            assert "focus_advanced_to" not in output
+            assert "focus_cleared" not in output
