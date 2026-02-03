@@ -415,9 +415,10 @@ def bulk_add(project, prefix, json_output):
 @click.option(
     "--sort",
     "sort_spec",
+    default="newest",
     help="Sort by field[:direction]. Fields: priority, created, updated, due, title, id, status. "
-    "Aliases: newest, oldest, recent. Direction: asc (default), desc. "
-    "Example: --sort created:desc or --sort newest",
+    "Aliases: newest, oldest, recent. Direction: asc, desc. "
+    "Default: newest (created:desc). Example: --sort priority or --sort due:asc",
 )
 def list_cmd(
     project,
@@ -452,10 +453,10 @@ def list_cmd(
       csv       Comma-separated values
       json      JSON array
 
-    Sort options:
+    Sort options (default: newest first):
       --sort priority      By priority (P0 first)
-      --sort created:desc  Newest first
-      --sort newest        Alias for created:desc
+      --sort created:desc  Newest first (default)
+      --sort newest        Alias for created:desc (default)
       --sort due           By due date (soonest first)
       --sort status        By workflow state (open -> in_progress -> done)
 
