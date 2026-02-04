@@ -32,12 +32,14 @@ from bloon.external_pm import (
 )
 
 
-def _check_hooks_configured() -> bool:
-    """Check if bloon hooks are configured in ~/.claude/settings.json.
+def _settings_has_bloon_hooks(settings_path: Path) -> bool:
+    """Check if a settings.json file contains bloon hook configuration.
+
+    Args:
+        settings_path: Path to the settings.json file to check
 
     Returns True if at least one bloon hook is found in the settings.
     """
-    settings_path = Path.home() / ".claude" / "settings.json"
     if not settings_path.exists():
         return False
 
@@ -60,6 +62,27 @@ def _check_hooks_configured() -> bool:
                 command = hook.get("command", "")
                 if is_bloon_hook_command(command):
                     return True
+
+    return False
+
+
+def _check_hooks_configured() -> bool:
+    """Check if bloon hooks are configured in settings.json.
+
+    Checks both global (~/.claude/settings.json) and project-local
+    (.claude/settings.json) settings files.
+
+    Returns True if at least one bloon hook is found in either location.
+    """
+    # Check global settings first
+    global_settings = Path.home() / ".claude" / "settings.json"
+    if _settings_has_bloon_hooks(global_settings):
+        return True
+
+    # Fall back to project-local settings
+    project_settings = Path.cwd() / ".claude" / "settings.json"
+    if _settings_has_bloon_hooks(project_settings):
+        return True
 
     return False
 
