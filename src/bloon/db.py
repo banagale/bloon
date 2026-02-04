@@ -1,13 +1,14 @@
 """Database layer for bloon task management."""
 
 import logging
+import os
 import sqlite3
 import warnings
 from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +216,15 @@ CREATE TABLE IF NOT EXISTS work_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position);
+
+CREATE TABLE IF NOT EXISTS task_aliases (
+    old_id TEXT PRIMARY KEY,
+    new_id TEXT NOT NULL,
+    moved_at TEXT NOT NULL DEFAULT (datetime('now')),
+    session_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id);
 """
 
 
@@ -532,6 +542,21 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         if "expectations" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN expectations TEXT")
         conn.execute("UPDATE schema_version SET version = 14")
+
+    # Migration to v15: add task_aliases table for move redirects
+    if current_version < 15:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS task_aliases (
+                old_id TEXT PRIMARY KEY,
+                new_id TEXT NOT NULL,
+                moved_at TEXT NOT NULL DEFAULT (datetime('now')),
+                session_id TEXT
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id)"
+        )
+        conn.execute("UPDATE schema_version SET version = 15")
 
     conn.commit()
 
@@ -910,17 +935,56 @@ def create_task(
     return get_task(conn, id)
 
 
+def resolve_task_alias(conn: sqlite3.Connection, task_id: str, max_hops: int = 10) -> str | None:
+    """Follow alias chain to find the current task ID. Returns None if no alias exists."""
+    current = task_id
+    seen = set()
+    for _ in range(max_hops):
+        cursor = conn.execute("SELECT new_id FROM task_aliases WHERE old_id = ?", (current,))
+        row = cursor.fetchone()
+        if not row:
+            return current if current != task_id else None
+        if row["new_id"] in seen:
+            break
+        seen.add(current)
+        current = row["new_id"]
+    return current if current != task_id else None
+
+
+def get_task_aliases(conn: sqlite3.Connection, task_id: str) -> list[dict]:
+    """Get all old IDs that redirect to this task."""
+    cursor = conn.execute(
+        "SELECT old_id, moved_at FROM task_aliases WHERE new_id = ? ORDER BY moved_at",
+        (task_id,),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+
 def get_task(conn: sqlite3.Connection, id: str) -> dict | None:
-    """Get a task by ID."""
+    """Get a task by ID. Falls back to alias resolution if not found directly."""
     cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (id,))
     row = cursor.fetchone()
-    if row is None:
-        return None
-    return dict(row)
+    if row:
+        return dict(row)
+
+    # Fallback: check aliases
+    resolved_id = resolve_task_alias(conn, id)
+    if resolved_id:
+        cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (resolved_id,))
+        row = cursor.fetchone()
+        if row:
+            return dict(row)
+
+    return None
 
 
 def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
     """Update task fields."""
+    # Resolve alias if the ID has been moved
+    resolved = resolve_task_alias(conn, id)
+    if resolved:
+        id = resolved
+
     if not fields:
         return get_task(conn, id)
 
@@ -1779,6 +1843,17 @@ def move_task(
         conn.execute(
             "UPDATE tasks SET project = ? WHERE id = ?",
             (new_project, new_id)
+        )
+
+        # Record alias for redirect
+        conn.execute(
+            "INSERT OR REPLACE INTO task_aliases (old_id, new_id, session_id) VALUES (?, ?, ?)",
+            (old_id, new_id, os.environ.get("CLAUDE_SESSION_ID")),
+        )
+        # Flatten chains: update any existing aliases pointing to old_id
+        conn.execute(
+            "UPDATE task_aliases SET new_id = ? WHERE new_id = ?",
+            (new_id, old_id),
         )
 
     # 4. Update parent_id references to use new IDs

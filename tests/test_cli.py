@@ -23,12 +23,14 @@ from bloon.db import (
     get_links,
     get_refs,
     get_task,
+    get_task_aliases,
     get_task_attachments,
     init_db,
     is_blocked_by_task,
     link_attachment,
     move_task,
     remove_link,
+    resolve_task_alias,
     search_by_ref,
     update_task,
     update_task_id,
@@ -869,8 +871,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v14():
-    """Test that fresh install creates all v14 tables correctly."""
+def test_fresh_install_schema_v15():
+    """Test that fresh install creates all v15 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -879,7 +881,7 @@ def test_fresh_install_schema_v14():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 14
+        assert version == 15
 
         # Check all tables exist
         cursor = conn.execute(
@@ -895,6 +897,7 @@ def test_fresh_install_schema_v14():
         assert "task_work_log" in tables
         assert "task_activity" in tables  # New in v11
         assert "work_queue" in tables  # New in v12
+        assert "task_aliases" in tables  # New in v15
 
         # Check state_reason and expectations columns exist in tasks
         cursor = conn.execute("PRAGMA table_info(tasks)")
@@ -2467,6 +2470,30 @@ def test_ref_option_add_still_works():
         assert "PROJ-999" in result.output
 
 
+def test_ref_add_flag_takes_precedence_over_positional():
+    """When both positional reference and --add are provided, --add takes precedence."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a task
+        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Provide both positional and --add; --add should win
+        result = runner.invoke(main, [
+            "ref", task_id, "PROJ-999", "--add", "linear:PROJ-888"
+        ])
+        assert result.exit_code == 0
+        assert "PROJ-888" in result.output
+
+        # Verify the --add ref was added, not the positional one
+        result = runner.invoke(main, ["ref", task_id])
+        assert "PROJ-888" in result.output
+
+
 # =============================================================================
 # Move Command Tests (bl-65)
 # =============================================================================
@@ -2494,10 +2521,10 @@ def test_move_task_basic():
         assert result.exit_code == 0
         assert "Moved sr-1 to tg-1" in result.output
 
-        # Verify old task is gone
+        # Verify old ID now redirects to new ID
         result = runner.invoke(main, ["show", "sr-1"])
-        assert result.exit_code == 1
-        assert "not found" in result.output
+        assert result.exit_code == 0
+        assert "redirected to tg-1" in result.output
 
         # Verify new task exists with correct project
         result = runner.invoke(main, ["show", "tg-1", "--json"])
@@ -2532,10 +2559,11 @@ def test_move_task_with_subtasks():
         assert result.exit_code == 0
         assert "Moved subtasks:" in result.output
 
-        # Verify all old IDs are gone
+        # Verify all old IDs now redirect
         for old_id in [parent_id, subtask1_id, subtask2_id]:
             result = runner.invoke(main, ["show", old_id])
-            assert result.exit_code == 1
+            assert result.exit_code == 0
+            assert "redirected to" in result.output
 
         # Verify new parent has subtasks
         result = runner.invoke(main, ["show", "tg-1", "--json"])
@@ -3818,3 +3846,187 @@ def test_project_rename_empty_project():
         project_names = [p["name"] for p in projects]
         assert "renamed" in project_names
         assert "empty" not in project_names
+
+
+# =============================================================================
+# Task alias / redirect tests (BL-210)
+# =============================================================================
+
+
+def test_alias_db_get_task_with_old_id():
+    """DB-level: get_task() with old ID returns the moved task."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+        create_task(conn, "sr-1", "Moveable task", "source")
+
+        # Move the task
+        moved = move_task(conn, "sr-1", "target", "tg")
+        assert moved == [("sr-1", "tg-1")]
+
+        # get_task with old ID should return the moved task
+        task = get_task(conn, "sr-1")
+        assert task is not None
+        assert task["id"] == "tg-1"
+        assert task["project"] == "target"
+        assert task["title"] == "Moveable task"
+
+
+def test_alias_db_chain_resolution():
+    """DB-level: Move twice (A->B, B->C), get_task(A) returns C."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "alpha", "al")
+        create_project(conn, "beta", "be")
+        create_project(conn, "gamma", "ga")
+        create_task(conn, "al-1", "Chain task", "alpha")
+
+        # Move A -> B
+        moved1 = move_task(conn, "al-1", "beta", "be")
+        assert moved1 == [("al-1", "be-1")]
+
+        # Move B -> C
+        moved2 = move_task(conn, "be-1", "gamma", "ga")
+        assert moved2 == [("be-1", "ga-1")]
+
+        # get_task with original A ID should return C
+        task = get_task(conn, "al-1")
+        assert task is not None
+        assert task["id"] == "ga-1"
+        assert task["project"] == "gamma"
+
+        # get_task with B ID should also return C
+        task_b = get_task(conn, "be-1")
+        assert task_b is not None
+        assert task_b["id"] == "ga-1"
+
+
+def test_alias_db_get_task_aliases():
+    """DB-level: get_task_aliases() returns former IDs."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "source", "sr")
+        create_project(conn, "target", "tg")
+        create_task(conn, "sr-1", "Alias task", "source")
+
+        move_task(conn, "sr-1", "target", "tg")
+
+        aliases = get_task_aliases(conn, "tg-1")
+        assert len(aliases) == 1
+        assert aliases[0]["old_id"] == "sr-1"
+        assert "moved_at" in aliases[0]
+
+
+def test_alias_db_chain_flattening():
+    """DB-level: Chain flattening - aliases pointing to moved ID get updated."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "alpha", "al")
+        create_project(conn, "beta", "be")
+        create_project(conn, "gamma", "ga")
+        create_task(conn, "al-1", "Flatten task", "alpha")
+
+        # Move A -> B
+        move_task(conn, "al-1", "beta", "be")
+
+        # Move B -> C (should flatten al-1 alias to point to ga-1)
+        move_task(conn, "be-1", "gamma", "ga")
+
+        # All aliases should now point to ga-1
+        aliases = get_task_aliases(conn, "ga-1")
+        old_ids = [a["old_id"] for a in aliases]
+        assert "al-1" in old_ids
+        assert "be-1" in old_ids
+
+        # resolve_task_alias should resolve in one hop (flattened)
+        resolved = resolve_task_alias(conn, "al-1")
+        assert resolved == "ga-1"
+
+
+def test_alias_cli_show_redirect():
+    """CLI: bloon show OLD_ID works and shows redirect info."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create and move task
+        result = runner.invoke(main, ["add", "source", "Redirect task", "--prefix", "sr"])
+        assert result.exit_code == 0
+
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        result = runner.invoke(main, ["move", "sr-1", "target"])
+        assert result.exit_code == 0
+
+        # Show with old ID should redirect
+        result = runner.invoke(main, ["show", "sr-1"])
+        assert result.exit_code == 0
+        assert "redirected to tg-1" in result.output
+        assert "Redirect task" in result.output
+
+        # Show with old ID in JSON should include redirect info
+        result = runner.invoke(main, ["show", "sr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["id"] == "tg-1"
+        assert data["redirected_from"] == "sr-1"
+        assert "sr-1" in data["formerly"]
+
+
+def test_alias_cli_update_via_old_id():
+    """CLI: bloon update OLD_ID --status done updates the moved task."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create and move task
+        result = runner.invoke(main, ["add", "source", "Update via alias", "--prefix", "sr"])
+        assert result.exit_code == 0
+
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        runner.invoke(main, ["move", "sr-1", "target"])
+
+        # Update using old ID (CLI command is 'edit')
+        result = runner.invoke(main, ["edit", "sr-1", "--status", "done"])
+        assert result.exit_code == 0
+
+        # Verify the moved task was updated
+        result = runner.invoke(main, ["show", "tg-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["status"] == "done"
+
+
+def test_alias_cli_show_formerly():
+    """CLI: bloon show NEW_ID shows 'Formerly' line with old IDs."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create and move task
+        result = runner.invoke(main, ["add", "source", "Formerly task", "--prefix", "sr"])
+        assert result.exit_code == 0
+
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+        runner.invoke(main, ["move", "sr-1", "target"])
+
+        # Show the new ID - should show "Formerly" line
+        result = runner.invoke(main, ["show", "tg-1"])
+        assert result.exit_code == 0
+        assert "Formerly" in result.output
+        assert "sr-1" in result.output
