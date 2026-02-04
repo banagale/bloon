@@ -150,15 +150,15 @@ def get_task_status_icon(task: dict, conn) -> str:
 
 
 @main.command()
+@click.argument("project")
 @click.argument("title")
-@click.option("-p", "--project", required=True, help="Project name")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
 @click.option("--priority", type=PRIORITY, help="Priority (0-3, p1, high, urgent)")
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
-@click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
+@click.option("--ref", "--link", "refs", multiple=True, help="Reference (type:value, e.g. linear:PROJ-123 or just PROJ-123)")
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
@@ -166,8 +166,8 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def add(
-    title,
     project,
+    title,
     prefix,
     due,
     defer,
@@ -257,7 +257,7 @@ def add(
 
 
 @main.command("bulk-add")
-@click.option("-p", "--project", required=True, help="Project name")
+@click.argument("project")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
 def bulk_add(project, prefix, json_output):
@@ -1378,10 +1378,20 @@ def unblock(task_id, from_blocker):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
+@click.argument("reference", required=False)
+@click.argument("description", required=False)
 @click.option("--add", "add_ref_str", help="Add reference (type:value or type:value|description)")
 @click.option("--rm", "rm_ref_str", help="Remove reference (type:value)")
-def ref(task_id, add_ref_str, rm_ref_str):
-    """Manage task references."""
+def ref(task_id, reference, description, add_ref_str, rm_ref_str):
+    """Manage task references.
+
+    Supports positional args with auto-detection:
+
+        bloon ref bl-1 PROJ-123                  (auto-detects as linear)
+        bloon ref bl-1 PROJ-123 "Design doc"     (with description)
+        bloon ref bl-1 https://example.com        (auto-detects as url)
+        bloon ref bl-1 --add "linear:PROJ-123"   (explicit form)
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -1389,15 +1399,22 @@ def ref(task_id, add_ref_str, rm_ref_str):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    if add_ref_str:
-        # Parse: split on FIRST pipe only (description can contain pipes)
-        if "|" in add_ref_str:
-            ref_part, description = add_ref_str.split("|", 1)
-        else:
-            ref_part, description = add_ref_str, None
-        ref_type, ref_value = parse_ref(ref_part)
+    if reference and not add_ref_str:
+        # Positional argument: auto-detect type and add
+        ref_type, ref_value = parse_ref(reference)
         add_ref(conn, task_id, ref_type, ref_value, description=description)
         desc_display = f" ({description})" if description else ""
+        console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+
+    elif add_ref_str:
+        # Parse: split on FIRST pipe only (description can contain pipes)
+        if "|" in add_ref_str:
+            ref_part, desc = add_ref_str.split("|", 1)
+        else:
+            ref_part, desc = add_ref_str, None
+        ref_type, ref_value = parse_ref(ref_part)
+        add_ref(conn, task_id, ref_type, ref_value, description=desc)
+        desc_display = f" ({desc})" if desc else ""
         console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
 
     elif rm_ref_str:
@@ -1417,8 +1434,8 @@ def ref(task_id, add_ref_str, rm_ref_str):
         console.print(f"[bold]References for {task_id}:[/bold]")
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
-            description = f" ({r['description']})" if r.get("description") else ""
-            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{description}")
+            desc_str = f" ({r['description']})" if r.get("description") else ""
+            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{desc_str}")
 
 
 @main.command()
