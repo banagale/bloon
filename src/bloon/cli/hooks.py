@@ -70,22 +70,18 @@ def get_hooks_source_dir() -> Path:
     raise click.ClickException("Could not find bundled hooks directory")
 
 
-def generate_settings_for_source_hooks(source_dir: Path, use_global: bool = False) -> dict:
+def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     """Generate settings.json content with paths pointing to source hooks.
 
     BL-208: Instead of copying hooks, settings.json points directly to
-    the bloon package's hook scripts.
+    the bloon package's hook scripts using absolute paths.
 
     Args:
         source_dir: Absolute path to bloon's hooks directory
-        use_global: If True, paths work globally; if False, uses $CLAUDE_PROJECT_DIR
 
     Returns:
         dict suitable for merging into settings.json
     """
-    # For global install, use absolute paths
-    # For project install, still use $CLAUDE_PROJECT_DIR but point to source
-    # Actually, we always use absolute paths now since we're not copying
     hooks_path = str(source_dir)
 
     return {
@@ -580,6 +576,10 @@ def has_non_bloon_statusline(settings: dict) -> bool:
 def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     """Remove old copied bloon hook files from .claude/hooks/.
 
+    NOTE: This function is intentionally not called during install.
+    Cleanup of old copied hooks is manual. This function is retained
+    for potential future 'bloon hooks cleanup' CLI command.
+
     Returns list of removed file paths.
     """
     removed = []
@@ -667,7 +667,7 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
     target_dir.mkdir(parents=True, exist_ok=True)
 
     # Generate settings with source paths (BL-208: no more copying)
-    new_settings = generate_settings_for_source_hooks(source_dir, use_global=not use_project)
+    new_settings = generate_settings_for_source_hooks(source_dir)
 
     settings_merged = False
     settings_created = False
@@ -701,18 +701,7 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
             # Create backup before modifying
             backup_path = backup_settings(settings_file)
 
-            # If there's a non-bloon statusLine and we're not replacing it, preserve existing
-            # (Bloon statusLines are always replaced to update paths)
-            if has_non_bloon_statusline(existing_settings) and not replace_statusline:
-                # Remove statusLine from new_settings so it's not overwritten
-                new_settings_without_statusline = {
-                    k: v for k, v in new_settings.items() if k != "statusLine"
-                }
-                merged = merge_settings(
-                    existing_settings, new_settings_without_statusline, replace_bloon_hooks=True
-                )
-            else:
-                merged = merge_settings(existing_settings, new_settings, replace_bloon_hooks=True)
+            merged = merge_settings(existing_settings, new_settings, replace_bloon_hooks=True)
 
             # Check if anything changed
             if merged != existing_settings or force:
@@ -733,10 +722,8 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
     # Install artifact watcher daemon (global install only, macOS only)
     daemon_result = None
     if not use_project and sys.platform == "darwin":
-        # Daemon still needs a hooks_dir for its working directory
-        hooks_dir = target_dir / "hooks"
-        hooks_dir.mkdir(parents=True, exist_ok=True)
-        daemon_result = install_artifact_daemon(source_dir, hooks_dir, force)
+        # BL-208: Daemon runs from source hooks directory, not copied hooks
+        daemon_result = install_artifact_daemon(source_dir, source_dir, force)
         if daemon_result.get("error"):
             errors.append(f"Artifact daemon: {daemon_result['error']}")
 
