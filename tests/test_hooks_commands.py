@@ -443,3 +443,129 @@ def test_hook_alignment_update_with_focus():
             # Alignment should be "on_track" since we just focused (no time has passed)
             assert data["alignment"] in ("on_track", "unknown")
             assert "signals" in data
+
+
+def test_is_bloon_hook_command():
+    """Test is_bloon_hook_command with various command formats (BL-208)."""
+    from bloon.cli.hooks import is_bloon_hook_command
+
+    # Direct execution paths
+    assert is_bloon_hook_command("/path/to/bloon-session-start.sh") is True
+    assert is_bloon_hook_command("/path/bloon/hooks/bloon-statusline.sh") is True
+
+    # Bash wrapper format (new BL-208 format)
+    assert is_bloon_hook_command("/bin/bash /path/to/bloon-session-start.sh") is True
+    assert is_bloon_hook_command("/bin/bash /path/to/bloon-checkpoint.sh") is True
+    assert is_bloon_hook_command("bash /path/to/bloon-session-start.sh") is True  # Also works
+
+    # With arguments
+    assert is_bloon_hook_command("/bin/bash /path/to/bloon-session-start.sh --json") is True
+
+    # Old project-local format
+    cmd = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh'
+    assert is_bloon_hook_command(cmd) is True
+
+    # Non-bloon hooks should NOT match
+    assert is_bloon_hook_command("/path/to/other-hook.sh") is False
+    assert is_bloon_hook_command("/bin/bash /path/to/other-hook.sh") is False
+
+    # Third-party hooks with "bloon-" substring but different basename
+    # should NOT match (false positive protection)
+    assert is_bloon_hook_command("/path/to/my-bloon-fork.sh") is False
+    assert is_bloon_hook_command("/bin/bash /path/to/bloon-custom.sh") is False
+
+    # Empty/None cases
+    assert is_bloon_hook_command("") is False
+    assert is_bloon_hook_command(None) is False
+
+
+def test_merge_settings_deep_copy():
+    """Test that merge_settings does not mutate the input dict (BL-208)."""
+    from bloon.cli.hooks import merge_settings
+
+    # Create target with nested hooks structure
+    target = {
+        "model": "opus",
+        "hooks": {
+            "SessionStart": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": "/bin/bash /old/bloon-session-start.sh"}
+                    ]
+                }
+            ]
+        },
+    }
+
+    # Store original for comparison
+    import copy
+
+    target_copy = copy.deepcopy(target)
+
+    source = {
+        "hooks": {
+            "SessionStart": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": "/bin/bash /new/bloon-session-start.sh"}
+                    ]
+                }
+            ]
+        }
+    }
+
+    # Merge should not mutate target
+    result = merge_settings(target, source, replace_bloon_hooks=True)
+
+    # Target should be unchanged
+    assert target == target_copy
+
+    # Result should have the new hook
+    assert result != target
+    assert "model" in result
+    assert "hooks" in result
+
+
+def test_generate_settings_bash_format():
+    """Test that generated settings use '/bin/bash <scriptpath>' format (BL-208)."""
+    from pathlib import Path
+
+    from bloon.cli.hooks import generate_settings_for_source_hooks
+
+    settings = generate_settings_for_source_hooks(Path("/test/bloon/hooks"))
+
+    # Check statusLine uses /bin/bash format (not PATH-dependent 'bash')
+    assert settings["statusLine"]["command"].startswith("/bin/bash ")
+    assert "/test/bloon/hooks/bloon-statusline.sh" in settings["statusLine"]["command"]
+
+    # Check hooks use /bin/bash format
+    session_start_cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert session_start_cmd.startswith("/bin/bash ")
+    assert "/test/bloon/hooks/bloon-session-start.sh" in session_start_cmd
+
+
+def test_daemon_plist_uses_source_dir():
+    """Test that artifact daemon plist uses source hooks directory (BL-208 regression test).
+
+    The daemon plist must point to the source hooks directory, not ~/.claude/hooks/.
+    This is a critical regression test for the P0 daemon path bug.
+    """
+    import tempfile
+
+    from bloon.cli.hooks import get_hooks_source_dir, install_artifact_daemon
+
+    source_dir = get_hooks_source_dir()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Install daemon with source_dir as hooks_dir (the BL-208 fix)
+        result = install_artifact_daemon(source_dir, source_dir, force=True)
+
+        # The plist should have been created pointing to source_dir
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.bloon.artifact-watcher.plist"
+
+        if plist_path.exists():
+            content = plist_path.read_text()
+            # Verify it does NOT contain .claude/hooks (old broken path)
+            assert ".claude/hooks" not in content, "Plist should not reference .claude/hooks"
+            # Verify it DOES contain the source hooks directory
+            assert str(source_dir) in content, f"Plist should reference source dir: {source_dir}"

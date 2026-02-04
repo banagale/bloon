@@ -1,8 +1,10 @@
 """Bloon CLI - Hooks management commands."""
 
+import copy
 import importlib.resources
 import json
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -76,6 +78,9 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     BL-208: Instead of copying hooks, settings.json points directly to
     the bloon package's hook scripts using absolute paths.
 
+    Commands use 'bash <scriptpath>' format to ensure hooks work even if
+    the .sh files don't have executable bit set after pip install.
+
     Args:
         source_dir: Absolute path to bloon's hooks directory
 
@@ -87,7 +92,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     return {
         "statusLine": {
             "type": "command",
-            "command": f"{hooks_path}/bloon-statusline.sh",
+            "command": f"/bin/bash {hooks_path}/bloon-statusline.sh",
             "padding": 0,
         },
         "hooks": {
@@ -97,7 +102,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-session-start.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-session-start.sh",
                             "statusMessage": "Starting bloon session tracking...",
                         }
                     ],
@@ -108,7 +113,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-session-end.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-session-end.sh",
                         }
                     ]
                 }
@@ -118,7 +123,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-prompt-detect.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-prompt-detect.sh",
                         }
                     ]
                 }
@@ -129,7 +134,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-checkpoint.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-checkpoint.sh",
                             "async": True,
                         }
                     ],
@@ -139,7 +144,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-frontmatter-inject.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-frontmatter-inject.sh",
                             "async": True,
                         }
                     ],
@@ -150,7 +155,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-subagent-start.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-subagent-start.sh",
                             "async": True,
                         }
                     ]
@@ -161,7 +166,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-subagent-stop.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-subagent-stop.sh",
                             "async": True,
                         }
                     ]
@@ -172,7 +177,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-precompact.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-precompact.sh",
                         }
                     ]
                 }
@@ -182,7 +187,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f"{hooks_path}/bloon-session-wrap.sh",
+                            "command": f"/bin/bash {hooks_path}/bloon-session-wrap.sh",
                         }
                     ]
                 }
@@ -191,14 +196,42 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     }
 
 
+# Derive set of known bloon hook basenames for robust detection
+HOOK_BASENAMES = frozenset(HOOK_FILES)
+
+
 def is_bloon_hook_command(command: str) -> bool:
-    """Check if a command string references a bloon hook script."""
-    # Match patterns like:
-    # - "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-*.sh (old copied, project)
-    # - ~/.claude/hooks/bloon-*.sh (old copied, global)
-    # - /absolute/path/bloon/hooks/bloon-*.sh (source paths)
-    # - /absolute/path/.claude/hooks/bloon-*.sh (old copied, absolute)
-    return "bloon-" in command and command.rstrip().endswith(".sh")
+    """Check if a command string references a bloon hook script.
+
+    Uses shlex to parse the command and matches the script basename against
+    the known set of HOOK_FILES. This handles various command formats:
+    - Direct execution: /path/to/bloon-session-start.sh
+    - Bash wrapper: bash /path/to/bloon-session-start.sh
+    - With arguments: bash /path/to/bloon-session-start.sh --json
+    - Old project paths: "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-*.sh
+    - Old global paths: ~/.claude/hooks/bloon-*.sh
+
+    Returns True if any token's basename matches a known bloon hook filename.
+    """
+    if not command:
+        return False
+
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        # If shlex fails (unbalanced quotes, etc.), fall back to simple check
+        tokens = command.split()
+
+    for token in tokens:
+        # Skip common shell prefixes
+        if token in ("bash", "/bin/bash", "sh", "/bin/sh"):
+            continue
+        # Extract basename and check against known hooks
+        basename = Path(token).name
+        if basename in HOOK_BASENAMES:
+            return True
+
+    return False
 
 
 def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True) -> dict:
@@ -211,9 +244,9 @@ def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True)
             appending (BL-208 behavior for idempotent updates)
 
     Returns:
-        Merged settings dict
+        Merged settings dict (deep copy, does not mutate inputs)
     """
-    result = target.copy()
+    result = copy.deepcopy(target)
 
     # Merge statusLine (source wins if present)
     if "statusLine" in source:
