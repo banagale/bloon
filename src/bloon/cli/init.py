@@ -12,6 +12,7 @@ from bloon.cli.common import (
     get_git_context,
     set_current_task,
 )
+from bloon.cli.hooks import is_bloon_hook_command
 from bloon.cli.main import main
 from bloon.config import (
     create_project_config,
@@ -29,6 +30,61 @@ from bloon.external_pm import (
     get_external_pm_config,
     get_unshadowed_issues,
 )
+
+
+def _settings_has_bloon_hooks(settings_path: Path) -> bool:
+    """Check if a settings.json file contains bloon hook configuration.
+
+    Args:
+        settings_path: Path to the settings.json file to check
+
+    Returns True if at least one bloon hook is found in the settings.
+    """
+    if not settings_path.exists():
+        return False
+
+    try:
+        with open(settings_path) as f:
+            settings = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return False
+
+    hooks = settings.get("hooks", {})
+    if not hooks:
+        return False
+
+    # Check all hook types for bloon hook commands
+    for hook_type, hook_entries in hooks.items():
+        if not isinstance(hook_entries, list):
+            continue
+        for entry in hook_entries:
+            for hook in entry.get("hooks", []):
+                command = hook.get("command", "")
+                if is_bloon_hook_command(command):
+                    return True
+
+    return False
+
+
+def _check_hooks_configured() -> bool:
+    """Check if bloon hooks are configured in settings.json.
+
+    Checks both global (~/.claude/settings.json) and project-local
+    (.claude/settings.json) settings files.
+
+    Returns True if at least one bloon hook is found in either location.
+    """
+    # Check global settings first
+    global_settings = Path.home() / ".claude" / "settings.json"
+    if _settings_has_bloon_hooks(global_settings):
+        return True
+
+    # Fall back to project-local settings
+    project_settings = Path.cwd() / ".claude" / "settings.json"
+    if _settings_has_bloon_hooks(project_settings):
+        return True
+
+    return False
 
 
 @main.command()
@@ -59,6 +115,11 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str):
 
 def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dict:
     """Core implementation logic."""
+    # Check if bloon hooks are configured (informational only, BL-208)
+    if not json_output and not _check_hooks_configured():
+        console.print("[yellow]Hooks not configured.[/yellow] Run: bloon hooks install")
+        console.print()
+
     # Detect project type
     config_path = find_project_config(Path.cwd())
 

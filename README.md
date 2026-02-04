@@ -209,10 +209,16 @@ For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at"
 Install Claude Code hooks for automatic session tracking:
 
 ```bash
-bloon hooks install             # Install to current project
-bloon hooks install --global    # Install to ~/.claude/ for all projects
+bloon hooks install             # Install globally (~/.claude/settings.json)
+bloon hooks install --project   # Install to current project only
 bloon hooks status              # Check installation status
 ```
+
+**Notes:**
+- Hooks run from source (no files are copied)
+- Installation is idempotent and safe to run multiple times
+- Settings are backed up automatically before modification
+- Use `--replace-statusline` to replace existing non-bloon statusLine configs
 
 Hooks provide:
 - **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
@@ -283,8 +289,8 @@ Bloon is designed for AI-operated workflows. It auto-detects sessions from envir
 For full integration with Claude Code, install hooks and the skill:
 
 ```bash
-# Install hooks for session tracking
-bloon hooks install --global
+# Install hooks for session tracking (global by default)
+bloon hooks install
 
 # Link the skill for natural language
 mkdir -p ~/.claude/skills

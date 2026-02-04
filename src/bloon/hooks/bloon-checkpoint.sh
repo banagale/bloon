@@ -6,9 +6,8 @@
 # tracking progress since SessionEnd may not fire on context exhaustion.
 #
 # Installation:
-# 1. Copy this file to your project's .claude/hooks/ directory
-# 2. Make it executable: chmod +x .claude/hooks/bloon-checkpoint.sh
-# 3. Add to .claude/settings.json with matcher "Bash" (see settings-template.json)
+# Run: bloon hooks install
+# Or for global hooks: bloon hooks install --global
 
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"

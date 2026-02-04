@@ -6,9 +6,8 @@
 # valid JSON output and exit 0. Never let jq/bloon failures crash the hook.
 #
 # Installation:
-# 1. Copy this file to your project's .claude/hooks/ directory
-# 2. Make it executable: chmod +x .claude/hooks/bloon-session-start.sh
-# 3. Add to .claude/settings.json (see hooks/settings-template.json)
+# Run: bloon hooks install
+# Or for global hooks: bloon hooks install --global
 #
 # Cold Start Scenarios:
 # A) P0 Override - Critical issues take priority

@@ -1231,7 +1231,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                 clear_current_task()
                 update_session_state(
                     focus=None,
-                    alignment=None,
+                    alignment="unknown",
                     last_focus_change=datetime.now().isoformat(),
                 )
 

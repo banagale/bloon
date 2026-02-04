@@ -525,6 +525,14 @@ def project_rename(old_name, new_name, prefix, force, json_output):
 
     prefix = prefix.lower()
 
+    # Validate prefix is at least 2 chars
+    if len(prefix) < 2:
+        if json_output:
+            click.echo(json.dumps({"error": "Prefix must be at least 2 characters"}))
+        else:
+            console.print("[red]Prefix must be at least 2 characters[/red]")
+        sys.exit(1)
+
     # Check if new name already exists (unless same as old)
     if new_name != old_name:
         existing = get_project(conn, new_name)
