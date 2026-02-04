@@ -43,57 +43,233 @@ LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
 
 
 def get_hooks_source_dir() -> Path:
-    """Get the source directory for bundled hook files."""
+    """Get the source directory for bundled hook files.
+
+    Returns the absolute path to the hooks directory, which can be used
+    directly in settings.json (BL-208: no more copying hooks).
+    """
     # Use importlib.resources to find bundled hooks
     try:
         files = importlib.resources.files("bloon") / "hooks"
-        return Path(str(files))
+        path = Path(str(files)).resolve()
+        if path.exists():
+            return path
     except Exception:
-        # Development fallback - look relative to this file
-        # cli/hooks.py -> cli/ -> bloon/
-        cli_path = Path(__file__).parent.parent
-        hooks_path = cli_path / "hooks"
-        if hooks_path.exists():
-            return hooks_path
-        # Try repo root (cli/ -> bloon/ -> src/ -> repo/)
-        repo_hooks = cli_path.parent.parent.parent / "hooks"
-        if repo_hooks.exists():
-            return repo_hooks
-        raise click.ClickException("Could not find bundled hooks directory")
+        pass
+
+    # Development fallback - look relative to this file
+    # cli/hooks.py -> cli/ -> bloon/
+    cli_path = Path(__file__).parent.parent
+    hooks_path = cli_path / "hooks"
+    if hooks_path.exists():
+        return hooks_path.resolve()
+    # Try repo root (cli/ -> bloon/ -> src/ -> repo/)
+    repo_hooks = cli_path.parent.parent.parent / "hooks"
+    if repo_hooks.exists():
+        return repo_hooks.resolve()
+    raise click.ClickException("Could not find bundled hooks directory")
 
 
-def merge_settings(target: dict, source: dict) -> dict:
-    """Deep merge source into target, appending to hook arrays."""
+def generate_settings_for_source_hooks(source_dir: Path, use_global: bool = False) -> dict:
+    """Generate settings.json content with paths pointing to source hooks.
+
+    BL-208: Instead of copying hooks, settings.json points directly to
+    the bloon package's hook scripts.
+
+    Args:
+        source_dir: Absolute path to bloon's hooks directory
+        use_global: If True, paths work globally; if False, uses $CLAUDE_PROJECT_DIR
+
+    Returns:
+        dict suitable for merging into settings.json
+    """
+    # For global install, use absolute paths
+    # For project install, still use $CLAUDE_PROJECT_DIR but point to source
+    # Actually, we always use absolute paths now since we're not copying
+    hooks_path = str(source_dir)
+
+    return {
+        "statusLine": {
+            "type": "command",
+            "command": f"{hooks_path}/bloon-statusline.sh",
+            "padding": 0,
+        },
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "startup|resume",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-session-start.sh",
+                            "statusMessage": "Starting bloon session tracking...",
+                        }
+                    ],
+                }
+            ],
+            "SessionEnd": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-session-end.sh",
+                        }
+                    ]
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-prompt-detect.sh",
+                        }
+                    ]
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-checkpoint.sh",
+                            "async": True,
+                        }
+                    ],
+                },
+                {
+                    "matcher": "Write",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-frontmatter-inject.sh",
+                            "async": True,
+                        }
+                    ],
+                },
+            ],
+            "SubagentStart": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-subagent-start.sh",
+                            "async": True,
+                        }
+                    ]
+                }
+            ],
+            "SubagentStop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-subagent-stop.sh",
+                            "async": True,
+                        }
+                    ]
+                }
+            ],
+            "PreCompact": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-precompact.sh",
+                        }
+                    ]
+                }
+            ],
+            "Stop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": f"{hooks_path}/bloon-session-wrap.sh",
+                        }
+                    ]
+                }
+            ],
+        },
+    }
+
+
+def is_bloon_hook_command(command: str) -> bool:
+    """Check if a command string references a bloon hook script."""
+    # Match patterns like:
+    # - "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-*.sh (old copied, project)
+    # - ~/.claude/hooks/bloon-*.sh (old copied, global)
+    # - /absolute/path/bloon/hooks/bloon-*.sh (source paths)
+    # - /absolute/path/.claude/hooks/bloon-*.sh (old copied, absolute)
+    return "bloon-" in command and command.rstrip().endswith(".sh")
+
+
+def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True) -> dict:
+    """Deep merge source into target, with special handling for bloon hooks.
+
+    Args:
+        target: Existing settings dict
+        source: New settings to merge in
+        replace_bloon_hooks: If True, replace existing bloon hooks instead of
+            appending (BL-208 behavior for idempotent updates)
+
+    Returns:
+        Merged settings dict
+    """
     result = target.copy()
 
     # Merge statusLine (source wins if present)
     if "statusLine" in source:
         result["statusLine"] = source["statusLine"]
 
-    # Merge hooks by appending to arrays
+    # Merge hooks
     if "hooks" in source:
         if "hooks" not in result:
             result["hooks"] = {}
-        for hook_type, hook_list in source["hooks"].items():
+
+        for hook_type, source_entries in source["hooks"].items():
             if hook_type not in result["hooks"]:
                 result["hooks"][hook_type] = []
-            # Append new hooks, avoiding duplicates by command
+
+            # If replacing bloon hooks, first remove existing bloon hooks for this type
+            if replace_bloon_hooks:
+                filtered_entries = []
+                for entry in result["hooks"][hook_type]:
+                    filtered_hooks = []
+                    for hook in entry.get("hooks", []):
+                        cmd = hook.get("command", "")
+                        if not is_bloon_hook_command(cmd):
+                            filtered_hooks.append(hook)
+                    if filtered_hooks:
+                        filtered_entries.append({**entry, "hooks": filtered_hooks})
+                    elif not entry.get("hooks"):
+                        # Entry had no hooks array, keep it
+                        filtered_entries.append(entry)
+                result["hooks"][hook_type] = filtered_entries
+
+            # Now add source hooks, avoiding duplicates by exact command match
             existing_commands = set()
-            for h in result["hooks"][hook_type]:
-                for hh in h.get("hooks", []):
-                    existing_commands.add(hh.get("command", ""))
-            for hook_entry in hook_list:
+            for entry in result["hooks"][hook_type]:
+                for hook in entry.get("hooks", []):
+                    existing_commands.add(hook.get("command", ""))
+
+            for source_entry in source_entries:
                 new_hooks = []
-                for hh in hook_entry.get("hooks", []):
-                    if hh.get("command", "") not in existing_commands:
-                        new_hooks.append(hh)
+                for hook in source_entry.get("hooks", []):
+                    if hook.get("command", "") not in existing_commands:
+                        new_hooks.append(hook)
+                        existing_commands.add(hook.get("command", ""))
                 if new_hooks:
-                    result["hooks"][hook_type].append(
-                        {
-                            **hook_entry,
-                            "hooks": new_hooks,
-                        }
-                    )
+                    result["hooks"][hook_type].append({**source_entry, "hooks": new_hooks})
+
+            # Clean up empty hook type arrays
+            if not result["hooks"][hook_type]:
+                del result["hooks"][hook_type]
+
+        # Clean up empty hooks dict
+        if not result["hooks"]:
+            del result["hooks"]
 
     return result
 
@@ -368,115 +544,198 @@ def hooks():
 # =============================================================================
 
 
+def backup_settings(settings_file: Path) -> Path | None:
+    """Create a timestamped backup of settings.json.
+
+    Returns the backup path, or None if backup failed.
+    """
+    if not settings_file.exists():
+        return None
+
+    from datetime import datetime
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_name = f"settings-backup-bloon-{timestamp}.json"
+    backup_path = settings_file.parent / backup_name
+
+    try:
+        shutil.copy2(settings_file, backup_path)
+        return backup_path
+    except Exception:
+        return None
+
+
+def has_non_bloon_statusline(settings: dict) -> bool:
+    """Check if settings has a statusLine that's not from bloon."""
+    if "statusLine" not in settings:
+        return False
+
+    statusline = settings["statusLine"]
+    command = statusline.get("command", "")
+
+    # Check if it's a bloon statusline
+    return not is_bloon_hook_command(command)
+
+
+def cleanup_copied_hooks(target_dir: Path) -> list[str]:
+    """Remove old copied bloon hook files from .claude/hooks/.
+
+    Returns list of removed file paths.
+    """
+    removed = []
+    hooks_dir = target_dir / "hooks"
+    if not hooks_dir.exists():
+        return removed
+
+    for hook_file in hooks_dir.glob("bloon-*.sh"):
+        try:
+            hook_file.unlink()
+            removed.append(str(hook_file))
+        except Exception:
+            pass
+
+    # Remove hooks dir if empty
+    try:
+        if hooks_dir.exists() and not any(hooks_dir.iterdir()):
+            hooks_dir.rmdir()
+    except Exception:
+        pass
+
+    return removed
+
+
 @hooks.command("install")
 @click.option(
-    "--global", "use_global", is_flag=True, help="Install to ~/.claude/ instead of project"
+    "--project",
+    "use_project",
+    is_flag=True,
+    help="Install to current project instead of globally",
 )
 @click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
-@click.option("--force", is_flag=True, help="Overwrite existing hooks")
+@click.option("--force", is_flag=True, help="Force update even if already configured")
+@click.option(
+    "--replace-statusline",
+    is_flag=True,
+    help="Replace existing non-bloon statusLine configuration",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def hooks_install(use_global, use_git, force, json_output):
-    """Install bloon hooks into a project.
+def hooks_install(use_project, use_git, force, replace_statusline, json_output):
+    """Configure bloon hooks in settings.json.
 
-    Copies hook scripts to .claude/hooks/ and merges settings.json
-    with the necessary hook configuration.
+    Updates settings.json to reference hook scripts directly from the bloon
+    package. No files are copied - hooks run from their source location.
 
-    By default, installs to the current project. Use --global to
-    install to ~/.claude/ for all projects.
+    This is idempotent: running multiple times always converges to the
+    correct state, updating any stale paths to the current bloon location.
+
+    By default, installs globally to ~/.claude/settings.json so hooks work
+    across all projects. Use --project for per-project installation.
+
+    Old copied hook files in .claude/hooks/ are automatically removed.
 
     Use --git to also install a git post-commit hook that automatically
     logs commits to the currently focused task.
 
+    If an existing statusLine is configured (not from bloon), you must pass
+    --replace-statusline to overwrite it.
+
+    A backup of settings.json is created before any modifications.
+
     \b
     Examples:
-        bloon hooks install          # Install to current project
-        bloon hooks install --global # Install globally
-        bloon hooks install --git    # Also install git hook
-        bloon hooks install --force  # Overwrite existing hooks
+        bloon hooks install                    # Install globally (recommended)
+        bloon hooks install --project          # Install to current project only
+        bloon hooks install --git              # Also install git hook
+        bloon hooks install --force            # Force update settings
+        bloon hooks install --replace-statusline  # Replace existing statusLine
     """
-    # Determine target directory
-    if use_global:
-        target_dir = Path.home() / ".claude"
-    else:
+    # Determine target directory (default to global)
+    if use_project:
         target_dir = Path.cwd() / ".claude"
+    else:
+        target_dir = Path.home() / ".claude"
 
-    hooks_dir = target_dir / "hooks"
     settings_file = target_dir / "settings.json"
 
-    # Get source hooks
+    # Get source hooks directory (absolute path)
     source_dir = get_hooks_source_dir()
 
-    installed = []
-    skipped = []
     errors = []
+    backup_path = None
 
-    # Create hooks directory
-    hooks_dir.mkdir(parents=True, exist_ok=True)
+    # Ensure target directory exists
+    target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy hook files with version injection
-    for hook_file in HOOK_FILES:
-        source_path = source_dir / hook_file
-        target_path = hooks_dir / hook_file
+    # Generate settings with source paths (BL-208: no more copying)
+    new_settings = generate_settings_for_source_hooks(source_dir, use_global=not use_project)
 
-        if not source_path.exists():
-            errors.append(f"Source hook not found: {hook_file}")
-            continue
-
-        if target_path.exists() and not force:
-            skipped.append(hook_file)
-            continue
-
-        try:
-            # Read source content and inject current version
-            content = source_path.read_text()
-
-            # Replace version marker with current package version
-            content = re.sub(
-                r'^BLOON_HOOKS_VERSION="[^"]*"',
-                f'BLOON_HOOKS_VERSION="{BLOON_VERSION}"',
-                content,
-                flags=re.MULTILINE,
-            )
-
-            # Write modified content
-            target_path.write_text(content)
-
-            # Make executable
-            mode = target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-            target_path.chmod(mode)
-            installed.append(hook_file)
-        except Exception as e:
-            errors.append(f"Failed to copy {hook_file}: {e}")
-
-    # Load and merge settings
-    settings_source = source_dir / "settings-template.json"
     settings_merged = False
     settings_created = False
+    hooks_updated = False
+    statusline_conflict = False
 
-    if settings_source.exists():
-        try:
-            with open(settings_source) as f:
-                new_settings = json.load(f)
+    try:
+        if settings_file.exists():
+            with open(settings_file) as f:
+                existing_settings = json.load(f)
 
-            if settings_file.exists():
-                with open(settings_file) as f:
-                    existing_settings = json.load(f)
-                merged = merge_settings(existing_settings, new_settings)
+            # Check for existing non-bloon statusLine
+            if has_non_bloon_statusline(existing_settings) and not replace_statusline:
+                statusline_conflict = True
+                existing_cmd = existing_settings.get("statusLine", {}).get("command", "")
+                if json_output:
+                    result = {
+                        "error": "existing_statusline",
+                        "message": "Existing statusLine found. Use --replace-statusline to overwrite.",
+                        "existing_statusline": existing_cmd,
+                    }
+                    click.echo(json.dumps(result, indent=2))
+                else:
+                    error_console.print("[red]Error:[/red] Existing statusLine configuration found:")
+                    error_console.print(f"  [dim]{existing_cmd}[/dim]")
+                    error_console.print()
+                    error_console.print("To replace it with bloon's statusLine, run:")
+                    error_console.print("  [bold]bloon hooks install --replace-statusline[/bold]")
+                sys.exit(1)
+
+            # Create backup before modifying
+            backup_path = backup_settings(settings_file)
+
+            # If there's a non-bloon statusLine and we're not replacing it, preserve existing
+            # (Bloon statusLines are always replaced to update paths)
+            if has_non_bloon_statusline(existing_settings) and not replace_statusline:
+                # Remove statusLine from new_settings so it's not overwritten
+                new_settings_without_statusline = {
+                    k: v for k, v in new_settings.items() if k != "statusLine"
+                }
+                merged = merge_settings(
+                    existing_settings, new_settings_without_statusline, replace_bloon_hooks=True
+                )
+            else:
+                merged = merge_settings(existing_settings, new_settings, replace_bloon_hooks=True)
+
+            # Check if anything changed
+            if merged != existing_settings or force:
                 with open(settings_file, "w") as f:
                     json.dump(merged, f, indent=2)
                     f.write("\n")
                 settings_merged = True
-            else:
-                with open(settings_file, "w") as f:
-                    json.dump(new_settings, f, indent=2)
-                    f.write("\n")
-                settings_created = True
-        except Exception as e:
-            errors.append(f"Failed to update settings.json: {e}")
+                hooks_updated = True
+        else:
+            with open(settings_file, "w") as f:
+                json.dump(new_settings, f, indent=2)
+                f.write("\n")
+            settings_created = True
+            hooks_updated = True
+    except Exception as e:
+        errors.append(f"Failed to update settings.json: {e}")
 
     # Install artifact watcher daemon (global install only, macOS only)
     daemon_result = None
-    if use_global and sys.platform == "darwin":
+    if not use_project and sys.platform == "darwin":
+        # Daemon still needs a hooks_dir for its working directory
+        hooks_dir = target_dir / "hooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
         daemon_result = install_artifact_daemon(source_dir, hooks_dir, force)
         if daemon_result.get("error"):
             errors.append(f"Artifact daemon: {daemon_result['error']}")
@@ -492,7 +751,7 @@ def hooks_install(use_global, use_git, force, json_output):
     # This prevents conflicts where projects have settings.json pointing to
     # non-existent local hooks (bl-172)
     cleanup_results = []
-    if use_global:
+    if not use_project:
         cleanup_results = cleanup_project_local_hooks()
         for cr in cleanup_results:
             if cr.get("error"):
@@ -500,10 +759,11 @@ def hooks_install(use_global, use_git, force, json_output):
 
     result = {
         "target_dir": str(target_dir),
-        "hooks_installed": installed,
-        "hooks_skipped": skipped,
+        "source_dir": str(source_dir),
+        "hooks_updated": hooks_updated,
         "settings_merged": settings_merged,
         "settings_created": settings_created,
+        "settings_backup": str(backup_path) if backup_path else None,
         "daemon_installed": daemon_result.get("installed") if daemon_result else False,
         "daemon_loaded": daemon_result.get("loaded") if daemon_result else False,
         "git_hook_installed": git_hook_result.get("installed", False),
@@ -517,21 +777,19 @@ def hooks_install(use_global, use_git, force, json_output):
         return
 
     # Human-readable output
-    if installed:
-        console.print(f"[green]Installed {len(installed)} hook(s)[/green] to {hooks_dir}")
-        for h in installed:
-            console.print(f"  [dim]+ {h}[/dim]")
-
-    if skipped:
-        msg = f"[yellow]Skipped {len(skipped)} existing hook(s)[/yellow] (use --force to overwrite)"
-        console.print(msg)
-        for h in skipped:
-            console.print(f"  [dim]~ {h}[/dim]")
+    if backup_path:
+        console.print(f"[dim]Backup created:[/dim] {backup_path}")
 
     if settings_created:
         console.print(f"[green]Created[/green] {settings_file}")
-    elif settings_merged:
+        console.print(f"  [dim]Hooks point to: {source_dir}[/dim]")
+    elif settings_merged and hooks_updated:
         console.print(f"[green]Updated[/green] {settings_file}")
+        console.print(f"  [dim]Hooks point to: {source_dir}[/dim]")
+    elif settings_merged:
+        console.print(f"[dim]Settings already configured[/dim] ({settings_file})")
+    else:
+        console.print(f"[dim]No changes needed[/dim] - hooks already point to {source_dir}")
 
     # Report daemon status
     if daemon_result:
@@ -572,9 +830,7 @@ def hooks_install(use_global, use_git, force, json_output):
             error_console.print(f"[red]Error:[/red] {err}")
         sys.exit(1)
 
-    if not installed and not skipped:
-        console.print("[dim]No hooks to install[/dim]")
-    else:
+    if hooks_updated or git_hook_result.get("installed"):
         console.print()
         console.print("[green]Done![/green] Restart Claude Code for hooks to take effect.")
 
@@ -585,7 +841,8 @@ def hooks_install(use_global, use_git, force, json_output):
 def hooks_version(bundled, json_output):
     """Show hook version information.
 
-    Reports the bundled hooks version and installed versions.
+    BL-208: With source-path hooks, there's only one version - the bloon
+    package version. Hooks always run from source, so they're always current.
 
     \\b
     Examples:
@@ -593,160 +850,187 @@ def hooks_version(bundled, json_output):
         bloon hooks version --bundled # Just the version string
         bloon hooks version --json    # Full JSON with all info
     """
-    project_hooks_dir = Path.cwd() / ".claude" / "hooks"
-    global_hooks_dir = Path.home() / ".claude" / "hooks"
-
-    project_version = get_hook_version(project_hooks_dir)
-    global_version = get_hook_version(global_hooks_dir)
-
     if bundled:
         # Shell-friendly output: just the version string
         click.echo(BLOON_VERSION)
         return
 
+    # Get source hooks directory
+    try:
+        source_dir = get_hooks_source_dir()
+        source_version = get_hook_version(source_dir)
+    except Exception:
+        source_dir = None
+        source_version = None
+
     if json_output:
         result = {
-            "bundled": BLOON_VERSION,
-            "project": project_version,
-            "global": global_version,
-            "project_stale": project_version is not None and project_version != BLOON_VERSION,
-            "global_stale": global_version is not None and global_version != BLOON_VERSION,
+            "version": BLOON_VERSION,
+            "source_dir": str(source_dir) if source_dir else None,
+            "source_version": source_version,
         }
         click.echo(json.dumps(result, indent=2))
         return
 
     # Human-readable output
-    console.print(f"Bundled hooks version: [bold]{BLOON_VERSION}[/bold]")
-
-    if project_version:
-        if project_version == BLOON_VERSION:
-            console.print(f"Project hooks: [green]{project_version}[/green] (current)")
-        else:
-            console.print(f"Project hooks: [yellow]{project_version}[/yellow] (stale)")
-    else:
-        console.print("Project hooks: [dim]not installed[/dim]")
-
-    if global_version:
-        if global_version == BLOON_VERSION:
-            console.print(f"Global hooks: [green]{global_version}[/green] (current)")
-        else:
-            console.print(f"Global hooks: [yellow]{global_version}[/yellow] (stale)")
-    else:
-        console.print("Global hooks: [dim]not installed[/dim]")
+    console.print(f"Bloon version: [bold]{BLOON_VERSION}[/bold]")
+    if source_dir:
+        console.print(f"[dim]Source hooks: {source_dir}[/dim]")
+    console.print()
+    console.print(
+        "[dim]BL-208: Hooks run directly from source, so they're always current.[/dim]"
+    )
 
 
 @hooks.command("check")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def hooks_check(json_output):
-    """Check for stale hooks.
+    """Check hook configuration in settings.json.
 
-    Compares installed hook versions against the bundled version
-    and provides recommendations for updating.
+    BL-208: With source-path hooks, staleness is not a concern since hooks
+    always run from source. This command verifies that settings.json is
+    configured correctly and that hook paths exist.
 
     \\b
     Examples:
         bloon hooks check        # Human-readable output
         bloon hooks check --json # JSON output
     """
-    project_hooks_dir = Path.cwd() / ".claude" / "hooks"
-    global_hooks_dir = Path.home() / ".claude" / "hooks"
+    project_settings = Path.cwd() / ".claude" / "settings.json"
+    global_settings = Path.home() / ".claude" / "settings.json"
 
-    def check_hooks_dir(hooks_dir: Path) -> dict:
-        """Check all hooks in a directory for version info."""
+    def check_settings(settings_path: Path, label: str) -> dict:
+        """Check settings.json for bloon hook configuration."""
         result = {
-            "path": str(hooks_dir),
-            "exists": hooks_dir.exists(),
-            "hooks": {},
-            "any_stale": False,
-            "any_missing_marker": False,
+            "path": str(settings_path),
+            "exists": settings_path.exists(),
+            "configured": False,
+            "hooks_count": 0,
+            "source_dir": None,
+            "paths_valid": True,
+            "invalid_paths": [],
+            "has_statusline": False,
         }
 
-        if not hooks_dir.exists():
+        if not settings_path.exists():
             return result
 
-        for hook_file in HOOK_FILES:
-            hook_path = hooks_dir / hook_file
-            if not hook_path.exists():
-                continue
+        try:
+            with open(settings_path) as f:
+                settings = json.load(f)
+        except Exception as e:
+            result["error"] = f"Failed to read: {e}"
+            return result
 
-            try:
-                content = hook_path.read_text()
-                match = re.search(r'^BLOON_HOOKS_VERSION="([^"]*)"', content, re.MULTILINE)
-                if match:
-                    version = match.group(1)
-                    stale = version != BLOON_VERSION
-                    result["hooks"][hook_file] = {
-                        "version": version,
-                        "stale": stale,
-                    }
-                    if stale:
-                        result["any_stale"] = True
-                else:
-                    result["hooks"][hook_file] = {
-                        "version": None,
-                        "stale": None,
-                    }
-                    result["any_missing_marker"] = True
-            except Exception:
-                result["hooks"][hook_file] = {
-                    "version": None,
-                    "stale": None,
-                    "error": "unreadable",
-                }
+        # Check statusLine
+        if "statusLine" in settings:
+            cmd = settings["statusLine"].get("command", "")
+            if is_bloon_hook_command(cmd):
+                result["has_statusline"] = True
+                # Extract source directory from command path
+                if "/hooks/" in cmd:
+                    result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+                # Check if path exists
+                if not Path(cmd).exists():
+                    result["paths_valid"] = False
+                    result["invalid_paths"].append(cmd)
 
+        # Check hooks
+        if "hooks" in settings:
+            for hook_type, entries in settings["hooks"].items():
+                for entry in entries:
+                    for hook in entry.get("hooks", []):
+                        cmd = hook.get("command", "")
+                        if is_bloon_hook_command(cmd):
+                            result["hooks_count"] += 1
+                            # Extract source directory if not already found
+                            if not result["source_dir"] and "/hooks/" in cmd:
+                                result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+                            # Check if path exists
+                            if not Path(cmd).exists():
+                                result["paths_valid"] = False
+                                if cmd not in result["invalid_paths"]:
+                                    result["invalid_paths"].append(cmd)
+
+        result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
         return result
 
-    project_result = check_hooks_dir(project_hooks_dir)
-    global_result = check_hooks_dir(global_hooks_dir)
+    project_result = check_settings(project_settings, "Project")
+    global_result = check_settings(global_settings, "Global")
 
-    # Determine recommendation
+    # Determine issues and recommendations
+    issues = []
     recommendation = None
-    if project_result["any_stale"] or project_result["any_missing_marker"]:
+
+    if not project_result["configured"] and not global_result["configured"]:
+        issues.append("No bloon hooks configured")
+        recommendation = "bloon hooks install"
+    elif project_result["configured"] and not project_result["paths_valid"]:
+        issues.append("Project hook paths are invalid")
+        recommendation = "bloon hooks install --project --force"
+    elif global_result["configured"] and not global_result["paths_valid"]:
+        issues.append("Global hook paths are invalid")
         recommendation = "bloon hooks install --force"
-    elif global_result["any_stale"] or global_result["any_missing_marker"]:
-        recommendation = "bloon hooks install --global --force"
 
     if json_output:
         result = {
-            "bundled_version": BLOON_VERSION,
+            "version": BLOON_VERSION,
             "project": project_result,
             "global": global_result,
+            "issues": issues,
             "recommendation": recommendation,
         }
         click.echo(json.dumps(result, indent=2))
         return
 
     # Human-readable output
-    console.print(f"Bundled version: [bold]{BLOON_VERSION}[/bold]")
+    console.print(f"Bloon version: [bold]{BLOON_VERSION}[/bold]")
     console.print()
 
-    def print_hooks_status(label: str, result: dict):
+    def print_check_result(label: str, result: dict):
         console.print(f"[bold]{label}[/bold] ({result['path']}):")
         if not result["exists"]:
-            console.print("  [dim]Not installed[/dim]")
+            console.print("  [dim]settings.json not found[/dim]")
             return
 
-        if not result["hooks"]:
-            console.print("  [dim]No hooks found[/dim]")
+        if result.get("error"):
+            console.print(f"  [red]Error: {result['error']}[/red]")
             return
 
-        for hook_file, info in result["hooks"].items():
-            version = info.get("version")
-            stale = info.get("stale")
-            if version is None:
-                console.print(f"  {hook_file}: [yellow](no version marker)[/yellow]")
-            elif stale:
-                console.print(f"  {hook_file}: [yellow]{version}[/yellow] (stale)")
-            else:
-                console.print(f"  {hook_file}: [green]{version}[/green] (current)")
+        if not result["configured"]:
+            console.print("  [dim]No bloon hooks configured[/dim]")
+            return
 
-    print_hooks_status("Project hooks", project_result)
+        # Show configuration status
+        status_parts = []
+        if result["has_statusline"]:
+            status_parts.append("statusLine")
+        if result["hooks_count"] > 0:
+            status_parts.append(f"{result['hooks_count']} hook(s)")
+
+        if result["paths_valid"]:
+            console.print(f"  [green]Configured:[/green] {', '.join(status_parts)}")
+        else:
+            console.print(f"  [yellow]Configured:[/yellow] {', '.join(status_parts)}")
+            console.print("  [red]Invalid paths:[/red]")
+            for path in result["invalid_paths"][:3]:
+                console.print(f"    [dim]{path}[/dim]")
+
+        if result["source_dir"]:
+            console.print(f"  [dim]Source: {result['source_dir']}[/dim]")
+
+    print_check_result("Project", project_result)
     console.print()
-    print_hooks_status("Global hooks", global_result)
+    print_check_result("Global", global_result)
+
+    if issues:
+        console.print()
+        for issue in issues:
+            console.print(f"[yellow]Issue:[/yellow] {issue}")
 
     if recommendation:
         console.print()
-        console.print(f"[yellow]Recommendation:[/yellow] Run '{recommendation}' to update hooks.")
+        console.print(f"[yellow]Recommendation:[/yellow] Run '{recommendation}'")
 
 
 @hooks.command("list")
@@ -793,39 +1077,58 @@ def hooks_list(json_output):
 def hooks_status(json_output):
     """Check hook installation status.
 
-    Shows which hooks are installed in the current project,
-    including version information.
+    BL-208: Shows whether hooks are configured in settings.json and
+    the source path they point to. With source-path hooks, there are
+    no copied files to check.
     """
     project_dir = Path.cwd() / ".claude"
     global_dir = Path.home() / ".claude"
 
     def check_dir(dir_path: Path) -> dict:
-        hooks_dir = dir_path / "hooks"
         settings_file = dir_path / "settings.json"
 
         result = {
             "path": str(dir_path),
             "exists": dir_path.exists(),
-            "hooks_dir_exists": hooks_dir.exists(),
             "settings_exists": settings_file.exists(),
-            "installed_hooks": [],
-            "version": None,
-            "bundled_version": BLOON_VERSION,
-            "stale": None,
+            "configured": False,
+            "hooks_count": 0,
+            "source_dir": None,
+            "has_statusline": False,
+            "version": BLOON_VERSION,  # Always current with source paths
         }
 
-        if hooks_dir.exists():
-            for hook_file in HOOK_FILES:
-                hook_path = hooks_dir / hook_file
-                if hook_path.exists():
-                    result["installed_hooks"].append(hook_file)
+        if not settings_file.exists():
+            return result
 
-            # Get version from installed hooks
-            version = get_hook_version(hooks_dir)
-            result["version"] = version
-            if version is not None:
-                result["stale"] = version != BLOON_VERSION
+        try:
+            with open(settings_file) as f:
+                settings = json.load(f)
+        except Exception:
+            return result
 
+        # Check statusLine
+        if "statusLine" in settings:
+            cmd = settings["statusLine"].get("command", "")
+            if is_bloon_hook_command(cmd):
+                result["has_statusline"] = True
+                # Extract source directory from command path
+                if "/hooks/" in cmd:
+                    result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+
+        # Check hooks
+        if "hooks" in settings:
+            for hook_type, entries in settings["hooks"].items():
+                for entry in entries:
+                    for hook in entry.get("hooks", []):
+                        cmd = hook.get("command", "")
+                        if is_bloon_hook_command(cmd):
+                            result["hooks_count"] += 1
+                            # Extract source directory if not already found
+                            if not result["source_dir"] and "/hooks/" in cmd:
+                                result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+
+        result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
         return result
 
     project_status = check_dir(project_dir)
@@ -849,37 +1152,23 @@ def hooks_status(json_output):
             console.print("  [dim]Not configured[/dim]")
             return
 
-        if status["installed_hooks"]:
-            installed_count = len(status["installed_hooks"])
-
-            # Build version suffix
-            version = status.get("version")
-            if version is None:
-                version_suffix = " (no version marker)"
-                version_color = "yellow"
-            elif status.get("stale"):
-                version_suffix = f" (version: {version}, stale)"
-                version_color = "yellow"
-            else:
-                version_suffix = f" (version: {version}, current)"
-                version_color = "green"
-
-            console.print(
-                f"  [{version_color}]Hooks installed:[/{version_color}] "
-                f"{installed_count}/{len(HOOK_FILES)}{version_suffix}"
-            )
-            for h in status["installed_hooks"]:
-                console.print(f"    [dim]+ {h}[/dim]")
-            missing = set(HOOK_FILES) - set(status["installed_hooks"])
-            for h in missing:
-                console.print(f"    [yellow]- {h}[/yellow]")
-        else:
-            console.print("  [yellow]No hooks installed[/yellow]")
-
-        if status["settings_exists"]:
-            console.print("  [green]settings.json:[/green] configured")
-        else:
+        if not status["settings_exists"]:
             console.print("  [yellow]settings.json:[/yellow] missing")
+            return
+
+        if status["configured"]:
+            parts = []
+            if status["has_statusline"]:
+                parts.append("statusLine")
+            if status["hooks_count"] > 0:
+                parts.append(f"{status['hooks_count']} hook(s)")
+
+            console.print(f"  [green]Configured:[/green] {', '.join(parts)}")
+            if status["source_dir"]:
+                console.print(f"  [dim]Source: {status['source_dir']}[/dim]")
+        else:
+            console.print("  [yellow]No bloon hooks configured[/yellow]")
+            console.print("  [dim]Run: bloon hooks install[/dim]")
 
     print_status("Project", project_status)
     console.print()
