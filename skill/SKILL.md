@@ -150,9 +150,9 @@ bloon project rename OLD NEW --prefix xx # Rename with custom prefix
 
 **Add a task (project required):**
 ```bash
-bloon add "Task title" -p projectname --priority 1
-bloon add "Task title" -p projectname --priority p1   # also valid
-bloon add "Task title" -p projectname --priority high # also valid
+bloon add projectname "Task title" --priority 1
+bloon add projectname "Task title" --priority p1   # also valid
+bloon add projectname "Task title" --priority high # also valid
 ```
 
 **Priority formats (all equivalent):**
@@ -169,7 +169,7 @@ bloon add "Task title" -p projectname --priority high # also valid
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed during QA review"
+bloon add client "Fix login button alignment" --priority p1 --note "Noticed during QA review"
 ```
 
 ## Core Commands
@@ -213,11 +213,11 @@ bloon list --sort title            # Alphabetical
 ### Add a task
 
 ```bash
-bloon add "Task title" -p PROJECT --priority 1 --tags feature,urgent
+bloon add PROJECT "Task title" --priority 1 --tags feature,urgent
 ```
 
 **Flag reference:**
-- `-p PROJECT` - Project name (required)
+- `PROJECT` - Project name (first positional argument, required)
 - `--priority 0-3` - Priority level (0=critical, 3=low)
 - `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
 - `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
@@ -229,7 +229,7 @@ bloon add "Task title" -p PROJECT --priority 1 --tags feature,urgent
 When creating tasks, include the session ID for future context retrieval:
 
 ```bash
-bloon add "Task title" -p PROJECT --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
+bloon add PROJECT "Task title" --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
 ```
 
 This enables:
@@ -417,14 +417,14 @@ bloon blocked -p PROJECT
 bloon done bl-xxxx --note "Completed in commit abc123"
 
 # If task spawned follow-up work
-bloon add "Follow-up: address edge case" -p PROJECT --priority 2 --tags followup
+bloon add PROJECT "Follow-up: address edge case" --priority 2 --tags followup
 ```
 
 ### Triaging new work
 
 ```bash
 # Add with appropriate priority
-bloon add "Bug: login fails on Safari" -p PROJECT --priority 1 --tags bug,auth
+bloon add PROJECT "Bug: login fails on Safari" --priority 1 --tags bug,auth
 
 # If blocked by something
 bloon block bl-NEW --by "waiting for API team"
@@ -440,7 +440,7 @@ echo '[
   {"title": "Task 1", "priority": 1, "tags": "tag1,tag2"},
   {"title": "Task 2", "priority": 2, "parent": "bl-xxxx"},
   {"title": "Task 3", "note": "Details here"}
-]' | bloon bulk-add -p PROJECT
+]' | bloon bulk-add PROJECT
 
 # Supported fields: title (required), priority, due, defer, owner, tags, parent, note, done_when
 ```
@@ -507,7 +507,7 @@ When a Bloon command fails due to a missing option that seems like a reasonable 
 # If you tried: bloon list --limit 5
 # And got: Error: No such option: --limit
 # Suggest:
-bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,cli" \
+bloon add bloon "Add --limit option to list command" --priority 2 --tags "ux,cli" \
   --note "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
 ```
 
@@ -613,7 +613,7 @@ bloon list -p my-new-project --count
 ### Add initial tasks
 
 ```bash
-bloon add "First task" -p my-new-project --priority 1
+bloon add my-new-project "First task" --priority 1
 ```
 
 ## Migrating from TODOS.md
@@ -658,7 +658,7 @@ bloon done bl-xxxx --note "Completed per TODOS.md"
 
 **For new tasks:**
 ```bash
-bloon add "#TASK-ID: Description" -p project --priority N --tags relevant,tags
+bloon add project "#TASK-ID: Description" --priority N --tags relevant,tags
 ```
 
 **For priority changes:**
@@ -1001,7 +1001,7 @@ For formatted comment history, use `bloon comment TASK --list`.
 
 ## Tips for AI Sessions
 
-1. **Always specify project** - Use `-p PROJECT` to avoid ambiguity
+1. **Always specify project** - Project is the first positional argument for `add` and `bulk-add`
 2. **Use --json for parsing** - Structured data is easier to process
 3. **Note completions** - Add context with `--note` for future reference
 4. **Check blocked first** - `bloon blocked` before starting new work

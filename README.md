@@ -82,8 +82,8 @@ uv tool install -e .
 bloon project add myproject --prefix mp
 
 # Add tasks
-bloon add "Implement login flow" -p myproject --priority 1
-bloon add "Add tests" -p myproject --parent mp-1
+bloon add myproject "Implement login flow" --priority 1
+bloon add myproject "Add tests" --parent mp-1
 
 # See what's ready to work on
 bloon ready
@@ -97,7 +97,7 @@ bloon done mp-1 --note "Shipped in PR #42"
 ### Task Management
 
 ```bash
-bloon add "Title" -p PROJECT        # Create task
+bloon add PROJECT "Title"           # Create task
 bloon show TASK_ID                  # View task details
 bloon edit TASK_ID --priority 0     # Update task
 bloon edit TASK_ID --parent X       # Reparent a task
@@ -230,7 +230,7 @@ Hooks provide:
 ### Bulk Operations
 
 ```bash
-bloon bulk-add -p PROJECT << EOF
+bloon bulk-add PROJECT << EOF
 Task one
 Task two
 Task three

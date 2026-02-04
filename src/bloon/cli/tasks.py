@@ -64,6 +64,7 @@ from bloon.db import (
     get_subtask_progress,
     get_subtasks,
     get_task,
+    get_task_aliases,
     get_task_attachments,
     is_blocked_by_task,
     list_tasks,
@@ -158,7 +159,10 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.option("--priority", type=PRIORITY, help="Priority (0-3, p1, high, urgent)")
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
-@click.option("--ref", "--link", "refs", multiple=True, help="Reference (type:value, e.g. linear:PROJ-123 or just PROJ-123)")
+@click.option(
+    "--ref", "--link", "refs", multiple=True,
+    help="Reference (type:value or just PROJ-123 for auto-detect)",
+)
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
@@ -754,27 +758,47 @@ def show(task_id, json_output, full):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    refs = get_refs(conn, task_id)
-    subtasks = get_subtasks(conn, task_id)
-    links = get_links(conn, task_id)
-    attachments = get_task_attachments(conn, task_id, db_path)
-    comments = get_comments(conn, task_id)
+    # Detect if we followed a redirect (requested ID differs from actual ID)
+    redirected = task["id"] != task_id
+    actual_id = task["id"]
+
+    refs = get_refs(conn, actual_id)
+    subtasks = get_subtasks(conn, actual_id)
+    links = get_links(conn, actual_id)
+    attachments = get_task_attachments(conn, actual_id, db_path)
+    comments = get_comments(conn, actual_id)
 
     if json_output:
         output = task_to_dict(task, refs, attachments, comments)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
         # Add progress info
-        done_count, total_count = get_subtask_progress(conn, task_id)
+        done_count, total_count = get_subtask_progress(conn, actual_id)
         output["progress"] = {
             "done": done_count,
             "total": total_count,
             "percent": int(100 * done_count / total_count) if total_count > 0 else 0,
         }
+        # Include alias info in JSON output
+        aliases = get_task_aliases(conn, actual_id)
+        if aliases:
+            output["formerly"] = [a["old_id"] for a in aliases]
+        if redirected:
+            output["redirected_from"] = task_id
         click.echo(json.dumps(output, indent=2))
         return
 
+    if redirected:
+        console.print(f"[yellow]({task_id} redirected to {actual_id})[/yellow]")
+
     console.print(f"[bold]ID:[/bold]       {task['id']}")
+
+    # Show former IDs if this task was moved
+    aliases = get_task_aliases(conn, actual_id)
+    if aliases:
+        former_strs = [f"{a['old_id']} (moved {a['moved_at'][:10]})" for a in aliases]
+        console.print(f"[bold]Formerly:[/bold] {', '.join(former_strs)}")
+
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
@@ -810,8 +834,8 @@ def show(task_id, json_output, full):
     try:
         from bloon.cli.status import get_worktree_focus_info
         wt_focus_info = get_worktree_focus_info(conn)
-        if task_id in wt_focus_info:
-            info = wt_focus_info[task_id]
+        if actual_id in wt_focus_info:
+            info = wt_focus_info[actual_id]
             wt_name = info["worktree_name"]
             time_ago = info["time_ago"]
             if info["stale"]:
@@ -841,20 +865,20 @@ def show(task_id, json_output, full):
             target = link["target_task_id"]
 
             if lt == "blocks":
-                if source == task_id:
+                if source == actual_id:
                     blocks.append(target)
                 else:
                     blocked_by.append(source)
             elif lt == "duplicates":
-                if source == task_id:
+                if source == actual_id:
                     duplicates.append(target)
                 else:
                     duplicated_by.append(source)
             elif lt == "relates_to":
-                other = target if source == task_id else source
+                other = target if source == actual_id else source
                 relates_to.append(other)
             elif lt == "spawned_from":
-                if source == task_id:
+                if source == actual_id:
                     spawned_from.append(target)
                 else:
                     spawned.append(source)
@@ -897,7 +921,7 @@ def show(task_id, json_output, full):
         # Get recursive progress (includes nested subtasks)
         # Use shared cache across all calls to avoid repeated traversals
         progress_cache: dict[str, tuple[int, int]] = {}
-        done_count, total_count = get_subtask_progress(conn, task_id, _cache=progress_cache)
+        done_count, total_count = get_subtask_progress(conn, actual_id, _cache=progress_cache)
         pct = int(100 * done_count / total_count) if total_count > 0 else 0
         progress_str = f"{done_count}/{total_count} complete ({pct}%)"
         console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {progress_str}")
