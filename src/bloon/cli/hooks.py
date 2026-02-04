@@ -672,7 +672,6 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
     settings_merged = False
     settings_created = False
     hooks_updated = False
-    statusline_conflict = False
 
     try:
         if settings_file.exists():
@@ -681,17 +680,16 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
 
             # Check for existing non-bloon statusLine
             if has_non_bloon_statusline(existing_settings) and not replace_statusline:
-                statusline_conflict = True
                 existing_cmd = existing_settings.get("statusLine", {}).get("command", "")
                 if json_output:
                     result = {
                         "error": "existing_statusline",
-                        "message": "Existing statusLine found. Use --replace-statusline to overwrite.",
+                        "message": "Existing statusLine found. Use --replace-statusline.",
                         "existing_statusline": existing_cmd,
                     }
                     click.echo(json.dumps(result, indent=2))
                 else:
-                    error_console.print("[red]Error:[/red] Existing statusLine configuration found:")
+                    error_console.print("[red]Error:[/red] Existing statusLine found:")
                     error_console.print(f"  [dim]{existing_cmd}[/dim]")
                     error_console.print()
                     error_console.print("To replace it with bloon's statusLine, run:")
