@@ -1,6 +1,6 @@
 #!/bin/bash
 # Bloon Status Line Script
-# Displays: 🟢 [task-id] Title | 45% ctx | 32min | $0.15
+# Displays: WB1 | 🟢 [task-id] Title | 45% ctx
 #
 # Alignment icons (from session-state.json):
 #   🟢 - On track
@@ -38,6 +38,56 @@ BOLD='\033[1m'
 BLINK='\033[5m'
 RESET='\033[0m'
 
+# Convert hex color to ANSI true color escape sequence
+hex_to_ansi() {
+    local hex="${1#\#}"
+    local r=$((16#${hex:0:2}))
+    local g=$((16#${hex:2:2}))
+    local b=$((16#${hex:4:2}))
+    printf '\033[38;2;%d;%d;%dm' "$r" "$g" "$b"
+}
+
+# Detect worktree name and color from project-config.yaml
+detect_worktree_info() {
+    local cwd="$1"
+    local name=""
+    local color=""
+
+    # Check if we're in a git repo
+    if ! git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo "|"
+        return
+    fi
+
+    # Get worktree name from directory pattern
+    local dir_name=$(basename "$cwd")
+    if [[ "$dir_name" =~ -wb([0-9]+)$ ]]; then
+        name="WB${BASH_REMATCH[1]}"
+    else
+        name="Primary"
+    fi
+
+    # Get color from project-config.yaml using Python
+    local config_file="$cwd/project-config.yaml"
+    if [ -f "$config_file" ]; then
+        local wt_name=$(echo "$name" | tr '[:upper:]' '[:lower:]')
+        color=$(python3 -c "
+import yaml
+try:
+    with open('$config_file') as f:
+        cfg = yaml.safe_load(f)
+    for wt in cfg.get('worktrees', []):
+        if wt.get('name') == '$wt_name':
+            print(wt.get('meta', {}).get('color', ''))
+            break
+except:
+    pass
+" 2>/dev/null)
+    fi
+
+    echo "${name}|${color}"
+}
+
 # Read JSON input from stdin
 INPUT=$(cat)
 
@@ -46,8 +96,15 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
 MODEL=$(echo "$INPUT" | jq -r '.model.display_name // "Claude"')
 CONTEXT_PCT=$(echo "$INPUT" | jq -r '.context_window.used_percentage // 0')
-COST=$(echo "$INPUT" | jq -r '.cost.total_cost_usd // 0')
-DURATION_MS=$(echo "$INPUT" | jq -r '.cost.total_duration_ms // 0')
+
+# Detect worktree
+WORKTREE_NAME=""
+WORKTREE_COLOR=""
+if [ -n "$CWD" ]; then
+    WT_INFO=$(detect_worktree_info "$CWD")
+    WORKTREE_NAME="${WT_INFO%%|*}"
+    WORKTREE_COLOR="${WT_INFO##*|}"
+fi
 
 # Read session state for alignment info
 SESSION_STATE_FILE="$HOME/.bloon/session-state.json"
@@ -89,16 +146,6 @@ if [ -f "$TASK_FILE" ]; then
     fi
 fi
 
-# Calculate duration in minutes
-DURATION_MIN=$((DURATION_MS / 60000))
-
-# Format cost
-if (( $(echo "$COST > 0.01" | bc -l 2>/dev/null || echo 0) )); then
-    COST_FMT=$(printf "\$%.2f" "$COST")
-else
-    COST_FMT=""
-fi
-
 # Determine context color based on percentage
 CONTEXT_INT=${CONTEXT_PCT%.*}
 if [ "$CONTEXT_INT" -ge 90 ]; then
@@ -118,15 +165,25 @@ fi
 # Build status line
 STATUS=""
 
+# Worktree section (with color from project-config.yaml)
+if [ -n "$WORKTREE_NAME" ]; then
+    if [ -n "$WORKTREE_COLOR" ]; then
+        WT_ANSI=$(hex_to_ansi "$WORKTREE_COLOR")
+        STATUS="${WT_ANSI}${BOLD}${WORKTREE_NAME}${RESET} │ "
+    else
+        STATUS="${BOLD}${WORKTREE_NAME}${RESET} │ "
+    fi
+fi
+
 # Task section with alignment icon
 if [ -n "$TASK_ID" ]; then
     if [ -n "$TASK_TITLE" ]; then
-        STATUS="${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
+        STATUS="${STATUS}${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
     else
-        STATUS="${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET}"
+        STATUS="${STATUS}${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET}"
     fi
 else
-    STATUS="${ALIGNMENT_ICON} [no task]"
+    STATUS="${STATUS}${ALIGNMENT_ICON} [no task]"
 fi
 
 # Add separator
@@ -134,16 +191,6 @@ STATUS="$STATUS │"
 
 # Context usage
 STATUS="$STATUS ${CTX_COLOR}${CONTEXT_INT}%${CTX_WARN}${RESET}"
-
-# Duration
-if [ "$DURATION_MIN" -gt 0 ]; then
-    STATUS="$STATUS │ ${DURATION_MIN}min"
-fi
-
-# Cost (only if significant)
-if [ -n "$COST_FMT" ]; then
-    STATUS="$STATUS │ ${COST_FMT}"
-fi
 
 # Output the status line
 echo -e "$STATUS"
@@ -157,7 +204,7 @@ echo -e "$STATUS"
 if [ -n "$SESSION_ID" ]; then
     # Update session metrics and alignment silently in background
     (
-        bloon session update "$SESSION_ID" --context-pct "$CONTEXT_PCT" --cost "$COST" --json >/dev/null 2>&1
+        bloon session update "$SESSION_ID" --context-pct "$CONTEXT_PCT" --json >/dev/null 2>&1
         # Update alignment state for next status line refresh (bl-179)
         if [ -n "$TASK_ID" ]; then
             bloon hook alignment-update --task-id "$TASK_ID" --json >/dev/null 2>&1
