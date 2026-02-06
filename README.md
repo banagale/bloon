@@ -82,8 +82,8 @@ uv tool install -e .
 bloon project add myproject --prefix mp
 
 # Add tasks
-bloon add "Implement login flow" -p myproject --priority 1
-bloon add "Add tests" -p myproject --parent mp-1
+bloon add myproject "Implement login flow" --priority 1
+bloon add myproject "Add tests" --parent mp-1
 
 # See what's ready to work on
 bloon ready
@@ -97,7 +97,7 @@ bloon done mp-1 --note "Shipped in PR #42"
 ### Task Management
 
 ```bash
-bloon add "Title" -p PROJECT        # Create task
+bloon add PROJECT "Title"           # Create task
 bloon show TASK_ID                  # View task details
 bloon edit TASK_ID --priority 0     # Update task
 bloon edit TASK_ID --parent X       # Reparent a task
@@ -209,10 +209,16 @@ For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at"
 Install Claude Code hooks for automatic session tracking:
 
 ```bash
-bloon hooks install             # Install to current project
-bloon hooks install --global    # Install to ~/.claude/ for all projects
+bloon hooks install             # Install globally (~/.claude/settings.json)
+bloon hooks install --project   # Install to current project only
 bloon hooks status              # Check installation status
 ```
+
+**Notes:**
+- Hooks run from source (no files are copied)
+- Installation is idempotent and safe to run multiple times
+- Settings are backed up automatically before modification
+- Use `--replace-statusline` to replace existing non-bloon statusLine configs
 
 Hooks provide:
 - **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
@@ -224,7 +230,7 @@ Hooks provide:
 ### Bulk Operations
 
 ```bash
-bloon bulk-add -p PROJECT << EOF
+bloon bulk-add PROJECT << EOF
 Task one
 Task two
 Task three
@@ -283,8 +289,8 @@ Bloon is designed for AI-operated workflows. It auto-detects sessions from envir
 For full integration with Claude Code, install hooks and the skill:
 
 ```bash
-# Install hooks for session tracking
-bloon hooks install --global
+# Install hooks for session tracking (global by default)
+bloon hooks install
 
 # Link the skill for natural language
 mkdir -p ~/.claude/skills

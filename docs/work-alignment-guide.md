@@ -45,7 +45,7 @@ Create project-config.yaml? [Y/n]
 Created: /path/to/my-project/project-config.yaml
 Registered: my-project (prefix: mp)
 
-Create your first task with: bloon add "Your task" -p my-project
+Create your first task with: bloon add my-project "Your task"
 ```
 
 The wizard:

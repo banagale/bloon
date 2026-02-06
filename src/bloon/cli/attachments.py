@@ -419,3 +419,18 @@ def attachment_show(identifier, filename):
 
     # Write to stdout (binary mode)
     sys.stdout.buffer.write(content)
+
+
+@main.command("attach")
+@click.argument("task_id", type=TASK_ID)
+@click.argument("file", required=False, type=click.Path(exists=True))
+@click.option("--label", help="Label for the attachment")
+@click.option("--move", is_flag=True, help="Delete source file after attaching")
+@click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
+@click.option("--name", help="Filename (required with --stdin)")
+@click.option("--type", "mime_type", help="Override MIME type detection")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+@click.pass_context
+def attach(ctx, **kwargs):
+    """Shorthand for 'attachment add'. Attach a file to a task."""
+    ctx.invoke(attachment_add, **kwargs)

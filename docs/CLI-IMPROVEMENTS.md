@@ -22,7 +22,7 @@ Bloon is primarily operated by AI CLIs. Every task should have validation criter
 
 ```bash
 # Add with validation criteria
-bloon add "Fix login bug" -p project --done-when "Login works on Safari, no console errors"
+bloon add project "Fix login bug" --done-when "Login works on Safari, no console errors"
 
 # View shows validation
 bloon show bl-xxxx
@@ -37,7 +37,7 @@ bloon edit bl-xxxx --done-when "Tests pass"
 
 **Soft enforcement (default):**
 ```bash
-bloon add "Fix bug" -p project
+bloon add project "Fix bug"
 # ⚠ Task bl-xxxx created without validation criteria.
 # Add with: bloon edit bl-xxxx --done-when "..."
 ```
@@ -100,7 +100,7 @@ A SessionStart hook injects the session ID into conversation context. Install vi
 Once installed, AI sessions can include session ID in task notes:
 
 ```bash
-bloon add "Task" -p project --note "Source: session <session-id>"
+bloon add project "Task" --note "Source: session <session-id>"
 ```
 
 This works today without any Bloon CLI changes. See [GitHub Issue #1990](https://github.com/anthropics/claude-code/issues/1990) for background.
@@ -109,11 +109,11 @@ This works today without any Bloon CLI changes. See [GitHub Issue #1990](https:/
 
 ```bash
 # Auto-capture from environment
-bloon add "Task" -p project
+bloon add project "Task"
 # Stores: created_by_session=$CLAUDE_SESSION_ID or $CONTEXTIFY_TRANSCRIPT_ID
 
 # Explicit annotation
-bloon add "Task" -p project --source "migration from TODOS.md"
+bloon add project "Task" --source "migration from TODOS.md"
 
 # Query by source
 bloon list -p project --created-by session:abc123
@@ -157,11 +157,11 @@ bloon search "COMPLETED" -p project -q | xargs -I {} bloon done {}
 
 ```bash
 # Bulk add from JSON (stdin or file)
-echo '[{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]' | bloon add --bulk -p project
-bloon add --bulk -p project --file tasks.json
+echo '[{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]' | bloon bulk-add project
+bloon bulk-add project --file tasks.json
 
 # Bulk add from YAML
-bloon add --bulk -p project --file tasks.yaml
+bloon bulk-add project --file tasks.yaml
 
 # Mark multiple tasks done
 bloon done bl-a1b2 bl-c3d4 bl-e5f6 --note "Batch completion"
@@ -186,7 +186,7 @@ bloon archive --all-done -p project
 
 **Use case:** AI agents creating multiple tasks from analysis:
 ```bash
-cat <<EOF | bloon add --bulk -p bloon
+cat <<EOF | bloon bulk-add bloon
 [
   {"title": "#QUIET-MODE: Add -q flag", "priority": 1, "tags": ["ai-integration"]},
   {"title": "#BULK-ADD: Bulk add from JSON", "priority": 1, "tags": ["ai-integration"]}
@@ -289,7 +289,7 @@ bloon stats -p project
 **Proposed:**
 ```bash
 bloon template create "bug-report" --fields "component,severity,steps"
-bloon add --template bug-report -p project
+bloon add project --template bug-report
 # Prompts for: component, severity, steps
 ```
 

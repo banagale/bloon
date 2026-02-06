@@ -56,7 +56,8 @@ cat project-config.yaml 2>/dev/null | grep -A2 "^repo:"
 
 ```bash
 bloon hooks status   # Check installation
-bloon hooks install  # Install to current project
+bloon hooks install  # Install globally (default)
+bloon hooks install --project  # Install to current project only
 ```
 
 This enables:
@@ -64,6 +65,8 @@ This enables:
 - Focus detection when user mentions task IDs (bl-XX)
 - Interrupted session recovery
 - Context-aware status line
+
+**Note:** Hooks run from source (no files are copied). Installation is idempotent and safe to run multiple times. Settings are backed up automatically before modification.
 
 ## Session Tracking & Focus
 
@@ -96,6 +99,38 @@ bloon time bl-75             # Total time spent on task
 **Interrupted session recovery:**
 On session start, if an interrupted session is detected, the hooks will output context about the previous session. Follow the recommended actions to resume work.
 
+**Focus auto-advance:**
+When you mark a task as done (`bloon done`), focus automatically advances to the next ready task (if any). This keeps work flowing without manual focus switching.
+
+## Worktree Support
+
+Bloon is worktree-aware for multi-worktree development workflows.
+
+**View worktree status:**
+```bash
+bloon worktrees                    # Show all worktrees with focused tasks
+bloon worktrees --json             # JSON output
+```
+
+Example output:
+```
+Worktrees:
+  wb1      bl-107  4h stale
+  wb2      bl-99   active
+  primary  -       no focus
+```
+
+**Worktree-aware ready queue:**
+By default, `bloon ready` excludes tasks focused in other worktrees. This prevents accidentally working on the same task in multiple worktrees.
+
+```bash
+bloon ready -p PROJECT              # Excludes tasks focused elsewhere
+bloon ready --all-worktrees         # Include all tasks
+```
+
+**Focus is per-worktree:**
+Each worktree maintains its own focus. When you run `bloon focus bl-99` in worktree wb2, it only affects wb2's focus.
+
 ## Quick Reference
 
 **List available projects:**
@@ -109,13 +144,15 @@ bloon projects        # alias (also works)
 bloon project set-path PROJECT /path/to/directory   # Set filesystem path
 bloon project detect-path PROJECT        # Auto-detect from common locations
 bloon project detect-path PROJECT --set  # Detect and set automatically
+bloon project rename OLD_NAME NEW_NAME   # Rename project and migrate task IDs
+bloon project rename OLD NEW --prefix xx # Rename with custom prefix
 ```
 
 **Add a task (project required):**
 ```bash
-bloon add "Task title" -p projectname --priority 1
-bloon add "Task title" -p projectname --priority p1   # also valid
-bloon add "Task title" -p projectname --priority high # also valid
+bloon add projectname "Task title" --priority 1
+bloon add projectname "Task title" --priority p1   # also valid
+bloon add projectname "Task title" --priority high # also valid
 ```
 
 **Priority formats (all equivalent):**
@@ -132,7 +169,7 @@ bloon add "Task title" -p projectname --priority high # also valid
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed during QA review"
+bloon add client "Fix login button alignment" --priority p1 --note "Noticed during QA review"
 ```
 
 ## Core Commands
@@ -142,7 +179,10 @@ bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed d
 ```bash
 bloon ready -p PROJECT              # Tasks ready to work on
 bloon ready -p PROJECT --json       # JSON output for parsing
+bloon ready --all-worktrees         # Include tasks focused in other worktrees
 ```
+
+By default, `bloon ready` excludes tasks that are focused in other worktrees (multi-worktree awareness). Use `--all-worktrees` to include them.
 
 ### List by priority
 
@@ -151,12 +191,16 @@ bloon list -p PROJECT --priority 0  # P0 - critical
 bloon list -p PROJECT --priority 1  # P1 - high
 bloon list -p PROJECT --all         # Include done/archived
 bloon list --has-attachments        # Only tasks with attachments
+bloon list --ref-type pr            # Tasks with PR refs
+bloon list --no-ref-type branch     # Tasks WITHOUT branch refs
 ```
 
 ### Sorting
 
+Default sort is `newest` (most recently created first).
+
 ```bash
-bloon list --sort newest           # Most recently created first
+bloon list --sort newest           # Most recently created first (default)
 bloon list --sort created:desc     # Same as newest
 bloon list --sort due              # By due date (soonest first, nulls last)
 bloon list --sort priority:desc    # Lowest priority first (P3 -> P0)
@@ -169,11 +213,11 @@ bloon list --sort title            # Alphabetical
 ### Add a task
 
 ```bash
-bloon add "Task title" -p PROJECT --priority 1 --tags feature,urgent
+bloon add PROJECT "Task title" --priority 1 --tags feature,urgent
 ```
 
 **Flag reference:**
-- `-p PROJECT` - Project name (required)
+- `PROJECT` - Project name (first positional argument, required)
 - `--priority 0-3` - Priority level (0=critical, 3=low)
 - `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
 - `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
@@ -185,7 +229,7 @@ bloon add "Task title" -p PROJECT --priority 1 --tags feature,urgent
 When creating tasks, include the session ID for future context retrieval:
 
 ```bash
-bloon add "Task title" -p PROJECT --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
+bloon add PROJECT "Task title" --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
 ```
 
 This enables:
@@ -373,14 +417,14 @@ bloon blocked -p PROJECT
 bloon done bl-xxxx --note "Completed in commit abc123"
 
 # If task spawned follow-up work
-bloon add "Follow-up: address edge case" -p PROJECT --priority 2 --tags followup
+bloon add PROJECT "Follow-up: address edge case" --priority 2 --tags followup
 ```
 
 ### Triaging new work
 
 ```bash
 # Add with appropriate priority
-bloon add "Bug: login fails on Safari" -p PROJECT --priority 1 --tags bug,auth
+bloon add PROJECT "Bug: login fails on Safari" --priority 1 --tags bug,auth
 
 # If blocked by something
 bloon block bl-NEW --by "waiting for API team"
@@ -396,7 +440,7 @@ echo '[
   {"title": "Task 1", "priority": 1, "tags": "tag1,tag2"},
   {"title": "Task 2", "priority": 2, "parent": "bl-xxxx"},
   {"title": "Task 3", "note": "Details here"}
-]' | bloon bulk-add -p PROJECT
+]' | bloon bulk-add PROJECT
 
 # Supported fields: title (required), priority, due, defer, owner, tags, parent, note, done_when
 ```
@@ -463,7 +507,7 @@ When a Bloon command fails due to a missing option that seems like a reasonable 
 # If you tried: bloon list --limit 5
 # And got: Error: No such option: --limit
 # Suggest:
-bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,cli" \
+bloon add bloon "Add --limit option to list command" --priority 2 --tags "ux,cli" \
   --note "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
 ```
 
@@ -569,7 +613,7 @@ bloon list -p my-new-project --count
 ### Add initial tasks
 
 ```bash
-bloon add "First task" -p my-new-project --priority 1
+bloon add my-new-project "First task" --priority 1
 ```
 
 ## Migrating from TODOS.md
@@ -614,7 +658,7 @@ bloon done bl-xxxx --note "Completed per TODOS.md"
 
 **For new tasks:**
 ```bash
-bloon add "#TASK-ID: Description" -p project --priority N --tags relevant,tags
+bloon add project "#TASK-ID: Description" --priority N --tags relevant,tags
 ```
 
 **For priority changes:**
@@ -635,6 +679,186 @@ Replace TODOS.md with a stub pointing to Bloon (see contextify's TODOS.md for ex
 ### Step 6: Update project docs
 
 Update AGENTS.md/CLAUDE.md to reference Bloon instead of TODOS.md.
+
+## Status & Observability
+
+### Bird's-eye view
+
+```bash
+bloon status                       # Dashboard for current project (auto-detected)
+bloon status --global              # Show all projects
+bloon status -p PROJECT            # Specific project
+bloon status --hours 48            # Show 48h of activity (default: 24)
+```
+
+Shows: current focus, P0/P1 tasks, work queue, recent activity, interrupted sessions.
+
+### Task activity log
+
+```bash
+bloon log bl-xxxx                  # Show activity history for task
+bloon log bl-xxxx --limit 20       # Limit to 20 items
+bloon log bl-xxxx --since 2026-01-15  # Filter by date
+bloon log bl-xxxx --all            # Show all items
+```
+
+### Project statistics
+
+```bash
+bloon stats                        # Health metrics for all projects
+bloon stats -p PROJECT             # Specific project
+bloon stats --json                 # JSON output
+```
+
+### Audit tasks for quality
+
+```bash
+bloon audit -p PROJECT             # Check for issues (missing done_when, stale tasks)
+bloon audit -p PROJECT --json      # JSON for CI integration
+```
+
+Returns exit code 1 if issues found.
+
+## Checkpoints & Progress
+
+Log progress checkpoints during work to preserve context across sessions:
+
+```bash
+bloon checkpoint bl-xxxx "Completed API implementation, starting tests"
+bloon checkpoint bl-xxxx "Found root cause in auth.py:234"
+```
+
+Checkpoints are visible in:
+- `bloon log bl-xxxx` (activity history)
+- `bloon summary` (session summaries)
+- Session recovery on interrupted sessions
+
+### Session summaries
+
+Generate summaries for context preservation:
+
+```bash
+bloon summary                      # Summary for current focus
+bloon summary bl-xxxx              # Summary for specific task
+bloon summary --context-pct 85     # Include context usage warning
+bloon summary --attach             # Also attach to task
+```
+
+Output is written to `/tmp/` with YAML frontmatter for artifact collection.
+
+### Commit tracking
+
+View commits associated with a task (requires git post-commit hook):
+
+```bash
+bloon commits bl-xxxx              # Show commit history
+bloon commits bl-xxxx --limit 10   # Limit results
+bloon commits bl-xxxx --json       # JSON output
+```
+
+## Alignment Checks
+
+### Pulse (per-task alignment)
+
+Check alignment status for a specific task:
+
+```bash
+bloon pulse                        # Check current focus
+bloon pulse bl-xxxx                # Check specific task
+bloon pulse --days 3               # Analyze 3 days of activity (default: 1)
+bloon pulse --json                 # Machine-readable output
+```
+
+Uses Contextify to search conversation history and analyze task progress.
+
+### Drift (focus drift detection)
+
+Check if work has drifted away from the focused task:
+
+```bash
+bloon drift                        # Check drift status
+bloon drift --update               # Check and update session state
+bloon drift --json                 # Machine-readable output
+```
+
+Detects drift using:
+- Time since last checkpoint
+- Activity on other tasks
+- Git commits not referencing focused task
+
+## Work Queue
+
+The work queue persists "what to work on next" across context loss:
+
+```bash
+bloon queue add bl-xxxx            # Add task to queue
+bloon queue add bl-xxxx --top      # Add at front of queue
+bloon queue list                   # Show queue
+bloon queue next                   # Get next actionable task
+bloon queue remove bl-xxxx         # Remove from queue
+bloon queue clear                  # Clear entire queue
+```
+
+### Task links
+
+Create semantic links between tasks:
+
+```bash
+bloon link bl-source blocks bl-target     # Source blocks target
+bloon link bl-a duplicates bl-b           # Mark as duplicate
+bloon link bl-a relates-to bl-b           # General relation
+bloon link bl-child spawned-from bl-parent  # Origin tracking
+bloon unlink bl-a blocks bl-b             # Remove link
+```
+
+Link types: `blocks`, `duplicates`, `relates-to`, `spawned-from`
+
+## Focus History
+
+View focus transition history for debugging and time tracking:
+
+```bash
+bloon focus-history                # Show recent focus changes
+bloon focus-history --json         # Machine-readable output
+```
+
+## Project Initialization
+
+Initialize work alignment for a new or existing project:
+
+```bash
+bloon init                         # Auto-detect project type and initialize
+bloon init --yes                   # Skip confirmation prompts
+bloon init --no-focus              # Don't auto-set focus
+```
+
+For projects with external PM (Linear/GitHub):
+```bash
+bloon init --status in_progress    # Sync issues assigned to you
+```
+
+## Linear/External PM Sync
+
+Sync shadows with external PM systems:
+
+```bash
+bloon sync -p PROJECT              # Check sync status
+bloon sync -p PROJECT --create     # Auto-create missing shadows
+bloon sync --status all            # Include todo items (default: in_progress)
+```
+
+Use at session start to see what needs attention.
+
+## Artifact Watcher Daemon
+
+Background daemon that collects markdown files from `/tmp/` and attaches them to relevant tasks:
+
+```bash
+bloon daemon status                # Check if running
+bloon daemon start                 # Start daemon (via launchd)
+bloon daemon stop                  # Stop daemon
+bloon daemon logs                  # View daemon logs
+```
 
 ## Database Location
 
@@ -777,11 +1001,25 @@ For formatted comment history, use `bloon comment TASK --list`.
 
 ## Tips for AI Sessions
 
-1. **Always specify project** - Use `-p PROJECT` to avoid ambiguity
+1. **Always specify project** - Project is the first positional argument for `add` and `bulk-add`
 2. **Use --json for parsing** - Structured data is easier to process
 3. **Note completions** - Add context with `--note` for future reference
 4. **Check blocked first** - `bloon blocked` before starting new work
 5. **Tags over search** - Filter by tags is more reliable than keyword search
+
+## Related Skills
+
+### /triage - AI-assisted backlog cleanup
+
+Use `/triage` or `/triage PROJECT` to review and clean up task backlogs:
+
+```
+/triage bloon
+```
+
+Analyzes open tasks and recommends: DELETE, MERGE, REPRIORITIZE, DEFER, CLARIFY, or KEEP.
+
+Trigger phrases: "clean up tasks", "review my backlog", "too many open issues", "groom the backlog"
 
 ## Version Info
 
