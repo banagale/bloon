@@ -1,3 +1,8 @@
+---
+name: triage
+description: AI-assisted task review and cleanup for bloon.
+---
+
 # Triage Skill
 
 AI-assisted task review and cleanup for bloon.
