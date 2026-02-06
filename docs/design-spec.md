@@ -525,11 +525,10 @@ All flows output structured JSON with `--json`:
 
 ```bash
 # Basic
-bloon add "Task title" -p PROJECT
+bloon add PROJECT "Task title"
 
 # Full options
-bloon add "Renew car registration" \
-    -p admin \
+bloon add admin "Renew car registration" \
     --due 2026-01-15 \
     --defer 2026-01-10 \
     --priority 0 \
@@ -540,7 +539,7 @@ bloon add "Renew car registration" \
     --note "Fee is on the renewal notice, confirm the amount"
 
 # With parent (subtask)
-bloon add "Report route skeleton" -p client --parent bl-a1b2 --ref linear:PROJ-101
+bloon add client "Report route skeleton" --parent bl-a1b2 --ref linear:PROJ-101
 ```
 
 ### Querying Tasks
@@ -708,11 +707,11 @@ example-app launch depends on a pending vendor decision.
 
 ```bash
 # Create the blocking decision task
-$ bloon add "vendor renewal decision" -p admin --due 2026-03-01 --tags decision
+$ bloon add admin "vendor renewal decision" --due 2026-03-01 --tags decision
 Created bl-k1l2: vendor renewal decision [admin]
 
 # Create dependent task
-$ bloon add "Prepare Contextify quarterly review deck" -p contextify
+$ bloon add contextify "Prepare Contextify quarterly review deck"
 Created bl-m3n4: Prepare Contextify quarterly review deck [contextify]
 
 # Link them
@@ -746,16 +745,16 @@ Managing a Linear epic with multiple tickets across worktrees.
 
 ```bash
 # Create epic
-$ bloon add "PROJ-100 Export Report" -p client --tags epic --ref linear:PROJ-100
+$ bloon add client "PROJ-100 Export Report" --tags epic --ref linear:PROJ-100
 Created bl-epic: PROJ-100 Export Report [client]
 
 # Add subtasks (Linear tickets)
-$ bloon add "Report route skeleton" -p client --parent bl-epic --ref linear:PROJ-101
-$ bloon add "Report layout" -p client --parent bl-epic --ref linear:PROJ-102
-$ bloon add "Wire export redirect" -p client --parent bl-epic --ref linear:PROJ-103
+$ bloon add client "Report route skeleton" --parent bl-epic --ref linear:PROJ-101
+$ bloon add client "Report layout" --parent bl-epic --ref linear:PROJ-102
+$ bloon add client "Wire export redirect" --parent bl-epic --ref linear:PROJ-103
 
 # Add private prep task (not in Linear)
-$ bloon add "Research: does the API support bulk export?" -p client --parent bl-epic --tags private
+$ bloon add client "Research: does the API support bulk export?" --parent bl-epic --tags private
 
 # View epic with subtasks
 $ bloon show bl-epic
@@ -792,7 +791,7 @@ Photo of mail processed through admin app into bloon task.
    - Saves image to inbox/
    - Creates markdown doc with extracted info
    - Creates bloon task:
-     bloon add "Utility refund received" -p admin \
+     bloon add admin "Utility refund received" \
        --owner alex \
        --tags finance,completed \
        --note "Deposited $25 to household account, confirmation #12345" \
@@ -872,12 +871,12 @@ Map TODOS.md sections to parent tasks:
 
 ```bash
 # P0 items
-bloon add "Reduce AI Thinking Messages in Timeline" -p contextify --priority 0 --tags p0
+bloon add contextify "Reduce AI Thinking Messages in Timeline" --priority 0 --tags p0
 
 # P1 sections
-bloon add "Image Rendering Pipeline Optimization" -p contextify --priority 1 --tags p1,performance
-bloon add "Image Rendering UI/UX Polish" -p contextify --priority 1 --tags p1,ux
-bloon add "Performance Audit" -p contextify --priority 1 --tags p1,performance
+bloon add contextify "Image Rendering Pipeline Optimization" --priority 1 --tags p1,performance
+bloon add contextify "Image Rendering UI/UX Polish" --priority 1 --tags p1,ux
+bloon add contextify "Performance Audit" --priority 1 --tags p1,performance
 ```
 
 #### Step 3: Create Subtasks
@@ -886,29 +885,25 @@ Map individual TODO items to subtasks:
 
 ```bash
 # Under "Reduce AI Thinking Messages"
-bloon add "#THINKING-FILTER: Filter out AI thinking messages" \
-  -p contextify \
+bloon add contextify "#THINKING-FILTER: Filter out AI thinking messages" \
   --parent bl-thinking \
   --priority 0 \
   --note "Regression from side chain feature. Main timeline should show user messages, assistant responses, and tool use - not thinking."
 
 # Under "Image Rendering Pipeline"
-bloon add "#IMAGE-RENDER-UX: Address minor UX issues" \
-  -p contextify \
+bloon add contextify "#IMAGE-RENDER-UX: Address minor UX issues" \
   --parent bl-imgpipe \
   --priority 1 \
   --tags image-render \
   --note "Index bounds, gestures, decode errors"
 
 # Under "Image Rendering UI/UX Polish"
-bloon add "#IMG-POLISH-THUMBNAILS: Refine thumbnail styling" \
-  -p contextify \
+bloon add contextify "#IMG-POLISH-THUMBNAILS: Refine thumbnail styling" \
   --parent bl-imgux \
   --priority 1 \
   --tags image-render,ux
 
-bloon add "#IMG-POLISH-A11Y: Add VoiceOver support" \
-  -p contextify \
+bloon add contextify "#IMG-POLISH-A11Y: Add VoiceOver support" \
   --parent bl-imgux \
   --priority 1 \
   --tags image-render,a11y
@@ -954,7 +949,7 @@ Instead of editing TODOS.md:
 
 ```bash
 # Add new task
-bloon add "New feature request" -p contextify --priority 2
+bloon add contextify "New feature request" --priority 2
 
 # Update task status
 bloon edit bl-xxxx --status in_progress
@@ -1625,7 +1620,7 @@ bloon queue
 
 # Work on bl-112...
 # Discover new issue during work
-bloon add "Fix edge case X" -p bloon
+bloon add bloon "Fix edge case X"
 # Created bl-123
 
 # Add to queue as discovered (not planned)
@@ -1805,13 +1800,13 @@ For complex features requiring multiple phases, use subtasks with "Phase N:" pre
 **Convention:**
 ```bash
 # Create parent task
-bloon add "Implement feature X" -p PROJECT --tags epic
+bloon add PROJECT "Implement feature X" --tags epic
 
 # Create phase subtasks
-bloon add "Phase 1: Research and design" -p PROJECT --parent bl-PARENT
-bloon add "Phase 2: Core implementation" -p PROJECT --parent bl-PARENT
-bloon add "Phase 3: Tests and validation" -p PROJECT --parent bl-PARENT
-bloon add "Phase 4: Documentation" -p PROJECT --parent bl-PARENT
+bloon add PROJECT "Phase 1: Research and design" --parent bl-PARENT
+bloon add PROJECT "Phase 2: Core implementation" --parent bl-PARENT
+bloon add PROJECT "Phase 3: Tests and validation" --parent bl-PARENT
+bloon add PROJECT "Phase 4: Documentation" --parent bl-PARENT
 ```
 
 **Workflow with phases:**
@@ -1952,7 +1947,7 @@ These are explicitly out of scope:
 Tasks have one responsible person. "Joint" is about the nature of a decision (affects both people), not shared responsibility. Use tags for coordination:
 
 ```bash
-bloon add "Choose a phone plan" -p admin --owner alex --tags joint,decision
+bloon add admin "Insurance plan decision" --owner alex --tags joint,decision
 ```
 
 ### Why subtasks as tasks with parent_id?

@@ -161,7 +161,7 @@ def test_example():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Your test code here...
-        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
         assert result.exit_code == 0
 ```
 
