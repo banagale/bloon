@@ -121,6 +121,15 @@ uv run pytest                 # Run tests
 uv tool install -e .          # Install as CLI tool
 ```
 
+## Git Hooks
+
+The repo uses `.githooks/` (configured via `core.hooksPath`):
+
+- **pre-push**: Runs syntax and lint checks before pushing to main
+- **post-merge**: Reinstalls bloon via `uv tool install -e . --force` so `~/.local/bin/bloon` stays current
+
+This prevents stale CLI versions when AIs or scripts invoke `bloon` directly instead of `uv run bloon`.
+
 ## Architecture
 
 ```
