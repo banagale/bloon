@@ -121,14 +121,31 @@ uv run pytest                 # Run tests
 uv tool install -e .          # Install as CLI tool
 ```
 
+## Worktree Sync Discipline
+
+**Always run `/wt-sync` after committing to a worktree's main branch.** This propagates changes to all other worktrees and primary main. Without this, other worktrees and projects using `bloon` directly will not see new commands or fixes.
+
+This is especially important for bloon because other projects depend on the globally installed CLI. Stale versions cause "No such command" errors that are confusing to diagnose.
+
+## Global CLI Tool Install
+
+Bloon is installed globally via `uv tool install -e .` at `/Users/user/.local/bin/bloon`. The editable install always points at the **primary main worktree** (`~/code/projects/bloon`), not at secondary worktrees.
+
+The propagation chain is:
+1. Commit in worktree (e.g., wb1)
+2. `/wt-sync` pushes to origin/main and syncs all worktrees
+3. Primary main pulls from origin/main
+4. Post-merge hook fires, runs `uv tool install -e . --force`
+5. All projects see updated `bloon` commands
+
+Do NOT run `uv tool install -e .` from a worktree. That would re-point the global binary at the worktree instead of main.
+
 ## Git Hooks
 
 The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 - **pre-push**: Runs syntax and lint checks before pushing to main
-- **post-merge**: Reinstalls bloon via `uv tool install -e . --force` so `~/.local/bin/bloon` stays current
-
-This prevents stale CLI versions when AIs or scripts invoke `bloon` directly instead of `uv run bloon`.
+- **post-merge**: Reinstalls bloon via `uv tool install -e . --force` (only on primary main branch, not worktree branches)
 
 ## Architecture
 
