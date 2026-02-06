@@ -1,0 +1,17 @@
+#!/bin/bash
+# Post-merge hook: Reinstall bloon CLI tool from primary main worktree
+#
+# Only runs on the primary main branch (not main-wb1, main-wb2, etc.)
+# so the global ~/.local/bin/bloon always points at ~/code/projects/bloon.
+
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ "$BRANCH" != "main" ]] && exit 0
+
+echo "Reinstalling bloon CLI tool..."
+if uv tool install -e . --force 2>&1; then
+    echo "bloon CLI tool updated."
+else
+    echo "Warning: bloon CLI tool reinstall failed (non-fatal)."
+fi
+
+exit 0
