@@ -411,7 +411,7 @@ class TestQueueCLI:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             # Create project and task first
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
             assert result.exit_code == 0
             task_id = _extract_task_id(result.output)
 
@@ -428,7 +428,7 @@ class TestQueueCLI:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             # Create and add tasks
-            result = runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Task 1", "--prefix", "te"])
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
@@ -444,7 +444,7 @@ class TestQueueCLI:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
@@ -463,7 +463,7 @@ class TestQueueCLI:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
@@ -479,7 +479,7 @@ class TestQueueCLI:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
@@ -494,7 +494,7 @@ class TestQueueCLI:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 

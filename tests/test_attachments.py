@@ -472,7 +472,7 @@ def test_cli_attach_small_file():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Attach test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Attach test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -496,7 +496,7 @@ def test_cli_attach_with_label():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Label test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Label test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Create test file
@@ -523,7 +523,7 @@ def test_cli_attach_stdin():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Stdin test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Stdin test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Attach from stdin
@@ -544,7 +544,7 @@ def test_cli_attach_move():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Move test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Move test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Create test file
@@ -567,7 +567,7 @@ def test_cli_attachments_list():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach files
-        result = runner.invoke(main, ["add", "List test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "List test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file1 = Path(tmpdir) / "file1.txt"
@@ -593,7 +593,7 @@ def test_cli_attachments_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "JSON test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "json.txt"
@@ -620,10 +620,10 @@ def test_cli_attachments_all():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks with attachments
-        result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Task A", "--prefix", "te"])
         task_a = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "Task B", "-p", "test"])
+        result = runner.invoke(main, ["add", "test", "Task B"])
         task_b = _extract_task_id(result.output)
 
         test_file1 = Path(tmpdir) / "fileA.txt"
@@ -649,7 +649,7 @@ def test_cli_detach():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Detach test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Detach test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "detach.txt"
@@ -681,7 +681,7 @@ def test_cli_export_attachment():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Export test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Export test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "export.txt"
@@ -713,7 +713,7 @@ def test_cli_export_to_directory():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Export dir test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Export dir test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "filename.txt"
@@ -745,7 +745,7 @@ def test_cli_gc_attachments():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "GC test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "GC test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "gc.txt"
@@ -792,7 +792,7 @@ def test_cli_show_includes_attachments():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Show attach test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show attach test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "showme.txt"
@@ -816,7 +816,7 @@ def test_cli_show_json_includes_attachments():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Show JSON test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show JSON test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "jsonshow.txt"
@@ -842,7 +842,7 @@ def test_cli_attach_type_override():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Type test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Type test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Create file with no extension
@@ -867,7 +867,7 @@ def test_task_delete_leaves_orphan():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Delete test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Delete test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "orphan.txt"
@@ -901,7 +901,7 @@ def test_cli_attachments_short():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "Short test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Short test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "short.txt"
@@ -925,7 +925,7 @@ def test_cli_attach_json_output():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "JSON add test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "JSON add test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -956,7 +956,7 @@ def test_cli_attachment_show_by_hash():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show hash test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show hash test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -984,7 +984,7 @@ def test_cli_attachment_show_by_task_and_filename():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show task+file test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show task+file test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1010,7 +1010,7 @@ def test_cli_attachment_show_by_task_and_partial_filename():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show partial test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show partial test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1036,7 +1036,7 @@ def test_cli_attachment_show_colon_syntax():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show colon test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show colon test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1062,7 +1062,7 @@ def test_cli_attachment_show_multiple_matches_error():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show multi test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show multi test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1089,7 +1089,7 @@ def test_cli_attachment_show_not_found_error():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Show notfound test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Show notfound test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1153,7 +1153,7 @@ def test_cli_attachment_show_task_id_single_attachment():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Single attachment test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Single attachment test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1179,7 +1179,7 @@ def test_cli_attachment_show_task_id_multiple_attachments_error():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Multi attachment test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "Multi attachment test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1209,7 +1209,7 @@ def test_cli_attachment_show_task_id_no_attachments_error():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with no attachments
-        result = runner.invoke(main, ["add", "No attachment test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "test", "No attachment test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1217,3 +1217,68 @@ def test_cli_attachment_show_task_id_no_attachments_error():
         result = runner.invoke(main, ["attachment", "show", task_id])
         assert result.exit_code == 1
         assert "has no attachments" in result.output
+
+
+def test_cli_attach_shorthand():
+    """Test 'attach' top-level command works as shorthand for 'attachment add'."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "test", "Attach shorthand test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "shorthand.txt"
+        test_file.write_text("shorthand content")
+
+        # Use 'attach' shorthand instead of 'attachment add'
+        result = runner.invoke(main, ["attach", task_id, str(test_file)])
+        assert result.exit_code == 0, f"attach failed: {result.output}"
+        assert "Attached" in result.output
+        assert "shorthand.txt" in result.output
+
+        # Verify the file is actually attached by listing
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["filename"] == "shorthand.txt"
+
+
+def test_cli_attach_shorthand_with_options():
+    """Test 'attach' shorthand passes options correctly (--label, --json)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "test", "Attach options test", "--prefix", "te"])
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+
+        # Create test file
+        test_file = Path(tmpdir) / "labeled.txt"
+        test_file.write_text("labeled shorthand content")
+
+        # Use 'attach' with --label and --json
+        result = runner.invoke(
+            main,
+            ["attach", task_id, str(test_file), "--label", "My Label", "--json"],
+        )
+        assert result.exit_code == 0, f"attach with options failed: {result.output}"
+
+        data = json.loads(result.output)
+        assert data["task_id"] == task_id
+        assert data["filename"] == "labeled.txt"
+        assert data["status"] == "attached"
+
+        # Verify label was stored
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        list_data = json.loads(result.output)
+        assert list_data[0]["label"] == "My Label"

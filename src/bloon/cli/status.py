@@ -477,6 +477,77 @@ def _get_worktree_focus(worktree_path: str) -> str | None:
     return None
 
 
+def get_tasks_focused_elsewhere() -> set[str]:
+    """Get task IDs focused in worktrees other than the current one.
+
+    Returns set of task IDs that are focused in other worktrees,
+    useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
+    """
+    config = _get_project_config()
+    if not config:
+        return set()
+
+    current_path = Path.cwd().resolve()
+    wt_list = config.get("worktrees", [])
+    focused_elsewhere = set()
+
+    for wt in wt_list:
+        wt_path = Path(wt.get("path", "")).expanduser().resolve()
+        # Skip current worktree
+        if wt_path == current_path:
+            continue
+        focus = _get_worktree_focus(wt.get("path", ""))
+        if focus:
+            focused_elsewhere.add(focus)
+
+    return focused_elsewhere
+
+
+def get_worktree_focus_info(conn) -> dict[str, dict]:
+    """Get focus info for tasks focused in OTHER worktrees (not current one).
+
+    Returns dict mapping task_id to info about the worktree where it's focused:
+    {
+        "bl-99": {
+            "worktree_name": "wb2",
+            "worktree_path": "/path/to/wb2",
+            "time_ago": "4h",
+            "stale": True
+        }
+    }
+
+    Only includes tasks focused in worktrees OTHER than the current one.
+    """
+    config = _get_project_config()
+    if not config:
+        return {}
+
+    current_path = Path.cwd().resolve()
+    wt_list = config.get("worktrees", [])
+    result = {}
+
+    for wt in wt_list:
+        wt_path = Path(wt.get("path", "")).expanduser().resolve()
+        # Skip current worktree
+        if wt_path == current_path:
+            continue
+
+        focus = _get_worktree_focus(wt.get("path", ""))
+        if focus:
+            # Get activity time and staleness
+            last_activity = _get_last_activity_time(conn, focus)
+            time_str, is_stale = _format_worktree_time_ago(last_activity)
+
+            result[focus] = {
+                "worktree_name": wt.get("name", "unknown"),
+                "worktree_path": wt.get("path", ""),
+                "time_ago": time_str,
+                "stale": is_stale,
+            }
+
+    return result
+
+
 def _get_last_activity_time(conn, task_id: str) -> datetime | None:
     """Get the timestamp of the most recent activity for a task."""
     activity = get_activity(conn, task_id, limit=1)

@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -215,11 +216,39 @@ def format_duration(seconds: int) -> str:
 
 
 def parse_ref(ref_str: str) -> tuple[str, str]:
-    """Parse ref string into (type, value)."""
-    if ":" not in ref_str:
-        raise click.BadParameter(f"Invalid ref format: {ref_str} (expected type:value)")
-    ref_type, ref_value = ref_str.split(":", 1)
-    return ref_type, ref_value
+    """Parse ref string into (type, value). Auto-detects type when no prefix given.
+
+    Explicit prefix examples:
+        linear:PROJ-123  -> ("linear", "PROJ-123")
+        url:https://x.com -> ("url", "https://x.com")
+
+    Auto-detection (no prefix):
+        https://example.com -> ("url", "https://example.com")
+        PROJ-123           -> ("linear", "PROJ-123")
+        #456                -> ("gh", "456")
+        456                 -> ("gh", "456")
+    """
+    # URLs contain colons, so check for http prefix before splitting on colon
+    if ":" in ref_str and not ref_str.startswith("http"):
+        ref_type, ref_value = ref_str.split(":", 1)
+        return ref_type, ref_value
+
+    # Auto-detection for common patterns
+    if ref_str.startswith("http"):
+        return "url", ref_str
+    upper = ref_str.upper()
+    if re.match(r"^[A-Z]+-\d+$", upper):
+        # Linear-style issue ID: PROJ-123, PROJ-456
+        return "linear", ref_str
+    if ref_str.startswith("#"):
+        return "gh", ref_str.lstrip("#")
+    if ref_str.isdigit():
+        return "gh", ref_str
+
+    raise click.BadParameter(
+        f"Cannot auto-detect ref type for: {ref_str}\n"
+        f"Use explicit prefix (linear:PROJ-123, gh:123, url:https://...)"
+    )
 
 
 def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dict]:

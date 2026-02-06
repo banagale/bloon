@@ -64,6 +64,7 @@ from bloon.db import (
     get_subtask_progress,
     get_subtasks,
     get_task,
+    get_task_aliases,
     get_task_attachments,
     is_blocked_by_task,
     list_tasks,
@@ -150,15 +151,18 @@ def get_task_status_icon(task: dict, conn) -> str:
 
 
 @main.command()
+@click.argument("project")
 @click.argument("title")
-@click.option("-p", "--project", required=True, help="Project name")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
 @click.option("--priority", type=PRIORITY, help="Priority (0-3, p1, high, urgent)")
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
-@click.option("--ref", "refs", multiple=True, help="Reference (type:value)")
+@click.option(
+    "--ref", "--link", "refs", multiple=True,
+    help="Reference (type:value or just PROJ-123 for auto-detect)",
+)
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--note", help="Task notes")
 @click.option("--done-when", help="Completion criteria (definition of done)")
@@ -166,8 +170,8 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def add(
-    title,
     project,
+    title,
     prefix,
     due,
     defer,
@@ -257,7 +261,7 @@ def add(
 
 
 @main.command("bulk-add")
-@click.option("-p", "--project", required=True, help="Project name")
+@click.argument("project")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
 def bulk_add(project, prefix, json_output):
@@ -609,8 +613,13 @@ def list_cmd(
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
-    """Show tasks ready to work on (unblocked, not deferred)."""
+@click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
+def ready(project, owner, tags, due_within, json_output, quiet, count, limit, all_worktrees):
+    """Show tasks ready to work on (unblocked, not deferred).
+
+    By default, excludes tasks that are focused in other worktrees.
+    Use --all-worktrees to include them.
+    """
     conn = get_db()
 
     tag_list = tags.split(",") if tags else None
@@ -623,6 +632,16 @@ def ready(project, owner, tags, due_within, json_output, quiet, count, limit):
         tags=tag_list,
         due_within_days=due_days,
     )
+
+    # Filter out tasks focused in other worktrees (unless --all-worktrees)
+    if not all_worktrees:
+        try:
+            from bloon.cli.status import get_tasks_focused_elsewhere
+            focused_elsewhere = get_tasks_focused_elsewhere()
+            if focused_elsewhere:
+                tasks = [t for t in tasks if t["id"] not in focused_elsewhere]
+        except Exception:
+            pass  # Fail silently if worktree detection fails
 
     # Apply limit if specified
     if limit > 0:
@@ -739,27 +758,47 @@ def show(task_id, json_output, full):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    refs = get_refs(conn, task_id)
-    subtasks = get_subtasks(conn, task_id)
-    links = get_links(conn, task_id)
-    attachments = get_task_attachments(conn, task_id, db_path)
-    comments = get_comments(conn, task_id)
+    # Detect if we followed a redirect (requested ID differs from actual ID)
+    redirected = task["id"] != task_id
+    actual_id = task["id"]
+
+    refs = get_refs(conn, actual_id)
+    subtasks = get_subtasks(conn, actual_id)
+    links = get_links(conn, actual_id)
+    attachments = get_task_attachments(conn, actual_id, db_path)
+    comments = get_comments(conn, actual_id)
 
     if json_output:
         output = task_to_dict(task, refs, attachments, comments)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
         # Add progress info
-        done_count, total_count = get_subtask_progress(conn, task_id)
+        done_count, total_count = get_subtask_progress(conn, actual_id)
         output["progress"] = {
             "done": done_count,
             "total": total_count,
             "percent": int(100 * done_count / total_count) if total_count > 0 else 0,
         }
+        # Include alias info in JSON output
+        aliases = get_task_aliases(conn, actual_id)
+        if aliases:
+            output["formerly"] = [a["old_id"] for a in aliases]
+        if redirected:
+            output["redirected_from"] = task_id
         click.echo(json.dumps(output, indent=2))
         return
 
+    if redirected:
+        console.print(f"[yellow]({task_id} redirected to {actual_id})[/yellow]")
+
     console.print(f"[bold]ID:[/bold]       {task['id']}")
+
+    # Show former IDs if this task was moved
+    aliases = get_task_aliases(conn, actual_id)
+    if aliases:
+        former_strs = [f"{a['old_id']} (moved {a['moved_at'][:10]})" for a in aliases]
+        console.print(f"[bold]Formerly:[/bold] {', '.join(former_strs)}")
+
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
@@ -791,6 +830,22 @@ def show(task_id, json_output, full):
     if task.get("created_in_session"):
         console.print(f"[bold]Created in:[/bold] {task['created_in_session']}")
 
+    # Check if task is focused in another worktree
+    try:
+        from bloon.cli.status import get_worktree_focus_info
+        wt_focus_info = get_worktree_focus_info(conn)
+        if actual_id in wt_focus_info:
+            info = wt_focus_info[actual_id]
+            wt_name = info["worktree_name"]
+            time_ago = info["time_ago"]
+            if info["stale"]:
+                status_str = f"({time_ago} stale)"
+            else:
+                status_str = "(active)"
+            console.print(f"\n[bold yellow]Focused in:[/bold yellow] {wt_name} {status_str}")
+    except Exception:
+        pass  # Fail silently if worktree detection fails
+
     # Display links grouped by type and direction
     if links:
         console.print("\n[bold]Links:[/bold]")
@@ -810,20 +865,20 @@ def show(task_id, json_output, full):
             target = link["target_task_id"]
 
             if lt == "blocks":
-                if source == task_id:
+                if source == actual_id:
                     blocks.append(target)
                 else:
                     blocked_by.append(source)
             elif lt == "duplicates":
-                if source == task_id:
+                if source == actual_id:
                     duplicates.append(target)
                 else:
                     duplicated_by.append(source)
             elif lt == "relates_to":
-                other = target if source == task_id else source
+                other = target if source == actual_id else source
                 relates_to.append(other)
             elif lt == "spawned_from":
-                if source == task_id:
+                if source == actual_id:
                     spawned_from.append(target)
                 else:
                     spawned.append(source)
@@ -866,7 +921,7 @@ def show(task_id, json_output, full):
         # Get recursive progress (includes nested subtasks)
         # Use shared cache across all calls to avoid repeated traversals
         progress_cache: dict[str, tuple[int, int]] = {}
-        done_count, total_count = get_subtask_progress(conn, task_id, _cache=progress_cache)
+        done_count, total_count = get_subtask_progress(conn, actual_id, _cache=progress_cache)
         pct = int(100 * done_count / total_count) if total_count > 0 else 0
         progress_str = f"{done_count}/{total_count} complete ({pct}%)"
         console.print(f"\n[bold]Subtasks ({len(subtasks)}):[/bold] {progress_str}")
@@ -1347,10 +1402,20 @@ def unblock(task_id, from_blocker):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
+@click.argument("reference", required=False)
+@click.argument("description", required=False)
 @click.option("--add", "add_ref_str", help="Add reference (type:value or type:value|description)")
 @click.option("--rm", "rm_ref_str", help="Remove reference (type:value)")
-def ref(task_id, add_ref_str, rm_ref_str):
-    """Manage task references."""
+def ref(task_id, reference, description, add_ref_str, rm_ref_str):
+    """Manage task references.
+
+    Supports positional args with auto-detection:
+
+        bloon ref bl-1 PROJ-123                  (auto-detects as linear)
+        bloon ref bl-1 PROJ-123 "Design doc"     (with description)
+        bloon ref bl-1 https://example.com        (auto-detects as url)
+        bloon ref bl-1 --add "linear:PROJ-123"   (explicit form)
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -1358,15 +1423,22 @@ def ref(task_id, add_ref_str, rm_ref_str):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    if add_ref_str:
-        # Parse: split on FIRST pipe only (description can contain pipes)
-        if "|" in add_ref_str:
-            ref_part, description = add_ref_str.split("|", 1)
-        else:
-            ref_part, description = add_ref_str, None
-        ref_type, ref_value = parse_ref(ref_part)
+    if reference and not add_ref_str:
+        # Positional argument: auto-detect type and add
+        ref_type, ref_value = parse_ref(reference)
         add_ref(conn, task_id, ref_type, ref_value, description=description)
         desc_display = f" ({description})" if description else ""
+        console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+
+    elif add_ref_str:
+        # Parse: split on FIRST pipe only (description can contain pipes)
+        if "|" in add_ref_str:
+            ref_part, desc = add_ref_str.split("|", 1)
+        else:
+            ref_part, desc = add_ref_str, None
+        ref_type, ref_value = parse_ref(ref_part)
+        add_ref(conn, task_id, ref_type, ref_value, description=desc)
+        desc_display = f" ({desc})" if desc else ""
         console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
 
     elif rm_ref_str:
@@ -1386,8 +1458,8 @@ def ref(task_id, add_ref_str, rm_ref_str):
         console.print(f"[bold]References for {task_id}:[/bold]")
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
-            description = f" ({r['description']})" if r.get("description") else ""
-            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{description}")
+            desc_str = f" ({r['description']})" if r.get("description") else ""
+            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{desc_str}")
 
 
 @main.command()
@@ -2092,7 +2164,7 @@ def display_tree_from(
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim][{task['tags']}][/dim]"
+            label += f" [dim]\\[{task['tags']}][/dim]"
 
         child_node = tree_node.add(label)
 
@@ -2266,6 +2338,14 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
         click.echo(json.dumps(output, indent=2))
         return
 
+    # Get worktree focus info for tasks focused in other worktrees
+    wt_focus_info = {}
+    try:
+        from bloon.cli.status import get_worktree_focus_info
+        wt_focus_info = get_worktree_focus_info(conn)
+    except Exception:
+        pass  # Fail silently if worktree detection fails
+
     # Build tree for each project
     projects = {}
     for task in roots:
@@ -2292,7 +2372,12 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim][{task['tags']}][/dim]"
+            label += f" [dim]\\[{task['tags']}][/dim]"
+
+        # Add worktree annotation if focused in another worktree
+        if task["id"] in wt_focus_info:
+            wt_name = wt_focus_info[task["id"]]["worktree_name"]
+            label += f" [yellow]\\[{wt_name}][/yellow]"
 
         child_node = tree_node.add(label)
 
@@ -2578,42 +2663,114 @@ def context(task_id, json_output, markdown_output):
 
 
 @main.command()
-@click.argument("linear_id")  # e.g., PROJ-9008
+@click.argument("external_id")  # e.g., PROJ-9008
+@click.option("--create", is_flag=True, help="Create shadow if not found")
+@click.option("--focus", is_flag=True, help="Set focus to found shadow")
+@click.option("--quiet", "-q", is_flag=True, help="Output only task ID (for scripting)")
 @click.option(
-    "-p", "--project", help="Project name (auto-detected from Linear team if not provided)"
+    "-p", "--project", help="Project name (for --create, auto-detected from team if not provided)"
 )
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
-@click.option("--note", help="Initial notes")
+@click.option("--note", help="Initial notes (for --create)")
 @click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def shadow(linear_id, project, prefix, title, note, force, json_output):
-    """Create a shadow task linked to a Linear issue.
+def shadow(external_id, create, focus, quiet, project, prefix, title, note, force, json_output):
+    """Find or create a shadow task for an external issue.
 
-    Convenience command to create tasks that track Linear issues.
-    If no title is provided, it will be fetched from Linear via linearis.
-    If no project is specified, it will be auto-detected from the Linear team
-    prefix (e.g., PROJ from PROJ-9008) using project-config.yaml mappings.
+    By default, looks up existing shadow for the given external ID (Linear or GitHub).
+    Supports partial matching - searching for "9010" will find "PROJ-9010".
 
-    Example:
-        bloon shadow PROJ-9008 -p product "Optional notes"
-        bloon shadow PROJ-9008  # auto-detect project from PROJ team mapping
+    Examples:
+        bloon shadow PROJ-9008           # Find shadow for PROJ-9008
+        bloon shadow PROJ-9008 --quiet   # Output just task ID
+        bloon shadow PROJ-9008 --focus   # Find and set focus
+        bloon shadow PROJ-9008 --create  # Create if not found
+        bloon shadow 2082                 # Partial match
     """
-    from bloon.external_pm import find_shadow_for_external_id
+    from bloon.external_pm import find_shadow_for_external_id, search_shadows_by_external_id
 
     conn = get_db()
 
-    # Check for existing shadow (duplicate detection)
-    existing_shadow = find_shadow_for_external_id(conn, linear_id, "linear")
-    if existing_shadow and not force:
-        if json_output:
-            err = {"error": "duplicate", "existing_task": existing_shadow, "linear_id": linear_id}
-            click.echo(json.dumps(err))
+    # First try exact match
+    existing_shadow = find_shadow_for_external_id(conn, external_id, "linear")
+    if not existing_shadow:
+        # Try github
+        existing_shadow = find_shadow_for_external_id(conn, external_id, "github")
+
+    # If no exact match, try partial matching
+    matches = []
+    if not existing_shadow:
+        matches = search_shadows_by_external_id(conn, external_id)
+        if len(matches) == 1:
+            existing_shadow = matches[0][0]  # task_id
+            external_id = matches[0][2]  # actual ref_value for display
+
+    if existing_shadow:
+        task = get_task(conn, existing_shadow)
+        if not task:
+            console.print(f"[red]Error: Shadow task {existing_shadow} not found in database[/red]")
+            sys.exit(1)
+
+        # Handle focus flag
+        if focus:
+            set_current_task(existing_shadow)
+            # Update session state if in a Claude session
+            if os.environ.get("CLAUDE_SESSION_ID"):
+                update_session_state(focused_task=existing_shadow)
+
+        # Output format
+        if quiet:
+            click.echo(existing_shadow)
+        elif json_output:
+            task_refs = get_refs(conn, existing_shadow)
+            output = task_to_dict(task, task_refs)
+            output["found"] = True
+            if focus:
+                output["focused"] = True
+            click.echo(json.dumps(output, indent=2))
         else:
-            console.print(f"[yellow]Shadow already exists:[/yellow] {existing_shadow}")
-            console.print(f"  Linked to: linear:{linear_id}")
-            console.print("[dim]Use --force to create anyway[/dim]")
+            console.print(f"[green]{existing_shadow}[/green]: {task['title']}")
+            console.print(f"  [dim]Status: {task['status']} | Project: {task['project']}[/dim]")
+            if focus:
+                console.print(f"  [cyan]Focus set to {existing_shadow}[/cyan]")
+        return
+
+    # Multiple matches - show them all
+    if len(matches) > 1:
+        if json_output:
+            output = {
+                "found": False,
+                "multiple_matches": [
+                    {"task_id": m[0], "ref_type": m[1], "ref_value": m[2]} for m in matches
+                ],
+            }
+            click.echo(json.dumps(output, indent=2))
+        else:
+            console.print(f"[yellow]Multiple shadows match '{external_id}':[/yellow]")
+            for task_id, ref_type, ref_value in matches:
+                task = get_task(conn, task_id)
+                if task:
+                    console.print(f"  {task_id}: {task['title']} [{ref_type}:{ref_value}]")
+            console.print("[dim]Use the full external ID to select one[/dim]")
         sys.exit(1)
+
+    # No shadow found
+    if not create:
+        if quiet:
+            sys.exit(1)
+        elif json_output:
+            click.echo(json.dumps({"found": False, "external_id": external_id}))
+            sys.exit(1)
+        else:
+            console.print(f"[yellow]No shadow found for {external_id}[/yellow]")
+            console.print("[dim]Use --create to create one[/dim]")
+            sys.exit(1)
+
+    # --- Creation mode (--create flag) ---
+
+    # For creation, we need a valid Linear ID format
+    linear_id = external_id
 
     # Auto-detect project from Linear team if not provided
     if not project:
@@ -2705,12 +2862,26 @@ def shadow(linear_id, project, prefix, title, note, force, json_output):
     # Add linear ref
     add_ref(conn, task_id, "linear", linear_id)
 
-    if json_output:
+    # Handle focus flag for newly created task
+    if focus:
+        set_current_task(task_id)
+        if os.environ.get("CLAUDE_SESSION_ID"):
+            update_session_state(focused_task=task_id)
+
+    if quiet:
+        click.echo(task_id)
+    elif json_output:
         task_refs = get_refs(conn, task_id)
-        click.echo(json.dumps(task_to_dict(task, task_refs), indent=2))
+        output = task_to_dict(task, task_refs)
+        output["created"] = True
+        if focus:
+            output["focused"] = True
+        click.echo(json.dumps(output, indent=2))
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
         console.print(f"  Linked to [cyan]linear:{linear_id}[/cyan]")
+        if focus:
+            console.print(f"  [cyan]Focus set to {task_id}[/cyan]")
 
 
 @main.command()

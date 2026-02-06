@@ -297,15 +297,15 @@ class TestDoneAutoAdvanceFocus:
             assert result.exit_code == 0
 
             # Create parent with children
-            result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Parent task"])
             assert result.exit_code == 0
             parent_id = "te-1"
 
-            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+            result = runner.invoke(main, ["add", "test", "Child 1", "--parent", parent_id])
             assert result.exit_code == 0
             child1_id = "te-2"
 
-            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+            result = runner.invoke(main, ["add", "test", "Child 2", "--parent", parent_id])
             assert result.exit_code == 0
             child2_id = "te-3"
 
@@ -333,7 +333,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Only task"])
             assert result.exit_code == 0
             task_id = "te-1"
 
@@ -361,7 +361,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Test task"])
             assert result.exit_code == 0
             task_id = "te-1"
 
@@ -384,15 +384,15 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Parent"])
             assert result.exit_code == 0
             parent_id = "te-1"
 
-            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+            result = runner.invoke(main, ["add", "test", "Child 1", "--parent", parent_id])
             assert result.exit_code == 0
             child1_id = "te-2"
 
-            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+            result = runner.invoke(main, ["add", "test", "Child 2", "--parent", parent_id])
             assert result.exit_code == 0
             child2_id = "te-3"
 
@@ -417,7 +417,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Only task"])
             assert result.exit_code == 0
             task_id = "te-1"
 
@@ -442,7 +442,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+            result = runner.invoke(main, ["add", "test", "Test task"])
             assert result.exit_code == 0
             task_id = "te-1"
 

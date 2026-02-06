@@ -6,9 +6,8 @@
 # For crash recovery, use bloon-checkpoint.sh to save state incrementally.
 #
 # Installation:
-# 1. Copy this file to your project's .claude/hooks/ directory
-# 2. Make it executable: chmod +x .claude/hooks/bloon-session-end.sh
-# 3. Add to .claude/settings.json (see hooks/settings-template.json)
+# Run: bloon hooks install
+# Or for global hooks: bloon hooks install --global
 
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"
