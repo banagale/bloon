@@ -209,10 +209,19 @@ def add(
             console.print(f"[red]Error: Parent task {parent} not found[/red]")
             sys.exit(1)
         if parent_task["id"] != parent:
+            console.print(
+                f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}"
+            )
             parent = parent_task["id"]
-        # Inherit project from parent if not specified differently
-        if project == parent_task["project"]:
-            pass  # Same project, fine
+        # Auto-correct project to match parent
+        if project != parent_task["project"]:
+            console.print(
+                f"[yellow]Note:[/yellow] Parent {parent_task['id']} is in "
+                f"[green]{parent_task['project']}[/green], "
+                f"creating task there instead of {project}"
+            )
+            project = parent_task["project"]
+            ensure_project_exists(conn, project, prefix)
 
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()

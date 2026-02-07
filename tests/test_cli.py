@@ -2980,6 +2980,35 @@ def test_add_with_moved_parent_alias():
         assert task["parent_id"] == new_parent_id
 
 
+def test_add_inherits_project_from_parent():
+    """Adding a task with --parent in a different project auto-corrects to parent's project."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two projects
+        runner.invoke(main, ["add", "alpha", "Parent task", "--prefix", "al"])
+        result = runner.invoke(main, ["add", "alpha", "Parent task", "--prefix", "al"])
+        parent_id = _extract_task_id(result.output)
+        runner.invoke(main, ["project", "add", "beta", "--prefix", "bt"])
+
+        # Add child specifying wrong project - should auto-correct to alpha
+        result = runner.invoke(main, ["add", "beta", "Child task", "--parent", parent_id])
+        assert result.exit_code == 0
+        assert "creating task there instead of beta" in result.output
+        child_id = _extract_task_id(result.output)
+
+        # Verify child is in parent's project, not the one specified
+        result = runner.invoke(main, ["show", child_id, "--json"])
+        assert result.exit_code == 0
+        import json
+
+        task = json.loads(result.output)
+        assert task["project"] == "alpha"
+        assert task["parent_id"] == parent_id
+
+
 # =============================================================================
 # Export Formats Tests (bl-20)
 # =============================================================================
