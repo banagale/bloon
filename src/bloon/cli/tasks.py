@@ -202,12 +202,14 @@ def add(
     due = parse_date(due) if due else None
     defer = parse_date(defer) if defer else None
 
-    # Validate parent exists
+    # Validate parent exists (resolve aliases from moved tasks)
     if parent:
         parent_task = get_task(conn, parent)
         if not parent_task:
             console.print(f"[red]Error: Parent task {parent} not found[/red]")
             sys.exit(1)
+        if parent_task["id"] != parent:
+            parent = parent_task["id"]
         # Inherit project from parent if not specified differently
         if project == parent_task["project"]:
             pass  # Same project, fine

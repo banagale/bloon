@@ -2942,6 +2942,44 @@ def test_move_leaf_no_prompt():
         assert "Moved" in result.output
 
 
+def test_add_with_moved_parent_alias():
+    """Adding a task with --parent pointing to a moved (aliased) task ID resolves correctly."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create source and target projects
+        runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move the parent to target project (it gets a new ID)
+        result = runner.invoke(main, ["move", parent_id, "target", "--yes"])
+        assert result.exit_code == 0
+        # Parse new ID from move output ("Moved sr-2 to tg-1")
+        import re
+
+        match = re.search(r"Moved \S+ to (\S+)", result.output)
+        new_parent_id = match.group(1) if match else None
+        assert new_parent_id is not None
+        assert new_parent_id != parent_id
+
+        # Now add a child using the OLD (aliased) parent ID
+        result = runner.invoke(main, ["add", "target", "Child task", "--parent", parent_id])
+        assert result.exit_code == 0
+        child_id = _extract_task_id(result.output)
+
+        # Verify the child's parent_id is the NEW ID, not the alias
+        result = runner.invoke(main, ["show", child_id, "--json"])
+        assert result.exit_code == 0
+        import json
+
+        task = json.loads(result.output)
+        assert task["parent_id"] == new_parent_id
+
+
 # =============================================================================
 # Export Formats Tests (bl-20)
 # =============================================================================
