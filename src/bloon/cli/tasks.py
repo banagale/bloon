@@ -1087,13 +1087,21 @@ def edit(
 @click.argument("task_id", type=TASK_ID)
 @click.argument("target_project")
 @click.option("--json", "json_output", is_flag=True, help="Output result as JSON")
-def move(task_id, target_project, json_output):
+@click.option("--force", is_flag=True, help="Move child task without its parent")
+@click.option("--yes", "-y", is_flag=True, help="Skip cascade confirmation")
+def move(task_id, target_project, json_output, force, yes):
     """Move a task to a different project.
 
     Usage: bloon move TASK_ID PROJECT
 
     The task ID will change to match the target project's prefix.
     All subtasks are moved recursively along with their parent.
+
+    If the task is a child of another task, bloon will suggest moving
+    the parent instead. Use --force to move just this task.
+
+    If the task has subtasks, bloon will confirm before moving all of them.
+    Use --yes to skip confirmation.
     """
     conn = get_db()
 
@@ -1109,6 +1117,38 @@ def move(task_id, target_project, json_output):
         console.print(f"[red]Project '{target_project}' not found[/red]")
         console.print("[dim]Use 'bloon project list' to see available projects[/dim]")
         sys.exit(1)
+
+    # Check 1: Is this a child task?
+    if task["parent_id"] and not force:
+        parent = get_task(conn, task["parent_id"])
+        if parent and parent["project"] != target_project:
+            console.print(
+                f"[yellow]{task_id}[/yellow] is a child of "
+                f"[yellow]{parent['id']}[/yellow] ({parent['title']})."
+            )
+            console.print(
+                f"Move the parent tree instead: "
+                f"[green]bloon move {parent['id']} {target_project}[/green]"
+            )
+            console.print(
+                "Or use [bold]--force[/bold] to move just this task "
+                "(and its descendants)."
+            )
+            sys.exit(1)
+
+    # Check 2: Does this task have subtasks?
+    subtasks = get_subtasks(conn, task["id"])
+    if subtasks and not json_output and not yes:
+        console.print(
+            f"[yellow]{task_id}[/yellow] has {len(subtasks)} subtask(s) "
+            f"that will also move:"
+        )
+        for st in subtasks:
+            console.print(f"  {st['id']}: {st['title']}")
+        if not click.confirm(
+            f"Move all {len(subtasks) + 1} tasks to {target_project}?"
+        ):
+            return
 
     # Get target project prefix
     target_prefix = target["prefix"]
