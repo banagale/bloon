@@ -2555,7 +2555,7 @@ def test_move_task_with_subtasks():
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
 
         # Move parent (should move subtasks too)
-        result = runner.invoke(main, ["move", parent_id, "target"])
+        result = runner.invoke(main, ["move", parent_id, "target", "--yes"])
         assert result.exit_code == 0
         assert "Moved subtasks:" in result.output
 
@@ -2786,6 +2786,160 @@ def test_move_json_output():
         assert len(data["moved"]) == 2
         assert data["moved"][0]["old_id"] == "sr-1"
         assert data["moved"][0]["new_id"] == "tg-1"
+
+
+def test_move_child_warns_about_parent():
+    """Moving a child task without --force warns and suggests moving parent."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and child
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "source", "Child task", "--parent", parent_id])
+        child_id = _extract_task_id(result.output)
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Try to move child without --force
+        result = runner.invoke(main, ["move", child_id, "target"])
+        assert result.exit_code == 1
+        assert "is a child of" in result.output
+        assert "Move the parent tree instead" in result.output
+        assert "--force" in result.output
+
+        # Verify child was NOT moved
+        result = runner.invoke(main, ["show", child_id, "--json"])
+        data = json.loads(result.output)
+        assert data["project"] == "source"
+
+
+def test_move_child_force_proceeds():
+    """Moving a child task with --force skips the parent warning."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and child
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["add", "source", "Child task", "--parent", parent_id])
+        child_id = _extract_task_id(result.output)
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move child with --force
+        result = runner.invoke(main, ["move", child_id, "target", "--force"])
+        assert result.exit_code == 0
+        assert "Moved" in result.output
+
+
+def test_move_parent_confirms_cascade():
+    """Moving a parent with subtasks requires confirmation."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and subtasks
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+        runner.invoke(main, ["add", "source", "Subtask 2", "--parent", parent_id])
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move parent - confirm with 'y'
+        result = runner.invoke(main, ["move", parent_id, "target"], input="y\n")
+        assert result.exit_code == 0
+        assert "subtask(s) that will also move" in result.output
+        assert "Moved" in result.output
+
+        # Move parent - decline with 'n'
+        # (need new tasks since previous ones moved)
+        result = runner.invoke(main, ["add", "source", "Parent 2"])
+        parent2_id = _extract_task_id(result.output)
+        runner.invoke(main, ["add", "source", "Sub A", "--parent", parent2_id])
+
+        result = runner.invoke(main, ["move", parent2_id, "target"], input="n\n")
+        assert result.exit_code == 0
+        # Should not have moved
+        result = runner.invoke(main, ["show", parent2_id, "--json"])
+        data = json.loads(result.output)
+        assert data["project"] == "source"
+
+
+def test_move_parent_yes_skips_confirm():
+    """--yes flag skips cascade confirmation."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and subtask
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move with --yes (no prompt)
+        result = runner.invoke(main, ["move", parent_id, "target", "--yes"])
+        assert result.exit_code == 0
+        assert "Moved" in result.output
+        # Should NOT contain confirmation prompt text
+        assert "Move all" not in result.output
+
+
+def test_move_parent_json_skips_confirm():
+    """--json flag implies --yes (no interactive prompts)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create parent and subtask
+        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        parent_id = _extract_task_id(result.output)
+        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move with --json (should not prompt)
+        result = runner.invoke(main, ["move", parent_id, "target", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data["moved"]) == 2
+
+
+def test_move_leaf_no_prompt():
+    """Moving a leaf task (no parent, no children) requires no prompts."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create a standalone task
+        result = runner.invoke(main, ["add", "source", "Leaf task", "--prefix", "sr"])
+        task_id = _extract_task_id(result.output)
+
+        # Create target project
+        runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
+
+        # Move without any flags - should just work
+        result = runner.invoke(main, ["move", task_id, "target"])
+        assert result.exit_code == 0
+        assert "Moved" in result.output
 
 
 # =============================================================================
