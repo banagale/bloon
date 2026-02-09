@@ -1522,7 +1522,7 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 @click.option("--delete", type=int, default=None, help="Delete comment by ID")
 def comment(task_id, message, list_comments, json_output, edit, delete):
     """Add, list, edit, or delete comments on a task."""
-    from bloon.db import update_comment, delete_comment
+    from bloon.db import delete_comment, update_comment
 
     conn = get_db()
 
@@ -1544,7 +1544,10 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
 
     if edit is not None:
         if not message:
-            console.print("[red]New text required: bloon comment <task> --edit <id> 'new text'[/red]")
+            console.print(
+                "[red]New text required: bloon comment <task>"
+                " --edit <id> 'new text'[/red]"
+            )
             sys.exit(1)
         ok = update_comment(conn, edit, message)
         if not ok:
