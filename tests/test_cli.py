@@ -950,7 +950,8 @@ def test_cli_comment_add():
         # Add a comment
         result = runner.invoke(main, ["comment", task_id, "This is my comment"])
         assert result.exit_code == 0
-        assert f"Added comment to {task_id}" in result.output
+        assert f"Added comment" in result.output
+        assert task_id in result.output
 
 
 def test_cli_comment_list():
@@ -995,6 +996,134 @@ def test_cli_comment_list_json():
         assert isinstance(data, list)
         assert len(data) == 1
         assert data[0]["body"] == "JSON test comment"
+
+
+def test_cli_comment_edit():
+    """Test editing a comment via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add a comment
+        result = runner.invoke(main, ["add", "test", "Edit comment test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["comment", task_id, "Original text"])
+        assert result.exit_code == 0
+
+        # Get comment ID from JSON output
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        comment_id = data[0]["id"]
+
+        # Edit the comment
+        result = runner.invoke(main, ["comment", task_id, "--edit", str(comment_id), "Updated text"])
+        assert result.exit_code == 0
+        assert f"Updated comment {comment_id}" in result.output
+
+        # Verify the edit took effect
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        assert data[0]["body"] == "Updated text"
+
+
+def test_cli_comment_edit_missing_text():
+    """Test that editing a comment without new text fails."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["add", "test", "Edit no text test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # Try to edit without providing new text
+        result = runner.invoke(main, ["comment", task_id, "--edit", "1"])
+        assert result.exit_code == 1
+        assert "New text required" in result.output
+
+
+def test_cli_comment_edit_not_found():
+    """Test editing a nonexistent comment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["add", "test", "Edit not found test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["comment", task_id, "--edit", "999", "New text"])
+        assert result.exit_code == 1
+        assert "Comment 999 not found" in result.output
+
+
+def test_cli_comment_delete():
+    """Test deleting a comment via CLI."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add a comment
+        result = runner.invoke(main, ["add", "test", "Delete comment test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "To be deleted"])
+
+        # Get comment ID
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        comment_id = data[0]["id"]
+
+        # Delete the comment
+        result = runner.invoke(main, ["comment", task_id, "--delete", str(comment_id)])
+        assert result.exit_code == 0
+        assert f"Deleted comment {comment_id}" in result.output
+
+        # Verify it's gone
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        assert len(data) == 0
+
+
+def test_cli_comment_delete_not_found():
+    """Test deleting a nonexistent comment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["add", "test", "Delete not found test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        result = runner.invoke(main, ["comment", task_id, "--delete", "999"])
+        assert result.exit_code == 1
+        assert "Comment 999 not found" in result.output
+
+
+def test_cli_comment_list_shows_ids():
+    """Test that comment list output includes comment IDs."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["add", "test", "ID display test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        runner.invoke(main, ["comment", task_id, "Test comment"])
+
+        # Get comment ID
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        comment_id = data[0]["id"]
+
+        # Check that the default list shows the ID
+        result = runner.invoke(main, ["comment", task_id, "--list"])
+        assert result.exit_code == 0
+        assert f"#{comment_id}" in result.output
 
 
 def test_cli_log():

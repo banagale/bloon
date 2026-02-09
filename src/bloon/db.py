@@ -29,7 +29,8 @@ WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
 
 # Annotation events
 ANNOTATION_EVENT_TYPES = {
-    "comment_added", "link_added", "link_removed", "ref_added", "attachment_added"
+    "comment_added", "comment_edited", "comment_deleted",
+    "link_added", "link_removed", "ref_added", "attachment_added"
 }
 
 # All known event types
@@ -1897,6 +1898,43 @@ def get_comments(conn: sqlite3.Connection, task_id: str) -> list[dict]:
         (task_id,),
     )
     return [dict(row) for row in cursor.fetchall()]
+
+
+def update_comment(conn: sqlite3.Connection, comment_id: int, body: str) -> bool:
+    """Update a comment's body text. Returns True if the comment was found and updated."""
+    cursor = conn.execute(
+        "SELECT task_id FROM task_comments WHERE id = ?",
+        (comment_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+
+    task_id = row[0]
+    conn.execute(
+        "UPDATE task_comments SET body = ? WHERE id = ?",
+        (body, comment_id),
+    )
+    add_activity(conn, task_id, "comment_edited", metadata={"comment_id": comment_id})
+    conn.commit()
+    return True
+
+
+def delete_comment(conn: sqlite3.Connection, comment_id: int) -> bool:
+    """Delete a comment by ID. Returns True if the comment was found and deleted."""
+    cursor = conn.execute(
+        "SELECT task_id FROM task_comments WHERE id = ?",
+        (comment_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+
+    task_id = row[0]
+    conn.execute("DELETE FROM task_comments WHERE id = ?", (comment_id,))
+    add_activity(conn, task_id, "comment_deleted", metadata={"comment_id": comment_id})
+    conn.commit()
+    return True
 
 
 # Event CRUD operations (DEPRECATED - use add_activity/get_activity)
