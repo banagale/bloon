@@ -151,8 +151,8 @@ def get_task_status_icon(task: dict, conn) -> str:
 
 
 @main.command()
-@click.argument("project")
 @click.argument("title")
+@click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
@@ -186,8 +186,21 @@ def add(
     needs_pr,
     json_output,
 ):
-    """Add a new task."""
+    """Add a new task.
+
+    Project is auto-detected from cwd if not specified via -p/--project.
+    """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd if not provided
+    if not project:
+        project = get_project_from_cwd()
+        if not project:
+            console.print("[red]Error: No project specified and none detected from cwd.[/red]")
+            console.print("[dim]Use -p/--project to specify, or run from a directory with project-config.yaml.[/dim]")
+            sys.exit(1)
 
     # Ensure project is registered (prompts for prefix if new)
     ensure_project_exists(conn, project, prefix)

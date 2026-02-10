@@ -228,7 +228,7 @@ class TestTreeCommandOptions:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "test", "Test task"])
+            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
             assert result.exit_code == 0
 
             # Run tree
@@ -246,7 +246,7 @@ class TestTreeCommandOptions:
             # Create task with ref
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             result = runner.invoke(
-                main, ["add", "test", "Test task", "--ref", "linear:PROJ-1234"]
+                main, ["add", "Test task", "-p", "test", "--ref", "linear:PROJ-1234"]
             )
             assert result.exit_code == 0
 
@@ -264,11 +264,11 @@ class TestTreeCommandOptions:
 
             # Create parent and child tasks
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            result = runner.invoke(main, ["add", "test", "Parent task"])
+            result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
             parent_id = _extract_task_id(result.output)
 
             result = runner.invoke(
-                main, ["add", "test", "Child task", "--parent", parent_id]
+                main, ["add", "Child task", "-p", "test", "--parent", parent_id]
             )
             child_id = _extract_task_id(result.output)
 
@@ -287,16 +287,16 @@ class TestTreeCommandOptions:
 
             # Create 3-level hierarchy
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            result = runner.invoke(main, ["add", "test", "Level 0"])
+            result = runner.invoke(main, ["add", "Level 0", "-p", "test"])
             l0_id = _extract_task_id(result.output)
 
             result = runner.invoke(
-                main, ["add", "test", "Level 1", "--parent", l0_id]
+                main, ["add", "Level 1", "-p", "test", "--parent", l0_id]
             )
             l1_id = _extract_task_id(result.output)
 
             result = runner.invoke(
-                main, ["add", "test", "Level 2", "--parent", l1_id]
+                main, ["add", "Level 2", "-p", "test", "--parent", l1_id]
             )
 
             # Run tree with depth 1 - should show Level 0 and Level 1, not Level 2
@@ -316,7 +316,7 @@ class TestTreeCommandOptions:
             # Create task with ref
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             result = runner.invoke(
-                main, ["add", "test", "Test task", "--ref", "linear:PROJ-1234"]
+                main, ["add", "Test task", "-p", "test", "--ref", "linear:PROJ-1234"]
             )
 
             # Run tree with --no-refs
@@ -332,7 +332,7 @@ class TestTreeCommandOptions:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            result = runner.invoke(main, ["add", "test", "Test task"])
+            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
 
             # Run roadmap
             result = runner.invoke(main, ["roadmap", "-p", "test"])
@@ -352,7 +352,7 @@ class TestTreeCommandOptions:
             result = runner.invoke(
                 main,
                 [
-                    "add", "test", "Test task",
+                    "add", "Test task", "-p", "test",
                     "--needs-linear",
                     "--ref",
                     "linear:PROJ-1234",
@@ -380,7 +380,7 @@ class TestTreeCommandOptions:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             result = runner.invoke(
                 main,
-                ["add", "test", "Test task", "--needs-linear", "--needs-pr"],
+                ["add", "Test task", "-p", "test", "--needs-linear", "--needs-pr"],
             )
             assert result.exit_code == 0
             task_id = _extract_task_id(result.output)
@@ -397,7 +397,7 @@ class TestTreeCommandOptions:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            result = runner.invoke(main, ["add", "test", "Test task"])
+            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
             task_id = _extract_task_id(result.output)
 
             # Edit to add expectation
@@ -417,7 +417,7 @@ class TestTreeCommandOptions:
 
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             result = runner.invoke(
-                main, ["add", "test", "Test task", "--needs-linear"]
+                main, ["add", "Test task", "-p", "test", "--needs-linear"]
             )
             task_id = _extract_task_id(result.output)
 
