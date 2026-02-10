@@ -1,5 +1,7 @@
 """Bloon CLI main group definition."""
 
+from difflib import get_close_matches
+
 import click
 
 from bloon import __version__
@@ -90,12 +92,17 @@ class AliasedGroup(click.Group):
         try:
             return super().resolve_command(ctx, args)
         except click.UsageError as e:
-            # Check if this is a "No such command" error
             if "No such command" in str(e):
                 cmd_name = args[0] if args else "unknown"
-                # Provide helpful guidance
+                # Build candidate list from real commands + aliases
+                candidates = list(self.list_commands(ctx)) + list(self.ALIASES.keys())
+                matches = get_close_matches(cmd_name, candidates, n=3, cutoff=0.6)
+                hint = ""
+                if matches:
+                    suggestions = ", ".join(f"'{m}'" for m in matches)
+                    hint = f"\nDid you mean: {suggestions}\n"
                 raise click.UsageError(
-                    f"No such command '{cmd_name}'.\n\n"
+                    f"No such command '{cmd_name}'.\n{hint}\n"
                     f"Tip: Use /bloon to load the correct command reference.\n"
                     f"Run 'bloon --help' for available commands."
                 )

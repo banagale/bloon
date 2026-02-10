@@ -64,6 +64,25 @@ def test_help():
     assert "Cross-project task management" in result.output
 
 
+def test_did_you_mean_suggestion():
+    """Test fuzzy 'did you mean' suggestions for unknown commands."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["commet"])
+    assert result.exit_code != 0
+    assert "No such command 'commet'" in result.output
+    assert "Did you mean:" in result.output
+    assert "'comment'" in result.output
+
+
+def test_did_you_mean_no_match():
+    """Test that totally wrong commands don't show suggestions."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["xyzzzfoo"])
+    assert result.exit_code != 0
+    assert "No such command 'xyzzzfoo'" in result.output
+    assert "Did you mean:" not in result.output
+
+
 def test_add_basic():
     """Test adding a basic task with default prefix generation."""
     runner = CliRunner()
