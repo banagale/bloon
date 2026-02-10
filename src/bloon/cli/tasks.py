@@ -640,7 +640,8 @@ def list_cmd(
 
 
 @main.command()
-@click.option("-p", "--project", help="Filter by project")
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--owner", help="Filter by owner")
 @click.option("--tags", help="Filter by tags (comma-separated, matches any)")
 @click.option("--due-within", help="Filter by due date (e.g., 7d, 2w)")
@@ -649,13 +650,20 @@ def list_cmd(
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
-def ready(project, owner, tags, due_within, json_output, quiet, count, limit, all_worktrees):
+def ready(project, show_global, owner, tags, due_within, json_output, quiet, count, limit, all_worktrees):
     """Show tasks ready to work on (unblocked, not deferred).
 
-    By default, excludes tasks that are focused in other worktrees.
-    Use --all-worktrees to include them.
+    By default, auto-detects project from cwd.
+    Use --global to show all projects, or -p to specify one.
+    Excludes tasks focused in other worktrees (use --all-worktrees to include).
     """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd unless --global or -p specified
+    if not project and not show_global:
+        project = get_project_from_cwd()
 
     tag_list = tags.split(",") if tags else None
     due_days = parse_due_within(due_within) if due_within else None
@@ -720,13 +728,24 @@ def ready(project, owner, tags, due_within, json_output, quiet, count, limit, al
 
 
 @main.command()
-@click.option("-p", "--project", help="Filter by project")
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def blocked(project, json_output, quiet, limit):
-    """Show blocked tasks."""
+def blocked(project, show_global, json_output, quiet, limit):
+    """Show blocked tasks.
+
+    By default, auto-detects project from cwd.
+    Use --global to show all projects, or -p to specify one.
+    """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd unless --global or -p specified
+    if not project and not show_global:
+        project = get_project_from_cwd()
 
     tasks = get_blocked_tasks(conn, project=project)
 
@@ -1971,7 +1990,8 @@ def unlink(source_id, link_type, target_id):
 
 @main.command()
 @click.argument("query", required=False)
-@click.option("-p", "--project", help="Filter by project")
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Search all projects")
 @click.option(
     "--ref",
     "ref_pattern",
@@ -1981,8 +2001,11 @@ def unlink(source_id, link_type, target_id):
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def search(query, project, ref_pattern, has_attachments, json_output, quiet, limit):
+def search(query, project, show_global, ref_pattern, has_attachments, json_output, quiet, limit):
     """Search tasks by title and notes, or by ref pattern.
+
+    By default, auto-detects project from cwd.
+    Use --global to search all projects, or -p to specify one.
 
     Use --ref to find tasks by their external references (e.g., 'linear:PROJ-9008').
     Partial matching is supported (e.g., 'linear:PROJ' matches 'linear:PROJ-9008').
@@ -1990,7 +2013,13 @@ def search(query, project, ref_pattern, has_attachments, json_output, quiet, lim
     Use --has-attachments alone to list all tasks with attached files, or combine
     with QUERY/--ref to filter results to only tasks with attachments.
     """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd unless --global or -p specified
+    if not project and not show_global:
+        project = get_project_from_cwd()
 
     # Validate that either query or --ref is provided, but not both
     if ref_pattern and query:

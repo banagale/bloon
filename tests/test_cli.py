@@ -276,7 +276,7 @@ def test_add_and_done():
         assert "Completed" in result.output
 
         # Should not show in ready
-        result = runner.invoke(main, ["ready"])
+        result = runner.invoke(main, ["ready", "--global"])
         assert "Complete me" not in result.output
 
 
@@ -312,7 +312,7 @@ def test_ready_json_output():
         # Add a task first
         runner.invoke(main, ["add", "Ready JSON", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["ready", "--json"])
+        result = runner.invoke(main, ["ready", "--global", "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -364,7 +364,7 @@ def test_blocking():
         assert "blocked by" in result.output
 
         # Should show in blocked
-        result = runner.invoke(main, ["blocked"])
+        result = runner.invoke(main, ["blocked", "--global"])
         assert "Blockable task" in result.output
 
         # Unblock it
@@ -388,7 +388,7 @@ def test_search():
         runner.invoke(main, ["add", "Something else", "-p", "test"])
 
         # Search should find the right one
-        result = runner.invoke(main, ["search", "Find"])
+        result = runner.invoke(main, ["search", "Find", "--global"])
         assert result.exit_code == 0
         assert "Find me please" in result.output
         assert "Something else" not in result.output
@@ -415,18 +415,18 @@ def test_search_by_ref():
         assert result.exit_code == 0
 
         # Search by exact ref
-        result = runner.invoke(main, ["search", "--ref", "linear:PROJ-9008"])
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ-9008", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
         assert "Other task" not in result.output
 
         # Search by partial ref (just prefix and partial value)
-        result = runner.invoke(main, ["search", "--ref", "linear:PROJ"])
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
 
         # Search by ref type only
-        result = runner.invoke(main, ["search", "--ref", "linear:"])
+        result = runner.invoke(main, ["search", "--ref", "linear:", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
 
@@ -447,7 +447,7 @@ def test_search_by_ref_json():
         assert result.exit_code == 0
 
         # Search by ref with JSON output
-        result = runner.invoke(main, ["search", "--ref", "github:", "--json"])
+        result = runner.invoke(main, ["search", "--ref", "github:", "--global", "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -473,7 +473,7 @@ def test_search_by_ref_quiet():
         task_id = _extract_task_id(result.output)
 
         # Search by ref with quiet output
-        result = runner.invoke(main, ["search", "--ref", "url:", "-q"])
+        result = runner.invoke(main, ["search", "--ref", "url:", "--global", "-q"])
         assert result.exit_code == 0
         assert task_id in result.output
         # Quiet mode should not show title
@@ -524,7 +524,7 @@ def test_search_by_ref_no_match():
         assert result.exit_code == 0
 
         # Search for non-existent ref
-        result = runner.invoke(main, ["search", "--ref", "jira:TICKET-999"])
+        result = runner.invoke(main, ["search", "--ref", "jira:TICKET-999", "--global"])
         assert result.exit_code == 0
         assert "No tasks matching" in result.output
 
@@ -626,7 +626,7 @@ def test_filter_by_tags():
         runner.invoke(main, ["add", "Slow task", "-p", "test", "--tags", "research"])
 
         # Filter by tag
-        result = runner.invoke(main, ["ready", "--tags", "quick-win"])
+        result = runner.invoke(main, ["ready", "--global", "--tags", "quick-win"])
         assert "Quick task" in result.output
         assert "Slow task" not in result.output
 
