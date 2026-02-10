@@ -420,7 +420,7 @@ def test_hook_alignment_update_with_focus():
 
         with runner.isolated_filesystem(temp_dir=tmpdir):
             # Create a task and project
-            result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Extract task ID
