@@ -199,7 +199,10 @@ def add(
         project = get_project_from_cwd()
         if not project:
             console.print("[red]Error: No project specified and none detected from cwd.[/red]")
-            console.print("[dim]Use -p/--project to specify, or run from a directory with project-config.yaml.[/dim]")
+            console.print(
+                "[dim]Use -p/--project to specify, or run from a "
+                "directory with project-config.yaml.[/dim]"
+            )
             sys.exit(1)
 
     # Ensure project is registered (prompts for prefix if new)
@@ -650,7 +653,10 @@ def list_cmd(
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
-def ready(project, show_global, owner, tags, due_within, json_output, quiet, count, limit, all_worktrees):
+def ready(
+    project, show_global, owner, tags, due_within,
+    json_output, quiet, count, limit, all_worktrees,
+):
     """Show tasks ready to work on (unblocked, not deferred).
 
     By default, auto-detects project from cwd.
