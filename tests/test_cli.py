@@ -1,6 +1,7 @@
 """Tests for bloon CLI."""
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -64,6 +65,25 @@ def test_help():
     assert "Cross-project task management" in result.output
 
 
+def test_did_you_mean_suggestion():
+    """Test fuzzy 'did you mean' suggestions for unknown commands."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["commet"])
+    assert result.exit_code != 0
+    assert "No such command 'commet'" in result.output
+    assert "Did you mean:" in result.output
+    assert "'comment'" in result.output
+
+
+def test_did_you_mean_no_match():
+    """Test that totally wrong commands don't show suggestions."""
+    runner = CliRunner()
+    result = runner.invoke(main, ["xyzzzfoo"])
+    assert result.exit_code != 0
+    assert "No such command 'xyzzzfoo'" in result.output
+    assert "Did you mean:" not in result.output
+
+
 def test_add_basic():
     """Test adding a basic task with default prefix generation."""
     runner = CliRunner()
@@ -72,11 +92,55 @@ def test_add_basic():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Use --prefix to set prefix explicitly (matches default: first 2 chars)
-        result = runner.invoke(main, ["add", "test-project", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test-project", "--prefix", "te"])
         assert result.exit_code == 0
         # Prefix should be "te" as specified (matches default generation)
         assert "Created te-1:" in result.output
         assert "Test task" in result.output
+
+
+def test_add_cwd_auto_detect():
+    """Test that add auto-detects project from cwd via project-config.yaml."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project-config.yaml in tmpdir
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text("schema_version: 1\nrepo: myproject\n")
+
+        # Register project first
+        runner.invoke(main, ["project", "add", "myproject", "--prefix", "my"])
+
+        # Add task from within the project dir (no -p needed)
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["add", "Auto-detected task"])
+            assert result.exit_code == 0
+            assert "my-1" in result.output
+            assert "Auto-detected task" in result.output
+        finally:
+            os.chdir(prev_cwd)
+
+
+def test_add_no_project_errors():
+    """Test that add errors when no project specified and none detected."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Run from tmpdir with no project-config.yaml
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["add", "Orphan task"])
+            assert result.exit_code != 0
+            assert "No project specified" in result.output
+        finally:
+            os.chdir(prev_cwd)
 
 
 def test_add_with_options():
@@ -87,7 +151,7 @@ def test_add_with_options():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         result = runner.invoke(main, [
-            "add", "admin", "Complex task",
+            "add", "Complex task", "-p", "admin",
             "--prefix", "ad",  # Matches default: first 2 chars
             "--due", "2026-01-15",
             "--priority", "0",
@@ -107,7 +171,7 @@ def test_list_empty():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["list"])
+        result = runner.invoke(main, ["list", "--global"])
         # Should not error even if empty
         assert result.exit_code == 0
 
@@ -131,13 +195,46 @@ def test_add_and_list():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add task
-        result = runner.invoke(main, ["add", "myproject", "My task", "--prefix", "my"])
+        result = runner.invoke(main, ["add", "My task", "-p", "myproject", "--prefix", "my"])
         assert result.exit_code == 0
 
-        # List should show it
-        result = runner.invoke(main, ["list"])
+        # List with --global should show it (no cwd project match)
+        result = runner.invoke(main, ["list", "--global"])
         assert result.exit_code == 0
         assert "My task" in result.output
+
+
+def test_list_cwd_auto_detect():
+    """Test that list auto-detects project from cwd via project-config.yaml."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project-config.yaml in tmpdir
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text("schema_version: 1\nrepo: myproject\n")
+
+        # Add tasks in two projects
+        runner.invoke(main, ["add", "My task", "-p", "myproject", "--prefix", "my"])
+        runner.invoke(main, ["add", "Other task", "-p", "other", "--prefix", "ot"])
+
+        # List from within the project dir should only show myproject tasks
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["list"])
+            assert result.exit_code == 0
+            assert "My task" in result.output
+            assert "Other task" not in result.output
+        finally:
+            os.chdir(prev_cwd)
+
+        # List with --global should show both
+        result = runner.invoke(main, ["list", "--global"])
+        assert result.exit_code == 0
+        assert "My task" in result.output
+        assert "Other task" in result.output
 
 
 def test_add_and_show():
@@ -148,7 +245,7 @@ def test_add_and_show():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add task
-        result = runner.invoke(main, ["add", "test", "Show test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Show test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Extract ID from output
@@ -169,7 +266,7 @@ def test_add_and_done():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add task
-        result = runner.invoke(main, ["add", "test", "Complete me", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Complete me", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -179,7 +276,7 @@ def test_add_and_done():
         assert "Completed" in result.output
 
         # Should not show in ready
-        result = runner.invoke(main, ["ready"])
+        result = runner.invoke(main, ["ready", "--global"])
         assert "Complete me" not in result.output
 
 
@@ -190,7 +287,7 @@ def test_add_json_output():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "test", "JSON test", "--prefix", "te", "--json"])
+        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te", "--json"])
         assert result.exit_code == 0
 
         # Find the JSON part (skip "Registered project..." line if present)
@@ -213,9 +310,9 @@ def test_ready_json_output():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add a task first
-        runner.invoke(main, ["add", "test", "Ready JSON", "--prefix", "te"])
+        runner.invoke(main, ["add", "Ready JSON", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["ready", "--json"])
+        result = runner.invoke(main, ["ready", "--global", "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -231,15 +328,15 @@ def test_subtasks():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent
-        result = runner.invoke(main, ["add", "test", "Parent task", "--prefix", "te", "--tags", "epic"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--prefix", "te", "--tags", "epic"])
         assert result.exit_code == 0
         parent_id = _extract_task_id(result.output)
 
         # Create subtasks
-        result = runner.invoke(main, ["add", "test", "Subtask 1", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "test", "--parent", parent_id])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "test", "Subtask 2", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
         assert result.exit_code == 0
 
         # Show parent should list subtasks
@@ -258,7 +355,7 @@ def test_blocking():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Blockable task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Blockable task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Block it
@@ -267,7 +364,7 @@ def test_blocking():
         assert "blocked by" in result.output
 
         # Should show in blocked
-        result = runner.invoke(main, ["blocked"])
+        result = runner.invoke(main, ["blocked", "--global"])
         assert "Blockable task" in result.output
 
         # Unblock it
@@ -287,11 +384,11 @@ def test_search():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add tasks
-        runner.invoke(main, ["add", "test", "Find me please", "--prefix", "te"])
-        runner.invoke(main, ["add", "test", "Something else"])
+        runner.invoke(main, ["add", "Find me please", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Something else", "-p", "test"])
 
         # Search should find the right one
-        result = runner.invoke(main, ["search", "Find"])
+        result = runner.invoke(main, ["search", "Find", "--global"])
         assert result.exit_code == 0
         assert "Find me please" in result.output
         assert "Something else" not in result.output
@@ -306,7 +403,7 @@ def test_search_by_ref():
 
         # Create task with a ref
         result = runner.invoke(main, [
-            "add", "test", "Linear Issue Task",
+            "add", "Linear Issue Task", "-p", "test",
             "--prefix", "te",
             "--ref", "linear:PROJ-9008"
         ])
@@ -314,22 +411,22 @@ def test_search_by_ref():
         task_id = _extract_task_id(result.output)
 
         # Create another task without ref
-        result = runner.invoke(main, ["add", "test", "Other task"])
+        result = runner.invoke(main, ["add", "Other task", "-p", "test"])
         assert result.exit_code == 0
 
         # Search by exact ref
-        result = runner.invoke(main, ["search", "--ref", "linear:PROJ-9008"])
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ-9008", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
         assert "Other task" not in result.output
 
         # Search by partial ref (just prefix and partial value)
-        result = runner.invoke(main, ["search", "--ref", "linear:PROJ"])
+        result = runner.invoke(main, ["search", "--ref", "linear:PROJ", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
 
         # Search by ref type only
-        result = runner.invoke(main, ["search", "--ref", "linear:"])
+        result = runner.invoke(main, ["search", "--ref", "linear:", "--global"])
         assert result.exit_code == 0
         assert "Linear Issue Task" in result.output
 
@@ -343,14 +440,14 @@ def test_search_by_ref_json():
 
         # Create task with ref
         result = runner.invoke(main, [
-            "add", "test", "JSON Ref Task",
+            "add", "JSON Ref Task", "-p", "test",
             "--prefix", "te",
             "--ref", "github:banagale/bloon#42"
         ])
         assert result.exit_code == 0
 
         # Search by ref with JSON output
-        result = runner.invoke(main, ["search", "--ref", "github:", "--json"])
+        result = runner.invoke(main, ["search", "--ref", "github:", "--global", "--json"])
         assert result.exit_code == 0
 
         data = json.loads(result.output)
@@ -368,7 +465,7 @@ def test_search_by_ref_quiet():
 
         # Create task with ref
         result = runner.invoke(main, [
-            "add", "test", "Quiet Ref Task",
+            "add", "Quiet Ref Task", "-p", "test",
             "--prefix", "te",
             "--ref", "url:https://docs.example.com"
         ])
@@ -376,7 +473,7 @@ def test_search_by_ref_quiet():
         task_id = _extract_task_id(result.output)
 
         # Search by ref with quiet output
-        result = runner.invoke(main, ["search", "--ref", "url:", "-q"])
+        result = runner.invoke(main, ["search", "--ref", "url:", "--global", "-q"])
         assert result.exit_code == 0
         assert task_id in result.output
         # Quiet mode should not show title
@@ -392,14 +489,14 @@ def test_search_by_ref_with_project_filter():
 
         # Create tasks in different projects with same ref type
         result = runner.invoke(main, [
-            "add", "projecta", "Project A Task",
+            "add", "Project A Task", "-p", "projecta",
             "--prefix", "pa",
             "--ref", "linear:PROJ-100"
         ])
         assert result.exit_code == 0
 
         result = runner.invoke(main, [
-            "add", "projectb", "Project B Task",
+            "add", "Project B Task", "-p", "projectb",
             "--prefix", "pb",
             "--ref", "linear:PROJ-200"
         ])
@@ -421,13 +518,13 @@ def test_search_by_ref_no_match():
 
         # Create a task without the ref we'll search for
         result = runner.invoke(main, [
-            "add", "test", "Some Task",
+            "add", "Some Task", "-p", "test",
             "--prefix", "te"
         ])
         assert result.exit_code == 0
 
         # Search for non-existent ref
-        result = runner.invoke(main, ["search", "--ref", "jira:TICKET-999"])
+        result = runner.invoke(main, ["search", "--ref", "jira:TICKET-999", "--global"])
         assert result.exit_code == 0
         assert "No tasks matching" in result.output
 
@@ -464,7 +561,7 @@ def test_refs():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Ref test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Ref test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Add ref
@@ -488,7 +585,7 @@ def test_edit():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Edit me", "--prefix", "te", "--priority", "2"])
+        result = runner.invoke(main, ["add", "Edit me", "-p", "test", "--prefix", "te", "--priority", "2"])
         task_id = _extract_task_id(result.output)
 
         # Edit priority
@@ -508,8 +605,8 @@ def test_filter_by_project():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add tasks to different projects
-        runner.invoke(main, ["add", "admin", "Admin task", "--prefix", "ad"])
-        runner.invoke(main, ["add", "code", "Code task", "--prefix", "co"])
+        runner.invoke(main, ["add", "Admin task", "-p", "admin", "--prefix", "ad"])
+        runner.invoke(main, ["add", "Code task", "-p", "code", "--prefix", "co"])
 
         # Filter by project
         result = runner.invoke(main, ["list", "-p", "admin"])
@@ -525,11 +622,11 @@ def test_filter_by_tags():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add tasks with different tags
-        runner.invoke(main, ["add", "test", "Quick task", "--prefix", "te", "--tags", "quick-win"])
-        runner.invoke(main, ["add", "test", "Slow task", "--tags", "research"])
+        runner.invoke(main, ["add", "Quick task", "-p", "test", "--prefix", "te", "--tags", "quick-win"])
+        runner.invoke(main, ["add", "Slow task", "-p", "test", "--tags", "research"])
 
         # Filter by tag
-        result = runner.invoke(main, ["ready", "--tags", "quick-win"])
+        result = runner.invoke(main, ["ready", "--global", "--tags", "quick-win"])
         assert "Quick task" in result.output
         assert "Slow task" not in result.output
 
@@ -542,13 +639,13 @@ def test_filter_by_ref_type():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add tasks
-        result = runner.invoke(main, ["add", "test", "Task with PR", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Task with PR", "-p", "test", "--prefix", "te"])
         task_with_pr = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Task with branch"])
+        result = runner.invoke(main, ["add", "Task with branch", "-p", "test"])
         task_with_branch = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Task no ref"])
+        result = runner.invoke(main, ["add", "Task no ref", "-p", "test"])
         task_no_ref = _extract_task_id(result.output)
 
         # Add refs
@@ -943,7 +1040,7 @@ def test_cli_comment_add():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a task first
-        result = runner.invoke(main, ["add", "test", "Comment test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Comment test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -962,7 +1059,7 @@ def test_cli_comment_list():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and add comments
-        result = runner.invoke(main, ["add", "test", "Comment list test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Comment list test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "First comment"])
@@ -975,6 +1072,24 @@ def test_cli_comment_list():
         assert "Second comment" in result.output
 
 
+def test_cli_comments_alias():
+    """Test 'comments' plural alias resolves to 'comment' command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add a comment
+        result = runner.invoke(main, ["add", "Alias test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+        runner.invoke(main, ["comment", task_id, "Test comment"])
+
+        # 'comments' (plural) should work and list comments (no message = list mode)
+        result = runner.invoke(main, ["comments", task_id])
+        assert result.exit_code == 0
+        assert "Test comment" in result.output
+
+
 def test_cli_comment_list_json():
     """Test listing comments in JSON format."""
     runner = CliRunner()
@@ -983,7 +1098,7 @@ def test_cli_comment_list_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and add comment
-        result = runner.invoke(main, ["add", "test", "JSON comment test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "JSON comment test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "JSON test comment"])
@@ -1006,7 +1121,7 @@ def test_cli_comment_edit():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and add a comment
-        result = runner.invoke(main, ["add", "test", "Edit comment test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Edit comment test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["comment", task_id, "Original text"])
@@ -1035,7 +1150,7 @@ def test_cli_comment_edit_missing_text():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "test", "Edit no text test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Edit no text test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Try to edit without providing new text
@@ -1051,7 +1166,7 @@ def test_cli_comment_edit_not_found():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "test", "Edit not found test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Edit not found test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["comment", task_id, "--edit", "999", "New text"])
@@ -1067,7 +1182,7 @@ def test_cli_comment_delete():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and add a comment
-        result = runner.invoke(main, ["add", "test", "Delete comment test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Delete comment test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "To be deleted"])
@@ -1095,7 +1210,7 @@ def test_cli_comment_delete_not_found():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "test", "Delete not found test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Delete not found test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["comment", task_id, "--delete", "999"])
@@ -1110,7 +1225,7 @@ def test_cli_comment_list_shows_ids():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "test", "ID display test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "ID display test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "Test comment"])
@@ -1134,7 +1249,7 @@ def test_cli_log():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and add activity
-        result = runner.invoke(main, ["add", "test", "Log test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Log test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "A test comment"])
@@ -1154,7 +1269,7 @@ def test_cli_log_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Log JSON test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Log JSON test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         runner.invoke(main, ["comment", task_id, "Test comment"])
@@ -1176,10 +1291,10 @@ def test_cli_link_blocks():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks
-        result = runner.invoke(main, ["add", "test", "Blocker task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Blocker task", "-p", "test", "--prefix", "te"])
         task1 = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Blocked task"])
+        result = runner.invoke(main, ["add", "Blocked task", "-p", "test"])
         task2 = _extract_task_id(result.output)
 
         # Create link
@@ -1196,10 +1311,10 @@ def test_cli_link_relates_to():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks
-        result = runner.invoke(main, ["add", "test", "Task A", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
         task1 = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Task B"])
+        result = runner.invoke(main, ["add", "Task B", "-p", "test"])
         task2 = _extract_task_id(result.output)
 
         # Create link with hyphenated name
@@ -1217,10 +1332,10 @@ def test_cli_unlink():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks and link them
-        result = runner.invoke(main, ["add", "test", "Task 1", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
         task1 = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Task 2"])
+        result = runner.invoke(main, ["add", "Task 2", "-p", "test"])
         task2 = _extract_task_id(result.output)
 
         runner.invoke(main, ["link", task1, "blocks", task2])
@@ -1239,10 +1354,10 @@ def test_cli_show_displays_links():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks and link
-        result = runner.invoke(main, ["add", "test", "Blocker", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Blocker", "-p", "test", "--prefix", "te"])
         task1 = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Blocked"])
+        result = runner.invoke(main, ["add", "Blocked", "-p", "test"])
         task2 = _extract_task_id(result.output)
 
         runner.invoke(main, ["link", task1, "blocks", task2])
@@ -1269,7 +1384,7 @@ def test_cli_done_with_note():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Done note test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Done note test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Complete with note
@@ -1291,7 +1406,7 @@ def test_cli_done_git_context():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Git context test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Git context test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Complete - we're in a git repo so should capture context
@@ -1310,7 +1425,7 @@ def test_cli_done_no_git():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "No git test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "No git test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Complete with --no-git
@@ -1328,7 +1443,7 @@ def test_cli_done_wontfix():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create and complete with wontfix
-        result = runner.invoke(main, ["add", "test", "Wontfix test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Wontfix test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["done", task_id, "--wontfix", "--no-git"])
@@ -1352,10 +1467,10 @@ def test_cli_done_duplicate_of():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks
-        result = runner.invoke(main, ["add", "test", "Original task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Original task", "-p", "test", "--prefix", "te"])
         original_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Duplicate task"])
+        result = runner.invoke(main, ["add", "Duplicate task", "-p", "test"])
         dup_id = _extract_task_id(result.output)
 
         # Close as duplicate
@@ -1382,10 +1497,10 @@ def test_cli_ready_respects_task_links():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two tasks
-        result = runner.invoke(main, ["add", "test", "Blocker task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Blocker task", "-p", "test", "--prefix", "te"])
         blocker_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Blocked task"])
+        result = runner.invoke(main, ["add", "Blocked task", "-p", "test"])
         blocked_id = _extract_task_id(result.output)
 
         # Link them
@@ -1436,10 +1551,10 @@ def test_link_invalid_type():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks
-        result = runner.invoke(main, ["add", "test", "Task 1", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
         task1 = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Task 2"])
+        result = runner.invoke(main, ["add", "Task 2", "-p", "test"])
         task2 = _extract_task_id(result.output)
 
         # Try invalid link type
@@ -1806,7 +1921,7 @@ def test_cli_context_json():
 
         # Create task with some context
         result = runner.invoke(main, [
-            "add", "test", "Context test task",
+            "add", "Context test task", "-p", "test",
             "--prefix", "te",
             "--note", "This is a task note",
             "--done-when", "Tests pass"
@@ -1844,7 +1959,7 @@ def test_cli_context_markdown():
 
         # Create task
         result = runner.invoke(main, [
-            "add", "test", "Markdown context test",
+            "add", "Markdown context test", "-p", "test",
             "--prefix", "te",
             "--note", "Task notes here",
             "--done-when", "Feature complete"
@@ -1878,7 +1993,7 @@ def test_cli_context_with_refs():
 
         # Create task with ref
         result = runner.invoke(main, [
-            "add", "test", "Ref context test",
+            "add", "Ref context test", "-p", "test",
             "--prefix", "te",
             "--ref", "doc:/path/to/spec.md"
         ])
@@ -1916,7 +2031,7 @@ def test_cli_context_with_linear_ref_no_linearis():
 
         # Create task with linear ref
         result = runner.invoke(main, [
-            "add", "test", "Linear ref test",
+            "add", "Linear ref test", "-p", "test",
             "--prefix", "te",
             "--ref", "linear:PROJ-999"
         ])
@@ -2171,7 +2286,7 @@ def test_add_ref_with_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Ref desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Ref desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2194,7 +2309,7 @@ def test_add_ref_without_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Ref no desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Ref no desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2217,7 +2332,7 @@ def test_update_ref_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Update ref desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Update ref desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2243,7 +2358,7 @@ def test_show_displays_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Show desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Show desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2264,7 +2379,7 @@ def test_refs_json_includes_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with ref
-        result = runner.invoke(main, ["add", "test", "JSON desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "JSON desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2291,7 +2406,7 @@ def test_description_with_special_chars():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Special chars test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Special chars test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2314,7 +2429,7 @@ def test_description_with_pipe_character():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Pipe char test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Pipe char test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2336,7 +2451,7 @@ def test_empty_description_after_pipe():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Empty desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Empty desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2448,7 +2563,7 @@ def test_ref_positional_auto_detect():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Positional ref test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Positional ref test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2472,7 +2587,7 @@ def test_ref_positional_with_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Positional desc test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Positional desc test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2498,7 +2613,7 @@ def test_ref_positional_url_auto_detect():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "URL ref test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "URL ref test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2522,7 +2637,7 @@ def test_ref_positional_gh_number():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "GH ref test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "GH ref test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2548,7 +2663,7 @@ def test_add_with_link_alias():
         # Create task with --link
         result = runner.invoke(
             main,
-            ["add", "test", "Link alias test", "--prefix", "te", "--link", "linear:PROJ-789"],
+            ["add", "Link alias test", "-p", "test", "--prefix", "te", "--link", "linear:PROJ-789"],
         )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
@@ -2568,7 +2683,7 @@ def test_add_with_ref_auto_detect():
         # Create task with auto-detected ref
         result = runner.invoke(
             main,
-            ["add", "test", "Auto-detect ref test", "--prefix", "te", "--ref", "PROJ-456"],
+            ["add", "Auto-detect ref test", "-p", "test", "--prefix", "te", "--ref", "PROJ-456"],
         )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
@@ -2589,7 +2704,7 @@ def test_ref_option_add_still_works():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Old style ref test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Old style ref test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2607,7 +2722,7 @@ def test_ref_add_flag_takes_precedence_over_positional():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a task
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2636,7 +2751,7 @@ def test_move_task_basic():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create source task
-        result = runner.invoke(main, ["add", "source", "Moveable task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Moveable task", "-p", "source", "--prefix", "sr"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
         assert task_id == "sr-1"
@@ -2671,13 +2786,13 @@ def test_move_task_with_subtasks():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and subtasks
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "source", "--parent", parent_id])
         subtask1_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "source", "Subtask 2", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "source", "--parent", parent_id])
         subtask2_id = _extract_task_id(result.output)
 
         # Create target project
@@ -2709,7 +2824,7 @@ def test_move_task_preserves_refs():
 
         # Create task with ref
         result = runner.invoke(main, [
-            "add", "source", "Task with ref", "--prefix", "sr",
+            "add", "Task with ref", "-p", "source", "--prefix", "sr",
             "--ref", "linear:PROJ-123"
         ])
         task_id = _extract_task_id(result.output)
@@ -2735,7 +2850,7 @@ def test_move_task_preserves_comments():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "source", "Task with comment", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Task with comment", "-p", "source", "--prefix", "sr"])
         task_id = _extract_task_id(result.output)
 
         # Add comment
@@ -2848,7 +2963,7 @@ def test_move_to_nonexistent_project():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "source", "Test task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "source", "--prefix", "sr"])
         task_id = _extract_task_id(result.output)
 
         # Try to move to non-existent project
@@ -2901,9 +3016,9 @@ def test_move_json_output():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with subtask
-        result = runner.invoke(main, ["add", "source", "Parent", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
-        result = runner.invoke(main, ["add", "source", "Child", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Child", "-p", "source", "--parent", parent_id])
 
         # Create target and move with JSON output
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -2925,10 +3040,10 @@ def test_move_child_warns_about_parent():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and child
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "source", "Child task", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Child task", "-p", "source", "--parent", parent_id])
         child_id = _extract_task_id(result.output)
 
         # Create target project
@@ -2955,10 +3070,10 @@ def test_move_child_force_proceeds():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and child
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "source", "Child task", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Child task", "-p", "source", "--parent", parent_id])
         child_id = _extract_task_id(result.output)
 
         # Create target project
@@ -2978,10 +3093,10 @@ def test_move_parent_confirms_cascade():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and subtasks
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
-        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
-        runner.invoke(main, ["add", "source", "Subtask 2", "--parent", parent_id])
+        runner.invoke(main, ["add", "Subtask 1", "-p", "source", "--parent", parent_id])
+        runner.invoke(main, ["add", "Subtask 2", "-p", "source", "--parent", parent_id])
 
         # Create target project
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -2994,9 +3109,9 @@ def test_move_parent_confirms_cascade():
 
         # Move parent - decline with 'n'
         # (need new tasks since previous ones moved)
-        result = runner.invoke(main, ["add", "source", "Parent 2"])
+        result = runner.invoke(main, ["add", "Parent 2", "-p", "source"])
         parent2_id = _extract_task_id(result.output)
-        runner.invoke(main, ["add", "source", "Sub A", "--parent", parent2_id])
+        runner.invoke(main, ["add", "Sub A", "-p", "source", "--parent", parent2_id])
 
         result = runner.invoke(main, ["move", parent2_id, "target"], input="n\n")
         assert result.exit_code == 0
@@ -3014,9 +3129,9 @@ def test_move_parent_yes_skips_confirm():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and subtask
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
-        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+        runner.invoke(main, ["add", "Subtask 1", "-p", "source", "--parent", parent_id])
 
         # Create target project
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -3037,9 +3152,9 @@ def test_move_parent_json_skips_confirm():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent and subtask
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
-        runner.invoke(main, ["add", "source", "Subtask 1", "--parent", parent_id])
+        runner.invoke(main, ["add", "Subtask 1", "-p", "source", "--parent", parent_id])
 
         # Create target project
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -3059,7 +3174,7 @@ def test_move_leaf_no_prompt():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a standalone task
-        result = runner.invoke(main, ["add", "source", "Leaf task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Leaf task", "-p", "source", "--prefix", "sr"])
         task_id = _extract_task_id(result.output)
 
         # Create target project
@@ -3079,8 +3194,8 @@ def test_add_with_moved_parent_alias():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create source and target projects
-        runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
-        result = runner.invoke(main, ["add", "source", "Parent task", "--prefix", "sr"])
+        runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "source", "--prefix", "sr"])
         parent_id = _extract_task_id(result.output)
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
 
@@ -3096,7 +3211,7 @@ def test_add_with_moved_parent_alias():
         assert new_parent_id != parent_id
 
         # Now add a child using the OLD (aliased) parent ID
-        result = runner.invoke(main, ["add", "target", "Child task", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Child task", "-p", "target", "--parent", parent_id])
         assert result.exit_code == 0
         child_id = _extract_task_id(result.output)
 
@@ -3117,13 +3232,13 @@ def test_add_inherits_project_from_parent():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create two projects
-        runner.invoke(main, ["add", "alpha", "Parent task", "--prefix", "al"])
-        result = runner.invoke(main, ["add", "alpha", "Parent task", "--prefix", "al"])
+        runner.invoke(main, ["add", "Parent task", "-p", "alpha", "--prefix", "al"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "alpha", "--prefix", "al"])
         parent_id = _extract_task_id(result.output)
         runner.invoke(main, ["project", "add", "beta", "--prefix", "bt"])
 
         # Add child specifying wrong project - should auto-correct to alpha
-        result = runner.invoke(main, ["add", "beta", "Child task", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Child task", "-p", "beta", "--parent", parent_id])
         assert result.exit_code == 0
         assert "creating task there instead of beta" in result.output
         child_id = _extract_task_id(result.output)
@@ -3151,10 +3266,10 @@ def test_list_format_markdown():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks
-        result = runner.invoke(main, ["add", "test", "Task one", "--prefix", "te", "--priority", "1"])
+        result = runner.invoke(main, ["add", "Task one", "-p", "test", "--prefix", "te", "--priority", "1"])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "test", "Task two", "--priority", "2", "--tags", "feature,urgent"])
+        result = runner.invoke(main, ["add", "Task two", "-p", "test", "--priority", "2", "--tags", "feature,urgent"])
         assert result.exit_code == 0
 
         # Export as markdown
@@ -3179,7 +3294,7 @@ def test_list_format_csv():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "CSV task", "--prefix", "te", "--priority", "1"])
+        result = runner.invoke(main, ["add", "CSV task", "-p", "test", "--prefix", "te", "--priority", "1"])
         assert result.exit_code == 0
 
         # Export as CSV
@@ -3210,7 +3325,7 @@ def test_list_format_csv_escapes_commas():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with comma in title
-        result = runner.invoke(main, ["add", "test", "Task with, comma, in title", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Task with, comma, in title", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Export as CSV
@@ -3230,7 +3345,7 @@ def test_list_format_csv_multiline_notes():
 
         # Create task with multi-line note
         result = runner.invoke(main, [
-            "add", "test", "Multi-line note task",
+            "add", "Multi-line note task", "-p", "test",
             "--prefix", "te",
             "--note", "Line one\nLine two\nLine three"
         ])
@@ -3253,7 +3368,7 @@ def test_list_format_json_alias():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "JSON test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "JSON test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Export with --format json
@@ -3279,7 +3394,7 @@ def test_list_format_md_alias():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Markdown test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Markdown test", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Export with --format md
@@ -3312,10 +3427,10 @@ def test_markdown_groups_by_status():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks with different statuses
-        result = runner.invoke(main, ["add", "test", "Open task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Open task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "test", "Done task"])
+        result = runner.invoke(main, ["add", "Done task", "-p", "test"])
         assert result.exit_code == 0
         done_task_id = _extract_task_id(result.output)
 
@@ -3344,7 +3459,7 @@ def test_markdown_special_chars_in_title():
 
         # Create task with special characters
         result = runner.invoke(main, [
-            "add", "test", "Task with #hashtag and *asterisks* and [brackets]", "--prefix", "te"
+            "add", "Task with #hashtag and *asterisks* and [brackets]", "-p", "test", "--prefix", "te"
         ])
         assert result.exit_code == 0
 
@@ -3393,7 +3508,7 @@ def test_markdown_special_chars_in_title():
 
         # Create task with special markdown characters in title
         result = runner.invoke(
-            main, ["add", "test", "Fix #123 bug & update *README*", "--prefix", "te"]
+            main, ["add", "Fix #123 bug & update *README*", "-p", "test", "--prefix", "te"]
         )
         assert result.exit_code == 0
 
@@ -3413,9 +3528,9 @@ def test_list_sort_newest():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks in order
-        runner.invoke(main, ["add", "test", "First task", "--prefix", "te"])
-        runner.invoke(main, ["add", "test", "Second task"])
-        runner.invoke(main, ["add", "test", "Third task"])
+        runner.invoke(main, ["add", "First task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Second task", "-p", "test"])
+        runner.invoke(main, ["add", "Third task", "-p", "test"])
 
         # Get with --sort newest
         result = runner.invoke(main, ["list", "-p", "test", "--sort", "newest", "--json"])
@@ -3435,9 +3550,9 @@ def test_list_sort_priority_desc():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks with different priorities
-        runner.invoke(main, ["add", "test", "P0 task", "--prefix", "te", "--priority", "0"])
-        runner.invoke(main, ["add", "test", "P2 task", "--priority", "2"])
-        runner.invoke(main, ["add", "test", "P3 task", "--priority", "3"])
+        runner.invoke(main, ["add", "P0 task", "-p", "test", "--prefix", "te", "--priority", "0"])
+        runner.invoke(main, ["add", "P2 task", "-p", "test", "--priority", "2"])
+        runner.invoke(main, ["add", "P3 task", "-p", "test", "--priority", "3"])
 
         # Get with --sort priority:desc
         result = runner.invoke(main, ["list", "-p", "test", "--sort", "priority:desc", "--json"])
@@ -3457,10 +3572,10 @@ def test_list_sort_status():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks with different statuses
-        runner.invoke(main, ["add", "test", "Done task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Done task", "-p", "test", "--prefix", "te"])
         runner.invoke(main, ["done", "te-1"])
-        runner.invoke(main, ["add", "test", "Open task"])
-        runner.invoke(main, ["add", "test", "In progress task"])
+        runner.invoke(main, ["add", "Open task", "-p", "test"])
+        runner.invoke(main, ["add", "In progress task", "-p", "test"])
         runner.invoke(main, ["edit", "te-3", "--status", "in_progress"])
 
         # Get with --sort status (include done tasks)
@@ -3506,9 +3621,9 @@ def test_list_sort_due():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks with and without due dates
-        runner.invoke(main, ["add", "test", "No due date", "--prefix", "te"])
-        runner.invoke(main, ["add", "test", "Due later", "--due", "2026-12-31"])
-        runner.invoke(main, ["add", "test", "Due soon", "--due", "2026-01-15"])
+        runner.invoke(main, ["add", "No due date", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Due later", "-p", "test", "--due", "2026-12-31"])
+        runner.invoke(main, ["add", "Due soon", "-p", "test", "--due", "2026-01-15"])
 
         result = runner.invoke(main, ["list", "-p", "test", "--sort", "due", "--json"])
         assert result.exit_code == 0
@@ -3533,7 +3648,7 @@ def test_attachment_add_basic():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a task first
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -3556,7 +3671,7 @@ def test_attachment_list_task():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "test.txt"
@@ -3578,7 +3693,7 @@ def test_attachment_list_all():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "test.txt"
@@ -3600,7 +3715,7 @@ def test_attachment_remove():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "test.txt"
@@ -3627,7 +3742,7 @@ def test_attachment_export():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "test.txt"
@@ -3656,7 +3771,7 @@ def test_attachment_show():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and attach file
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         test_file = Path(tmpdir) / "test.txt"
@@ -3701,7 +3816,7 @@ def test_status_basic():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a task
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Run status
@@ -3720,7 +3835,7 @@ def test_status_json():
 
         # Create a P0 task
         result = runner.invoke(main, [
-            "add", "test", "Critical task",
+            "add", "Critical task", "-p", "test",
             "--prefix", "te",
             "--priority", "0"
         ])
@@ -3753,13 +3868,13 @@ def test_status_with_umbrella_task():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent task with subtasks
-        result = runner.invoke(main, ["add", "test", "Parent task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--prefix", "te"])
         parent_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Subtask 1", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 1", "-p", "test", "--parent", parent_id])
         sub1_id = _extract_task_id(result.output)
 
-        result = runner.invoke(main, ["add", "test", "Subtask 2", "--parent", parent_id])
+        result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
         sub2_id = _extract_task_id(result.output)
 
         # Complete one subtask
@@ -3837,7 +3952,7 @@ def test_project_delete_with_tasks_blocked():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a project and add a task
-        result = runner.invoke(main, ["add", "testproj", "Test task", "--prefix", "tp"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "testproj", "--prefix", "tp"])
         assert result.exit_code == 0
 
         # Try to delete without --force
@@ -3859,9 +3974,9 @@ def test_project_delete_with_tasks_force():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a project and add tasks
-        result = runner.invoke(main, ["add", "testproj", "Task 1", "--prefix", "tp"])
+        result = runner.invoke(main, ["add", "Task 1", "-p", "testproj", "--prefix", "tp"])
         assert result.exit_code == 0
-        result = runner.invoke(main, ["add", "testproj", "Task 2"])
+        result = runner.invoke(main, ["add", "Task 2", "-p", "testproj"])
         assert result.exit_code == 0
 
         # Delete with --force and --yes
@@ -3917,11 +4032,11 @@ def test_project_rename_basic():
         result = runner.invoke(main, ["project", "add", "oldname", "--prefix", "ol"])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "oldname", "Task 1"])
+        result = runner.invoke(main, ["add", "Task 1", "-p", "oldname"])
         assert result.exit_code == 0
         assert "ol-1" in result.output
 
-        result = runner.invoke(main, ["add", "oldname", "Task 2"])
+        result = runner.invoke(main, ["add", "Task 2", "-p", "oldname"])
         assert result.exit_code == 0
         assert "ol-2" in result.output
 
@@ -3974,11 +4089,11 @@ def test_project_rename_with_subtasks():
         result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "proj", "Parent task"])
+        result = runner.invoke(main, ["add", "Parent task", "-p", "proj"])
         assert result.exit_code == 0
         assert "pr-1" in result.output
 
-        result = runner.invoke(main, ["add", "proj", "Child task", "--parent", "pr-1"])
+        result = runner.invoke(main, ["add", "Child task", "-p", "proj", "--parent", "pr-1"])
         assert result.exit_code == 0
         assert "pr-2" in result.output
 
@@ -4122,7 +4237,7 @@ def test_project_rename_json_output():
         # Create project and task
         result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
         assert result.exit_code == 0
-        result = runner.invoke(main, ["add", "proj", "Task"])
+        result = runner.invoke(main, ["add", "Task", "-p", "proj"])
         assert result.exit_code == 0
 
         # Rename with JSON output
@@ -4153,7 +4268,7 @@ def test_project_rename_same_name_different_prefix():
         # Create project and task
         result = runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"])
         assert result.exit_code == 0
-        result = runner.invoke(main, ["add", "proj", "Task"])
+        result = runner.invoke(main, ["add", "Task", "-p", "proj"])
         assert result.exit_code == 0
 
         # Rename with same name but different prefix
@@ -4314,7 +4429,7 @@ def test_alias_cli_show_redirect():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create and move task
-        result = runner.invoke(main, ["add", "source", "Redirect task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Redirect task", "-p", "source", "--prefix", "sr"])
         assert result.exit_code == 0
 
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -4344,7 +4459,7 @@ def test_alias_cli_update_via_old_id():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create and move task
-        result = runner.invoke(main, ["add", "source", "Update via alias", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Update via alias", "-p", "source", "--prefix", "sr"])
         assert result.exit_code == 0
 
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])
@@ -4369,7 +4484,7 @@ def test_alias_cli_show_formerly():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create and move task
-        result = runner.invoke(main, ["add", "source", "Formerly task", "--prefix", "sr"])
+        result = runner.invoke(main, ["add", "Formerly task", "-p", "source", "--prefix", "sr"])
         assert result.exit_code == 0
 
         runner.invoke(main, ["project", "add", "target", "--prefix", "tg"])

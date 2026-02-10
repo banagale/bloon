@@ -534,7 +534,7 @@ def test_cli_session_start():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
         # Start session
@@ -578,7 +578,7 @@ def test_cli_session_end():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and start session
-        runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         runner.invoke(
             main,
             ["session", "start", "te-1", "--session-id", "end-test-session"],
@@ -608,7 +608,7 @@ def test_cli_session_list():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and sessions
-        runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         runner.invoke(main, ["session", "start", "te-1", "--session-id", "list-sess-1"])
         runner.invoke(main, ["session", "start", "te-1", "--session-id", "list-sess-2"])
 
@@ -632,7 +632,7 @@ def test_cli_time():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
 
         # Create completed session directly in DB
         conn = get_connection(db_path)
@@ -666,7 +666,7 @@ def test_cli_focus_unfocus():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        runner.invoke(main, ["add", "test", "Focus task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
 
         # Focus on task
         result = runner.invoke(main, ["focus", "te-1"])
@@ -694,7 +694,7 @@ def test_cli_focus_json():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "test", "JSON focus task", "--prefix", "te"])
+        runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
 
         result = runner.invoke(main, ["focus", "te-1", "--json"])
         assert result.exit_code == 0
@@ -711,7 +711,7 @@ def test_cli_session_update():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task and session
-        runner.invoke(main, ["add", "test", "Update task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Update task", "-p", "test", "--prefix", "te"])
         runner.invoke(main, ["session", "start", "--session-id", "update-sess-1"])
 
         # Update session to link to task
@@ -765,7 +765,7 @@ def test_cli_session_check_with_interrupted():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        runner.invoke(main, ["add", "test", "Interrupted task", "--prefix", "te"])
+        runner.invoke(main, ["add", "Interrupted task", "-p", "test", "--prefix", "te"])
 
         # Create an old session without ended_at (simulates crash)
         conn = get_connection(db_path)
@@ -797,8 +797,8 @@ def test_cli_session_check_filters_by_task():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks
-        runner.invoke(main, ["add", "test", "Task 1", "--prefix", "te"])
-        runner.invoke(main, ["add", "test", "Task 2"])
+        runner.invoke(main, ["add", "Task 1", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["add", "Task 2", "-p", "test"])
 
         # Create old sessions for both tasks
         conn = get_connection(db_path)
@@ -846,7 +846,7 @@ def test_task_created_in_session_captured():
         }
 
         # Create task with CLAUDE_SESSION_ID in environment
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Verify in database
@@ -867,7 +867,7 @@ def test_task_created_in_session_null_when_no_env():
         runner.env = {"BLOON_DB_PATH": str(db_path), "CLAUDE_SESSION_ID": ""}
 
         # Create task without session ID
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Verify in database - should be NULL (empty string also stored as NULL)
@@ -891,7 +891,7 @@ def test_task_created_in_session_shown_in_show_output():
         }
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Show task - should display Created in:
@@ -916,7 +916,7 @@ def test_task_created_in_session_in_json_output():
         assert result.exit_code == 0
 
         # Create task
-        result = runner.invoke(main, ["add", "test", "Test task", "--json"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["created_in_session"] == "json-session-456"

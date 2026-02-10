@@ -61,7 +61,7 @@ task:
         # Create project and task in database
         result = runner.invoke(
             main,
-            ["add", "test-project", "Test task", "--prefix", "tp"],
+            ["add", "Test task", "-p", "test-project", "--prefix", "tp"],
         )
         assert result.exit_code == 0
 
@@ -88,7 +88,7 @@ repo: test-project
 
         result = runner.invoke(
             main,
-            ["add", "test-project", "Test task", "--prefix", "tp"],
+            ["add", "Test task", "-p", "test-project", "--prefix", "tp"],
         )
 
         result = runner.invoke(main, ["init", "--no-focus", "--json"])
@@ -111,7 +111,7 @@ task:
 
         result = runner.invoke(
             main,
-            ["add", "test-project", "Test task", "--prefix", "tp"],
+            ["add", "Test task", "-p", "test-project", "--prefix", "tp"],
         )
 
         result = runner.invoke(main, ["init", "--json"])
@@ -150,13 +150,13 @@ repo: test-project
         # Create P2 task first
         runner.invoke(
             main,
-            ["add", "test-project", "Low priority", "--prefix", "tp", "--priority", "2"],
+            ["add", "Low priority", "-p", "test-project", "--prefix", "tp", "--priority", "2"],
         )
 
         # Create P1 task second
         runner.invoke(
             main,
-            ["add", "test-project", "High priority", "--priority", "1"],
+            ["add", "High priority", "-p", "test-project", "--priority", "1"],
         )
 
         result = runner.invoke(main, ["init", "--json"])
@@ -179,15 +179,15 @@ repo: test-project
         # Create tasks with different priorities
         runner.invoke(
             main,
-            ["add", "test-project", "P1 task", "--prefix", "tp", "--priority", "1"],
+            ["add", "P1 task", "-p", "test-project", "--prefix", "tp", "--priority", "1"],
         )
         runner.invoke(
             main,
-            ["add", "test-project", "P2 task 1", "--priority", "2"],
+            ["add", "P2 task 1", "-p", "test-project", "--priority", "2"],
         )
         runner.invoke(
             main,
-            ["add", "test-project", "P2 task 2", "--priority", "2"],
+            ["add", "P2 task 2", "-p", "test-project", "--priority", "2"],
         )
 
         result = runner.invoke(main, ["init", "--json"])
