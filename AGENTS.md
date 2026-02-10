@@ -28,6 +28,25 @@ The CLI accepts common variations:
 
 But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
 
+## Project Auto-Detection
+
+Most commands auto-detect the current project from `project-config.yaml` in the working directory (or ancestor dirs). This means running bloon from within a project directory scopes results automatically.
+
+```bash
+# From within ~/code/projects/myproject/ (has project-config.yaml with repo: myproject)
+bloon add "Fix the bug"              # Creates task in myproject
+bloon list                           # Shows myproject tasks only
+bloon ready                          # Shows myproject ready tasks
+bloon search "auth"                  # Searches myproject tasks
+
+# Override with explicit project or --global
+bloon add "Fix the bug" -p other     # Creates in 'other' project
+bloon list --global                  # Shows all projects
+bloon list -p other                  # Shows 'other' project tasks
+```
+
+Commands with cwd auto-detection: `add`, `list`, `ready`, `blocked`, `search`, `tree`, `status`, `sync`.
+
 **Do not build backward compatibility.**
 
 **Do not create PRs.** Commit directly to main. Do not create PRs or feature branches unless specifically requested.
@@ -187,15 +206,17 @@ def test_example():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Your test code here...
-        result = runner.invoke(main, ["add", "test", "Test task", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 ```
 
 **Key requirements:**
 1. Create a temp directory with `tempfile.TemporaryDirectory()`
 2. Set `BLOON_DB_PATH` in `runner.env` to point to a temp DB
-3. Use `--prefix` when creating tasks in a new project (avoids interactive prompt)
-4. Use `_extract_task_id(result.output)` to parse task IDs (handles "Registered project" messages)
+3. Use `-p <project>` to specify project (it's a flag, not positional)
+4. Use `--prefix` when creating tasks in a new project (avoids interactive prompt)
+5. Use `_extract_task_id(result.output)` to parse task IDs (handles "Registered project" messages)
+6. Use `--global` on `list`, `ready`, `blocked`, `search` when testing cross-project (cwd auto-detects "bloon" project)
 
 ## Commit Guidelines
 
