@@ -124,8 +124,8 @@ Worktrees:
 By default, `bloon ready` excludes tasks focused in other worktrees. This prevents accidentally working on the same task in multiple worktrees.
 
 ```bash
-bloon ready -p PROJECT              # Excludes tasks focused elsewhere
-bloon ready --all-worktrees         # Include all tasks
+bloon ready                         # Auto-detects project, excludes tasks focused elsewhere
+bloon ready --all-worktrees         # Include tasks focused in other worktrees
 ```
 
 **Focus is per-worktree:**
@@ -148,11 +148,12 @@ bloon project rename OLD_NAME NEW_NAME   # Rename project and migrate task IDs
 bloon project rename OLD NEW --prefix xx # Rename with custom prefix
 ```
 
-**Add a task (project required):**
+**Add a task:**
 ```bash
-bloon add projectname "Task title" --priority 1
-bloon add projectname "Task title" --priority p1   # also valid
-bloon add projectname "Task title" --priority high # also valid
+bloon add "Task title" --priority 1                # project auto-detected from cwd
+bloon add "Task title" -p projectname --priority 1 # explicit project
+bloon add "Task title" --priority p1               # also valid
+bloon add "Task title" --priority high             # also valid
 ```
 
 **Priority formats (all equivalent):**
@@ -165,11 +166,12 @@ bloon add projectname "Task title" --priority high # also valid
 - `bloon projects` → `bloon project list`
 - `bloon tasks` → `bloon list`
 - `bloon ls` → `bloon list`
+- `bloon comments` → `bloon comment` (defaults to listing)
 - `bloon roadmap` → `bloon tree` (with refs shown by default)
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add client "Fix login button alignment" --priority p1 --note "Noticed during QA review"
+bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed during QA review"
 ```
 
 ## Core Commands
@@ -177,16 +179,20 @@ bloon add client "Fix login button alignment" --priority p1 --note "Noticed duri
 ### View ready tasks
 
 ```bash
-bloon ready -p PROJECT              # Tasks ready to work on
-bloon ready -p PROJECT --json       # JSON output for parsing
+bloon ready                         # Auto-detects project from cwd
+bloon ready -p PROJECT              # Explicit project
+bloon ready --global                # All projects
+bloon ready --json                  # JSON output for parsing
 bloon ready --all-worktrees         # Include tasks focused in other worktrees
 ```
 
-By default, `bloon ready` excludes tasks that are focused in other worktrees (multi-worktree awareness). Use `--all-worktrees` to include them.
+By default, `bloon ready` auto-detects the project from cwd and excludes tasks focused in other worktrees. Use `--global` for all projects, `--all-worktrees` to include tasks focused elsewhere.
 
 ### List by priority
 
 ```bash
+bloon list                          # Auto-detects project from cwd
+bloon list --global                 # All projects
 bloon list -p PROJECT --priority 0  # P0 - critical
 bloon list -p PROJECT --priority 1  # P1 - high
 bloon list -p PROJECT --all         # Include done/archived
@@ -213,11 +219,12 @@ bloon list --sort title            # Alphabetical
 ### Add a task
 
 ```bash
-bloon add PROJECT "Task title" --priority 1 --tags feature,urgent
+bloon add "Task title" --priority 1 --tags feature,urgent    # project from cwd
+bloon add "Task title" -p PROJECT --priority 1               # explicit project
 ```
 
 **Flag reference:**
-- `PROJECT` - Project name (first positional argument, required)
+- `-p/--project` - Project name (auto-detected from cwd if omitted)
 - `--priority 0-3` - Priority level (0=critical, 3=low)
 - `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
 - `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
@@ -229,7 +236,7 @@ bloon add PROJECT "Task title" --priority 1 --tags feature,urgent
 When creating tasks, include the session ID for future context retrieval:
 
 ```bash
-bloon add PROJECT "Task title" --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
+bloon add "Task title" --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
 ```
 
 This enables:
@@ -248,7 +255,9 @@ bloon done bl-xxxx --note "Merged in PR #123"
 ### Search tasks
 
 ```bash
-bloon search "keyword" -p PROJECT
+bloon search "keyword"              # Auto-detects project from cwd
+bloon search "keyword" --global     # Search all projects
+bloon search "keyword" -p PROJECT   # Explicit project
 bloon search --has-attachments      # All tasks with attachments
 bloon search "keyword" --has-attachments  # Search + filter by attachments
 ```
@@ -311,7 +320,9 @@ Refs display in compact format: `(PROJ-XXX/#PR)` - Linear ID and PR number.
 bloon block bl-xxxx --by bl-yyyy       # Block by another task
 bloon block bl-xxxx --by "PR review"   # Block by external dependency
 bloon unblock bl-xxxx --from bl-yyyy   # Remove blocker
-bloon blocked -p PROJECT               # Show blocked tasks
+bloon blocked                              # Auto-detects project from cwd
+bloon blocked --global                     # All projects
+bloon blocked -p PROJECT                   # Explicit project
 ```
 
 **IMPORTANT: Use the `blocked_by` field correctly**
@@ -341,8 +352,8 @@ bloon comment pd-10 "Waiting for auth refactor in pd-9 before proceeding"
 - **Use both** when you need trackable blocking + additional context
 
 **Benefits of using `blocked_by` correctly:**
-- `bloon blocked -p PROJECT` shows all blocked tasks automatically
-- `bloon ready -p PROJECT` excludes blocked tasks from ready queue
+- `bloon blocked` shows all blocked tasks automatically
+- `bloon ready` excludes blocked tasks from ready queue
 - Dependency chains are visible and trackable
 - Unblocking is automatic when blocker task is completed
 
@@ -403,11 +414,11 @@ bloon gc --attachments --dry-run # Preview what would be removed
 ### Daily standup
 
 ```bash
-# What's ready to work on?
-bloon ready -p PROJECT
+# What's ready to work on? (auto-detects project from cwd)
+bloon ready
 
 # What's blocked?
-bloon blocked -p PROJECT
+bloon blocked
 ```
 
 ### After completing work
@@ -417,14 +428,14 @@ bloon blocked -p PROJECT
 bloon done bl-xxxx --note "Completed in commit abc123"
 
 # If task spawned follow-up work
-bloon add PROJECT "Follow-up: address edge case" --priority 2 --tags followup
+bloon add "Follow-up: address edge case" --priority 2 --tags followup
 ```
 
 ### Triaging new work
 
 ```bash
 # Add with appropriate priority
-bloon add PROJECT "Bug: login fails on Safari" --priority 1 --tags bug,auth
+bloon add "Bug: login fails on Safari" --priority 1 --tags bug,auth
 
 # If blocked by something
 bloon block bl-NEW --by "waiting for API team"
@@ -440,7 +451,7 @@ echo '[
   {"title": "Task 1", "priority": 1, "tags": "tag1,tag2"},
   {"title": "Task 2", "priority": 2, "parent": "bl-xxxx"},
   {"title": "Task 3", "note": "Details here"}
-]' | bloon bulk-add PROJECT
+]' | bloon bulk-add -p PROJECT
 
 # Supported fields: title (required), priority, due, defer, owner, tags, parent, note, done_when
 ```
@@ -464,28 +475,28 @@ done
 Use `--format` or `--json` for different output formats:
 
 ```bash
-# Human-readable table (default)
-bloon list -p PROJECT
+# Human-readable table (default, auto-detects project from cwd)
+bloon list
 
 # Markdown (for documentation, reports)
-bloon list -p PROJECT --format markdown > tasks.md
-bloon list -p PROJECT --format md          # alias
+bloon list --format markdown > tasks.md
+bloon list --format md          # alias
 
 # CSV (for spreadsheets, data analysis)
-bloon list -p PROJECT --format csv > tasks.csv
+bloon list --format csv > tasks.csv
 
 # JSON for AI/scripting
-bloon list -p PROJECT --json
-bloon list -p PROJECT --format json        # equivalent
+bloon list --json
+bloon list --format json        # equivalent
 
 # Get task IDs for scripting
-bloon ready -p PROJECT --json | jq -r '.[].id'
+bloon ready --json | jq -r '.[].id'
 
 # Get P0 count
-bloon list -p PROJECT --priority 0 --json | jq 'length'
+bloon list --priority 0 --json | jq 'length'
 
 # Find tasks by tag
-bloon list -p PROJECT --json | jq '[.[] | select(.tags | contains(["linux"]))]'
+bloon list --json | jq '[.[] | select(.tags | contains(["linux"]))]'
 ```
 
 **Note:** `--format` and `--json` are mutually exclusive. Use `--json` for backward compatibility or `--format json` explicitly.
@@ -507,14 +518,14 @@ When a Bloon command fails due to a missing option that seems like a reasonable 
 # If you tried: bloon list --limit 5
 # And got: Error: No such option: --limit
 # Suggest:
-bloon add bloon "Add --limit option to list command" --priority 2 --tags "ux,cli" \
+bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,cli" \
   --note "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
 ```
 
 **When to suggest:**
 - The option follows common CLI conventions (--limit, --format, --dry-run, etc.)
 - The feature would be genuinely useful
-- No existing task covers it: `bloon search "option-name" -p bloon`
+- No existing task covers it: `bloon search "option-name"`
 
 **When NOT to suggest:**
 - Typos or user error (--tag vs --tags)
@@ -613,7 +624,7 @@ bloon list -p my-new-project --count
 ### Add initial tasks
 
 ```bash
-bloon add my-new-project "First task" --priority 1
+bloon add "First task" -p my-new-project --priority 1
 ```
 
 ## Migrating from TODOS.md
@@ -658,7 +669,7 @@ bloon done bl-xxxx --note "Completed per TODOS.md"
 
 **For new tasks:**
 ```bash
-bloon add project "#TASK-ID: Description" --priority N --tags relevant,tags
+bloon add "#TASK-ID: Description" --priority N --tags relevant,tags
 ```
 
 **For priority changes:**
@@ -1001,7 +1012,7 @@ For formatted comment history, use `bloon comment TASK --list`.
 
 ## Tips for AI Sessions
 
-1. **Always specify project** - Project is the first positional argument for `add` and `bulk-add`
+1. **Project auto-detects from cwd** - Most commands infer project from `project-config.yaml`. Use `-p` to override or `--global` to show all.
 2. **Use --json for parsing** - Structured data is easier to process
 3. **Note completions** - Add context with `--note` for future reference
 4. **Check blocked first** - `bloon blocked` before starting new work
