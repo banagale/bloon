@@ -288,11 +288,13 @@ def add(
 
 
 @main.command("bulk-add")
-@click.argument("project")
+@click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
 def bulk_add(project, prefix, json_output):
     """Add multiple tasks from stdin (JSON array).
+
+    Project is auto-detected from cwd if not specified via -p/--project.
 
     Reads JSON from stdin with format:
     [{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]
@@ -302,7 +304,23 @@ def bulk_add(project, prefix, json_output):
     """
     import yaml  # Support YAML as well
 
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd if not provided
+    if not project:
+        project = get_project_from_cwd()
+        if not project:
+            console.print(
+                "[red]Error: No project specified and none "
+                "detected from cwd.[/red]"
+            )
+            console.print(
+                "[dim]Use -p/--project to specify, or run from a "
+                "directory with project-config.yaml.[/dim]"
+            )
+            sys.exit(1)
 
     # Ensure project is registered (prompts for prefix if new)
     ensure_project_exists(conn, project, prefix)
