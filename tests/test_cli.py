@@ -1,6 +1,7 @@
 """Tests for bloon CLI."""
 
 import json
+import os
 import tempfile
 from pathlib import Path
 
@@ -126,7 +127,7 @@ def test_list_empty():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["list"])
+        result = runner.invoke(main, ["list", "--global"])
         # Should not error even if empty
         assert result.exit_code == 0
 
@@ -153,10 +154,43 @@ def test_add_and_list():
         result = runner.invoke(main, ["add", "myproject", "My task", "--prefix", "my"])
         assert result.exit_code == 0
 
-        # List should show it
-        result = runner.invoke(main, ["list"])
+        # List with --global should show it (no cwd project match)
+        result = runner.invoke(main, ["list", "--global"])
         assert result.exit_code == 0
         assert "My task" in result.output
+
+
+def test_list_cwd_auto_detect():
+    """Test that list auto-detects project from cwd via project-config.yaml."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create project-config.yaml in tmpdir
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text("schema_version: 1\nrepo: myproject\n")
+
+        # Add tasks in two projects
+        runner.invoke(main, ["add", "myproject", "My task", "--prefix", "my"])
+        runner.invoke(main, ["add", "other", "Other task", "--prefix", "ot"])
+
+        # List from within the project dir should only show myproject tasks
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["list"])
+            assert result.exit_code == 0
+            assert "My task" in result.output
+            assert "Other task" not in result.output
+        finally:
+            os.chdir(prev_cwd)
+
+        # List with --global should show both
+        result = runner.invoke(main, ["list", "--global"])
+        assert result.exit_code == 0
+        assert "My task" in result.output
+        assert "Other task" in result.output
 
 
 def test_add_and_show():

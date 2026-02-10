@@ -396,7 +396,8 @@ def bulk_add(project, prefix, json_output):
 
 
 @main.command("list")
-@click.option("-p", "--project", help="Filter by project")
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--status", help="Filter by status")
 @click.option("--owner", help="Filter by owner")
 @click.option("--priority", type=PRIORITY, help="Filter by priority (0-3, p1, high)")
@@ -437,6 +438,7 @@ def bulk_add(project, prefix, json_output):
 )
 def list_cmd(
     project,
+    show_global,
     status,
     owner,
     priority,
@@ -456,8 +458,11 @@ def list_cmd(
     limit,
     sort_spec,
 ):
-    """List all tasks.
+    """List tasks.
 
+    By default, auto-detects project from cwd. Use --global to show all projects.
+
+    \b
     Use --has-attachments to show only tasks with attached files.
     Use --ref-type to filter by reference type (e.g., pr, branch).
 
@@ -480,7 +485,13 @@ def list_cmd(
       --ref-type branch    Tasks with branch refs
       --no-ref-type pr     Tasks WITHOUT PR refs
     """
+    from bloon.config import get_project_from_cwd
+
     conn = get_db()
+
+    # Auto-detect project from cwd unless --global or -p specified
+    if not project and not show_global:
+        project = get_project_from_cwd()
 
     # Validate --format and --json are mutually exclusive
     if output_format and json_output:
