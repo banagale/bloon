@@ -17,10 +17,11 @@ class AliasedGroup(click.Group):
     # Aliases for commands AIs commonly try
     # Format: "guessed_name": "actual_command" or "actual_command subcommand"
     ALIASES = {
-        # Plural forms → list subcommands
+        # Plural forms → list subcommands or singular equivalents
         "projects": "project list",
         "attachments": "attachment list",
         "sessions": "session list",
+        "comments": "comment",
         # Common alternative names
         "tasks": "list",
         "ls": "list",

@@ -975,6 +975,24 @@ def test_cli_comment_list():
         assert "Second comment" in result.output
 
 
+def test_cli_comments_alias():
+    """Test 'comments' plural alias resolves to 'comment' command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task and add a comment
+        result = runner.invoke(main, ["add", "test", "Alias test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+        runner.invoke(main, ["comment", task_id, "Test comment"])
+
+        # 'comments' (plural) should work and list comments (no message = list mode)
+        result = runner.invoke(main, ["comments", task_id])
+        assert result.exit_code == 0
+        assert "Test comment" in result.output
+
+
 def test_cli_comment_list_json():
     """Test listing comments in JSON format."""
     runner = CliRunner()
