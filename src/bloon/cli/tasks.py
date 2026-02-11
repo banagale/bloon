@@ -1826,32 +1826,47 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
+    def _resolve_comment_number(num):
+        """Resolve per-task comment number to global ID."""
+        comments = get_comments(conn, task_id)
+        if num < 1 or num > len(comments):
+            return None
+        return comments[num - 1]["id"]
+
     if delete is not None:
-        ok = delete_comment(conn, delete)
+        global_id = _resolve_comment_number(delete)
+        if global_id is None:
+            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
+            sys.exit(1)
+        ok = delete_comment(conn, global_id)
         if not ok:
-            console.print(f"[red]Comment {delete} not found[/red]")
+            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
             sys.exit(1)
         if json_output:
             click.echo(json.dumps({"deleted": delete, "task_id": task_id}))
         else:
-            console.print(f"Deleted comment {delete} from [green]{task_id}[/green]")
+            console.print(f"Deleted comment #{delete} from [green]{task_id}[/green]")
         return
 
     if edit is not None:
         if not message:
             console.print(
                 "[red]New text required: bloon comment <task>"
-                " --edit <id> 'new text'[/red]"
+                " --edit <num> 'new text'[/red]"
             )
             sys.exit(1)
-        ok = update_comment(conn, edit, message)
+        global_id = _resolve_comment_number(edit)
+        if global_id is None:
+            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
+            sys.exit(1)
+        ok = update_comment(conn, global_id, message)
         if not ok:
-            console.print(f"[red]Comment {edit} not found[/red]")
+            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
             sys.exit(1)
         if json_output:
             click.echo(json.dumps({"edited": edit, "task_id": task_id, "body": message}))
         else:
-            console.print(f"Updated comment {edit} on [green]{task_id}[/green]")
+            console.print(f"Updated comment #{edit} on [green]{task_id}[/green]")
         return
 
     if list_comments or not message:
@@ -1861,11 +1876,12 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         if json_output:
             output = [
                 {
+                    "number": i + 1,
                     "id": c["id"],
                     "body": c["body"],
                     "created_at": c["created_at"],
                 }
-                for c in comments
+                for i, c in enumerate(comments)
             ]
             click.echo(json.dumps(output, indent=2))
             return
@@ -1875,19 +1891,23 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
             return
 
         console.print(f"[bold]# Comments for {task_id}[/bold]")
-        for c in comments:
+        for i, c in enumerate(comments, 1):
             # Format date nicely
             created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
-            console.print(f"  [cyan]#{c['id']}[/cyan] [dim][{created}][/dim] {c['body']}")
+            console.print(f"  [cyan]#{i}[/cyan] [dim][{created}][/dim] {c['body']}")
     else:
         # Add comment
-
         comment_id = add_comment(conn, task_id, message)
 
+        # Determine per-task number for display
+        comments = get_comments(conn, task_id)
+        task_num = len(comments)
+
         if json_output:
-            click.echo(json.dumps({"id": comment_id, "task_id": task_id, "body": message}))
+            data = {"number": task_num, "id": comment_id, "task_id": task_id, "body": message}
+            click.echo(json.dumps(data))
         else:
-            console.print(f"Added comment [cyan]#{comment_id}[/cyan] to [green]{task_id}[/green]")
+            console.print(f"Added comment [cyan]#{task_num}[/cyan] to [green]{task_id}[/green]")
 
 
 @main.command()
@@ -2011,11 +2031,11 @@ def log(task_id, limit, show_all, since, json_output):
         elif event_type == "link_removed":
             detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
         elif event_type == "comment_added":
-            detail = f"comment #{metadata.get('comment_id', '')}"
+            detail = "comment added"
         elif event_type == "comment_edited":
-            detail = f"comment #{metadata.get('comment_id', '')} edited"
+            detail = "comment edited"
         elif event_type == "comment_deleted":
-            detail = f"comment #{metadata.get('comment_id', '')} deleted"
+            detail = "comment deleted"
         elif event_type == "closed":
             reason = metadata.get("reason", "")
             commit = metadata.get("commit", "")
