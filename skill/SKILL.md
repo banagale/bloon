@@ -186,6 +186,7 @@ bloon add "Task title" --priority high             # also valid
 - `bloon tasks` → `bloon list`
 - `bloon ls` → `bloon list`
 - `bloon comments` → `bloon comment` (defaults to listing)
+- `bloon note` / `bloon notes` → `bloon comment`
 - `bloon roadmap` → `bloon tree` (with refs shown by default)
 
 **Complete example with project, priority, and note:**
@@ -1010,6 +1011,19 @@ bloon context gh-N --json
 2. **Session attribution** - Include `${CLAUDE_SESSION_ID}` in notes for Total Recall
 3. **Search by ref** - Use `--ref` to quickly find shadows for external issues
 4. **Context command** - `bloon context` merges Bloon + external for full picture
+
+## Comment Numbering
+
+Comments use **per-task sequential numbers** (#1, #2, #3), not global database IDs. This applies to display, `--edit`, and `--delete`:
+
+```bash
+bloon comment bl-xxx "First note"        # Added comment #1
+bloon comment bl-xxx "Second note"       # Added comment #2
+bloon comment bl-xxx --edit 1 "Updated"  # Edit comment #1
+bloon comment bl-xxx --delete 2          # Delete comment #2
+```
+
+JSON output includes both `number` (per-task) and `id` (global) fields.
 
 ## Comments in Show Output
 
