@@ -69,6 +69,7 @@ from bloon.db import (
     is_blocked_by_task,
     list_tasks,
     move_task,
+    queue_list,
     remove_link,
     remove_ref,
     search_by_ref,
@@ -754,6 +755,123 @@ def ready(
 @main.command()
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
+@click.option("--limit", type=int, default=5, help="Number of candidates to show (default: 5)")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def suggest(project, show_global, limit, json_output):
+    """Suggest next tasks to work on, ranked by relevance.
+
+    Checks the work queue first, then falls back to ready tasks sorted by priority.
+    Auto-detects project from cwd by default.
+
+    \b
+    Examples:
+        bloon suggest                  # Top 5 candidates for current project
+        bloon suggest --global         # Across all projects
+        bloon suggest --limit 3        # Top 3 candidates
+        bloon suggest --json           # JSON output for AI parsing
+    """
+    from bloon.config import get_project_from_cwd
+
+    conn = get_db()
+
+    # Auto-detect project from cwd unless --global or -p specified
+    if not project and not show_global:
+        project = get_project_from_cwd()
+
+    candidates = []
+    candidate_ids = set()
+
+    # 1. Check queue first - queue items are highest priority suggestions
+    queue_items = queue_list(conn)
+    for item in queue_items:
+        if project and item.get("project") != project:
+            continue
+        if item.get("status") != "open":
+            continue
+
+        task_id = item["task_id"]
+
+        # For umbrella tasks, suggest first open subtask instead
+        subtasks = get_subtasks(conn, task_id)
+        open_subtasks = [s for s in subtasks if s["status"] == "open"]
+
+        if open_subtasks:
+            open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
+            candidate_task = open_subtasks[0]
+            reason = f"next in queue (subtask of {task_id})"
+        else:
+            candidate_task = get_task(conn, task_id)
+            reason = "next in queue"
+
+        if candidate_task and not is_blocked_by_task(conn, candidate_task["id"]):
+            candidates.append({"task": candidate_task, "reason": reason})
+            candidate_ids.add(candidate_task["id"])
+
+        if len(candidates) >= limit:
+            break
+
+    # 2. Fill remaining slots with ready tasks by priority
+    if len(candidates) < limit:
+        ready = get_ready_tasks(conn, project=project)
+
+        # Filter out tasks focused in other worktrees
+        try:
+            from bloon.cli.status import get_tasks_focused_elsewhere
+            focused_elsewhere = get_tasks_focused_elsewhere()
+            if focused_elsewhere:
+                ready = [t for t in ready if t["id"] not in focused_elsewhere]
+        except Exception:
+            pass
+
+        for task in ready:
+            if task["id"] in candidate_ids:
+                continue
+
+            if task["priority"] == 0:
+                reason = "critical priority (P0)"
+            elif task["priority"] == 1:
+                reason = "high priority (P1)"
+            elif task["priority"] == 2:
+                reason = "medium priority (P2)"
+            else:
+                reason = "ready"
+
+            candidates.append({"task": task, "reason": reason})
+            candidate_ids.add(task["id"])
+
+            if len(candidates) >= limit:
+                break
+
+    # Output
+    if json_output:
+        output = []
+        for c in candidates:
+            entry = task_to_dict(c["task"])
+            entry["reason"] = c["reason"]
+            output.append(entry)
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    if not candidates:
+        console.print("[dim]No task candidates found[/dim]")
+        return
+
+    console.print(f"[bold]Suggested next tasks ({len(candidates)}):[/bold]\n")
+    for i, c in enumerate(candidates, 1):
+        t = c["task"]
+        reason = c["reason"]
+        priority_label = f"P{t['priority']}"
+        project_label = f" [{t['project']}]" if show_global else ""
+        console.print(
+            f"  {i}. [bold]{t['id']}[/bold] {t['title']} "
+            f"({priority_label}{project_label})"
+        )
+        console.print(f"     [dim]{reason}[/dim]")
+
+
+@main.command()
+@click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
+@click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
@@ -1332,27 +1450,38 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         conn.commit()
 
         # Auto-advance focus if this task was the current focus
-        # Future: --no-advance flag to opt out
-        focus_change = None  # Will be: {"advanced_to": task_id} or {"cleared": True}
+        # Leaf tasks (no subtasks): auto-advance to next sibling only
+        # Non-leaf / top-level: clear focus, suggest next interactively
+        focus_change = None
         current_focus = get_current_task()
         if current_focus == task_id:
-            next_task_id = find_next_focus_task(conn, task_id)
-            if next_task_id:
-                next_task = get_task(conn, next_task_id)
+            subtasks = get_subtasks(conn, task_id)
+            is_leaf = len(subtasks) == 0
+            should_advance = False
+
+            if is_leaf and task["parent_id"] is not None:
+                # Only auto-advance subtasks (not top-level tasks)
+                next_task_id = find_next_focus_task(conn, task_id)
+                if next_task_id:
+                    next_task_data = get_task(conn, next_task_id)
+                    # Only auto-advance to true siblings (same parent)
+                    # If find_next_focus_task traversed up, parent_id differs
+                    if next_task_data["parent_id"] == task["parent_id"]:
+                        should_advance = True
+
+            if should_advance:
                 set_current_task(next_task_id)
 
-                # Log focus transition
                 try:
                     from bloon.focus_inference import log_focus_transition
                     log_focus_transition(task_id, next_task_id, source="auto_advance")
                 except ImportError:
                     pass
 
-                # Update session state for statusline
                 update_session_state(
                     focus={
                         "issue": next_task_id,
-                        "title": next_task["title"],
+                        "title": next_task_data["title"],
                         "started_at": datetime.now().isoformat(),
                     },
                     alignment="unknown",
@@ -1361,12 +1490,12 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
                 focus_change = {"advanced_to": next_task_id}
                 if not json_output:
-                    console.print(f"  Focus advanced to {next_task_id}: {next_task['title']}")
+                    console.print(f"  Focus advanced to {next_task_id}: {next_task_data['title']}")
             else:
-                # No suitable next task - clear focus
+                # Clear focus - interactive selection via bloon suggest
                 try:
                     from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(task_id, None, source="auto_advance")
+                    log_focus_transition(task_id, None, source="interactive_clear")
                 except ImportError:
                     pass
 
@@ -1377,9 +1506,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                     last_focus_change=datetime.now().isoformat(),
                 )
 
-                focus_change = {"cleared": True}
+                focus_change = {"cleared": True, "suggest": True}
                 if not json_output:
-                    console.print("  Focus cleared (no next task)")
+                    console.print("  Focus cleared (run [bold]bloon suggest[/bold] for next task candidates)")
 
         if json_output:
             output = task_to_dict(updated)
@@ -1390,6 +1519,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                     output["focus_advanced_to"] = focus_change["advanced_to"]
                 elif "cleared" in focus_change:
                     output["focus_cleared"] = True
+                    if focus_change.get("suggest"):
+                        output["suggest_next"] = True
             click.echo(json.dumps(output, indent=2))
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")

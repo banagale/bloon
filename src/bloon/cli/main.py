@@ -47,6 +47,8 @@ class AliasedGroup(click.Group):
         "blockers": "blocked",
         # Tree visualization
         "roadmap": "tree",
+        # Suggest variations
+        "next": "suggest",
     }
 
     def get_command(self, ctx, cmd_name):
