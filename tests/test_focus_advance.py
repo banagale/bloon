@@ -1,5 +1,6 @@
-"""Tests for auto-advance focus when task marked done (bl-178)."""
+"""Tests for auto-advance focus when task marked done (bl-178, bl-207)."""
 
+import json as json_module
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,6 +18,8 @@ from bloon.db import (
     get_next_task_id,
     get_task,
     init_db,
+    queue_add,
+    queue_list,
     update_task,
 )
 
@@ -555,3 +558,225 @@ class TestDoneAutoAdvanceFocus:
             assert "Focus cleared" in result.output
             assert "Focus advanced" not in result.output
             assert self._get_focus(tmpdir) is None
+
+
+class TestQueueAuthoritativeFocusAdvance:
+    """Tests for queue-authoritative focus advancement (bl-207).
+
+    When a completed task is in the queue, focus should advance to the next
+    queue item, not the next sibling. Queue is authoritative over sibling logic.
+    """
+
+    def _set_focus(self, runner, task_id):
+        """Helper to set focus on a task."""
+        result = runner.invoke(main, ["focus", task_id])
+        assert result.exit_code == 0, f"Failed to set focus: {result.output}"
+
+    def _get_focus(self, tmpdir):
+        """Helper to read current focus from file."""
+        focus_file = Path(tmpdir) / ".claude" / "current-task"
+        if focus_file.exists():
+            return focus_file.read_text().strip()
+        return None
+
+    def test_done_queued_task_advances_to_queue_next(self):
+        """When completing a queued focused task, focus advances to queue_next()."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Create 3 independent tasks (no parent)
+            for title in ["Task A", "Task B", "Task C"]:
+                result = runner.invoke(main, ["add", title, "-p", "test"])
+                assert result.exit_code == 0
+
+            # Add all to queue: te-1, te-2, te-3
+            for tid in ["te-1", "te-2", "te-3"]:
+                result = runner.invoke(main, ["queue", "add", tid])
+                assert result.exit_code == 0
+
+            # Focus on te-1
+            self._set_focus(runner, "te-1")
+            assert self._get_focus(tmpdir) == "te-1"
+
+            # Complete te-1 - should advance to te-2 (queue next)
+            result = runner.invoke(main, ["done", "te-1"])
+            assert result.exit_code == 0
+            assert "Focus advanced to te-2" in result.output
+            assert "(queue)" in result.output
+            assert self._get_focus(tmpdir) == "te-2"
+
+    def test_done_queued_task_json_includes_source(self):
+        """JSON output should include focus_source: 'queue' for queue advancement."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            for title in ["Task A", "Task B"]:
+                result = runner.invoke(main, ["add", title, "-p", "test"])
+                assert result.exit_code == 0
+
+            runner.invoke(main, ["queue", "add", "te-1"])
+            runner.invoke(main, ["queue", "add", "te-2"])
+
+            self._set_focus(runner, "te-1")
+
+            result = runner.invoke(main, ["done", "te-1", "--json"])
+            assert result.exit_code == 0
+
+            output = json_module.loads(result.output)
+            assert output.get("focus_advanced_to") == "te-2"
+            assert output.get("focus_source") == "queue"
+
+    def test_done_queued_task_removes_from_queue(self):
+        """Completing a queued task should remove it from the queue."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            for title in ["Task A", "Task B"]:
+                result = runner.invoke(main, ["add", title, "-p", "test"])
+                assert result.exit_code == 0
+
+            runner.invoke(main, ["queue", "add", "te-1"])
+            runner.invoke(main, ["queue", "add", "te-2"])
+
+            self._set_focus(runner, "te-1")
+
+            # Complete te-1
+            result = runner.invoke(main, ["done", "te-1"])
+            assert result.exit_code == 0
+
+            # Verify te-1 is no longer in the queue
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            import json
+            items = json.loads(result.output)
+            task_ids = [i["task_id"] for i in items]
+            assert "te-1" not in task_ids
+            assert "te-2" in task_ids
+
+    def test_done_queued_task_overrides_sibling_logic(self):
+        """Queue should take priority over sibling advancement.
+
+        When a leaf subtask is both in the queue and has siblings,
+        the queue next should be used, not the next sibling.
+        """
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Create parent with siblings
+            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+            assert result.exit_code == 0
+            result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+            result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+            # Create an unrelated task
+            result = runner.invoke(main, ["add", "Unrelated task", "-p", "test"])
+            assert result.exit_code == 0
+
+            # Queue: te-2 (Child A), then te-4 (Unrelated)
+            runner.invoke(main, ["queue", "add", "te-2"])
+            runner.invoke(main, ["queue", "add", "te-4"])
+
+            self._set_focus(runner, "te-2")
+
+            # Complete te-2 - queue says go to te-4, sibling says te-3
+            result = runner.invoke(main, ["done", "te-2"])
+            assert result.exit_code == 0
+            # Should advance to te-4 (queue), NOT te-3 (sibling)
+            assert self._get_focus(tmpdir) == "te-4"
+            assert "(queue)" in result.output
+
+    def test_done_non_queued_uses_sibling_logic(self):
+        """When task is NOT in queue, normal sibling logic should apply."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+            assert result.exit_code == 0
+            result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+            result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+
+            # No queue involved
+            self._set_focus(runner, "te-2")
+
+            result = runner.invoke(main, ["done", "te-2"])
+            assert result.exit_code == 0
+            # Should advance to sibling te-3
+            assert self._get_focus(tmpdir) == "te-3"
+            assert "Focus advanced to te-3" in result.output
+
+    def test_done_last_queued_task_clears_focus(self):
+        """When completing the last task in the queue, focus should clear."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Only queued task", "-p", "test"])
+            assert result.exit_code == 0
+
+            runner.invoke(main, ["queue", "add", "te-1"])
+            self._set_focus(runner, "te-1")
+
+            result = runner.invoke(main, ["done", "te-1"])
+            assert result.exit_code == 0
+            assert "Focus cleared" in result.output
+            assert self._get_focus(tmpdir) is None
+
+    def test_done_queued_skips_completed_queue_items(self):
+        """Queue advancement should skip already-completed tasks in the queue."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            for title in ["Task A", "Task B", "Task C"]:
+                result = runner.invoke(main, ["add", title, "-p", "test"])
+                assert result.exit_code == 0
+
+            runner.invoke(main, ["queue", "add", "te-1"])
+            runner.invoke(main, ["queue", "add", "te-2"])
+            runner.invoke(main, ["queue", "add", "te-3"])
+
+            # Pre-complete te-2 without focus
+            runner.invoke(main, ["done", "te-2"])
+
+            # Now focus and complete te-1
+            self._set_focus(runner, "te-1")
+            result = runner.invoke(main, ["done", "te-1"])
+            assert result.exit_code == 0
+
+            # Should skip te-2 (done) and advance to te-3
+            assert self._get_focus(tmpdir) == "te-3"
