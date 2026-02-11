@@ -70,6 +70,8 @@ from bloon.db import (
     list_tasks,
     move_task,
     queue_list,
+    queue_next as db_queue_next,
+    queue_remove,
     remove_link,
     remove_ref,
     search_by_ref,
@@ -774,14 +776,40 @@ def suggest(project, show_global, limit, json_output):
 
     conn = get_db()
 
+    # Validate: --global and -p are mutually exclusive
+    if project and show_global:
+        raise click.UsageError("Cannot combine --global with -p/--project")
+
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
         project = get_project_from_cwd()
 
+    # Get focused-elsewhere set once for filtering
+    focused_elsewhere = set()
+    try:
+        from bloon.cli.status import get_tasks_focused_elsewhere
+        focused_elsewhere = get_tasks_focused_elsewhere() or set()
+    except Exception:
+        pass
+
+    def _is_actionable(t):
+        """Check if a task is actionable (not blocked, deferred, or focused elsewhere)."""
+        if is_blocked_by_task(conn, t["id"]):
+            return False
+        if t.get("defer") and t["defer"] > datetime.now().strftime("%Y-%m-%d"):
+            return False
+        if t["id"] in focused_elsewhere:
+            return False
+        # Skip non-leaf tasks (have open children)
+        children = get_subtasks(conn, t["id"])
+        if any(c["status"] == "open" for c in children):
+            return False
+        return True
+
     candidates = []
     candidate_ids = set()
 
-    # 1. Check queue first - queue items are highest priority suggestions
+    # 1. Check queue first - queue items are highest priority
     queue_items = queue_list(conn)
     for item in queue_items:
         if project and item.get("project") != project:
@@ -791,19 +819,29 @@ def suggest(project, show_global, limit, json_output):
 
         task_id = item["task_id"]
 
-        # For umbrella tasks, suggest first open subtask instead
+        # For umbrella tasks, suggest first actionable subtask
         subtasks = get_subtasks(conn, task_id)
         open_subtasks = [s for s in subtasks if s["status"] == "open"]
 
         if open_subtasks:
-            open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
-            candidate_task = open_subtasks[0]
-            reason = f"next in queue (subtask of {task_id})"
+            open_subtasks.sort(
+                key=lambda s: (s["priority"], s["created_at"]),
+            )
+            # Find first actionable subtask
+            candidate_task = None
+            for st in open_subtasks:
+                if _is_actionable(st):
+                    candidate_task = st
+                    break
+            if candidate_task:
+                reason = f"next in queue (subtask of {task_id})"
+            else:
+                continue  # No actionable subtask
         else:
             candidate_task = get_task(conn, task_id)
             reason = "next in queue"
 
-        if candidate_task and not is_blocked_by_task(conn, candidate_task["id"]):
+        if candidate_task and _is_actionable(candidate_task):
             candidates.append({"task": candidate_task, "reason": reason})
             candidate_ids.add(candidate_task["id"])
 
@@ -815,13 +853,8 @@ def suggest(project, show_global, limit, json_output):
         ready = get_ready_tasks(conn, project=project)
 
         # Filter out tasks focused in other worktrees
-        try:
-            from bloon.cli.status import get_tasks_focused_elsewhere
-            focused_elsewhere = get_tasks_focused_elsewhere()
-            if focused_elsewhere:
-                ready = [t for t in ready if t["id"] not in focused_elsewhere]
-        except Exception:
-            pass
+        if focused_elsewhere:
+            ready = [t for t in ready if t["id"] not in focused_elsewhere]
 
         for task in ready:
             if task["id"] in candidate_ids:
@@ -1450,52 +1483,76 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         conn.commit()
 
         # Auto-advance focus if this task was the current focus
-        # Leaf tasks (no subtasks): auto-advance to next sibling only
-        # Non-leaf / top-level: clear focus, suggest next interactively
+        # Priority: queue (authoritative) > leaf sibling > interactive clear
         focus_change = None
         current_focus = get_current_task()
         if current_focus == task_id:
-            subtasks = get_subtasks(conn, task_id)
-            is_leaf = len(subtasks) == 0
-            should_advance = False
+            # Remove from queue if present (always clean up)
+            was_in_queue = queue_remove(conn, task_id)
+            advance_target = None
+            advance_source = None
 
-            if is_leaf and task["parent_id"] is not None:
-                # Only auto-advance subtasks (not top-level tasks)
-                next_task_id = find_next_focus_task(conn, task_id)
-                if next_task_id:
-                    next_task_data = get_task(conn, next_task_id)
-                    # Only auto-advance to true siblings (same parent)
-                    # If find_next_focus_task traversed up, parent_id differs
-                    if next_task_data["parent_id"] == task["parent_id"]:
-                        should_advance = True
-
-            if should_advance:
-                set_current_task(next_task_id)
-
-                try:
-                    from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(task_id, next_task_id, source="auto_advance")
-                except ImportError:
-                    pass
-
-                update_session_state(
-                    focus={
-                        "issue": next_task_id,
-                        "title": next_task_data["title"],
-                        "started_at": datetime.now().isoformat(),
-                    },
-                    alignment="unknown",
-                    last_focus_change=datetime.now().isoformat(),
-                )
-
-                focus_change = {"advanced_to": next_task_id}
-                if not json_output:
-                    console.print(f"  Focus advanced to {next_task_id}: {next_task_data['title']}")
+            if was_in_queue:
+                # Queue is authoritative - advance to queue's next
+                next_queued = db_queue_next(conn)
+                if next_queued:
+                    advance_target = next_queued["id"]
+                    advance_source = "queue"
             else:
+                # Not in queue - use leaf sibling logic
+                subtasks = get_subtasks(conn, task_id)
+                is_leaf = len(subtasks) == 0
+
+                if is_leaf and task["parent_id"] is not None:
+                    next_task_id = find_next_focus_task(conn, task_id)
+                    if next_task_id:
+                        next_data = get_task(conn, next_task_id)
+                        if next_data and next_data["parent_id"] == task["parent_id"]:
+                            advance_target = next_task_id
+                            advance_source = "sibling"
+
+            if advance_target:
+                advance_task = get_task(conn, advance_target)
+                if advance_task:
+                    set_current_task(advance_target)
+
+                    try:
+                        from bloon.focus_inference import log_focus_transition
+                        log_focus_transition(
+                            task_id, advance_target,
+                            source=f"auto_advance_{advance_source}",
+                        )
+                    except ImportError:
+                        pass
+
+                    update_session_state(
+                        focus={
+                            "issue": advance_target,
+                            "title": advance_task["title"],
+                            "started_at": datetime.now().isoformat(),
+                        },
+                        alignment="unknown",
+                        last_focus_change=datetime.now().isoformat(),
+                    )
+
+                    focus_change = {
+                        "advanced_to": advance_target,
+                        "source": advance_source,
+                    }
+                    if not json_output:
+                        src = f" ({advance_source})" if was_in_queue else ""
+                        console.print(
+                            f"  Focus advanced to {advance_target}:"
+                            f" {advance_task['title']}{src}"
+                        )
+
+            if not advance_target or not advance_task:
                 # Clear focus - interactive selection via bloon suggest
                 try:
                     from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(task_id, None, source="interactive_clear")
+                    log_focus_transition(
+                        task_id, None, source="interactive_clear",
+                    )
                 except ImportError:
                     pass
 
@@ -1520,6 +1577,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             if focus_change:
                 if "advanced_to" in focus_change:
                     output["focus_advanced_to"] = focus_change["advanced_to"]
+                    if focus_change.get("source"):
+                        output["focus_source"] = focus_change["source"]
                 elif "cleared" in focus_change:
                     output["focus_cleared"] = True
                     if focus_change.get("suggest"):
