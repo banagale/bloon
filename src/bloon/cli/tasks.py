@@ -1810,7 +1810,8 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         task_num = len(comments)
 
         if json_output:
-            click.echo(json.dumps({"number": task_num, "id": comment_id, "task_id": task_id, "body": message}))
+            data = {"number": task_num, "id": comment_id, "task_id": task_id, "body": message}
+            click.echo(json.dumps(data))
         else:
             console.print(f"Added comment [cyan]#{task_num}[/cyan] to [green]{task_id}[/green]")
 
