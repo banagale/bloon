@@ -70,12 +70,16 @@ from bloon.db import (
     list_tasks,
     move_task,
     queue_list,
+    queue_remove,
     remove_link,
     remove_ref,
     search_by_ref,
     search_tasks,
     set_expectations,
     update_task,
+)
+from bloon.db import (
+    queue_next as db_queue_next,
 )
 from bloon.ids import is_valid_id
 
@@ -774,14 +778,40 @@ def suggest(project, show_global, limit, json_output):
 
     conn = get_db()
 
+    # Validate: --global and -p are mutually exclusive
+    if project and show_global:
+        raise click.UsageError("Cannot combine --global with -p/--project")
+
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
         project = get_project_from_cwd()
 
+    # Get focused-elsewhere set once for filtering
+    focused_elsewhere = set()
+    try:
+        from bloon.cli.status import get_tasks_focused_elsewhere
+        focused_elsewhere = get_tasks_focused_elsewhere() or set()
+    except Exception:
+        pass
+
+    def _is_actionable(t):
+        """Check if a task is actionable (not blocked, deferred, or focused elsewhere)."""
+        if is_blocked_by_task(conn, t["id"]):
+            return False
+        if t.get("defer") and t["defer"] > datetime.now().strftime("%Y-%m-%d"):
+            return False
+        if t["id"] in focused_elsewhere:
+            return False
+        # Skip non-leaf tasks (have open children)
+        children = get_subtasks(conn, t["id"])
+        if any(c["status"] == "open" for c in children):
+            return False
+        return True
+
     candidates = []
     candidate_ids = set()
 
-    # 1. Check queue first - queue items are highest priority suggestions
+    # 1. Check queue first - queue items are highest priority
     queue_items = queue_list(conn)
     for item in queue_items:
         if project and item.get("project") != project:
@@ -791,19 +821,29 @@ def suggest(project, show_global, limit, json_output):
 
         task_id = item["task_id"]
 
-        # For umbrella tasks, suggest first open subtask instead
+        # For umbrella tasks, suggest first actionable subtask
         subtasks = get_subtasks(conn, task_id)
         open_subtasks = [s for s in subtasks if s["status"] == "open"]
 
         if open_subtasks:
-            open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
-            candidate_task = open_subtasks[0]
-            reason = f"next in queue (subtask of {task_id})"
+            open_subtasks.sort(
+                key=lambda s: (s["priority"], s["created_at"]),
+            )
+            # Find first actionable subtask
+            candidate_task = None
+            for st in open_subtasks:
+                if _is_actionable(st):
+                    candidate_task = st
+                    break
+            if candidate_task:
+                reason = f"next in queue (subtask of {task_id})"
+            else:
+                continue  # No actionable subtask
         else:
             candidate_task = get_task(conn, task_id)
             reason = "next in queue"
 
-        if candidate_task and not is_blocked_by_task(conn, candidate_task["id"]):
+        if candidate_task and _is_actionable(candidate_task):
             candidates.append({"task": candidate_task, "reason": reason})
             candidate_ids.add(candidate_task["id"])
 
@@ -815,13 +855,8 @@ def suggest(project, show_global, limit, json_output):
         ready = get_ready_tasks(conn, project=project)
 
         # Filter out tasks focused in other worktrees
-        try:
-            from bloon.cli.status import get_tasks_focused_elsewhere
-            focused_elsewhere = get_tasks_focused_elsewhere()
-            if focused_elsewhere:
-                ready = [t for t in ready if t["id"] not in focused_elsewhere]
-        except Exception:
-            pass
+        if focused_elsewhere:
+            ready = [t for t in ready if t["id"] not in focused_elsewhere]
 
         for task in ready:
             if task["id"] in candidate_ids:
@@ -856,17 +891,50 @@ def suggest(project, show_global, limit, json_output):
         console.print("[dim]No task candidates found[/dim]")
         return
 
-    console.print(f"[bold]Suggested next tasks ({len(candidates)}):[/bold]\n")
-    for i, c in enumerate(candidates, 1):
-        t = c["task"]
-        reason = c["reason"]
-        priority_label = f"P{t['priority']}"
-        project_label = f" [{t['project']}]" if show_global else ""
+    # Split into queue items and other suggestions
+    queue_candidates = [c for c in candidates if "queue" in c["reason"]]
+    other_candidates = [c for c in candidates if "queue" not in c["reason"]]
+
+    idx = 1
+    if queue_candidates:
         console.print(
-            f"  {i}. [bold]{t['id']}[/bold] {t['title']} "
-            f"({priority_label}{project_label})"
+            f"[bold]Your work queue ({len(queue_candidates)}):[/bold]\n"
         )
-        console.print(f"     [dim]{reason}[/dim]")
+        for c in queue_candidates:
+            t = c["task"]
+            priority_label = f"P{t['priority']}"
+            project_label = f" [{t['project']}]" if show_global else ""
+            console.print(
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
+                f"({priority_label}{project_label})"
+            )
+            console.print(f"     [dim]{c['reason']}[/dim]")
+            idx += 1
+
+    if other_candidates:
+        if queue_candidates:
+            console.print()
+        header = "Other ready tasks" if queue_candidates else "Suggested next tasks"
+        console.print(f"[bold]{header} ({len(other_candidates)}):[/bold]\n")
+        for c in other_candidates:
+            t = c["task"]
+            priority_label = f"P{t['priority']}"
+            project_label = f" [{t['project']}]" if show_global else ""
+            console.print(
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
+                f"({priority_label}{project_label})"
+            )
+            console.print(f"     [dim]{c['reason']}[/dim]")
+            idx += 1
+
+    # Hint when queue is empty
+    if not queue_candidates:
+        console.print()
+        ids = " ".join(c["task"]["id"] for c in candidates[:3])
+        console.print(
+            f"[dim]Tip: Use `bloon queue set {ids}`"
+            " to lock in a work sequence[/dim]"
+        )
 
 
 @main.command()
@@ -1450,52 +1518,76 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         conn.commit()
 
         # Auto-advance focus if this task was the current focus
-        # Leaf tasks (no subtasks): auto-advance to next sibling only
-        # Non-leaf / top-level: clear focus, suggest next interactively
+        # Priority: queue (authoritative) > leaf sibling > interactive clear
         focus_change = None
         current_focus = get_current_task()
         if current_focus == task_id:
-            subtasks = get_subtasks(conn, task_id)
-            is_leaf = len(subtasks) == 0
-            should_advance = False
+            # Remove from queue if present (always clean up)
+            was_in_queue = queue_remove(conn, task_id)
+            advance_target = None
+            advance_source = None
 
-            if is_leaf and task["parent_id"] is not None:
-                # Only auto-advance subtasks (not top-level tasks)
-                next_task_id = find_next_focus_task(conn, task_id)
-                if next_task_id:
-                    next_task_data = get_task(conn, next_task_id)
-                    # Only auto-advance to true siblings (same parent)
-                    # If find_next_focus_task traversed up, parent_id differs
-                    if next_task_data["parent_id"] == task["parent_id"]:
-                        should_advance = True
-
-            if should_advance:
-                set_current_task(next_task_id)
-
-                try:
-                    from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(task_id, next_task_id, source="auto_advance")
-                except ImportError:
-                    pass
-
-                update_session_state(
-                    focus={
-                        "issue": next_task_id,
-                        "title": next_task_data["title"],
-                        "started_at": datetime.now().isoformat(),
-                    },
-                    alignment="unknown",
-                    last_focus_change=datetime.now().isoformat(),
-                )
-
-                focus_change = {"advanced_to": next_task_id}
-                if not json_output:
-                    console.print(f"  Focus advanced to {next_task_id}: {next_task_data['title']}")
+            if was_in_queue:
+                # Queue is authoritative - advance to queue's next
+                next_queued = db_queue_next(conn)
+                if next_queued:
+                    advance_target = next_queued["id"]
+                    advance_source = "queue"
             else:
+                # Not in queue - use leaf sibling logic
+                subtasks = get_subtasks(conn, task_id)
+                is_leaf = len(subtasks) == 0
+
+                if is_leaf and task["parent_id"] is not None:
+                    next_task_id = find_next_focus_task(conn, task_id)
+                    if next_task_id:
+                        next_data = get_task(conn, next_task_id)
+                        if next_data and next_data["parent_id"] == task["parent_id"]:
+                            advance_target = next_task_id
+                            advance_source = "sibling"
+
+            if advance_target:
+                advance_task = get_task(conn, advance_target)
+                if advance_task:
+                    set_current_task(advance_target)
+
+                    try:
+                        from bloon.focus_inference import log_focus_transition
+                        log_focus_transition(
+                            task_id, advance_target,
+                            source=f"auto_advance_{advance_source}",
+                        )
+                    except ImportError:
+                        pass
+
+                    update_session_state(
+                        focus={
+                            "issue": advance_target,
+                            "title": advance_task["title"],
+                            "started_at": datetime.now().isoformat(),
+                        },
+                        alignment="unknown",
+                        last_focus_change=datetime.now().isoformat(),
+                    )
+
+                    focus_change = {
+                        "advanced_to": advance_target,
+                        "source": advance_source,
+                    }
+                    if not json_output:
+                        src = f" ({advance_source})" if was_in_queue else ""
+                        console.print(
+                            f"  Focus advanced to {advance_target}:"
+                            f" {advance_task['title']}{src}"
+                        )
+
+            if not advance_target or not advance_task:
                 # Clear focus - interactive selection via bloon suggest
                 try:
                     from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(task_id, None, source="interactive_clear")
+                    log_focus_transition(
+                        task_id, None, source="interactive_clear",
+                    )
                 except ImportError:
                     pass
 
@@ -1520,6 +1612,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             if focus_change:
                 if "advanced_to" in focus_change:
                     output["focus_advanced_to"] = focus_change["advanced_to"]
+                    if focus_change.get("source"):
+                        output["focus_source"] = focus_change["source"]
                 elif "cleared" in focus_change:
                     output["focus_cleared"] = True
                     if focus_change.get("suggest"):
@@ -1732,32 +1826,47 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
+    def _resolve_comment_number(num):
+        """Resolve per-task comment number to global ID."""
+        comments = get_comments(conn, task_id)
+        if num < 1 or num > len(comments):
+            return None
+        return comments[num - 1]["id"]
+
     if delete is not None:
-        ok = delete_comment(conn, delete)
+        global_id = _resolve_comment_number(delete)
+        if global_id is None:
+            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
+            sys.exit(1)
+        ok = delete_comment(conn, global_id)
         if not ok:
-            console.print(f"[red]Comment {delete} not found[/red]")
+            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
             sys.exit(1)
         if json_output:
             click.echo(json.dumps({"deleted": delete, "task_id": task_id}))
         else:
-            console.print(f"Deleted comment {delete} from [green]{task_id}[/green]")
+            console.print(f"Deleted comment #{delete} from [green]{task_id}[/green]")
         return
 
     if edit is not None:
         if not message:
             console.print(
                 "[red]New text required: bloon comment <task>"
-                " --edit <id> 'new text'[/red]"
+                " --edit <num> 'new text'[/red]"
             )
             sys.exit(1)
-        ok = update_comment(conn, edit, message)
+        global_id = _resolve_comment_number(edit)
+        if global_id is None:
+            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
+            sys.exit(1)
+        ok = update_comment(conn, global_id, message)
         if not ok:
-            console.print(f"[red]Comment {edit} not found[/red]")
+            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
             sys.exit(1)
         if json_output:
             click.echo(json.dumps({"edited": edit, "task_id": task_id, "body": message}))
         else:
-            console.print(f"Updated comment {edit} on [green]{task_id}[/green]")
+            console.print(f"Updated comment #{edit} on [green]{task_id}[/green]")
         return
 
     if list_comments or not message:
@@ -1767,11 +1876,12 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         if json_output:
             output = [
                 {
+                    "number": i + 1,
                     "id": c["id"],
                     "body": c["body"],
                     "created_at": c["created_at"],
                 }
-                for c in comments
+                for i, c in enumerate(comments)
             ]
             click.echo(json.dumps(output, indent=2))
             return
@@ -1781,19 +1891,23 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
             return
 
         console.print(f"[bold]# Comments for {task_id}[/bold]")
-        for c in comments:
+        for i, c in enumerate(comments, 1):
             # Format date nicely
             created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
-            console.print(f"  [cyan]#{c['id']}[/cyan] [dim][{created}][/dim] {c['body']}")
+            console.print(f"  [cyan]#{i}[/cyan] [dim][{created}][/dim] {c['body']}")
     else:
         # Add comment
-
         comment_id = add_comment(conn, task_id, message)
 
+        # Determine per-task number for display
+        comments = get_comments(conn, task_id)
+        task_num = len(comments)
+
         if json_output:
-            click.echo(json.dumps({"id": comment_id, "task_id": task_id, "body": message}))
+            data = {"number": task_num, "id": comment_id, "task_id": task_id, "body": message}
+            click.echo(json.dumps(data))
         else:
-            console.print(f"Added comment [cyan]#{comment_id}[/cyan] to [green]{task_id}[/green]")
+            console.print(f"Added comment [cyan]#{task_num}[/cyan] to [green]{task_id}[/green]")
 
 
 @main.command()
@@ -1917,11 +2031,11 @@ def log(task_id, limit, show_all, since, json_output):
         elif event_type == "link_removed":
             detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
         elif event_type == "comment_added":
-            detail = f"comment #{metadata.get('comment_id', '')}"
+            detail = "comment added"
         elif event_type == "comment_edited":
-            detail = f"comment #{metadata.get('comment_id', '')} edited"
+            detail = "comment edited"
         elif event_type == "comment_deleted":
-            detail = f"comment #{metadata.get('comment_id', '')} deleted"
+            detail = "comment deleted"
         elif event_type == "closed":
             reason = metadata.get("reason", "")
             commit = metadata.get("commit", "")
