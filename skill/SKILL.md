@@ -99,8 +99,27 @@ bloon time bl-75             # Total time spent on task
 **Interrupted session recovery:**
 On session start, if an interrupted session is detected, the hooks will output context about the previous session. Follow the recommended actions to resume work.
 
-**Focus auto-advance:**
-When you mark a task as done (`bloon done`), focus automatically advances to the next ready task (if any). This keeps work flowing without manual focus switching.
+**Task completion behavior:**
+
+Bloon handles task completion differently based on task type:
+
+- **Leaf tasks** (no subtasks): auto-advance to next sibling. This keeps execution flowing through plan steps without interruption.
+- **Non-leaf / top-level tasks**: focus clears automatically. Follow the interactive flow:
+  1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
+  2. On confirmation: `bloon done bl-XXX --note "summary of what was done"`
+  3. Run `bloon suggest --json` to get ranked next-task candidates
+  4. Present the top candidate with reasoning, plus 2-3 runners-up as options
+  5. Wait for the user to pick one, then `bloon focus <selected>`
+
+**Suggest command:**
+```bash
+bloon suggest                  # Top 5 candidates for current project
+bloon suggest --global         # Across all projects
+bloon suggest --limit 3        # Top 3 candidates
+bloon suggest --json           # JSON output for parsing
+```
+
+Candidates are ranked: queue items first, then by priority. Each includes a reason (e.g., "next in queue", "critical priority (P0)").
 
 ## Worktree Support
 
