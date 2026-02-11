@@ -1813,8 +1813,8 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 @click.argument("message", required=False)
 @click.option("--list", "list_comments", is_flag=True, help="List comments for task")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-@click.option("--edit", type=int, default=None, help="Edit comment by ID")
-@click.option("--delete", type=int, default=None, help="Delete comment by ID")
+@click.option("--edit", type=int, default=None, help="Edit comment by number (#1, #2, ...)")
+@click.option("--delete", type=int, default=None, help="Delete comment by number (#1, #2, ...)")
 def comment(task_id, message, list_comments, json_output, edit, delete):
     """Add, list, edit, or delete comments on a task."""
     from bloon.db import delete_comment, update_comment
@@ -1827,11 +1827,19 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
         sys.exit(1)
 
     def _resolve_comment_number(num):
-        """Resolve per-task comment number to global ID."""
+        """Resolve per-task comment number to global ID.
+
+        Tries per-task number first, then falls back to global ID
+        if it belongs to this task.
+        """
         comments = get_comments(conn, task_id)
-        if num < 1 or num > len(comments):
-            return None
-        return comments[num - 1]["id"]
+        if 1 <= num <= len(comments):
+            return comments[num - 1]["id"]
+        # Fallback: check if num is a global ID on this task
+        for c in comments:
+            if c["id"] == num:
+                return num
+        return None
 
     if delete is not None:
         global_id = _resolve_comment_number(delete)
