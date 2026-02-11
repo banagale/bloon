@@ -32,6 +32,9 @@ class AliasedGroup(click.Group):
         # Singular/plural variations
         "subtask": "subtasks",
         "phase": "phases",
+        # Annotation variations
+        "note": "comment",
+        "notes": "comment",
         # Action variations
         "complete": "done",
         "finish": "done",
