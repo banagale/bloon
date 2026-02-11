@@ -1135,7 +1135,7 @@ def test_cli_comment_list_json():
 
 
 def test_cli_comment_edit():
-    """Test editing a comment via CLI."""
+    """Test editing a comment via CLI using per-task number."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1148,15 +1148,10 @@ def test_cli_comment_edit():
         result = runner.invoke(main, ["comment", task_id, "Original text"])
         assert result.exit_code == 0
 
-        # Get comment ID from JSON output
-        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
-        data = json.loads(result.output)
-        comment_id = data[0]["id"]
-
-        # Edit the comment
-        result = runner.invoke(main, ["comment", task_id, "--edit", str(comment_id), "Updated text"])
+        # Edit comment #1 (per-task number, not global ID)
+        result = runner.invoke(main, ["comment", task_id, "--edit", "1", "Updated text"])
         assert result.exit_code == 0
-        assert f"Updated comment {comment_id}" in result.output
+        assert "Updated comment #1" in result.output
 
         # Verify the edit took effect
         result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
@@ -1181,7 +1176,7 @@ def test_cli_comment_edit_missing_text():
 
 
 def test_cli_comment_edit_not_found():
-    """Test editing a nonexistent comment."""
+    """Test editing a nonexistent comment number."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1192,11 +1187,11 @@ def test_cli_comment_edit_not_found():
 
         result = runner.invoke(main, ["comment", task_id, "--edit", "999", "New text"])
         assert result.exit_code == 1
-        assert "Comment 999 not found" in result.output
+        assert "Comment #999 not found" in result.output
 
 
 def test_cli_comment_delete():
-    """Test deleting a comment via CLI."""
+    """Test deleting a comment via CLI using per-task number."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1208,15 +1203,10 @@ def test_cli_comment_delete():
 
         runner.invoke(main, ["comment", task_id, "To be deleted"])
 
-        # Get comment ID
-        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
-        data = json.loads(result.output)
-        comment_id = data[0]["id"]
-
-        # Delete the comment
-        result = runner.invoke(main, ["comment", task_id, "--delete", str(comment_id)])
+        # Delete comment #1 (per-task number)
+        result = runner.invoke(main, ["comment", task_id, "--delete", "1"])
         assert result.exit_code == 0
-        assert f"Deleted comment {comment_id}" in result.output
+        assert "Deleted comment #1" in result.output
 
         # Verify it's gone
         result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
@@ -1225,7 +1215,7 @@ def test_cli_comment_delete():
 
 
 def test_cli_comment_delete_not_found():
-    """Test deleting a nonexistent comment."""
+    """Test deleting a nonexistent comment number."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1236,30 +1226,36 @@ def test_cli_comment_delete_not_found():
 
         result = runner.invoke(main, ["comment", task_id, "--delete", "999"])
         assert result.exit_code == 1
-        assert "Comment 999 not found" in result.output
+        assert "Comment #999 not found" in result.output
 
 
-def test_cli_comment_list_shows_ids():
-    """Test that comment list output includes comment IDs."""
+def test_cli_comment_list_shows_numbers():
+    """Test that comment list output shows per-task sequential numbers."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "ID display test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Number display test", "-p", "test", "--prefix", "te"])
         task_id = _extract_task_id(result.output)
 
-        runner.invoke(main, ["comment", task_id, "Test comment"])
+        runner.invoke(main, ["comment", task_id, "First comment"])
+        runner.invoke(main, ["comment", task_id, "Second comment"])
 
-        # Get comment ID
-        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
-        data = json.loads(result.output)
-        comment_id = data[0]["id"]
-
-        # Check that the default list shows the ID
+        # Check that the default list shows per-task numbers #1, #2
         result = runner.invoke(main, ["comment", task_id, "--list"])
         assert result.exit_code == 0
-        assert f"#{comment_id}" in result.output
+        assert "#1" in result.output
+        assert "#2" in result.output
+        assert "First comment" in result.output
+        assert "Second comment" in result.output
+
+        # JSON should include both number and global id
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+        data = json.loads(result.output)
+        assert data[0]["number"] == 1
+        assert data[1]["number"] == 2
+        assert "id" in data[0]  # global ID still present
 
 
 def test_cli_log():
