@@ -70,7 +70,6 @@ from bloon.db import (
     list_tasks,
     move_task,
     queue_list,
-    queue_next as db_queue_next,
     queue_remove,
     remove_link,
     remove_ref,
@@ -78,6 +77,9 @@ from bloon.db import (
     search_tasks,
     set_expectations,
     update_task,
+)
+from bloon.db import (
+    queue_next as db_queue_next,
 )
 from bloon.ids import is_valid_id
 
