@@ -1508,7 +1508,10 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
                 focus_change = {"cleared": True, "suggest": True}
                 if not json_output:
-                    console.print("  Focus cleared (run [bold]bloon suggest[/bold] for next task candidates)")
+                    console.print(
+                        "  Focus cleared (run [bold]bloon suggest[/bold]"
+                        " for next task candidates)"
+                    )
 
         if json_output:
             output = task_to_dict(updated)
