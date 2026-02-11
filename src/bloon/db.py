@@ -3347,3 +3347,35 @@ def queue_count(conn: sqlite3.Connection) -> int:
     """Get the number of items in the work queue."""
     cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
     return cursor.fetchone()[0]
+
+
+def queue_set(
+    conn: sqlite3.Connection,
+    task_ids: list[str],
+) -> int:
+    """Replace the entire queue with the given task IDs in order.
+
+    Atomically clears the queue and inserts all tasks at sequential positions.
+    Validates all task IDs exist before making changes.
+
+    Returns the number of items added.
+    """
+    # Validate all tasks exist
+    for tid in task_ids:
+        task = get_task(conn, tid)
+        if not task:
+            raise ValueError(f"Task {tid} not found")
+
+    # Check for duplicates
+    if len(task_ids) != len(set(task_ids)):
+        raise ValueError("Duplicate task IDs in queue set")
+
+    with conn:
+        conn.execute("DELETE FROM work_queue")
+        for position, tid in enumerate(task_ids):
+            conn.execute(
+                "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
+                (tid, position),
+            )
+
+    return len(task_ids)

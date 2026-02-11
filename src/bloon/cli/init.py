@@ -554,6 +554,20 @@ def _display_bloon_only_output(
     else:
         console.print("  [yellow]No open tasks[/yellow]")
 
+    # Work queue status
+    from bloon.db import get_connection, queue_count, queue_next
+    db = get_connection()
+    q_count = queue_count(db)
+    if q_count > 0:
+        q_next = queue_next(db)
+        if q_next:
+            console.print(
+                f"  Work queue: {q_count} items"
+                f" (next: {q_next['id']} - {q_next['title']})"
+            )
+        else:
+            console.print(f"  Work queue: {q_count} items")
+
     console.print()
 
     # Focus suggestion

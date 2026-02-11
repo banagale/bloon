@@ -1,5 +1,6 @@
 """Tests for work queue functionality."""
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from bloon.db import (
     queue_clear,
     queue_count,
     queue_reorder,
+    queue_set,
 )
 
 
@@ -365,6 +367,71 @@ class TestQueueDB:
             task = queue_next(conn)
             assert task is None
 
+    def test_queue_set_basic(self):
+        """Test queue_set replaces entire queue."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            # Add one item first
+            queue_add(conn, "te-1")
+            assert queue_count(conn) == 1
+
+            # Set replaces entirely
+            count = queue_set(conn, ["te-3", "te-2"])
+            assert count == 2
+
+            items = queue_list(conn)
+            assert len(items) == 2
+            assert items[0]["task_id"] == "te-3"
+            assert items[0]["position"] == 0
+            assert items[1]["task_id"] == "te-2"
+            assert items[1]["position"] == 1
+
+    def test_queue_set_empty_clears(self):
+        """Test queue_set with empty list clears the queue."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            queue_add(conn, "te-1")
+            count = queue_set(conn, [])
+            assert count == 0
+            assert queue_count(conn) == 0
+
+    def test_queue_set_duplicate_raises(self):
+        """Test queue_set rejects duplicate task IDs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            with pytest.raises(ValueError, match="Duplicate"):
+                queue_set(conn, ["te-1", "te-1"])
+
+    def test_queue_set_nonexistent_raises(self):
+        """Test queue_set rejects nonexistent task IDs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            with pytest.raises(ValueError, match="not found"):
+                queue_set(conn, ["te-999"])
+
     def test_queue_add_respects_outer_transaction(self):
         """Test that queue_add() doesn't commit caller's transaction.
 
@@ -501,3 +568,161 @@ class TestQueueCLI:
             result = runner.invoke(main, ["queue", "clear", "-y"])
             assert result.exit_code == 0
             assert "Cleared 1 items" in result.output
+
+    def test_cli_queue_set(self):
+        """Test bloon queue set command."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create 3 tasks
+            ids = []
+            for i, title in enumerate(["Task A", "Task B", "Task C"]):
+                result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+                assert result.exit_code == 0
+                ids.append(_extract_task_id(result.output))
+
+            # Set queue
+            result = runner.invoke(main, ["queue", "set", ids[2], ids[0], ids[1]])
+            assert result.exit_code == 0
+            assert "Queue set with 3 items" in result.output
+
+            # Verify order
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            items = json.loads(result.output)
+            assert items[0]["task_id"] == ids[2]
+            assert items[1]["task_id"] == ids[0]
+            assert items[2]["task_id"] == ids[1]
+
+    def test_cli_queue_set_json(self):
+        """Test bloon queue set --json."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+            tid = _extract_task_id(result.output)
+
+            result = runner.invoke(main, ["queue", "set", tid, "--json"])
+            assert result.exit_code == 0
+
+            output = json.loads(result.output)
+            assert output["set"] == 1
+            assert len(output["items"]) == 1
+
+    def test_cli_queue_set_replaces_existing(self):
+        """Test that queue set replaces existing queue."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            ids = []
+            for title in ["Task A", "Task B", "Task C"]:
+                result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+                ids.append(_extract_task_id(result.output))
+
+            # Add first two to queue
+            runner.invoke(main, ["queue", "add", ids[0]])
+            runner.invoke(main, ["queue", "add", ids[1]])
+
+            # Set to just the third
+            result = runner.invoke(main, ["queue", "set", ids[2]])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            items = json.loads(result.output)
+            assert len(items) == 1
+            assert items[0]["task_id"] == ids[2]
+
+    def test_cli_queue_move(self):
+        """Test bloon queue move command."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            ids = []
+            for title in ["Task A", "Task B", "Task C"]:
+                result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+                ids.append(_extract_task_id(result.output))
+
+            runner.invoke(main, ["queue", "set", ids[0], ids[1], ids[2]])
+
+            # Move last to front
+            result = runner.invoke(main, ["queue", "move", ids[2], "--to", "0"])
+            assert result.exit_code == 0
+            assert "Moved" in result.output
+
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            items = json.loads(result.output)
+            assert items[0]["task_id"] == ids[2]
+
+    def test_cli_queue_move_not_in_queue(self):
+        """Test bloon queue move for task not in queue."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+            tid = _extract_task_id(result.output)
+
+            result = runner.invoke(main, ["queue", "move", tid, "--to", "0"])
+            assert result.exit_code != 0
+            assert "not in the queue" in result.output
+
+    def test_cli_queue_add_multiple(self):
+        """Test bloon queue add with multiple task IDs."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            ids = []
+            for title in ["Task A", "Task B"]:
+                result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+                ids.append(_extract_task_id(result.output))
+
+            result = runner.invoke(main, ["queue", "add", ids[0], ids[1]])
+            assert result.exit_code == 0
+            assert "Added to queue" in result.output
+
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            items = json.loads(result.output)
+            assert len(items) == 2
+
+    def test_cli_queue_add_from_subtasks(self):
+        """Test bloon queue add --from-subtasks."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            # Create parent with subtasks
+            result = runner.invoke(main, ["add", "Parent", "-p", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+            parent_id = _extract_task_id(result.output)
+
+            child_ids = []
+            for title in ["Child A", "Child B", "Child C"]:
+                result = runner.invoke(main, ["add", title, "-p", "test", "--parent", parent_id])
+                assert result.exit_code == 0
+                child_ids.append(_extract_task_id(result.output))
+
+            # Close one child so it shouldn't be added
+            runner.invoke(main, ["done", child_ids[1]])
+
+            # Add from subtasks
+            result = runner.invoke(main, ["queue", "add", "--from-subtasks", parent_id])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["queue", "list", "--json"])
+            items = json.loads(result.output)
+            task_ids = [i["task_id"] for i in items]
+            # Only open children should be added
+            assert child_ids[0] in task_ids
+            assert child_ids[1] not in task_ids  # was closed
+            assert child_ids[2] in task_ids
