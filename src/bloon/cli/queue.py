@@ -21,6 +21,8 @@ from bloon.db import (
     queue_list,
     queue_next,
     queue_remove,
+    queue_reorder,
+    queue_set,
 )
 
 
@@ -44,35 +46,68 @@ def queue():
 
 
 @queue.command("add")
-@click.argument("task_id", type=TASK_ID)
+@click.argument("task_ids", nargs=-1, type=TASK_ID)
 @click.option("--top", is_flag=True, help="Add at front of queue (position 0)")
+@click.option(
+    "--from-subtasks", "from_subtasks",
+    help="Add all open subtasks of this parent task",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_add_cmd(task_id, top, json_output):
-    """Add a task to the work queue."""
+def queue_add_cmd(task_ids, top, from_subtasks, json_output):
+    """Add tasks to the work queue.
+
+    \b
+    Examples:
+        bloon queue add bl-125              # Add one task
+        bloon queue add bl-125 bl-127       # Add multiple in order
+        bloon queue add bl-127 --top        # Add at front
+        bloon queue add --from-subtasks bl-120  # Add all open subtasks
+    """
     conn = get_db()
 
-    try:
-        position = queue_add(conn, task_id, top=top)
-    except ValueError as e:
-        if json_output:
-            click.echo(json.dumps({"error": str(e)}))
-        else:
-            error_console.print(f"[red]{e}[/red]")
+    # Resolve task list
+    ids_to_add = list(task_ids)
+    if from_subtasks:
+        parent = get_task(conn, from_subtasks)
+        if not parent:
+            error_console.print(f"[red]Task {from_subtasks} not found[/red]")
+            sys.exit(1)
+        subtasks = get_subtasks(conn, from_subtasks)
+        open_subs = [s for s in subtasks if s["status"] == "open"]
+        open_subs.sort(key=lambda s: (s["priority"], s["created_at"]))
+        ids_to_add.extend(s["id"] for s in open_subs)
+
+    if not ids_to_add:
+        error_console.print("[yellow]No tasks to add[/yellow]")
         sys.exit(1)
 
-    task = get_task(conn, task_id)
+    added = []
+    for tid in ids_to_add:
+        try:
+            position = queue_add(conn, tid, top=top)
+            task = get_task(conn, tid)
+            added.append({"task_id": tid, "title": task["title"], "position": position})
+        except ValueError as e:
+            if json_output:
+                click.echo(json.dumps({"error": str(e)}))
+            else:
+                error_console.print(f"[red]{e}[/red]")
+            if len(ids_to_add) == 1:
+                sys.exit(1)
 
     if json_output:
         output = {
-            "task_id": task_id,
-            "title": task["title"],
-            "position": position,
+            "added": added,
             "queue_size": queue_count(conn),
         }
         click.echo(json.dumps(output, indent=2))
     else:
-        pos_str = "front" if position == 0 else f"position {position}"
-        console.print(f"[green]Added to queue[/green] ({pos_str}): {task_id} - {task['title']}")
+        for item in added:
+            pos_str = "front" if item["position"] == 0 else f"position {item['position']}"
+            console.print(
+                f"[green]Added to queue[/green] ({pos_str}):"
+                f" {item['task_id']} - {item['title']}"
+            )
 
 
 @queue.command("remove")
@@ -198,3 +233,75 @@ def queue_clear_cmd(json_output, yes):
         click.echo(json.dumps({"cleared": cleared}))
     else:
         console.print(f"[green]Cleared {cleared} items from the queue[/green]")
+
+
+@queue.command("set")
+@click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def queue_set_cmd(task_ids, json_output):
+    """Replace the entire queue with the given tasks in order.
+
+    Atomically clears and repopulates the queue. This is the primary
+    way to set a planned work sequence.
+
+    \b
+    Examples:
+        bloon queue set bl-125 bl-127 bl-130    # Set 3-item sequence
+    """
+    conn = get_db()
+
+    try:
+        count = queue_set(conn, list(task_ids))
+    except ValueError as e:
+        if json_output:
+            click.echo(json.dumps({"error": str(e)}))
+        else:
+            error_console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    if json_output:
+        items = queue_list(conn)
+        click.echo(json.dumps({"set": count, "items": items}, indent=2))
+    else:
+        console.print(f"[green]Queue set with {count} items:[/green]")
+        for i, tid in enumerate(task_ids):
+            task = get_task(conn, tid)
+            console.print(f"  {i}. [bold]{tid}[/bold] {task['title']}")
+
+
+@queue.command("move")
+@click.argument("task_id", type=TASK_ID)
+@click.option("--to", "position", type=int, required=True, help="Target position")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def queue_move_cmd(task_id, position, json_output):
+    """Move a task to a different position in the queue.
+
+    \b
+    Examples:
+        bloon queue move bl-125 --to 0    # Move to front
+        bloon queue move bl-125 --to 3    # Move to position 3
+    """
+    conn = get_db()
+
+    try:
+        moved = queue_reorder(conn, task_id, position)
+    except ValueError as e:
+        if json_output:
+            click.echo(json.dumps({"error": str(e)}))
+        else:
+            error_console.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    if not moved:
+        if json_output:
+            click.echo(json.dumps({"error": f"{task_id} is not in the queue"}))
+        else:
+            error_console.print(f"[yellow]{task_id} is not in the queue[/yellow]")
+        sys.exit(1)
+
+    if json_output:
+        click.echo(json.dumps({"task_id": task_id, "position": position}))
+    else:
+        console.print(
+            f"[green]Moved {task_id} to position {position}[/green]"
+        )
