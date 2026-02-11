@@ -889,17 +889,50 @@ def suggest(project, show_global, limit, json_output):
         console.print("[dim]No task candidates found[/dim]")
         return
 
-    console.print(f"[bold]Suggested next tasks ({len(candidates)}):[/bold]\n")
-    for i, c in enumerate(candidates, 1):
-        t = c["task"]
-        reason = c["reason"]
-        priority_label = f"P{t['priority']}"
-        project_label = f" [{t['project']}]" if show_global else ""
+    # Split into queue items and other suggestions
+    queue_candidates = [c for c in candidates if "queue" in c["reason"]]
+    other_candidates = [c for c in candidates if "queue" not in c["reason"]]
+
+    idx = 1
+    if queue_candidates:
         console.print(
-            f"  {i}. [bold]{t['id']}[/bold] {t['title']} "
-            f"({priority_label}{project_label})"
+            f"[bold]Your work queue ({len(queue_candidates)}):[/bold]\n"
         )
-        console.print(f"     [dim]{reason}[/dim]")
+        for c in queue_candidates:
+            t = c["task"]
+            priority_label = f"P{t['priority']}"
+            project_label = f" [{t['project']}]" if show_global else ""
+            console.print(
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
+                f"({priority_label}{project_label})"
+            )
+            console.print(f"     [dim]{c['reason']}[/dim]")
+            idx += 1
+
+    if other_candidates:
+        if queue_candidates:
+            console.print()
+        header = "Other ready tasks" if queue_candidates else "Suggested next tasks"
+        console.print(f"[bold]{header} ({len(other_candidates)}):[/bold]\n")
+        for c in other_candidates:
+            t = c["task"]
+            priority_label = f"P{t['priority']}"
+            project_label = f" [{t['project']}]" if show_global else ""
+            console.print(
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
+                f"({priority_label}{project_label})"
+            )
+            console.print(f"     [dim]{c['reason']}[/dim]")
+            idx += 1
+
+    # Hint when queue is empty
+    if not queue_candidates:
+        console.print()
+        ids = " ".join(c["task"]["id"] for c in candidates[:3])
+        console.print(
+            f"[dim]Tip: Use `bloon queue set {ids}`"
+            " to lock in a work sequence[/dim]"
+        )
 
 
 @main.command()
