@@ -345,7 +345,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["done", task_id])
             assert result.exit_code == 0
             assert "Focus cleared" in result.output
-            assert "no next task" in result.output
+            assert "suggest" in result.output
 
             # Verify focus is cleared
             assert self._get_focus(tmpdir) is None
@@ -453,3 +453,105 @@ class TestDoneAutoAdvanceFocus:
             output = json_module.loads(result.output)
             assert "focus_advanced_to" not in output
             assert "focus_cleared" not in output
+
+    def test_done_top_level_clears_focus_no_advance(self):
+        """Completing a top-level task (no parent) should clear focus, not advance."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Two top-level sibling tasks
+            result = runner.invoke(main, ["add", "Task A", "-p", "test"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Task B", "-p", "test"])
+            assert result.exit_code == 0
+
+            # Focus on task A
+            self._set_focus(runner, "te-1")
+            assert self._get_focus(tmpdir) == "te-1"
+
+            # Complete task A - should NOT advance to task B
+            result = runner.invoke(main, ["done", "te-1"])
+            assert result.exit_code == 0
+            assert "Focus cleared" in result.output
+            assert "Focus advanced" not in result.output
+            assert self._get_focus(tmpdir) is None
+
+    def test_done_non_leaf_clears_focus(self):
+        """Completing a non-leaf task (has subtasks) should clear focus, not advance."""
+        import json as json_module
+
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Create parent A with children, and sibling parent B
+            result = runner.invoke(main, ["add", "Epic", "-p", "test"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+
+            # Give Meaty A a subtask (making it non-leaf)
+            result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
+            assert result.exit_code == 0
+
+            # Focus on Meaty A (non-leaf, has subtask)
+            self._set_focus(runner, "te-2")
+            assert self._get_focus(tmpdir) == "te-2"
+
+            # Complete Meaty A - should NOT advance to Meaty B
+            result = runner.invoke(main, ["done", "te-2", "--json"])
+            assert result.exit_code == 0
+
+            output = json_module.loads(result.output)
+            assert output.get("focus_cleared") is True
+            assert output.get("suggest_next") is True
+            assert "focus_advanced_to" not in output
+            assert self._get_focus(tmpdir) is None
+
+    def test_done_leaf_no_traverse_up(self):
+        """Completing last leaf under a parent should NOT traverse up to uncle tasks."""
+        runner = CliRunner()
+        with runner.isolated_filesystem() as tmpdir:
+            db_path = Path(tmpdir) / "bloon.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+            assert result.exit_code == 0
+
+            # Epic -> Meaty A (with step), Meaty B
+            result = runner.invoke(main, ["add", "Epic", "-p", "test"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
+            assert result.exit_code == 0
+
+            result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
+            assert result.exit_code == 0
+
+            # Focus on Step A1 (leaf, only child of Meaty A)
+            self._set_focus(runner, "te-4")
+            assert self._get_focus(tmpdir) == "te-4"
+
+            # Complete Step A1 - no sibling leaves, should NOT traverse up to Meaty B
+            result = runner.invoke(main, ["done", "te-4"])
+            assert result.exit_code == 0
+            assert "Focus cleared" in result.output
+            assert "Focus advanced" not in result.output
+            assert self._get_focus(tmpdir) is None

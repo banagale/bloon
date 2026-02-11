@@ -1090,6 +1090,27 @@ def test_cli_comments_alias():
         assert "Test comment" in result.output
 
 
+def test_cli_note_alias():
+    """Test 'note' alias resolves to 'comment' command."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create task
+        result = runner.invoke(main, ["add", "Note alias test", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        # 'note' should work as alias for 'comment' (add mode)
+        result = runner.invoke(main, ["note", task_id, "Test note"])
+        assert result.exit_code == 0
+
+        # Verify the comment was added
+        result = runner.invoke(main, ["comment", task_id, "--list"])
+        assert result.exit_code == 0
+        assert "Test note" in result.output
+
+
 def test_cli_comment_list_json():
     """Test listing comments in JSON format."""
     runner = CliRunner()

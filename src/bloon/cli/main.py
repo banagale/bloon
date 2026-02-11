@@ -32,6 +32,9 @@ class AliasedGroup(click.Group):
         # Singular/plural variations
         "subtask": "subtasks",
         "phase": "phases",
+        # Annotation variations
+        "note": "comment",
+        "notes": "comment",
         # Action variations
         "complete": "done",
         "finish": "done",
@@ -47,6 +50,8 @@ class AliasedGroup(click.Group):
         "blockers": "blocked",
         # Tree visualization
         "roadmap": "tree",
+        # Suggest variations
+        "next": "suggest",
     }
 
     def get_command(self, ctx, cmd_name):
