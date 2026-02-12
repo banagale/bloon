@@ -102,18 +102,22 @@ If TASK_ID is set (from `$REPO_ROOT/.claude/current-task`) and TASK_JSON is vali
 **Suggest: No queue, no focus**
 
 If neither queue nor focus exists:
-1. **Check recent completions for context:**
+1. **Gather recency context (top of mind vs. backlog):**
    ```bash
    RECENT_DONE=$(bloon list --status done --sort recent --limit 3 --json 2>/dev/null) || RECENT_DONE="[]"
+   RECENT_CREATED=$(bloon list --sort newest --limit 5 --json 2>/dev/null) || RECENT_CREATED="[]"
    ```
-   If non-empty, note the most recent 1-2 completed tasks. These inform the suggestion presentation but don't change ranking.
+   - **Recently completed:** Note the most recent 1-2 completed tasks for continuity.
+   - **Recently created:** Tasks created in the last 1-2 sessions are likely top of mind. Surface these even if `bloon suggest` ranks older tasks higher by priority.
+   - **Recency awareness:** When presenting candidates, distinguish between "top of mind" (recently created or modified) and "surfacing from backlog" (high priority but untouched recently). Both are valuable but for different reasons.
 
 2. Run `bloon suggest --json --limit 5`
-3. Present ranked candidates with recent context:
+3. Present ranked candidates with recency context:
    ```markdown
    ### What to Work On?
 
    Recently completed: **{recent_id}** - {recent_title}
+   Recently created: **{new_id}** - {new_title} (and N others)
 
    No active queue or focused task. Top candidates:
    1. **{id}** - {title} (P{priority}) - {reason}
