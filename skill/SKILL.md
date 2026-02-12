@@ -9,22 +9,31 @@ Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a 
 
 ## Session Workflow
 
-**How sessions start:** The `/start` skill runs a decision tree at session start that automatically selects a task using this priority:
+### Session start (/start skill)
+
+The `/start` skill runs a decision tree at session start that automatically selects a task:
 
 1. **Queue** (authoritative): If a work queue is set (`bloon queue list`), the next unblocked item is selected
-2. **Focus** (fallback): If no queue, the currently focused task (`.claude/current-task`) is validated and resumed
+2. **Focus** (fallback): If no queue, the currently focused task (from `bloon focus`; mirrored in `.claude/current-task`) is validated and resumed
 3. **Suggest** (discovery): If no queue and no focus, `bloon suggest` presents ranked candidates for the user to pick
 
 The selected task gets full context loaded (`bloon context --json`) and its `done_when` criteria are turned into TaskCreate items automatically.
 
-**Mid-session task switching:** Use `/bloon-resume bl-XXX` to switch to a specific task during a session. It warns if the task isn't the queue's next item or is blocked.
+### Mid-session task switching (/bloon-resume)
 
-**Task completion and auto-advance:** When a task is completed via `bloon done`:
+Use `/bloon-resume bl-XXX` (requires a task ID) to switch to a specific task during a session. It warns if the task isn't the queue's next item or is blocked, but proceeds regardless.
+
+Generic "resume" or "pick up where I left off" without an ID triggers /start, not /bloon-resume.
+
+### Task completion auto-advance (bloon CLI behavior)
+
+When a task is completed via `bloon done`, the CLI auto-advances focus:
 - If in queue: focus advances to `queue_next()` (queue is authoritative)
-- If leaf subtask: advance to next sibling
+- If leaf subtask (not in queue): advance to next same-parent sibling
 - Otherwise: focus clears, run `bloon suggest` for candidates
 
-**When to use the queue:**
+### When to use the queue
+
 - Starting a work block with 3-5 ordered tasks
 - Multi-session work that needs to survive context exhaustion
 - Breaking down an epic: `bloon queue add --from-subtasks bl-XXX`

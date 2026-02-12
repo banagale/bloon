@@ -13,10 +13,12 @@ description: Load a specific bloon task with full context and create a task list
 
 ## Trigger Phrases
 
+All triggers require a task ID. Generic "resume" or "pick up where I left off" without an ID should go to /start instead.
+
 - "/bloon-resume bl-XXX"
 - "switch to bl-XXX"
-- "load bl-XXX and get started"
-- "continue working on bl-XXX"
+- "load bl-XXX"
+- "work on bl-XXX instead"
 
 ## Preconditions
 
@@ -60,7 +62,7 @@ Before loading full context, run quick checks:
 **Blocker check:** Run `bloon show $TASK_ID --json` and check `blocked_by`. If the task has open blockers, warn:
 > "Warning: {TASK_ID} is blocked by {blocker_ids}. Consider working on a blocker first, or proceed if you're unblocking it."
 
-Continue regardless of warnings (they're informational, not blocking).
+Continue regardless of warnings (they're informational, not blocking). This skill will proceed and set focus to TASK_ID; it will not change your queue.
 
 ### Step 2: Load Full Context
 
@@ -208,5 +210,5 @@ AI: [runs bloon context bl-216 --json]
 2. **`bloon context` over `bloon show`** - context aggregates comments, refs, and external issue data in one call
 3. **TaskCreate is mandatory** - the whole point of this skill is bridging "here is metadata" to "here is your work plan"
 4. **Queue-aware warnings** - warns when loading a task that's not the queue's next item, but doesn't block
-5. **Works cross-project** - uses task ID, not project-specific assumptions
+5. **Works globally** - bloon uses a global SQLite database, so `bloon show bl-XXX --json` works from any directory. No `project-config.yaml` required (unlike /start's decision tree which is project-scoped)
 6. **Graceful degradation** - works even with minimal data (no done_when, no comments, no parent)
