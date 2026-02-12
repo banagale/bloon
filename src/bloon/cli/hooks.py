@@ -1464,26 +1464,37 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         if task_id:
             task = get_task(conn, task_id)
             if task:
-                result["task_id"] = task_id
-                result["focus"] = {
-                    "id": task["id"],
-                    "title": task["title"],
-                    "status": task["status"],
-                    "project": task["project"],
-                    "parent_id": task.get("parent_id"),
-                    "notes": task.get("notes"),
-                    "done_when": task.get("done_when"),
-                }
+                # If the focused task is already done, mark as stale focus
+                # so the shell hook can silently clear .claude/current-task
+                if task["status"] == "done":
+                    result["stale_focus"] = True
+                    result["stale_focus_task"] = {
+                        "id": task["id"],
+                        "title": task["title"],
+                        "status": task["status"],
+                    }
+                    task_id = None  # Don't link new session to done task
+                else:
+                    result["task_id"] = task_id
+                    result["focus"] = {
+                        "id": task["id"],
+                        "title": task["title"],
+                        "status": task["status"],
+                        "project": task["project"],
+                        "parent_id": task.get("parent_id"),
+                        "notes": task.get("notes"),
+                        "done_when": task.get("done_when"),
+                    }
 
-                # Get parent info if subtask
-                if task.get("parent_id"):
-                    parent = get_task(conn, task["parent_id"])
-                    if parent:
-                        result["parent"] = {
-                            "id": parent["id"],
-                            "title": parent["title"],
-                            "status": parent["status"],
-                        }
+                    # Get parent info if subtask
+                    if task.get("parent_id"):
+                        parent = get_task(conn, task["parent_id"])
+                        if parent:
+                            result["parent"] = {
+                                "id": parent["id"],
+                                "title": parent["title"],
+                                "status": parent["status"],
+                            }
             elif not task_from_arg:
                 # Auto-detected task doesn't exist - add warning
                 result["warnings"].append(
@@ -1503,6 +1514,18 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
         # Check for interrupted sessions
         interrupted = get_interrupted_sessions(conn)
+
+        # Filter out interrupted sessions whose tasks are already done.
+        # These are stale -- the task was completed in another session,
+        # so alerting about the "interrupted" session is noise.
+        filtered_interrupted = []
+        for s in interrupted:
+            if s.get("task_id"):
+                s_task = get_task(conn, s["task_id"])
+                if s_task and s_task["status"] == "done":
+                    continue
+            filtered_interrupted.append(s)
+        interrupted = filtered_interrupted
 
         # If we have a current task, filter to that task's interrupted sessions
         if result["task_id"]:
