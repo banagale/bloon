@@ -64,13 +64,9 @@ If `BLOON_PROJECT` is false (no git repo, bloon not installed, or no project-con
 Instead of running individual bloon/worktree commands sequentially, use `start-gather.sh` to collect all independent data in parallel. This replaces 10+ sequential bash calls with one.
 
 ```bash
-# Build flags based on environment detection
-GATHER_FLAGS=""
-[ "$BLOON_PROJECT" = "true" ] && GATHER_FLAGS="$GATHER_FLAGS --bloon"
-[ -f "$REPO_ROOT/.worktrees.json" ] && GATHER_FLAGS="$GATHER_FLAGS --worktree"
-
-# Run parallel data gathering (script is in the bloon repo's scripts/ directory)
-START_DATA=$(~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $GATHER_FLAGS 2>/dev/null) || START_DATA="{}"
+# Single-line invocation - build flags inline and call script
+# Use IS_WORKTREE from Step 1 (checks both .worktrees.json and project-config.yaml worktrees: section)
+START_DATA=$(~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") 2>/dev/null) || START_DATA="{}"
 ```
 
 The `START_DATA` JSON object contains all gathered state. Extract fields as needed:
