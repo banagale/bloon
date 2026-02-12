@@ -208,7 +208,7 @@ Once a TARGET_TASK is selected (from any state above):
 
 Continue with the remaining session start steps (worktree context, etc.) AFTER this bloon section. The bloon decision tree runs first so the user immediately knows what they're working on.
 
-**Ordering rationale:** Bloon runs before worktree context because "what am I working on?" is the highest-value question. Worktree sync status is informational and rarely changes the task selection. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
+**Ordering rationale:** Sync status appears first (right after the header) because stale or dirty worktrees affect which code the AI is actually running, which can invalidate everything downstream. After sync status, the bloon decision tree runs next because "what am I working on?" is the highest-value question. The full order is: header, sync status (brief, with actionable recommendations), bloon decision tree, sibling activity, continuation docs. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
 
 ### Step 2: Get Worktree Context (if worktree-managed)
 
@@ -274,19 +274,28 @@ For worktree-managed projects:
 **Landing:** {landing_branch}
 **Canonical:** {canonical_branch}
 
-{if P0_ALERTS non-empty:}
-### P0 Alerts
-- **{task_id}** - {title} (P0)
-{end if}
-
 ### Sync Status
 {Summary from WORKTREE_STATUS}
 - Synced with main: yes/no (N commits behind)
 - Unpushed commits: yes/no
 - Working tree: clean/dirty
 
-### Current Work (this worktree)
-{Section from CURRENT_MD for this worktree}
+{if any worktree is behind:}
+Run `/wt-sync` to pull in recent changes before starting work.
+{end if}
+{if any worktree is dirty:}
+Worktree {name} has uncommitted changes. Commit or stash before syncing.
+{end if}
+{if any worktree is ahead and needs push:}
+Worktree {name} has unpushed commits. Run `/wt-sync` to share changes.
+{end if}
+
+{if P0_ALERTS non-empty:}
+### P0 Alerts
+- **{task_id}** - {title} (P0)
+{end if}
+
+{Bloon decision tree output: What to Work On / Resuming task / etc.}
 
 ### Sibling Activity
 {Sections from CURRENT_MD for other worktrees, brief}
@@ -352,7 +361,7 @@ For standard git projects (no `.worktrees.json`):
 ## Key Behaviors
 
 1. **Quick execution:** Use `--no-fetch` to avoid network delays at session start
-2. **Decision tree first:** Bloon decision tree runs before worktree/git context so the user immediately knows what they're working on
+2. **Sync status first, then decision tree:** Sync status appears right after the header because stale code affects everything. The bloon decision tree follows immediately after so the user knows what they're working on
 3. **TaskCreate is mandatory:** When a task is selected, always create actionable TaskCreate items from done_when
 4. **Auto-set focus:** Decision tree auto-sets focus on selected task. Opt out via `--no-focus` flag or `task.autofocus: false` in project-config.yaml
 5. **Queue is authoritative:** If a queue exists, it takes priority over whatever was previously focused
@@ -372,6 +381,9 @@ For standard git projects (no `.worktrees.json`):
 **Landing:** main-wb1
 **Canonical:** main
 
+### Sync Status
+All worktrees synced with main.
+
 ### Resuming: bl-222 - Implement unified session lifecycle in /start skill
 
 **Priority:** P2
@@ -382,20 +394,25 @@ For standard git projects (no `.worktrees.json`):
 
 **Next Action:** Add bloon project detection to /start skill
 
-### Sync Status
-All worktrees synced with main.
-
 ### Sibling Activity
 - wb2: bl-130 (idle)
 - wb3: no focus
 ```
 
-### Example 2: No focus, suggest candidates
+### Example 2: No focus, suggest candidates (with sync issue)
 
 ```
 ## Session Start: primary
 
 **Project:** contextify
+
+### Sync Status
+- primary: clean, synced
+- wb1: 3 commits behind main
+- wb2: dirty (uncommitted changes)
+
+wb1 is behind main. Run `/wt-sync` to pull in recent changes before starting work.
+Worktree wb2 has uncommitted changes. Commit or stash before syncing.
 
 ### What to Work On?
 
@@ -405,9 +422,6 @@ No active queue or focused task. Top candidates:
 3. **cx-48** - Update onboarding docs (P2)
 
 Pick one to start, or use `bloon queue set cx-45 cx-52 cx-48` to plan a sequence.
-
-### Sync Status
-All worktrees synced with main.
 ```
 
 ### Example 3: Non-bloon project (original behavior)
