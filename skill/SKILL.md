@@ -138,10 +138,24 @@ Bloon auto-advances focus when a task is completed, using this priority:
 2. **Leaf sibling**: If not in queue, and it's a leaf subtask, advance to next same-parent sibling.
 3. **Interactive clear**: Otherwise, focus clears. Follow the interactive flow:
    1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
-   2. On confirmation: `bloon done bl-XXX --note "summary of what was done"`
+   2. On confirmation, run the **completion checklist** (see below), then `bloon done bl-XXX --note "..."`
    3. If focus clears (no auto-advance), run `bloon suggest --json` to get ranked candidates
    4. Present the top candidate with reasoning, plus 2-3 runners-up as options
    5. Wait for the user to pick one, then `bloon focus <selected>`
+
+**Task completion checklist (run before `bloon done`):**
+
+Before closing any task, verify and capture:
+
+1. **Check done_when criteria:** Review each item. Were they all met? If any were descoped, note which and why.
+2. **Summarize what was accomplished:** Write a concrete note, not just "done." Include what changed, key decisions made, and where artifacts live (commits, files, docs).
+3. **Note follow-up work:** If the task spawned new tasks or revealed future work, ensure those are captured as bloon tasks before closing.
+4. **Include session ID:** Add `Source: session ${CLAUDE_SESSION_ID}` for Total Recall traceability.
+
+The `--note` should combine these into a concise summary:
+```bash
+bloon done bl-XXX --note "Implemented X and Y. Descoped Z (moved to bl-NNN). Commits: abc123, def456. Source: session ${CLAUDE_SESSION_ID}"
+```
 
 **Suggest command:**
 ```bash
