@@ -21,15 +21,18 @@ Initialize your session with full project and worktree context.
 
 ### Step 1: Detect Environment
 
-Check if in a worktree-managed project by looking for `.worktrees.json`:
+Check if in a worktree-managed project. Worktree config can live in either `.worktrees.json` or `project-config.yaml` (under the `worktrees:` key):
 
 ```bash
 # Find repo root and check for worktree registry
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
-if [[ -n "$REPO_ROOT" ]] && [[ -f "$REPO_ROOT/.worktrees.json" ]]; then
-    echo "worktree-managed"
-else
-    echo "standard-git"
+IS_WORKTREE=false
+if [[ -n "$REPO_ROOT" ]]; then
+    if [[ -f "$REPO_ROOT/.worktrees.json" ]]; then
+        IS_WORKTREE=true
+    elif [[ -f "$REPO_ROOT/project-config.yaml" ]] && grep -q "^worktrees:" "$REPO_ROOT/project-config.yaml" 2>/dev/null; then
+        IS_WORKTREE=true
+    fi
 fi
 ```
 
