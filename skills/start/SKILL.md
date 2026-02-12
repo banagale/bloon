@@ -1,0 +1,467 @@
+---
+name: start
+description: Initialize a Claude Code session with worktree context. Use at the start of any session, when user says "/start", "new session", "where am I", "what was I working on", or "catch me up". Automatically detects worktree projects and loads relevant context.
+---
+
+# Session Start
+
+Initialize your session with full project and worktree context.
+
+## Trigger Phrases
+
+- "/start"
+- "new session"
+- "where am I"
+- "what was I working on"
+- "catch me up"
+- "orient me"
+- Opening message in a fresh session when context is needed
+
+## Workflow
+
+### Step 1: Detect Environment
+
+Check if in a worktree-managed project by looking for `.worktrees.json`:
+
+```bash
+# Find repo root and check for worktree registry
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+if [[ -n "$REPO_ROOT" ]] && [[ -f "$REPO_ROOT/.worktrees.json" ]]; then
+    echo "worktree-managed"
+else
+    echo "standard-git"
+fi
+```
+
+### Step 1.5: Bloon-Aware Session Start (Decision Tree)
+
+If in a bloon-managed project (check for `project-config.yaml` or `bloon focus` returning a result), run the unified decision tree. This replaces the old "suggest /bloon-resume" behavior with inline task selection, context loading, and TaskCreate forcing.
+
+**If bloon is NOT available** (no `project-config.yaml`, bloon not installed), skip this step entirely and continue to Step 2.
+
+#### 1.5a: Gate and Gather State
+
+**Gate check (REQUIRED before any bloon calls):**
+
+```bash
+# Use REPO_ROOT from Step 1 (already computed)
+# All three conditions must be true to enter bloon path:
+BLOON_PROJECT=false
+if [ -n "$REPO_ROOT" ] && command -v bloon &>/dev/null && [ -f "$REPO_ROOT/project-config.yaml" ]; then
+    BLOON_PROJECT=true
+fi
+```
+
+If `BLOON_PROJECT` is false (no git repo, bloon not installed, or no project-config.yaml), skip Step 1.5 entirely and continue to Step 2.
+
+**IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
+
+**Gather decision inputs:**
+
+```bash
+# Check queue (empty array or error = no queue)
+QUEUE_JSON=$(bloon queue list --json 2>/dev/null) || QUEUE_JSON="[]"
+
+# Check current focus (bloon focus is authoritative; .claude/current-task is a cache)
+TASK_ID=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null)
+if [ -n "$TASK_ID" ]; then
+    TASK_JSON=$(bloon show "$TASK_ID" --json 2>/dev/null) || TASK_JSON=""
+fi
+```
+
+**Error handling:** If any bloon command fails (non-zero exit, invalid JSON, timeout), treat that signal as absent and fall through to the next branch. Never stall on a failed bloon call. Validate JSON outputs before parsing: if output is not valid JSON (e.g., bloon printed a warning to stdout), treat as empty/absent. Bloon commands should respond within a few seconds; if a call appears to hang, treat as failure.
+
+#### 1.5b: Decision Tree (queue > focus > suggest)
+
+Execute this decision tree in order. Stop at the first match:
+
+**Queue: Has items**
+
+If QUEUE_JSON is a non-empty array:
+1. Get the next unblocked item: `bloon queue next --json 2>/dev/null`
+   - `bloon queue next` already skips blocked items and returns the first actionable task.
+2. If `queue next` returns a task:
+   - If it matches TASK_ID (current focus): "Resuming {task} (queue position 1)"
+   - If it differs from focus: "Queue says {queue_task} but focus is on {focus_task}. Switching to queue." Set focus to queue task.
+   - The selected task becomes TARGET_TASK.
+3. If `queue next` returns nothing (all items blocked or error): **fall through to Focus** or **Suggest**. Note to user: "Queue has {N} items but all are currently blocked."
+
+**Focus: Resume current task (no queue or queue fully blocked)**
+
+If TASK_ID is set (from `$REPO_ROOT/.claude/current-task`) and TASK_JSON is valid:
+
+**Note on focus source of truth:** `bloon focus` writes `$REPO_ROOT/.claude/current-task`. The file is a cache of bloon's focus state. If they diverge, trust the file (it's what the AI sees at session start). Setting focus via `bloon focus` in Step 1.5c will reconcile them.
+
+1. Parse TASK_JSON for `status`, `blocked_by`, `updated_at`
+2. **Pre-flight checks:**
+   - If `status` is "done": "Task {id} is already completed. Clearing focus." Run `bloon unfocus`, fall through to Suggest.
+   - If `blocked_by` is non-empty (array of task IDs with open status): select the first blocker that is itself open and not blocked as TARGET_TASK. Message: "Task {id} is blocked by {blocker_id}. Working on blocker first." If all blockers are themselves blocked or done, fall through to Suggest. (Deterministic, no prompt needed.)
+   - If `updated_at` is >24h ago (stale focus): Show warning "Task {id} last updated {time_ago}." Then run `bloon suggest --json --limit 3` and present alternatives: "Resuming {id}, but you may also want to consider: {suggestion_1}, {suggestion_2}." Default: resume the stale task. The 24h threshold is a reasonable default; not currently configurable.
+3. If pre-flight passes (not done, not blocked): focused task becomes TARGET_TASK.
+
+**Suggest: No queue, no focus**
+
+If neither queue nor focus exists:
+1. Run `bloon suggest --json --limit 5`
+2. Present ranked candidates:
+   ```markdown
+   ### What to Work On?
+
+   No active queue or focused task. Top candidates:
+   1. **{id}** - {title} (P{priority}) - {reason}
+   2. **{id}** - {title} (P{priority}) - {reason}
+   3. **{id}** - {title} (P{priority}) - {reason}
+
+   Pick one to start, or use `bloon queue set {id1} {id2} {id3}` to plan a sequence.
+   ```
+3. Wait for user selection. Selected task becomes TARGET_TASK.
+4. If `bloon suggest` returns nothing: "No ready tasks. Consider: triage backlog, sync external PM, or add new work."
+
+#### 1.5c: Load Context and Force TaskCreate (for TARGET_TASK)
+
+Once a TARGET_TASK is selected (from any state above):
+
+1. **Set focus:** `bloon focus $TARGET_TASK`
+2. **Load full context:** `bloon context $TARGET_TASK --json` (fall back to `bloon show $TARGET_TASK --json`)
+3. **Load parent context** if `parent_id` exists: `bloon show $PARENT_ID --json`
+4. **Parse task data:** Extract `done_when`, comments, blocked_by, refs, notes
+5. **Assess progress:** Count `done_when` items with explicit completion markers (checked checkboxes, "DONE:" prefix, comments explicitly stating completion). Progress = completed/total. If no explicit markers, report "progress unknown"
+
+6. **FORCE TaskCreate (CRITICAL):**
+
+   You MUST call the Claude Code `TaskCreate` tool (the built-in task list) for each actionable item. Do NOT just display tasks as text or markdown checkboxes.
+
+   **Parsing `done_when` into items:**
+   - Top-level items: lines starting with `- `, `* `, or `N. ` at zero indentation
+   - Indented sub-bullets are part of the parent item (include in the task description, not as separate tasks)
+   - Ignore fenced code blocks when splitting
+   - Example: if `done_when` is `"- Feature X works\n- Tests pass\n  - Unit tests\n  - Integration tests"`, create 2 tasks: "Feature X works" and "Tests pass (unit tests, integration tests)"
+
+   **For each item:**
+   - Create a task via `TaskCreate` tool with the item text as subject
+   - If comments/notes explicitly mark an item as done (e.g., "DONE:", checkbox checked, comment saying "completed X"), mark it completed via `TaskUpdate`
+   - If no explicit completion markers exist, leave as pending (do NOT guess from vague references)
+
+   **Fallbacks when `done_when` is empty/null:**
+   - Synthesize from: task title and notes, parent's done_when, or implementation plan in comments
+   - **Minimum: always create at least one task.** Last resort: "Complete: {task title}"
+
+   **After creating all tasks:** mark the first incomplete task as `in_progress`
+
+7. **Output unified summary:**
+   ```markdown
+   ### Resuming: {task title} ({task ID})
+
+   **Priority:** P{priority}
+   **Status:** {status}
+   {if parent: **Parent:** {parent title} ({parent ID})}
+
+   **Progress:** {percentage estimate based on done_when completion}
+   **Blockers:** {list or "None"}
+   **Refs:** {external links if any}
+
+   **Next Action:** {first incomplete task from the list}
+   ```
+
+Continue with the remaining session start steps (worktree context, etc.) AFTER this bloon section. The bloon decision tree runs first so the user immediately knows what they're working on.
+
+**Ordering rationale:** Bloon runs before worktree context because "what am I working on?" is the highest-value question. Worktree sync status is informational and rarely changes the task selection. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
+
+### Step 2: Get Worktree Context (if worktree-managed)
+
+Run `wt-context.sh` to get current worktree identity:
+
+```bash
+wt-context.sh
+```
+
+This returns:
+- Current worktree name
+- Landing branch
+- Canonical branch
+- List of sibling worktrees
+- Path to `current.md` if present
+
+### Step 3: Check Worktree Status
+
+Run status check without network delay:
+
+```bash
+wt-status.sh --no-fetch
+```
+
+This shows sync state for all worktrees:
+- Which worktrees are ahead/behind canonical
+- Which have unpushed changes
+- Which need syncing
+
+### Step 4: Read Work Tracking
+
+If `current.md` exists in the project root, read and internalize:
+- Active work for the current worktree
+- What sibling worktrees are working on
+- Any potential conflicts or coordination needs
+
+### Step 5: Check for Continuation Docs
+
+Look for recent continuation documents from `/handoff`:
+
+```bash
+# Find continuation docs for this project
+PROJECT_NAME="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
+ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -3
+```
+
+If found, note the most recent one and offer to resume.
+
+### Step 6: Present Summary
+
+For worktree-managed projects:
+
+```markdown
+## Session Start: {worktree_name}
+
+**Project:** {repo_name}
+**Worktree:** {worktree_name} ({path})
+**Branch:** {current_branch}
+**Landing:** {landing_branch}
+**Canonical:** {canonical_branch}
+
+### Sync Status
+{Summary from wt-status.sh}
+- Synced with main: yes/no (N commits behind)
+- Unpushed commits: yes/no
+- Working tree: clean/dirty
+
+### Current Work (this worktree)
+{Section from current.md for this worktree}
+
+### Sibling Activity
+{Sections from current.md for other worktrees, brief}
+
+### Continuation Available
+{If continuation doc found: path and when saved}
+
+---
+
+Ready to proceed. Use `/handoff {path}` to resume previous context, or describe what you'd like to work on.
+```
+
+## Non-Worktree Projects
+
+For standard git projects (no `.worktrees.json`):
+
+1. **Get git status:**
+   ```bash
+   git status
+   git log --oneline -5
+   ```
+
+2. **Check for continuation docs:**
+   ```bash
+   PROJECT_NAME="$(basename "$(pwd)")"
+   ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -1
+   ```
+
+3. **Present simpler summary:**
+   ```markdown
+   ## Session Start: {project_name}
+
+   **Branch:** {current_branch}
+   **Status:** {clean/dirty}
+
+   ### Recent Commits
+   {last 5 commits}
+
+   ### Continuation Available
+   {If found: path and when saved}
+
+   ---
+
+   Ready to proceed.
+   ```
+
+## Integration Points
+
+- **Bloon decision tree (inline):** Runs queue > focus > suggest decision tree and forces TaskCreate when a bloon project is detected. This replaces the old "suggest /bloon-resume" pattern.
+- **`/bloon-resume` (utility):** Use `/bloon-resume bl-XXX` mid-session to switch to a specific task. The /start skill handles session-start task selection; /bloon-resume handles mid-session task switching.
+- **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
+- **Reads `current.md`:** Does NOT automatically update it (that's a user/explicit operation)
+- **Uses `wt-*.sh` scripts:** Leverages existing worktree tooling from agent-setup
+- **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `suggest`, `focus`, `unfocus`
+
+## Key Behaviors
+
+1. **Quick execution:** Use `--no-fetch` to avoid network delays at session start
+2. **Decision tree first:** Bloon decision tree runs before worktree/git context so the user immediately knows what they're working on
+3. **TaskCreate is mandatory:** When a task is selected, always create actionable TaskCreate items from done_when
+4. **Auto-set focus:** Decision tree auto-sets focus on selected task. Opt out via `--no-focus` flag or `task.autofocus: false` in project-config.yaml
+5. **Queue is authoritative:** If a queue exists, it takes priority over whatever was previously focused
+6. **Offers, doesn't force (Branch 3 only):** When suggesting candidates (no queue, no focus), waits for user to pick
+7. **Highlights conflicts:** If current.md shows sibling working on same area, surface this
+
+## Example Output
+
+### Example 1: Bloon project with focused task (most common)
+
+```
+## Session Start: wb1
+
+**Project:** bloon
+**Worktree:** wb1 (/Users/user/code/projects/bloon-wb1)
+**Branch:** main-wb1
+**Landing:** main-wb1
+**Canonical:** main
+
+### Resuming: bl-222 - Implement unified session lifecycle in /start skill
+
+**Priority:** P2
+**Status:** open
+**Progress:** 40% (2/5 done_when items complete)
+**Blockers:** None
+**Refs:** bl-221 (Design/audit task)
+
+**Next Action:** Add bloon project detection to /start skill
+
+### Sync Status
+All worktrees synced with main.
+
+### Sibling Activity
+- wb2: bl-130 (idle)
+- wb3: no focus
+```
+
+### Example 2: No focus, suggest candidates
+
+```
+## Session Start: primary
+
+**Project:** contextify
+
+### What to Work On?
+
+No active queue or focused task. Top candidates:
+1. **cx-45** - Fix timeline loader race condition (P1)
+2. **cx-52** - Add export to markdown (P2)
+3. **cx-48** - Update onboarding docs (P2)
+
+Pick one to start, or use `bloon queue set cx-45 cx-52 cx-48` to plan a sequence.
+
+### Sync Status
+All worktrees synced with main.
+```
+
+### Example 3: Non-bloon project (original behavior)
+
+```
+## Session Start: my-project
+
+**Branch:** main
+**Status:** clean
+
+### Recent Commits
+abc123 Fix login button alignment
+def456 Add unit tests for auth module
+
+### Continuation Available
+/tmp/continuation-my-project-20260210-143022.md (saved 2 hours ago)
+
+---
+
+Ready to proceed. Use `/handoff /tmp/continuation-my-project-20260210-143022.md` to resume.
+```
+
+## Optional: Set Up Worktree Feature Branches
+
+After the session summary, you can optionally set up feature branches for assigned Linear issues across available worktrees. This is NOT automatic - only do this when explicitly requested or when offering it makes sense.
+
+### When to Offer
+
+- User has multiple worktrees available
+- User has Linear issues assigned in "Todo" or "In Progress" status
+- User asks to "set up branches", "prepare worktrees", or wants to start fresh on assigned work
+
+### How to Set Up
+
+**Step 1: Find assigned issues**
+
+```bash
+# Find issues assigned to the user (use linear-integration skill or direct CLI)
+linearis issues search "" --assignee "00000000-0000-0000-0000-000000000000" --status "Todo,In Progress" --limit 10
+```
+
+**Step 2: Map issues to worktrees**
+
+- One issue per worktree
+- Primary worktree often reserved for main work, use wb1/wb2 for parallel tasks
+- Check which worktrees have clean working trees (no uncommitted changes)
+
+**Step 3: Create feature branches**
+
+For each worktree-issue pair:
+
+```bash
+# Navigate to the worktree's product repo
+cd /path/to/worktree/repos/product
+
+# Fetch latest and create branch from dev
+git fetch origin dev
+git checkout -b feat/proj-XXX-short-description origin/dev
+
+# Or for fixes:
+git checkout -b fix/proj-XXX-short-description origin/dev
+```
+
+**Branch naming convention:**
+- `feat/proj-XXX-short-desc` for features
+- `fix/proj-XXX-short-desc` for bug fixes
+- Keep description to 3-4 words, lowercase, hyphenated
+
+### Example Workflow
+
+```markdown
+### Worktree Branch Setup Available
+
+You have 3 issues in Todo/In Progress and 2 available worktrees:
+
+| Worktree | Issue | Status | Suggested Branch |
+|----------|-------|--------|------------------|
+| wb1 | PROJ-9001 | In Progress | `feat/proj-9001-folder-search` |
+| wb2 | PROJ-9002 | Todo | `fix/proj-9002-upload-validation` |
+
+Would you like me to set up these branches? This will:
+1. Check out each worktree's product repo
+2. Create branches from latest origin/dev
+3. Leave you ready to start coding
+
+Say "yes" or "set up branches" to proceed.
+```
+
+### Important Notes
+
+- Always check worktree is clean before creating branches
+- The product repo is at `repos/product` within each worktree
+- All branches should be based on `origin/dev` (not main)
+- This is guidance, not automation - user must approve
+
+## Dependencies
+
+- `wt-context.sh` and `wt-status.sh` from agent-setup (PATH must include gitops dir)
+- `jq` for JSON parsing
+- Git repository
+- `linearis` CLI for Linear integration (optional, for branch setup feature)
+
+## Fallback Behavior
+
+If `wt-*.sh` scripts are not found:
+1. Note the missing tooling
+2. Fall back to standard git commands
+3. Still check for continuation docs
+4. Present available context
+
+```bash
+# Check if wt-context.sh is available
+if ! command -v wt-context.sh &>/dev/null; then
+    echo "Note: wt-*.sh scripts not in PATH. Using basic git commands."
+fi
+```
