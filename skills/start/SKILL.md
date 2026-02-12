@@ -121,6 +121,8 @@ If neither queue nor focus exists:
    3. **{id}** - {title} (P{priority}) - {reason}
 
    Pick one to start, or use `bloon queue set {id1} {id2} {id3}` to plan a sequence.
+
+   Not seeing what you expected? Run `/triage` to review priorities and clean up the backlog.
    ```
    If any candidates are related to the recently completed task (same parent, same tags, spawned from it), note the relationship.
 
