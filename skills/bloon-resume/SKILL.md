@@ -1,20 +1,24 @@
 ---
 name: bloon-resume
-description: Resume a bloon task with full context loading and automatic task list creation. Use when user says "/bloon-resume", "resume task", "pick up where I left off", or when /start detects .claude/current-task.
+description: Load a specific bloon task with full context and create a task list. Use for mid-session task switching when user says "/bloon-resume bl-XXX", "switch to bl-XXX", "load bl-XXX". For session-start task selection, /start handles this automatically via its decision tree.
 ---
 
 # Bloon Resume
 
-Resume work on a bloon task by loading full context and creating an actionable task list from completion criteria.
+**Role: Mid-session task switching utility.** Load a specific task's full context and create an actionable task list from its completion criteria.
+
+**When to use this vs /start:**
+- **/start** handles session-start task selection (queue > focus > suggest decision tree). Use at the beginning of a session.
+- **/bloon-resume** loads a specific task on demand during a session. Use when switching to a different task mid-work.
 
 ## Trigger Phrases
 
-- "/bloon-resume"
+All triggers require a task ID. Generic "resume" or "pick up where I left off" without an ID should go to /start instead.
+
 - "/bloon-resume bl-XXX"
-- "resume task"
-- "pick up where I left off"
-- "continue working on bl-XXX"
-- "load bl-XXX and get started"
+- "switch to bl-XXX"
+- "load bl-XXX"
+- "work on bl-XXX instead"
 
 ## Preconditions
 
@@ -47,6 +51,18 @@ If NO_TASK: stop and ask the user which task to resume. Suggest:
 bloon ready -p PROJECT
 bloon worktrees
 ```
+
+### Step 1.5: Pre-flight Checks
+
+Before loading full context, run quick checks:
+
+**Queue awareness:** If a queue is active (`bloon queue list --json` returns non-empty), check if the requested task is the queue's next item. If not, warn:
+> "Note: Your queue's next task is {queue_next_id}. You're loading {TASK_ID} instead. The queue will not auto-advance from this task."
+
+**Blocker check:** Run `bloon show $TASK_ID --json` and check `blocked_by`. If the task has open blockers, warn:
+> "Warning: {TASK_ID} is blocked by {blocker_ids}. Consider working on a blocker first, or proceed if you're unblocking it."
+
+Continue regardless of warnings (they're informational, not blocking). This skill will proceed and set focus to TASK_ID; it will not change your queue.
 
 ### Step 2: Load Full Context
 
@@ -190,8 +206,9 @@ AI: [runs bloon context bl-216 --json]
 
 ## Key Design Decisions
 
-1. **`bloon context` over `bloon show`** - context aggregates comments, refs, and external issue data in one call
-2. **TaskCreate is mandatory** - the whole point of this skill is bridging "here is metadata" to "here is your work plan"
-3. **Separate from /bloon skill** - keeps the main bloon skill focused on CLI operations; this skill is about session workflow
-4. **Works cross-project** - uses task ID, not project-specific assumptions
-5. **Graceful degradation** - works even with minimal data (no done_when, no comments, no parent)
+1. **Mid-session utility, not session-start** - /start handles session-start task selection via its decision tree. /bloon-resume is for switching tasks during a session.
+2. **`bloon context` over `bloon show`** - context aggregates comments, refs, and external issue data in one call
+3. **TaskCreate is mandatory** - the whole point of this skill is bridging "here is metadata" to "here is your work plan"
+4. **Queue-aware warnings** - warns when loading a task that's not the queue's next item, but doesn't block
+5. **Works globally** - bloon uses a global SQLite database, so `bloon show bl-XXX --json` works from any directory. No `project-config.yaml` required (unlike /start's decision tree which is project-scoped)
+6. **Graceful degradation** - works even with minimal data (no done_when, no comments, no parent)
