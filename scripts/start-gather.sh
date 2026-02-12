@@ -72,6 +72,7 @@ echo 'null' > "$TMPDIR_GATHER/worktree_status.txt"
 echo 'null' > "$TMPDIR_GATHER/current_md.txt"
 echo '[]'   > "$TMPDIR_GATHER/p0_alerts.json"
 echo 'null' > "$TMPDIR_GATHER/tm_backup.txt"
+echo 'null' > "$TMPDIR_GATHER/continuation_docs.txt"
 
 # --- Helper: validate JSON or return fallback ---
 validate_json_array() {
@@ -195,6 +196,25 @@ fi
     fi
 ) &
 
+# 11. Continuation docs (always, uses REPO_ROOT to derive project name)
+(
+    project_name="$(basename "$REPO_ROOT")"
+    # Strip worktree suffixes (-wb1, -wb2, etc.) to get canonical project name
+    canonical_name="$(echo "$project_name" | sed 's/-wb[0-9]*$//')"
+    # Find recent continuation docs for this project (either exact or canonical name)
+    docs=""
+    for pattern in "$canonical_name" "$project_name"; do
+        found=$(ls -t /tmp/continuation-${pattern}*.md 2>/dev/null | head -3)
+        if [ -n "$found" ]; then
+            docs="$found"
+            break
+        fi
+    done
+    if [ -n "$docs" ]; then
+        echo "$docs" > "$TMPDIR_GATHER/continuation_docs.txt"
+    fi
+) &
+
 # --- Wait for all background jobs ---
 wait
 
@@ -249,6 +269,7 @@ FOCUS_TASK_ID=$(cat "$TMPDIR_GATHER/focus_task_id.txt")
 WORKTREE_STATUS=$(read_as_json_string "$TMPDIR_GATHER/worktree_status.txt")
 CURRENT_MD=$(read_as_json_string "$TMPDIR_GATHER/current_md.txt")
 TM_BACKUP=$(read_as_json_string "$TMPDIR_GATHER/tm_backup.txt")
+CONTINUATION_DOCS=$(read_as_json_string "$TMPDIR_GATHER/continuation_docs.txt")
 
 jq -n \
     --slurpfile queue "$TMPDIR_GATHER/queue.json" \
@@ -262,6 +283,7 @@ jq -n \
     --argjson current_md "$CURRENT_MD" \
     --slurpfile p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
     --argjson tm_backup "$TM_BACKUP" \
+    --argjson continuation_docs "$CONTINUATION_DOCS" \
     '{
         queue: $queue[0],
         focus: {
@@ -275,5 +297,6 @@ jq -n \
         worktree_status: $worktree_status,
         current_md: $current_md,
         p0_alerts: $p0_alerts[0],
-        tm_backup: $tm_backup
+        tm_backup: $tm_backup,
+        continuation_docs: $continuation_docs
     }'
