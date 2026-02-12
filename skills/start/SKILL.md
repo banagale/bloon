@@ -64,35 +64,35 @@ If `BLOON_PROJECT` is false (no git repo, bloon not installed, or no project-con
 Instead of running individual bloon/worktree commands sequentially, use `start-gather.sh` to collect all independent data in parallel. This replaces 10+ sequential bash calls with one.
 
 ```bash
-# Single-line invocation - build flags inline and call script
+# Write output to temp file (avoids shell variable mangling of Unicode/control chars)
 # Use IS_WORKTREE from Step 1 (checks both .worktrees.json and project-config.yaml worktrees: section)
-START_DATA=$(~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") 2>/dev/null) || START_DATA="{}"
+~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
 ```
 
-The `START_DATA` JSON object contains all gathered state. Extract fields as needed:
+The `/tmp/start-data.json` file contains all gathered state. Extract fields by reading from the file (NOT from a shell variable - Unicode characters in worktree status will break jq if piped through a bash variable):
 
 ```bash
 # Decision tree inputs
-QUEUE_JSON=$(echo "$START_DATA" | jq '.queue')
-TASK_ID=$(echo "$START_DATA" | jq -r '.focus.task_id // empty')
-TASK_JSON=$(echo "$START_DATA" | jq '.focus.task_json')
+QUEUE_JSON=$(jq '.queue' /tmp/start-data.json)
+TASK_ID=$(jq -r '.focus.task_id // empty' /tmp/start-data.json)
+TASK_JSON=$(jq '.focus.task_json' /tmp/start-data.json)
 
 # Suggestion/recency data (used in Suggest state)
-SUGGESTIONS=$(echo "$START_DATA" | jq '.suggestions')
-RECENT_DONE=$(echo "$START_DATA" | jq '.recent_done')
-RECENT_CREATED=$(echo "$START_DATA" | jq '.recent_created')
+SUGGESTIONS=$(jq '.suggestions' /tmp/start-data.json)
+RECENT_DONE=$(jq '.recent_done' /tmp/start-data.json)
+RECENT_CREATED=$(jq '.recent_created' /tmp/start-data.json)
 
 # Contextual data (used in Steps 2-4)
-WORKTREE_CONTEXT=$(echo "$START_DATA" | jq '.worktree_context')
-WORKTREE_STATUS=$(echo "$START_DATA" | jq -r '.worktree_status // empty')
-CURRENT_MD=$(echo "$START_DATA" | jq -r '.current_md // empty')
+WORKTREE_CONTEXT=$(jq '.worktree_context' /tmp/start-data.json)
+WORKTREE_STATUS=$(jq -r '.worktree_status // empty' /tmp/start-data.json)
+CURRENT_MD=$(jq -r '.current_md // empty' /tmp/start-data.json)
 
 # Alerts
-P0_ALERTS=$(echo "$START_DATA" | jq '.p0_alerts')
-TM_BACKUP=$(echo "$START_DATA" | jq -r '.tm_backup // empty')
+P0_ALERTS=$(jq '.p0_alerts' /tmp/start-data.json)
+TM_BACKUP=$(jq -r '.tm_backup // empty' /tmp/start-data.json)
 
 # Continuation docs
-CONTINUATION_DOCS=$(echo "$START_DATA" | jq -r '.continuation_docs // empty')
+CONTINUATION_DOCS=$(jq -r '.continuation_docs // empty' /tmp/start-data.json)
 ```
 
 **Error handling:** If `start-gather.sh` fails entirely, fall back to running individual commands. If individual fields within START_DATA are null or empty arrays, treat that signal as absent and fall through to the next branch. The script handles per-call failures internally, returning null/empty for failed calls while still providing results from successful ones.
