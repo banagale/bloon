@@ -56,20 +56,44 @@ If `BLOON_PROJECT` is false (no git repo, bloon not installed, or no project-con
 
 **IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
 
-**Gather decision inputs:**
+**Gather all data in parallel (single call):**
+
+Instead of running individual bloon/worktree commands sequentially, use `start-gather.sh` to collect all independent data in parallel. This replaces 10+ sequential bash calls with one.
 
 ```bash
-# Check queue (empty array or error = no queue)
-QUEUE_JSON=$(bloon queue list --json 2>/dev/null) || QUEUE_JSON="[]"
+# Build flags based on environment detection
+GATHER_FLAGS=""
+[ "$BLOON_PROJECT" = "true" ] && GATHER_FLAGS="$GATHER_FLAGS --bloon"
+[ -f "$REPO_ROOT/.worktrees.json" ] && GATHER_FLAGS="$GATHER_FLAGS --worktree"
 
-# Check current focus (bloon focus is authoritative; .claude/current-task is a cache)
-TASK_ID=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null)
-if [ -n "$TASK_ID" ]; then
-    TASK_JSON=$(bloon show "$TASK_ID" --json 2>/dev/null) || TASK_JSON=""
-fi
+# Run parallel data gathering (script is in the bloon repo's scripts/ directory)
+START_DATA=$(~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $GATHER_FLAGS 2>/dev/null) || START_DATA="{}"
 ```
 
-**Error handling:** If any bloon command fails (non-zero exit, invalid JSON, timeout), treat that signal as absent and fall through to the next branch. Never stall on a failed bloon call. Validate JSON outputs before parsing: if output is not valid JSON (e.g., bloon printed a warning to stdout), treat as empty/absent. Bloon commands should respond within a few seconds; if a call appears to hang, treat as failure.
+The `START_DATA` JSON object contains all gathered state. Extract fields as needed:
+
+```bash
+# Decision tree inputs
+QUEUE_JSON=$(echo "$START_DATA" | jq '.queue')
+TASK_ID=$(echo "$START_DATA" | jq -r '.focus.task_id // empty')
+TASK_JSON=$(echo "$START_DATA" | jq '.focus.task_json')
+
+# Suggestion/recency data (used in Suggest state)
+SUGGESTIONS=$(echo "$START_DATA" | jq '.suggestions')
+RECENT_DONE=$(echo "$START_DATA" | jq '.recent_done')
+RECENT_CREATED=$(echo "$START_DATA" | jq '.recent_created')
+
+# Contextual data (used in Steps 2-4)
+WORKTREE_CONTEXT=$(echo "$START_DATA" | jq '.worktree_context')
+WORKTREE_STATUS=$(echo "$START_DATA" | jq -r '.worktree_status // empty')
+CURRENT_MD=$(echo "$START_DATA" | jq -r '.current_md // empty')
+
+# Alerts
+P0_ALERTS=$(echo "$START_DATA" | jq '.p0_alerts')
+TM_BACKUP=$(echo "$START_DATA" | jq -r '.tm_backup // empty')
+```
+
+**Error handling:** If `start-gather.sh` fails entirely, fall back to running individual commands. If individual fields within START_DATA are null or empty arrays, treat that signal as absent and fall through to the next branch. The script handles per-call failures internally, returning null/empty for failed calls while still providing results from successful ones.
 
 #### 1.5b: Decision Tree (queue > focus > suggest)
 
@@ -96,24 +120,25 @@ If TASK_ID is set (from `$REPO_ROOT/.claude/current-task`) and TASK_JSON is vali
 2. **Pre-flight checks:**
    - If `status` is "done": "Task {id} is already completed. Clearing focus." Run `bloon unfocus`, fall through to Suggest.
    - If `blocked_by` is non-empty (array of task IDs with open status): select the first blocker that is itself open and not blocked as TARGET_TASK. Message: "Task {id} is blocked by {blocker_id}. Working on blocker first." If all blockers are themselves blocked or done, fall through to Suggest. (Deterministic, no prompt needed.)
-   - If `updated_at` is >24h ago (stale focus): Show warning "Task {id} last updated {time_ago}." Then run `bloon suggest --json --limit 3` and present alternatives: "Resuming {id}, but you may also want to consider: {suggestion_1}, {suggestion_2}." Default: resume the stale task. The 24h threshold is a reasonable default; not currently configurable.
+   - If `updated_at` is >24h ago (stale focus): Show warning "Task {id} last updated {time_ago}." Use the pre-gathered `SUGGESTIONS` from START_DATA (take the first 3) and present alternatives: "Resuming {id}, but you may also want to consider: {suggestion_1}, {suggestion_2}." Default: resume the stale task. The 24h threshold is a reasonable default; not currently configurable.
 3. If pre-flight passes (not done, not blocked): focused task becomes TARGET_TASK.
 
 **Suggest: No queue, no focus**
 
 If neither queue nor focus exists:
-1. **Check recent completions for context:**
-   ```bash
-   RECENT_DONE=$(bloon list --status done --sort recent --limit 3 --json 2>/dev/null) || RECENT_DONE="[]"
-   ```
-   If non-empty, note the most recent 1-2 completed tasks. These inform the suggestion presentation but don't change ranking.
+1. **Use pre-gathered recency and suggestion data from START_DATA:**
+   - `RECENT_DONE` (already extracted above) contains the 3 most recently completed tasks
+   - `RECENT_CREATED` (already extracted above) contains the 5 most recently created tasks
+   - `SUGGESTIONS` (already extracted above) contains the top 5 ranked candidates from `bloon suggest`
 
-2. Run `bloon suggest --json --limit 5`
-3. Present ranked candidates with recent context:
+   If RECENT_DONE is non-empty, note the most recent 1-2 completed tasks. These inform the suggestion presentation but don't change ranking. Recently created tasks are likely top of mind. Surface these even if `bloon suggest` ranks older tasks higher by priority.
+
+2. Present ranked candidates with recency context:
    ```markdown
    ### What to Work On?
 
    Recently completed: **{recent_id}** - {recent_title}
+   Recently created: **{new_id}** - {new_title} (and N others)
 
    No active queue or focused task. Top candidates:
    1. **{id}** - {title} (P{priority}) - {reason}
@@ -121,11 +146,14 @@ If neither queue nor focus exists:
    3. **{id}** - {title} (P{priority}) - {reason}
 
    Pick one to start, or use `bloon queue set {id1} {id2} {id3}` to plan a sequence.
+
+   Not seeing what you expected? Run `/triage` to review priorities and clean up the backlog.
    ```
+   **Recency awareness:** When presenting candidates, distinguish between "top of mind" (recently created or modified) and "surfacing from backlog" (high priority but untouched recently). Both are valuable but for different reasons.
    If any candidates are related to the recently completed task (same parent, same tags, spawned from it), note the relationship.
 
-4. Wait for user selection. Selected task becomes TARGET_TASK.
-5. If `bloon suggest` returns nothing: "No ready tasks. Consider: `/triage` to clean up backlog, sync external PM, or add new work."
+3. Wait for user selection. Selected task becomes TARGET_TASK.
+4. If SUGGESTIONS is empty: "No ready tasks. Consider: `/triage` to clean up backlog, sync external PM, or add new work."
 
 #### 1.5c: Load Context and Force TaskCreate (for TARGET_TASK)
 
@@ -179,35 +207,33 @@ Continue with the remaining session start steps (worktree context, etc.) AFTER t
 
 ### Step 2: Get Worktree Context (if worktree-managed)
 
-Run `wt-context.sh` to get current worktree identity:
+**This data is already gathered by `start-gather.sh` in Step 1.5a.** Use the pre-extracted `WORKTREE_CONTEXT` JSON from START_DATA instead of running `wt-context.sh` again.
 
-```bash
-wt-context.sh
-```
-
-This returns:
+If `WORKTREE_CONTEXT` is non-null, parse it for:
 - Current worktree name
 - Landing branch
 - Canonical branch
 - List of sibling worktrees
 - Path to `current.md` if present
 
+If `WORKTREE_CONTEXT` is null and the project is worktree-managed, fall back to running `wt-context.sh` directly.
+
 ### Step 3: Check Worktree Status
 
-Run status check without network delay:
-
-```bash
-wt-status.sh --no-fetch
-```
+**This data is already gathered by `start-gather.sh` in Step 1.5a.** Use the pre-extracted `WORKTREE_STATUS` string from START_DATA instead of running `wt-status.sh` again.
 
 This shows sync state for all worktrees:
 - Which worktrees are ahead/behind canonical
 - Which have unpushed changes
 - Which need syncing
 
+If `WORKTREE_STATUS` is empty and the project is worktree-managed, fall back to running `wt-status.sh --no-fetch` directly.
+
 ### Step 4: Read Work Tracking
 
-If `current.md` exists in the project root, read and internalize:
+**This data is already gathered by `start-gather.sh` in Step 1.5a.** Use the pre-extracted `CURRENT_MD` string from START_DATA instead of reading `current.md` again.
+
+If `CURRENT_MD` is non-empty, internalize:
 - Active work for the current worktree
 - What sibling worktrees are working on
 - Any potential conflicts or coordination needs
@@ -226,6 +252,10 @@ If found, note the most recent one and offer to resume.
 
 ### Step 6: Present Summary
 
+Include P0 alerts and Time Machine status from START_DATA in the summary:
+- **P0 alerts:** If `P0_ALERTS` is a non-empty array, display a warning section at the top: "P0 ALERT: {task_id} - {title}" for each. These are cross-project priority-0 items that need immediate attention.
+- **Time Machine backup:** If `TM_BACKUP` is non-empty, include the backup status. If the last backup is more than 24 hours old, highlight it as a warning.
+
 For worktree-managed projects:
 
 ```markdown
@@ -237,20 +267,27 @@ For worktree-managed projects:
 **Landing:** {landing_branch}
 **Canonical:** {canonical_branch}
 
+{if P0_ALERTS non-empty:}
+### P0 Alerts
+- **{task_id}** - {title} (P0)
+{end if}
+
 ### Sync Status
-{Summary from wt-status.sh}
+{Summary from WORKTREE_STATUS}
 - Synced with main: yes/no (N commits behind)
 - Unpushed commits: yes/no
 - Working tree: clean/dirty
 
 ### Current Work (this worktree)
-{Section from current.md for this worktree}
+{Section from CURRENT_MD for this worktree}
 
 ### Sibling Activity
-{Sections from current.md for other worktrees, brief}
+{Sections from CURRENT_MD for other worktrees, brief}
 
 ### Continuation Available
 {If continuation doc found: path and when saved}
+
+{TM_BACKUP status if available}
 
 ---
 
@@ -456,8 +493,9 @@ Say "yes" or "set up branches" to proceed.
 
 ## Dependencies
 
+- `start-gather.sh` from bloon repo (`scripts/start-gather.sh`) for parallel data collection
 - `wt-context.sh` and `wt-status.sh` from agent-setup (PATH must include gitops dir)
-- `jq` for JSON parsing
+- `jq` for JSON parsing (required by start-gather.sh)
 - Git repository
 - `linearis` CLI for Linear integration (optional, for branch setup feature)
 

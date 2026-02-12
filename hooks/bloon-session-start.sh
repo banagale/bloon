@@ -83,6 +83,17 @@ P0_COUNT=$(echo "$HOOK_DATA" | jq '.p0_tasks | length' 2>/dev/null) || P0_COUNT=
 HAS_INTERRUPTED=$(echo "$HOOK_DATA" | jq '.interrupted_sessions | length > 0' 2>/dev/null) || HAS_INTERRUPTED="false"
 QUEUE_COUNT=$(echo "$HOOK_DATA" | jq '.queue.count' 2>/dev/null) || QUEUE_COUNT=0
 
+# ============================================================================
+# Stale focus cleanup: if focused task is done, silently clear the marker
+# This prevents false "INTERRUPTED SESSION" warnings when a task was
+# completed in a different session but .claude/current-task still lingers
+# ============================================================================
+
+STALE_FOCUS=$(echo "$HOOK_DATA" | jq -r '.stale_focus // false' 2>/dev/null) || STALE_FOCUS="false"
+if [ "$STALE_FOCUS" = "true" ]; then
+    rm -f "$TASK_FILE" 2>/dev/null || true
+fi
+
 # Build context message
 CONTEXT=""
 
