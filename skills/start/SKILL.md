@@ -260,7 +260,7 @@ ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -3
 ### Step 6: Present Summary
 
 Include P0 alerts and Time Machine status from START_DATA in the summary:
-- **P0 alerts:** If `P0_ALERTS` is a non-empty array, display a warning section at the top: "P0 ALERT: {task_id} - {title}" for each. These are cross-project priority-0 items that need immediate attention.
+- **P0 alerts:** If `P0_ALERTS` is a non-empty array, display only P0 tasks for the **current project**. Cross-project P0s are noise when you're focused on one repo. If no P0s exist for the current project, skip this section entirely.
 - **Time Machine backup:** If `TM_BACKUP` is non-empty, include the backup status. If the last backup is more than 24 hours old, highlight it as a warning.
 
 For worktree-managed projects:
@@ -274,11 +274,10 @@ For worktree-managed projects:
 **Landing:** {landing_branch}
 **Canonical:** {canonical_branch}
 
+{if ALL worktrees are synced and clean, SKIP the sync status section entirely}
+{if ANY worktree has issues (behind, ahead, dirty), show:}
 ### Sync Status
-{Summary from WORKTREE_STATUS}
-- Synced with main: yes/no (N commits behind)
-- Unpushed commits: yes/no
-- Working tree: clean/dirty
+{Summary from WORKTREE_STATUS - only show worktrees with issues, not clean ones}
 
 {if any worktree is behind:}
 Run `/wt-sync` to pull in recent changes before starting work.
@@ -288,6 +287,7 @@ Worktree {name} has uncommitted changes. Commit or stash before syncing.
 {end if}
 {if any worktree is ahead and needs push:}
 Worktree {name} has unpushed commits. Run `/wt-sync` to share changes.
+{end if}
 {end if}
 
 {if P0_ALERTS non-empty:}
