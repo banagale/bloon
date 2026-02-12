@@ -7,6 +7,28 @@ description: Cross-project task management via Bloon CLI. Use when user asks abo
 
 Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a local SQLite database with support for priorities, tags, subtasks, blocking, and external references.
 
+## Session Workflow
+
+**How sessions start:** The `/start` skill runs a decision tree at session start that automatically selects a task using this priority:
+
+1. **Queue** (authoritative): If a work queue is set (`bloon queue list`), the next unblocked item is selected
+2. **Focus** (fallback): If no queue, the currently focused task (`.claude/current-task`) is validated and resumed
+3. **Suggest** (discovery): If no queue and no focus, `bloon suggest` presents ranked candidates for the user to pick
+
+The selected task gets full context loaded (`bloon context --json`) and its `done_when` criteria are turned into TaskCreate items automatically.
+
+**Mid-session task switching:** Use `/bloon-resume bl-XXX` to switch to a specific task during a session. It warns if the task isn't the queue's next item or is blocked.
+
+**Task completion and auto-advance:** When a task is completed via `bloon done`:
+- If in queue: focus advances to `queue_next()` (queue is authoritative)
+- If leaf subtask: advance to next sibling
+- Otherwise: focus clears, run `bloon suggest` for candidates
+
+**When to use the queue:**
+- Starting a work block with 3-5 ordered tasks
+- Multi-session work that needs to survive context exhaustion
+- Breaking down an epic: `bloon queue add --from-subtasks bl-XXX`
+
 ## Trigger Phrases
 
 - "what should I work on?"
@@ -101,25 +123,26 @@ On session start, if an interrupted session is detected, the hooks will output c
 
 **Task completion behavior:**
 
-Bloon handles task completion differently based on task type:
+Bloon auto-advances focus when a task is completed, using this priority:
 
-- **Leaf tasks** (no subtasks): auto-advance to next sibling. This keeps execution flowing through plan steps without interruption.
-- **Non-leaf / top-level tasks**: focus clears automatically. Follow the interactive flow:
-  1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
-  2. On confirmation: `bloon done bl-XXX --note "summary of what was done"`
-  3. Run `bloon suggest --json` to get ranked next-task candidates
-  4. Present the top candidate with reasoning, plus 2-3 runners-up as options
-  5. Wait for the user to pick one, then `bloon focus <selected>`
+1. **Queue (authoritative)**: If the completed task is in the work queue, focus advances to `queue_next()`. The queue drives the work sequence.
+2. **Leaf sibling**: If not in queue, and it's a leaf subtask, advance to next same-parent sibling.
+3. **Interactive clear**: Otherwise, focus clears. Follow the interactive flow:
+   1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
+   2. On confirmation: `bloon done bl-XXX --note "summary of what was done"`
+   3. If focus clears (no auto-advance), run `bloon suggest --json` to get ranked candidates
+   4. Present the top candidate with reasoning, plus 2-3 runners-up as options
+   5. Wait for the user to pick one, then `bloon focus <selected>`
 
 **Suggest command:**
 ```bash
 bloon suggest                  # Top 5 candidates for current project
-bloon suggest --global         # Across all projects
+bloon suggest --global         # Across all projects (mutually exclusive with -p)
 bloon suggest --limit 3        # Top 3 candidates
 bloon suggest --json           # JSON output for parsing
 ```
 
-Candidates are ranked: queue items first, then by priority. Each includes a reason (e.g., "next in queue", "critical priority (P0)").
+Candidates are ranked: queue items first (shown in "Your work queue" section), then ready tasks by priority. Each includes a reason. When no queue is set, a tip suggests `bloon queue set` with top candidates.
 
 ## Worktree Support
 
@@ -819,16 +842,50 @@ Detects drift using:
 
 ## Work Queue
 
-The work queue persists "what to work on next" across context loss:
+The work queue is the authoritative "what to work on next" list. It persists across context exhaustion and drives auto-advance when tasks are completed.
+
+### Queue commands
 
 ```bash
-bloon queue add bl-xxxx            # Add task to queue
-bloon queue add bl-xxxx --top      # Add at front of queue
-bloon queue list                   # Show queue
-bloon queue next                   # Get next actionable task
-bloon queue remove bl-xxxx         # Remove from queue
-bloon queue clear                  # Clear entire queue
+# Populate the queue
+bloon queue set bl-125 bl-127 bl-130   # Replace queue with ordered sequence (primary way)
+bloon queue add bl-xxxx                # Append task to queue
+bloon queue add bl-125 bl-127          # Add multiple tasks in order
+bloon queue add bl-xxxx --top          # Add at front of queue
+bloon queue add --from-subtasks bl-120 # Add all open subtasks of a parent
+
+# View and manage
+bloon queue list                       # Show queue
+bloon queue next                       # Get next actionable task
+bloon queue move bl-125 --to 0         # Move to front
+bloon queue remove bl-xxxx             # Remove from queue
+bloon queue clear                      # Clear entire queue
 ```
+
+### Queue-driven workflow
+
+The queue is **authoritative** for focus advancement:
+
+1. **Plan the sequence**: `bloon queue set bl-125 bl-127 bl-130`
+2. **Focus on first item**: `bloon focus bl-125`
+3. **Work and complete**: `bloon done bl-125`
+4. **Auto-advance**: Focus automatically moves to bl-127 (next in queue)
+5. **Repeat** until queue is empty
+
+When a focused task is completed:
+- If the task is in the queue: focus advances to `queue_next()` (queue is authoritative)
+- If the task is NOT in the queue: normal sibling logic applies (leaf subtask to next sibling)
+- If no next target: focus clears, run `bloon suggest` for candidates
+
+### Queue at session start
+
+`bloon init` displays the queue status. `bloon suggest` shows queue items first, separated from other ready tasks. A fresh session can always answer "what's my line?" by checking the queue.
+
+### When to use the queue
+
+- **Starting a work block**: Set up 3-5 tasks you plan to complete in order
+- **Breaking down an epic**: `bloon queue add --from-subtasks bl-120` to work through subtasks
+- **Multi-session work**: Queue survives context exhaustion, so the next session knows what's next
 
 ### Task links
 
