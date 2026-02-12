@@ -91,9 +91,14 @@ CURRENT_MD=$(echo "$START_DATA" | jq -r '.current_md // empty')
 # Alerts
 P0_ALERTS=$(echo "$START_DATA" | jq '.p0_alerts')
 TM_BACKUP=$(echo "$START_DATA" | jq -r '.tm_backup // empty')
+
+# Continuation docs
+CONTINUATION_DOCS=$(echo "$START_DATA" | jq -r '.continuation_docs // empty')
 ```
 
 **Error handling:** If `start-gather.sh` fails entirely, fall back to running individual commands. If individual fields within START_DATA are null or empty arrays, treat that signal as absent and fall through to the next branch. The script handles per-call failures internally, returning null/empty for failed calls while still providing results from successful ones.
+
+**IMPORTANT: Do NOT re-run commands that `start-gather.sh` already handles.** The script gathers all of the following in parallel: queue, focus, suggestions, recent done/created tasks, worktree context/status, current.md, P0 alerts, Time Machine backup status, and continuation docs. Always use the corresponding field from START_DATA instead of running a separate bash command. Specifically, do NOT run `check_tm_backup.sh` separately since TM_BACKUP is already in START_DATA. Only fall back to individual commands if `start-gather.sh` itself fails entirely (returns empty/invalid JSON).
 
 #### 1.5b: Decision Tree (queue > focus > suggest)
 
@@ -203,7 +208,7 @@ Once a TARGET_TASK is selected (from any state above):
 
 Continue with the remaining session start steps (worktree context, etc.) AFTER this bloon section. The bloon decision tree runs first so the user immediately knows what they're working on.
 
-**Ordering rationale:** Bloon runs before worktree context because "what am I working on?" is the highest-value question. Worktree sync status is informational and rarely changes the task selection. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
+**Ordering rationale:** Sync status appears first (right after the header) because stale or dirty worktrees affect which code the AI is actually running, which can invalidate everything downstream. After sync status, the bloon decision tree runs next because "what am I working on?" is the highest-value question. The full order is: header, sync status (brief, with actionable recommendations), bloon decision tree, sibling activity, continuation docs. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
 
 ### Step 2: Get Worktree Context (if worktree-managed)
 
@@ -240,15 +245,17 @@ If `CURRENT_MD` is non-empty, internalize:
 
 ### Step 5: Check for Continuation Docs
 
-Look for recent continuation documents from `/handoff`:
+**This data is already gathered by `start-gather.sh` in Step 1.5a.** Use the pre-extracted `CONTINUATION_DOCS` string from START_DATA instead of running a separate `ls` command.
+
+If `CONTINUATION_DOCS` is non-empty, it contains newline-separated paths to the most recent continuation documents (up to 3) for this project. Note the most recent one and offer to resume.
+
+If `CONTINUATION_DOCS` is empty and `start-gather.sh` was not run (e.g., non-bloon project without the script), fall back to:
 
 ```bash
-# Find continuation docs for this project
+# Fallback only if start-gather.sh was not run
 PROJECT_NAME="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
 ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -3
 ```
-
-If found, note the most recent one and offer to resume.
 
 ### Step 6: Present Summary
 
@@ -267,19 +274,28 @@ For worktree-managed projects:
 **Landing:** {landing_branch}
 **Canonical:** {canonical_branch}
 
-{if P0_ALERTS non-empty:}
-### P0 Alerts
-- **{task_id}** - {title} (P0)
-{end if}
-
 ### Sync Status
 {Summary from WORKTREE_STATUS}
 - Synced with main: yes/no (N commits behind)
 - Unpushed commits: yes/no
 - Working tree: clean/dirty
 
-### Current Work (this worktree)
-{Section from CURRENT_MD for this worktree}
+{if any worktree is behind:}
+Run `/wt-sync` to pull in recent changes before starting work.
+{end if}
+{if any worktree is dirty:}
+Worktree {name} has uncommitted changes. Commit or stash before syncing.
+{end if}
+{if any worktree is ahead and needs push:}
+Worktree {name} has unpushed commits. Run `/wt-sync` to share changes.
+{end if}
+
+{if P0_ALERTS non-empty:}
+### P0 Alerts
+- **{task_id}** - {title} (P0)
+{end if}
+
+{Bloon decision tree output: What to Work On / Resuming task / etc.}
 
 ### Sibling Activity
 {Sections from CURRENT_MD for other worktrees, brief}
@@ -298,17 +314,15 @@ Ready to proceed. Use `/handoff {path}` to resume previous context, or describe 
 
 For standard git projects (no `.worktrees.json`):
 
+**Note:** Even for non-worktree projects, `start-gather.sh` should have been run in Step 1.5a if bloon is available. Use START_DATA fields (CONTINUATION_DOCS, TM_BACKUP, P0_ALERTS) instead of re-running those checks. Only run git commands that the script does not gather.
+
 1. **Get git status:**
    ```bash
    git status
    git log --oneline -5
    ```
 
-2. **Check for continuation docs:**
-   ```bash
-   PROJECT_NAME="$(basename "$(pwd)")"
-   ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -1
-   ```
+2. **Check for continuation docs:** Use `CONTINUATION_DOCS` from START_DATA (already gathered). Only fall back to `ls /tmp/continuation-*.md` if `start-gather.sh` was not run.
 
 3. **Present simpler summary:**
    ```markdown
@@ -317,11 +331,18 @@ For standard git projects (no `.worktrees.json`):
    **Branch:** {current_branch}
    **Status:** {clean/dirty}
 
+   {if P0_ALERTS non-empty:}
+   ### P0 Alerts
+   - **{task_id}** - {title} (P0)
+   {end if}
+
    ### Recent Commits
    {last 5 commits}
 
    ### Continuation Available
-   {If found: path and when saved}
+   {If CONTINUATION_DOCS non-empty: path and when saved}
+
+   {TM_BACKUP status if available}
 
    ---
 
@@ -340,7 +361,7 @@ For standard git projects (no `.worktrees.json`):
 ## Key Behaviors
 
 1. **Quick execution:** Use `--no-fetch` to avoid network delays at session start
-2. **Decision tree first:** Bloon decision tree runs before worktree/git context so the user immediately knows what they're working on
+2. **Sync status first, then decision tree:** Sync status appears right after the header because stale code affects everything. The bloon decision tree follows immediately after so the user knows what they're working on
 3. **TaskCreate is mandatory:** When a task is selected, always create actionable TaskCreate items from done_when
 4. **Auto-set focus:** Decision tree auto-sets focus on selected task. Opt out via `--no-focus` flag or `task.autofocus: false` in project-config.yaml
 5. **Queue is authoritative:** If a queue exists, it takes priority over whatever was previously focused
@@ -360,6 +381,9 @@ For standard git projects (no `.worktrees.json`):
 **Landing:** main-wb1
 **Canonical:** main
 
+### Sync Status
+All worktrees synced with main.
+
 ### Resuming: bl-222 - Implement unified session lifecycle in /start skill
 
 **Priority:** P2
@@ -370,20 +394,25 @@ For standard git projects (no `.worktrees.json`):
 
 **Next Action:** Add bloon project detection to /start skill
 
-### Sync Status
-All worktrees synced with main.
-
 ### Sibling Activity
 - wb2: bl-130 (idle)
 - wb3: no focus
 ```
 
-### Example 2: No focus, suggest candidates
+### Example 2: No focus, suggest candidates (with sync issue)
 
 ```
 ## Session Start: primary
 
 **Project:** contextify
+
+### Sync Status
+- primary: clean, synced
+- wb1: 3 commits behind main
+- wb2: dirty (uncommitted changes)
+
+wb1 is behind main. Run `/wt-sync` to pull in recent changes before starting work.
+Worktree wb2 has uncommitted changes. Commit or stash before syncing.
 
 ### What to Work On?
 
@@ -393,9 +422,6 @@ No active queue or focused task. Top candidates:
 3. **cx-48** - Update onboarding docs (P2)
 
 Pick one to start, or use `bloon queue set cx-45 cx-52 cx-48` to plan a sequence.
-
-### Sync Status
-All worktrees synced with main.
 ```
 
 ### Example 3: Non-bloon project (original behavior)
