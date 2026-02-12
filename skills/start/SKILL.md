@@ -102,10 +102,18 @@ If TASK_ID is set (from `$REPO_ROOT/.claude/current-task`) and TASK_JSON is vali
 **Suggest: No queue, no focus**
 
 If neither queue nor focus exists:
-1. Run `bloon suggest --json --limit 5`
-2. Present ranked candidates:
+1. **Check recent completions for context:**
+   ```bash
+   RECENT_DONE=$(bloon list --status done --sort recent --limit 3 --json 2>/dev/null) || RECENT_DONE="[]"
+   ```
+   If non-empty, note the most recent 1-2 completed tasks. These inform the suggestion presentation but don't change ranking.
+
+2. Run `bloon suggest --json --limit 5`
+3. Present ranked candidates with recent context:
    ```markdown
    ### What to Work On?
+
+   Recently completed: **{recent_id}** - {recent_title}
 
    No active queue or focused task. Top candidates:
    1. **{id}** - {title} (P{priority}) - {reason}
@@ -114,8 +122,10 @@ If neither queue nor focus exists:
 
    Pick one to start, or use `bloon queue set {id1} {id2} {id3}` to plan a sequence.
    ```
-3. Wait for user selection. Selected task becomes TARGET_TASK.
-4. If `bloon suggest` returns nothing: "No ready tasks. Consider: triage backlog, sync external PM, or add new work."
+   If any candidates are related to the recently completed task (same parent, same tags, spawned from it), note the relationship.
+
+4. Wait for user selection. Selected task becomes TARGET_TASK.
+5. If `bloon suggest` returns nothing: "No ready tasks. Consider: `/triage` to clean up backlog, sync external PM, or add new work."
 
 #### 1.5c: Load Context and Force TaskCreate (for TARGET_TASK)
 
