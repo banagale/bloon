@@ -41,7 +41,9 @@ def test_init_new_project_json(runner):
         assert data["ok"] is True
         assert data["project_type"] == "new"
         assert data["action"] == "detected"
-        assert "suggested_repo" in data
+        assert "settings" in data
+        assert "repo" in data["settings"]
+        assert "suggested_prefix" in data
 
 
 def test_init_bloon_only_project(runner):
@@ -258,4 +260,89 @@ def test_init_new_project_detects_directory_name(runner):
         data = json.loads(result.output)
 
         assert data["project_type"] == "new"
-        assert data["suggested_repo"] == "my-cool-project"
+        assert data["settings"]["repo"] == "my-cool-project"
+
+
+def test_init_dry_run(runner):
+    """Test --dry-run shows settings without creating anything."""
+    with runner.isolated_filesystem():
+        result = runner.invoke(main, ["init", "--dry-run"])
+        assert result.exit_code == 0
+        assert "Detected settings" in result.output
+        assert "repo:" in result.output
+        assert "canonical_branch:" in result.output
+
+        # Should NOT create the file
+        assert not Path("project-config.yaml").exists()
+
+
+def test_init_dry_run_json(runner):
+    """Test --dry-run --json returns settings as JSON."""
+    with runner.isolated_filesystem():
+        result = runner.invoke(main, ["init", "--dry-run", "--json"])
+        assert result.exit_code == 0
+
+        data = json.loads(result.output)
+        assert data["ok"] is True
+        assert data["action"] == "dry_run"
+        assert "settings" in data
+        assert data["settings"]["schema_version"] == 1
+        assert "canonical_branch" in data["settings"]
+        assert "sync" in data["settings"]
+        assert "worktrees" in data["settings"]
+        assert "suggested_prefix" in data
+
+        # Should NOT create the file
+        assert not Path("project-config.yaml").exists()
+
+
+def test_init_comprehensive_config_yes(runner):
+    """Test --yes creates comprehensive config (not minimal)."""
+    with runner.isolated_filesystem():
+        result = runner.invoke(main, ["init", "--yes"])
+        assert result.exit_code == 0
+
+        config_path = Path("project-config.yaml")
+        assert config_path.exists()
+
+        content = config_path.read_text()
+        # Comprehensive config should have all sections
+        assert "schema_version: 1" in content
+        assert "canonical_branch:" in content
+        assert "sync:" in content
+        assert "strategy: merge" in content
+        assert "hooks:" in content
+        assert "task:" in content
+        assert "color_palette:" in content
+        assert "worktrees:" in content
+        assert "name: primary" in content
+
+
+def test_init_detect_settings_git_repo(runner):
+    """Test detection from a git repo picks up branch and remote."""
+    import subprocess
+
+    with runner.isolated_filesystem():
+        subprocess.run(["git", "init", "-b", "main"], capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@test.com"], capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test"], capture_output=True)
+
+        Path("test.txt").write_text("test")
+        subprocess.run(["git", "add", "test.txt"], capture_output=True)
+        subprocess.run(["git", "commit", "-m", "Initial"], capture_output=True)
+
+        result = runner.invoke(main, ["init", "--dry-run", "--json"])
+        data = json.loads(result.output)
+
+        assert data["settings"]["canonical_branch"] == "main"
+
+
+def test_init_detect_description_from_readme(runner):
+    """Test description detection from README.md."""
+    with runner.isolated_filesystem():
+        Path("README.md").write_text("# My Awesome Project\n\nSome content here.")
+
+        result = runner.invoke(main, ["init", "--dry-run", "--json"])
+        data = json.loads(result.output)
+
+        assert data["settings"]["description"] == "My Awesome Project"
