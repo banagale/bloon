@@ -354,6 +354,253 @@ def discover_projects_from_paths(scan_paths: list[str]) -> dict:
 # ─────────────────────────────────────────────────────────────────
 
 
+def detect_project_settings(path: Path) -> dict:
+    """Auto-detect project settings from an existing git repository.
+
+    Detects repo name, canonical branch, remote, description, and path.
+    Returns a comprehensive config dict matching the /new-project template schema.
+
+    Args:
+        path: Path to the project root directory
+
+    Returns:
+        Dict with all fields needed for a comprehensive project-config.yaml
+    """
+    repo_name = _detect_repo_name(path)
+    canonical_branch = _detect_canonical_branch(path)
+    remote = _detect_remote(path)
+    description = _detect_description(path, repo_name)
+    project_path = _format_home_path(path)
+
+    return {
+        "schema_version": 1,
+        "repo": repo_name,
+        "description": description,
+        "canonical_branch": canonical_branch,
+        "remote": remote,
+        "sync": {
+            "strategy": "merge",
+            "push_landing": True,
+            "publish_to_canonical": False,
+        },
+        "hooks": {
+            "pre_sync_all": None,
+            "post_sync_all": None,
+            "pre_sync": None,
+            "post_sync": None,
+            "post_init": "~/code/projects/agent-setup/utils/gitops/hooks/post-init-color.sh",
+        },
+        "task": {
+            "type": "bloon",
+        },
+        "color_palette": [
+            "#ECD078",  # Gold
+            "#D95B43",  # Terracotta
+            "#C02942",  # Crimson
+            "#542437",  # Plum
+            "#53777A",  # Teal
+        ],
+        "worktrees": [
+            {
+                "name": "primary",
+                "path": project_path,
+                "landing_branch": canonical_branch,
+            }
+        ],
+    }
+
+
+def _detect_repo_name(path: Path) -> str:
+    """Detect repository name from git remote or directory name."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            url = result.stdout.strip()
+            repo = url.rstrip("/").rstrip(".git").split("/")[-1]
+            return repo
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    return path.name
+
+
+def _detect_canonical_branch(path: Path) -> str:
+    """Detect the canonical branch (main, master, etc.)."""
+    import subprocess
+
+    try:
+        # Check current branch first
+        result = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            current = result.stdout.strip()
+            if current in ("main", "master"):
+                return current
+
+        # Check if main or master exist as branches
+        for candidate in ("main", "master"):
+            result = subprocess.run(
+                ["git", "rev-parse", "--verify", candidate],
+                cwd=path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode == 0:
+                return candidate
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    return "main"
+
+
+def _detect_remote(path: Path) -> str:
+    """Detect the git remote name, defaulting to 'origin'."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "remote"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            remotes = result.stdout.strip().split("\n")
+            if remotes and remotes[0]:
+                # Prefer 'origin' if it exists, otherwise first remote
+                if "origin" in remotes:
+                    return "origin"
+                return remotes[0]
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+
+    return "origin"
+
+
+def _detect_description(path: Path, repo_name: str) -> str:
+    """Detect project description from README.md, AGENTS.md, or fallback."""
+    for filename in ("README.md", "AGENTS.md"):
+        filepath = path / filename
+        if filepath.exists():
+            try:
+                text = filepath.read_text(encoding="utf-8")
+                first_line = text.split("\n")[0].strip()
+                if first_line.startswith("# "):
+                    desc = first_line[2:].strip()
+                    if desc:
+                        return desc
+            except (OSError, UnicodeDecodeError):
+                pass
+
+    return f"{repo_name} project"
+
+
+def _format_home_path(path: Path) -> str:
+    """Format a path with ~ for the home directory."""
+    home = Path.home()
+    try:
+        return "~/" + str(path.resolve().relative_to(home))
+    except ValueError:
+        return str(path.resolve())
+
+
+def create_comprehensive_project_config(path: Path, settings: dict) -> Path:
+    """Create a comprehensive project-config.yaml matching the /new-project template.
+
+    Writes a well-formatted YAML file with comments and section headers.
+
+    Args:
+        path: Directory to create the config in
+        settings: Dict from detect_project_settings()
+
+    Returns:
+        Path to the created config file
+    """
+    lines = []
+    lines.append(f"schema_version: {settings['schema_version']}")
+    lines.append("")
+    lines.append(f"repo: {settings['repo']}")
+    lines.append("")
+    lines.append(f"description: {settings['description']}")
+    lines.append("")
+    lines.append(f"canonical_branch: {settings['canonical_branch']}")
+    lines.append("")
+    lines.append(f"remote: {settings['remote']}")
+    lines.append("")
+
+    # Sync section
+    sync = settings.get("sync", {})
+    lines.append("sync:")
+    lines.append(f"  strategy: {sync.get('strategy', 'merge')}")
+    lines.append(f"  push_landing: {str(sync.get('push_landing', True)).lower()}")
+    lines.append(f"  publish_to_canonical: {str(sync.get('publish_to_canonical', False)).lower()}")
+    lines.append("")
+
+    # Hooks section
+    hooks = settings.get("hooks", {})
+    lines.append("hooks:")
+    for key in ("pre_sync_all", "post_sync_all", "pre_sync", "post_sync"):
+        val = hooks.get(key)
+        if val is None:
+            lines.append(f"  {key}: null")
+        else:
+            lines.append(f"  {key}: {val}")
+    post_init = hooks.get("post_init")
+    if post_init is None:
+        lines.append("  post_init: null")
+    elif isinstance(post_init, list):
+        lines.append("  post_init:")
+        for hook in post_init:
+            lines.append(f"    - {hook}")
+    else:
+        lines.append(f"  post_init: {post_init}")
+    lines.append("")
+
+    # Task section
+    task = settings.get("task", {})
+    lines.append("task:")
+    lines.append(f"  type: {task.get('type', 'bloon')}")
+    lines.append("")
+
+    # Color palette
+    palette = settings.get("color_palette", [])
+    if palette:
+        lines.append("color_palette:")
+        for color in palette:
+            lines.append(f'  - "{color}"')
+        lines.append("")
+
+    # Worktrees
+    worktrees = settings.get("worktrees", [])
+    if worktrees:
+        lines.append("worktrees:")
+        for wt in worktrees:
+            lines.append(f"  - name: {wt['name']}")
+            lines.append(f"    path: {wt['path']}")
+            lines.append(f"    landing_branch: {wt['landing_branch']}")
+    lines.append("")
+
+    config_path = path / "project-config.yaml"
+    config_path.write_text("\n".join(lines), encoding="utf-8")
+
+    return config_path
+
+
 def create_project_config(path: Path, repo: str, description: str) -> Path:
     """Create a new project-config.yaml file.
 
