@@ -30,8 +30,12 @@ IS_WORKTREE=false
 if [[ -n "$REPO_ROOT" ]]; then
     if [[ -f "$REPO_ROOT/.worktrees.json" ]]; then
         IS_WORKTREE=true
-    elif [[ -f "$REPO_ROOT/project-config.yaml" ]] && grep -q "^worktrees:" "$REPO_ROOT/project-config.yaml" 2>/dev/null; then
-        IS_WORKTREE=true
+    elif [[ -f "$REPO_ROOT/project-config.yaml" ]]; then
+        # A single "primary" worktree entry is not multi-worktree. Check for 2+ entries.
+        WT_COUNT=$(grep -c '^ *- name:' "$REPO_ROOT/project-config.yaml" 2>/dev/null || echo 0)
+        if [[ "$WT_COUNT" -ge 2 ]]; then
+            IS_WORKTREE=true
+        fi
     fi
 fi
 ```
