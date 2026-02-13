@@ -91,6 +91,18 @@ fi
 
    Then use AskUserQuestion with options: "Yes, register" / "Not now". If the user accepts, run `bloon init --yes` and then continue with the full bloon decision tree (re-run gather with `--bloon`). If declined, continue to Step 2 without bloon context.
 
+**AGENTS.md Task Management section (after successful registration):**
+
+After `bloon init --yes` completes, check its JSON output for `agents_md: "needs_section"`. If present, the project has an AGENTS.md but no Task Management section. The AI should add one:
+
+1. Read the project's AGENTS.md (or CLAUDE.md) to understand its structure and style
+2. Compose a Task Management section that fits the document's conventions (heading style, tone, format)
+3. Choose an appropriate insertion point - task management is a primary workflow concern, so place it prominently (e.g., after project overview or early in the document), not buried at the bottom
+4. The section should cover: `bloon list`, `bloon ready`, `bloon add`, `bloon done {prefix}-<id>`, `bloon show {prefix}-<id>`, and AI session commands `/start`, `/bloon`, `/bloon-resume {prefix}-<id>`
+5. Use the Edit tool to insert the section
+
+This approach lets the AI adapt to any AGENTS.md format (prose, tables, minimal, detailed) rather than injecting a rigid template.
+
 **Zero-tasks bootstrap (after successful registration):**
 
 After successful registration, check if the project has zero open tasks. Use the re-gathered data from `/tmp/start-data.json` - if `suggestions` is empty and `queue` is empty, the project likely has no tasks.
