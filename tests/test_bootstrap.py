@@ -140,6 +140,60 @@ def test_bootstrap_scan_inbox():
         assert "Fix Login Flow" in titles
 
 
+def test_bootstrap_inbox_one_per_doc():
+    """Inbox should emit one candidate per document, not per checkbox."""
+    runner, tmpdir = _make_runner()
+    _setup_project(runner)
+
+    with runner.isolated_filesystem():
+        Path("inbox").mkdir()
+        Path("inbox/tree-removal.md").write_text(
+            "# Tree Removal Project\n\n"
+            "**Status:** ACTION REQUIRED\n"
+            "**Priority:** HIGH\n\n"
+            "## Checklist\n"
+            "- [ ] Get estimates\n"
+            "- [ ] Submit permit\n"
+            "- [ ] Schedule removal\n"
+            "- [x] Decide on vendor\n"
+        )
+        result = runner.invoke(
+            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        # Should be ONE candidate (the doc), not 3 (the checkboxes)
+        assert data["unique"] == 1
+        assert data["candidates"][0]["title"] == "Tree Removal Project"
+        assert data["candidates"][0]["priority"] == 1  # HIGH
+
+
+def test_bootstrap_agents_md_not_over_scanned():
+    """AGENTS.md should only yield explicit priority items, not checkboxes."""
+    runner, tmpdir = _make_runner()
+    _setup_project(runner)
+
+    with runner.isolated_filesystem():
+        Path("AGENTS.md").write_text(
+            "# My Project\n\n"
+            "## Task Management\n\n"
+            "- Use bloon for tracking\n"
+            "- [ ] This is instructional, not a task\n\n"
+            "## Current Priority Items\n\n"
+            "1. **[HIGH]** Fix the critical bug\n"
+        )
+        result = runner.invoke(
+            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        titles = [c["title"] for c in data["candidates"]]
+        # Should get the priority item but NOT the checkbox or bullet
+        assert "Fix the critical bug" in titles
+        assert "This is instructional, not a task" not in titles
+        assert "Use bloon for tracking" not in titles
+
+
 def test_bootstrap_from_file():
     runner, tmpdir = _make_runner()
     _setup_project(runner)
@@ -289,7 +343,8 @@ def test_bootstrap_symlink_dedup():
 
     with runner.isolated_filesystem():
         Path("AGENTS.md").write_text(
-            "## Goals\n\n- Build the widget system properly\n"
+            "## Priority Items\n\n"
+            "1. **[HIGH]** Build the widget system properly\n"
         )
         Path("CLAUDE.md").symlink_to("AGENTS.md")
 
