@@ -91,6 +91,26 @@ fi
 
    Then use AskUserQuestion with options: "Yes, register" / "Not now". If the user accepts, run `bloon init --yes` and then continue with the full bloon decision tree (re-run gather with `--bloon`). If declined, continue to Step 2 without bloon context.
 
+**Zero-tasks bootstrap (after successful registration):**
+
+After successful registration, check if the project has zero open tasks. Use the re-gathered data from `/tmp/start-data.json` - if `suggestions` is empty and `queue` is empty, the project likely has no tasks.
+
+Verify with: `bloon list --project {repo} --json 2>/dev/null | python3 -c "import sys,json; print(len(json.load(sys.stdin)))"`
+
+If task count is 0:
+1. Run `bloon bootstrap --scan --json` to get deterministic candidates from project docs
+2. Also explore the project yourself: read AGENTS.md, README.md, check for inbox/ or TODO files
+3. Merge your findings with scan results (deduplicate by title similarity)
+4. Present unified candidate list to user via AskUserQuestion: "Found N potential tasks from project docs. Create them?" with options:
+   - "Yes, create all"
+   - "Let me review first"
+   - "Skip for now"
+5. If "Yes": write candidates to `/tmp/bootstrap-{project}.json` and run `bloon bootstrap --file /tmp/bootstrap-{project}.json --yes`
+6. If "Let me review first": show the full list with priorities and sources, let user edit/remove items, then create approved ones
+7. If "Skip": continue to Step 2 without creating tasks
+
+This keeps /start lean - the skill calls `bloon bootstrap`, doesn't implement scanning logic.
+
 **IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
 
 **Gather all data in parallel (single call):**
