@@ -15,7 +15,8 @@ from bloon.cli.common import (
 from bloon.cli.hooks import is_bloon_hook_command
 from bloon.cli.main import main
 from bloon.config import (
-    create_project_config,
+    create_comprehensive_project_config,
+    detect_project_settings,
     find_project_config,
     get_default_owner,
     get_default_priority,
@@ -92,16 +93,19 @@ def _check_hooks_configured() -> bool:
 @click.option("--yes", is_flag=True, help="Skip confirmation prompts")
 @click.option("--no-focus", is_flag=True, help="Don't auto-set focus")
 @click.option("--status", default="in_progress", help="Filter external issues by status")
-def init(json_output: bool, yes: bool, no_focus: bool, status: str):
+@click.option("--dry-run", is_flag=True, help="Show what would be created without creating")
+def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: bool):
     """Initialize work alignment for current project.
 
     Auto-detects project type and performs appropriate initialization:
     - New project: Guide through project-config.yaml creation
     - External PM: Sync with Linear/GitHub to create shadows
     - Bloon-only: Analyze tasks and suggest focus
+
+    Use --dry-run to preview detected settings without creating anything.
     """
     try:
-        result = _init_impl(json_output, yes, no_focus, status)
+        result = _init_impl(json_output, yes, no_focus, status, dry_run)
         if json_output:
             click.echo(json.dumps(result, indent=2))
         return 0 if result.get("ok", True) else 1
@@ -113,7 +117,9 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str):
         return 1
 
 
-def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dict:
+def _init_impl(
+    json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: bool = False
+) -> dict:
     """Core implementation logic."""
     # Check if bloon hooks are configured (informational only, BL-208)
     if not json_output and not _check_hooks_configured():
@@ -124,7 +130,7 @@ def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dic
     config_path = find_project_config(Path.cwd())
 
     if config_path is None:
-        return _handle_new_project(json_output, yes)
+        return _handle_new_project(json_output, yes, dry_run)
 
     # Load existing project config
     project_config = load_project_config(config_path)
@@ -149,115 +155,132 @@ def _init_impl(json_output: bool, yes: bool, no_focus: bool, status: str) -> dic
         return _handle_bloon_only_project(project_name, project_config, json_output, yes, no_focus)
 
 
-def _handle_new_project(json_output: bool, yes: bool) -> dict:
-    """Handle new/unconfigured project."""
+def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> dict:
+    """Handle new/unconfigured project with auto-detection and preview."""
 
     cwd = Path.cwd()
 
-    # Detect default repo name from git or directory
-    repo_name = _detect_repo_name(cwd)
+    # Auto-detect comprehensive settings
+    settings = detect_project_settings(cwd)
+
+    # Suggest prefix
+    existing_prefixes = _get_existing_prefixes()
+    suggested_prefix = suggest_project_prefix(settings["repo"], existing_prefixes)
+
+    # Dry-run mode: show what would be created and exit
+    if dry_run:
+        if json_output:
+            return {
+                "ok": True,
+                "project_type": "new",
+                "action": "dry_run",
+                "settings": settings,
+                "suggested_prefix": suggested_prefix,
+                "path": str(cwd),
+            }
+
+        console.print("[bold]Detected settings:[/bold]")
+        console.print()
+        _display_settings_summary(settings, suggested_prefix)
+        console.print()
+        console.print("[dim]Run without --dry-run to create project-config.yaml[/dim]")
+        return {
+            "ok": True,
+            "project_type": "new",
+            "action": "dry_run",
+            "settings": settings,
+            "suggested_prefix": suggested_prefix,
+        }
 
     if json_output:
-        # In JSON mode, just return detection info without prompting
+        # In JSON mode without dry-run, return detection info
         return {
             "ok": True,
             "project_type": "new",
             "action": "detected",
-            "suggested_repo": repo_name,
+            "settings": settings,
+            "suggested_prefix": suggested_prefix,
             "path": str(cwd),
         }
 
-    # Interactive setup
-    console.print("[yellow]No project configuration found.[/yellow]")
+    # Interactive setup: show detected settings and confirm
+    console.print("[bold]Detected project settings:[/bold]")
     console.print()
-    console.print("[bold]Project setup:[/bold]")
-
-    # Prompt for repo name
-    if yes:
-        repo = repo_name
-    else:
-        repo = click.prompt("  Repository name", default=repo_name)
-
-    # Prompt for description
-    if yes:
-        description = f"{repo} project"
-    else:
-        description = click.prompt("  Description", default=f"{repo} project")
-
-    # Suggest and validate prefix
-    existing_prefixes = _get_existing_prefixes()
-    suggested_prefix = suggest_project_prefix(repo, existing_prefixes)
-
-    if yes:
-        prefix = suggested_prefix
-    else:
-        while True:
-            prefix = click.prompt("  Task prefix", default=suggested_prefix)
-            prefix = prefix.lower()
-            if prefix not in existing_prefixes:
-                break
-            console.print(f"  [red]Prefix '{prefix}' already in use. Try another.[/red]")
-
-    # Confirm creation
+    _display_settings_summary(settings, suggested_prefix)
     console.print()
+
     if not yes:
-        create = click.prompt(
-            "Create project-config.yaml?",
-            type=click.Choice(["Y", "n"], case_sensitive=False),
+        choice = click.prompt(
+            "Create project-config.yaml with these settings?",
+            type=click.Choice(["Y", "n", "edit"], case_sensitive=False),
             default="Y",
         )
-        if create.upper() != "Y":
+
+        if choice.lower() == "n":
             return {"ok": False, "project_type": "new", "error": "User cancelled"}
 
-    # Create config file
-    config_path = create_project_config(cwd, repo, description)
+        if choice.lower() == "edit":
+            # Fall back to per-field prompts
+            settings["repo"] = click.prompt("  Repository name", default=settings["repo"])
+            settings["description"] = click.prompt("  Description", default=settings["description"])
+            settings["canonical_branch"] = click.prompt(
+                "  Canonical branch", default=settings["canonical_branch"]
+            )
+            # Update worktree landing branch to match
+            if settings.get("worktrees"):
+                settings["worktrees"][0]["landing_branch"] = settings["canonical_branch"]
+
+            while True:
+                suggested_prefix = suggest_project_prefix(settings["repo"], existing_prefixes)
+                prefix_input = click.prompt("  Task prefix", default=suggested_prefix)
+                prefix_input = prefix_input.lower()
+                if prefix_input not in existing_prefixes:
+                    suggested_prefix = prefix_input
+                    break
+                console.print(f"  [red]Prefix '{prefix_input}' already in use. Try another.[/red]")
+
+            console.print()
+
+    # Create comprehensive config file
+    config_path = create_comprehensive_project_config(cwd, settings)
     console.print(f"[green]Created:[/green] {config_path}")
 
     # Register in global config
-    register_project_in_config(repo, str(cwd), prefix)
+    register_project_in_config(settings["repo"], str(cwd), suggested_prefix)
 
     # Ensure project exists in database
     conn = get_db()
-    ensure_project_exists(conn, repo, prefix)
+    ensure_project_exists(conn, settings["repo"], suggested_prefix)
     conn.commit()
 
-    console.print(f"[green]Registered:[/green] {repo} (prefix: {prefix})")
+    console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
     console.print()
-    console.print(f'Create your first task with: [cyan]bloon add "Your task" -p {repo}[/cyan]')
+    console.print(
+        f'Create your first task with: [cyan]bloon add "Your task" -p {settings["repo"]}[/cyan]'
+    )
 
     return {
         "ok": True,
         "project_type": "new",
         "action": "created",
-        "project": {"name": repo, "prefix": prefix, "path": str(cwd)},
+        "project": {
+            "name": settings["repo"],
+            "prefix": suggested_prefix,
+            "path": str(cwd),
+        },
         "config_path": str(config_path),
     }
 
 
-def _detect_repo_name(path: Path) -> str:
-    """Detect repository name from git remote or directory name."""
-    import subprocess
-
-    try:
-        result = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            cwd=path,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-
-        if result.returncode == 0:
-            # Parse repo name from git URL
-            url = result.stdout.strip()
-            # Handle git@github.com:user/repo.git or https://github.com/user/repo.git
-            repo = url.rstrip("/").rstrip(".git").split("/")[-1]
-            return repo
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
-
-    # Fall back to directory name
-    return path.name
+def _display_settings_summary(settings: dict, prefix: str) -> None:
+    """Display a summary table of detected project settings."""
+    console.print(f"  repo:             {settings['repo']}")
+    console.print(f"  description:      {settings['description']}")
+    console.print(f"  prefix:           {prefix}")
+    console.print(f"  canonical_branch: {settings['canonical_branch']}")
+    console.print(f"  remote:           {settings['remote']}")
+    if settings.get("worktrees"):
+        console.print(f"  path:             {settings['worktrees'][0]['path']}")
 
 
 def _get_existing_prefixes() -> list[str]:
