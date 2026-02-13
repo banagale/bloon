@@ -63,7 +63,29 @@ fi
 
 **If BLOON_AVAILABLE is false** (bloon not installed), skip Step 1.5 entirely and continue to Step 2.
 
-**If BLOON_AVAILABLE is true but BLOON_PROJECT is false** (bloon installed but no project-config.yaml): still run `start-gather.sh` WITHOUT `--bloon` flag. This gets TM backup and continuation docs. Then skip the decision tree (no queue/focus/suggest) and continue to Step 2. Include a nudge: "This project isn't registered with bloon. Run `bloon init` to enable task tracking and P0 alerts."
+**If BLOON_AVAILABLE is true but BLOON_PROJECT is false** (bloon installed but no project-config.yaml):
+
+1. Still run `start-gather.sh` WITHOUT `--bloon` flag (gets TM backup and continuation docs)
+2. **Offer inline registration:** Run `bloon init --dry-run --json` and present the detected settings to the user:
+
+   ```bash
+   bloon init --dry-run --json
+   ```
+
+   Parse the JSON output and present a summary:
+   ```markdown
+   ### Register with Bloon?
+
+   Detected settings:
+     repo:             {settings.repo}
+     description:      {settings.description}
+     prefix:           {suggested_prefix}
+     canonical_branch: {settings.canonical_branch}
+
+   This enables task tracking, P0 alerts, and `/start` suggestions for this project.
+   ```
+
+   Then use AskUserQuestion with options: "Yes, register" / "Not now". If the user accepts, run `bloon init --yes` and then continue with the full bloon decision tree (re-run gather with `--bloon`). If declined, continue to Step 2 without bloon context.
 
 **IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
 
@@ -330,10 +352,7 @@ For standard git projects (no `.worktrees.json`):
    **Branch:** {current_branch}
    **Status:** {clean/dirty}
 
-   {if BLOON_AVAILABLE but not BLOON_PROJECT:}
-   > This project isn't registered with bloon. Run `bloon init` to enable task tracking and P0 alerts.
-   > Preview first with `bloon init --dry-run`.
-   {end if}
+   {Note: If BLOON_AVAILABLE but not BLOON_PROJECT, the inline registration prompt in Step 1.5a should have already been shown. If the user accepted, the project is now registered and the full bloon decision tree output goes here. If declined, this section is skipped.}
 
    ### Recent Commits
    {last 5 commits}
