@@ -47,7 +47,7 @@ def queue():
 
 @queue.command("add")
 @click.argument("task_ids", nargs=-1, type=TASK_ID)
-@click.option("--top", is_flag=True, help="Add at front of queue (position 0)")
+@click.option("--top", "--front", is_flag=True, help="Add at front of queue (position 0)")
 @click.option(
     "--from-subtasks", "from_subtasks",
     help="Add all open subtasks of this parent task",
