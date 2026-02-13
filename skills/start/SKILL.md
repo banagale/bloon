@@ -44,18 +44,26 @@ If in a bloon-managed project (check for `project-config.yaml` or `bloon focus` 
 
 #### 1.5a: Gate and Gather State
 
-**Gate check (REQUIRED before any bloon calls):**
+**Two-tier gate check (REQUIRED before any bloon calls):**
 
 ```bash
 # Use REPO_ROOT from Step 1 (already computed)
-# All three conditions must be true to enter bloon path:
+# Tier 1: bloon CLI is installed (for global P0 alerts, TM backup, continuation docs)
+BLOON_AVAILABLE=false
+if command -v bloon &>/dev/null; then
+    BLOON_AVAILABLE=true
+fi
+
+# Tier 2: registered bloon project (for queue, focus, project-scoped suggestions)
 BLOON_PROJECT=false
-if [ -n "$REPO_ROOT" ] && command -v bloon &>/dev/null && [ -f "$REPO_ROOT/project-config.yaml" ]; then
+if [ -n "$REPO_ROOT" ] && [ "$BLOON_AVAILABLE" = "true" ] && [ -f "$REPO_ROOT/project-config.yaml" ]; then
     BLOON_PROJECT=true
 fi
 ```
 
-If `BLOON_PROJECT` is false (no git repo, bloon not installed, or no project-config.yaml), skip Step 1.5 entirely and continue to Step 2.
+**If BLOON_AVAILABLE is false** (bloon not installed), skip Step 1.5 entirely and continue to Step 2.
+
+**If BLOON_AVAILABLE is true but BLOON_PROJECT is false** (bloon installed but no project-config.yaml): still run `start-gather.sh` WITHOUT `--bloon` flag. This gets TM backup and continuation docs. Then skip the decision tree (no queue/focus/suggest) and continue to Step 2. Include a nudge: "This project isn't registered with bloon. Run `bloon init` to enable task tracking and P0 alerts."
 
 **IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
 
@@ -303,26 +311,28 @@ Ready to proceed. Use `/handoff {path}` to resume previous context, or describe 
 
 For standard git projects (no `.worktrees.json`):
 
-**Note:** Even for non-worktree projects, `start-gather.sh` should have been run in Step 1.5a if bloon is available. Use `/tmp/start-data.json` fields (`continuation_docs`, `tm_backup`, `p0_alerts`) instead of re-running those checks. Only run git commands that the script does not gather.
+**If `start-gather.sh` was run** (BLOON_AVAILABLE was true in Step 1.5a), use `/tmp/start-data.json` for TM backup and continuation docs. Do NOT re-run those commands individually.
 
-1. **Get git status:**
+**If `start-gather.sh` was NOT run** (bloon not installed), fall back to individual commands for TM backup and continuation docs only.
+
+1. **Get git status** (always needed, not gathered by start-gather.sh):
    ```bash
    git status
    git log --oneline -5
    ```
 
-2. **Check for continuation docs:** Use `continuation_docs` from `/tmp/start-data.json` (already gathered). Only fall back to `ls /tmp/continuation-*.md` if `start-gather.sh` was not run.
+2. **Read `/tmp/start-data.json`** (if it exists from Step 1.5a) for `tm_backup` and `continuation_docs`. If it doesn't exist, fall back to individual commands.
 
-3. **Present simpler summary:**
+3. **Present summary:**
    ```markdown
    ## Session Start: {project_name}
 
    **Branch:** {current_branch}
    **Status:** {clean/dirty}
 
-   {if p0_alerts non-empty for current project:}
-   ### P0 Alerts
-   - **{task_id}** - {title} (P0)
+   {if BLOON_AVAILABLE but not BLOON_PROJECT:}
+   > This project isn't registered with bloon. Run `bloon init` to enable task tracking and P0 alerts.
+   > Preview first with `bloon init --dry-run`.
    {end if}
 
    ### Recent Commits
