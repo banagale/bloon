@@ -254,9 +254,21 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     conn.commit()
 
     console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
+
+    # Check if AGENTS.md needs a Task Management section
+    agents_md_status = _check_agents_md_status(cwd)
+
+    if agents_md_status == "needs_section":
+        console.print()
+        console.print(
+            "[yellow]Tip:[/yellow] Add a Task Management section"
+            " to AGENTS.md with bloon commands for this project."
+        )
+
     console.print()
     console.print(
-        f'Create your first task with: [cyan]bloon add "Your task" -p {settings["repo"]}[/cyan]'
+        f'Create your first task with: [cyan]bloon add "Your task"'
+        f' -p {settings["repo"]}[/cyan]'
     )
 
     return {
@@ -269,6 +281,7 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
             "path": str(cwd),
         },
         "config_path": str(config_path),
+        "agents_md": agents_md_status,
     }
 
 
@@ -288,6 +301,24 @@ def _get_existing_prefixes() -> list[str]:
     conn = get_db()
     projects = list_projects(conn)
     return [p["prefix"] for p in projects if p.get("prefix")]
+
+
+def _check_agents_md_status(cwd: Path) -> str:
+    """Check AGENTS.md status for task management section.
+
+    Returns:
+        "needs_section" - AGENTS.md exists but has no Task Management section
+        "has_section" - AGENTS.md exists and already has the section
+        "no_file" - neither AGENTS.md nor CLAUDE.md exists
+    """
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        candidate = cwd / name
+        if candidate.exists():
+            content = candidate.resolve().read_text()
+            if "task management" in content.lower():
+                return "has_section"
+            return "needs_section"
+    return "no_file"
 
 
 def _get_autofocus_from_config(project_config: dict) -> bool:

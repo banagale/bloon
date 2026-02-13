@@ -346,3 +346,58 @@ def test_init_detect_description_from_readme(runner):
         data = json.loads(result.output)
 
         assert data["settings"]["description"] == "My Awesome Project"
+
+
+class TestAgentsMdDetection:
+    """Tests for AGENTS.md Task Management section detection during init."""
+
+    def test_signals_needs_section_when_agents_md_exists(self, runner):
+        """When AGENTS.md exists without Task Management, signal it."""
+        with runner.isolated_filesystem():
+            Path("AGENTS.md").write_text("# My Project\n\nOverview.\n")
+
+            result = runner.invoke(main, ["init", "--yes"])
+            assert result.exit_code == 0
+            assert "Task Management" in result.output
+            # Should NOT modify the file
+            assert Path("AGENTS.md").read_text() == "# My Project\n\nOverview.\n"
+
+    def test_no_signal_when_no_agents_md(self, runner):
+        """When no AGENTS.md exists, no tip is shown."""
+        with runner.isolated_filesystem():
+            result = runner.invoke(main, ["init", "--yes"])
+            assert result.exit_code == 0
+            assert "Add a Task Management section" not in result.output
+
+    def test_no_signal_when_section_already_exists(self, runner):
+        """When Task Management section exists, no tip is shown."""
+        with runner.isolated_filesystem():
+            Path("AGENTS.md").write_text(
+                "# My Project\n\n## Task Management\n\nAlready here.\n"
+            )
+
+            result = runner.invoke(main, ["init", "--yes"])
+            assert result.exit_code == 0
+            assert "Add a Task Management section" not in result.output
+
+    def test_detects_claude_md_fallback(self, runner):
+        """When only CLAUDE.md exists, still detects need."""
+        with runner.isolated_filesystem():
+            Path("CLAUDE.md").write_text("# My Project\n")
+
+            result = runner.invoke(main, ["init", "--yes"])
+            assert result.exit_code == 0
+            assert "Task Management" in result.output
+            # Should NOT modify the file
+            assert Path("CLAUDE.md").read_text() == "# My Project\n"
+
+    def test_case_insensitive_detection(self, runner):
+        """Detection is case-insensitive for existing sections."""
+        with runner.isolated_filesystem():
+            Path("AGENTS.md").write_text(
+                "# My Project\n\n## task management\n\nHere.\n"
+            )
+
+            result = runner.invoke(main, ["init", "--yes"])
+            assert result.exit_code == 0
+            assert "Add a Task Management section" not in result.output
