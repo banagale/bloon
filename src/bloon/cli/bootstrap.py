@@ -167,8 +167,16 @@ def _extract_goal_sections(text: str, source: str) -> list[dict]:
     return candidates
 
 
-def _scan_markdown_file(path: Path, filename: str) -> list[dict]:
-    """Scan a markdown file for task candidates."""
+def _scan_markdown_file(
+    path: Path, filename: str, *, config_file: bool = False
+) -> list[dict]:
+    """Scan a markdown file for task candidates.
+
+    Args:
+        config_file: If True, this is AGENTS.md/CLAUDE.md - only extract
+            explicit priority items, skip checkboxes and goal sections
+            (which are usually instructional, not actionable).
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -177,13 +185,48 @@ def _scan_markdown_file(path: Path, filename: str) -> list[dict]:
     source = filename
     candidates = []
     candidates.extend(_extract_priority_items(text, source))
-    candidates.extend(_extract_checkboxes(text, source))
-    candidates.extend(_extract_goal_sections(text, source))
+    if not config_file:
+        candidates.extend(_extract_checkboxes(text, source))
+        candidates.extend(_extract_goal_sections(text, source))
     return candidates
 
 
+def _extract_doc_priority(text: str) -> int:
+    """Extract document-level priority from header metadata.
+
+    Looks for patterns like **Priority:** HIGH or Priority: Medium.
+    """
+    m = re.search(
+        r"\*{0,2}Priority:?\*{0,2}\s*(\w+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        return _map_priority(m.group(1))
+    return 2
+
+
+def _extract_doc_title(text: str, filename_title: str) -> str:
+    """Extract document title from H1 header, falling back to filename."""
+    m = re.match(r"^#\s+(.+)", text, re.MULTILINE)
+    if m:
+        title = _clean_title(m.group(1).strip())
+        if not _is_noise(title):
+            return title
+    return filename_title
+
+
+def _has_open_items(text: str) -> bool:
+    """Check if document has any unchecked checkboxes."""
+    return bool(re.search(r"^\s*-\s+\[ \]\s+", text, re.MULTILINE))
+
+
 def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
-    """Scan inbox/ directory for files with action items."""
+    """Scan inbox/ directory for task candidates.
+
+    Emits one candidate per document (not per checkbox). Each inbox doc
+    represents a single action item; sub-steps are detail, not tasks.
+    """
     candidates = []
     if not inbox_path.is_dir():
         return candidates
@@ -198,24 +241,36 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
 
         source = f"inbox/{f.name}"
 
-        # Check for STATUS: ACTION REQUIRED or similar
-        if re.search(r"STATUS:\s*(ACTION REQUIRED|PENDING|TODO)", text, re.IGNORECASE):
-            # Use filename as task title (cleaned up)
-            title = f.stem.replace("-", " ").replace("_", " ").strip()
-            # Strip leading date patterns like "2025-12-" or "2026-01-"
-            title = re.sub(r"^\d{4}\s*\d{0,2}\s*", "", title).strip()
-            title = title.title()
-            if not _is_noise(title):
-                candidates.append({
-                    "title": title,
-                    "priority": 2,
-                    "notes": f"From {source}",
-                    "source": source,
-                })
+        # Check if doc has actionable status or open checkboxes
+        has_action_status = bool(re.search(
+            r"STATUS:\s*(ACTION REQUIRED|PENDING|TODO|IN PROGRESS|OPEN)",
+            text,
+            re.IGNORECASE,
+        ))
+        has_open = _has_open_items(text)
 
-        # Also extract checkboxes and priority items from inbox files
-        candidates.extend(_extract_priority_items(text, source))
-        candidates.extend(_extract_checkboxes(text, source))
+        if not has_action_status and not has_open:
+            continue
+
+        # Build filename-based title
+        fn_title = f.stem.replace("-", " ").replace("_", " ").strip()
+        fn_title = re.sub(r"^\d{4}\s*\d{0,2}\s*", "", fn_title).strip()
+        fn_title = fn_title.title()
+
+        # Prefer H1 title from document content
+        title = _extract_doc_title(text, fn_title)
+        if _is_noise(title):
+            continue
+
+        # Extract priority from document metadata
+        priority = _extract_doc_priority(text)
+
+        candidates.append({
+            "title": title,
+            "priority": priority,
+            "notes": f"From {source}",
+            "source": source,
+        })
 
     return candidates
 
@@ -223,6 +278,9 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
 def _scan_project(path: Path) -> list[dict]:
     """Scan project directory for task candidates."""
     candidates = []
+
+    # Config files: only extract explicit [HIGH]/[LOW] priority items
+    config_files = {"AGENTS.md", "CLAUDE.md"}
 
     # Priority order of files to scan
     scan_files = [
@@ -243,7 +301,10 @@ def _scan_project(path: Path) -> list[dict]:
             if real in seen_paths:
                 continue
             seen_paths.add(real)
-            candidates.extend(_scan_markdown_file(filepath, filename))
+            is_config = filename in config_files
+            candidates.extend(
+                _scan_markdown_file(filepath, filename, config_file=is_config)
+            )
 
     # Scan inbox/ directory
     inbox = path / "inbox"
