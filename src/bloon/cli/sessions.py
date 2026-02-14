@@ -349,7 +349,7 @@ def session_check(task_id, json_output):
                 session_info["task"] = {
                     "id": task["id"],
                     "title": task["title"],
-                    "notes": task.get("notes"),
+                    "description": task.get("description"),
                     "done_when": task.get("done_when"),
                     "status": task["status"],
                 }
