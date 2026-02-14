@@ -166,7 +166,7 @@ def project_list(json_output):
             proj_data = dict(proj)
             # Convert SQLite integer to JSON boolean
             if "has_project_config" in proj_data:
-                proj_data["has_project_config"] = bool(proj_data["has_project_config"])
+                proj_data["has_project_config"] = proj_data["has_project_config"] == 1
             settings = get_project_settings(proj["name"])
             # Include external config (e.g., linear team mapping) if present
             if settings.get("task", {}).get("external"):

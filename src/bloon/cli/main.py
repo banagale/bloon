@@ -9,7 +9,12 @@ import click
 from bloon import __version__
 
 
-def _log_cli_error(args: list[str] | None, error_message: str, exit_code: int = 1) -> None:
+def _log_cli_error(
+    args: list[str] | None,
+    error_message: str,
+    exit_code: int = 1,
+    exception_type: str | None = None,
+) -> None:
     """Log an error to the bloon error log.
 
     Imports lazily to avoid circular imports at module load time.
@@ -19,7 +24,12 @@ def _log_cli_error(args: list[str] | None, error_message: str, exit_code: int = 
         from bloon.cli.common import log_error
 
         command = " ".join(args) if args else "unknown"
-        log_error(command=command, error_message=error_message, exit_code=exit_code)
+        log_error(
+            command=command,
+            error_message=error_message,
+            exit_code=exit_code,
+            exception_type=exception_type,
+        )
     except Exception:
         pass  # Never let error logging break the CLI
 
@@ -176,13 +186,16 @@ class AliasedGroup(click.Group):
             return super().invoke(ctx)
         except click.UsageError as e:
             args = self._get_cli_args(ctx)
-            _log_cli_error(args, str(e.format_message()), exit_code=2)
+            _log_cli_error(args, str(e.format_message()), exit_code=2,
+                           exception_type="UsageError")
             raise
-        except (click.Abort, click.exceptions.Exit):
-            raise  # Normal Click control flow
+        except (click.Abort, click.exceptions.Exit, KeyboardInterrupt,
+                BrokenPipeError):
+            raise  # Normal control flow, not errors
         except click.ClickException as e:
             args = self._get_cli_args(ctx)
-            _log_cli_error(args, str(e.format_message()), exit_code=e.exit_code)
+            _log_cli_error(args, str(e.format_message()), exit_code=e.exit_code,
+                           exception_type=type(e).__name__)
             raise
         except SystemExit as e:
             if e.code and e.code != 0:
@@ -191,6 +204,7 @@ class AliasedGroup(click.Group):
                     args,
                     f"Command exited with code {e.code}",
                     exit_code=e.code if isinstance(e.code, int) else 1,
+                    exception_type="SystemExit",
                 )
             raise
         except Exception as e:
@@ -199,6 +213,7 @@ class AliasedGroup(click.Group):
                 args,
                 f"{type(e).__name__}: {e}",
                 exit_code=1,
+                exception_type=type(e).__name__,
             )
             raise
 

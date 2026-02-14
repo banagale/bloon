@@ -12,6 +12,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 
+_SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
 def normalize_datetime(dt_str: str | None) -> str | None:
     """Normalize a datetime string to ISO 8601 format with T separator.
 
@@ -21,8 +24,8 @@ def normalize_datetime(dt_str: str | None) -> str | None:
     """
     if dt_str is None:
         return None
-    # Replace space separator with T if present (SQLite format)
-    if " " in dt_str and "T" not in dt_str:
+    # Only replace if the string looks like a SQLite datetime
+    if _SQLITE_DATETIME_RE.match(dt_str):
         return dt_str.replace(" ", "T", 1)
     return dt_str
 
@@ -788,6 +791,30 @@ def fetch_linear_issue(identifier: str) -> dict:
 # =============================================================================
 
 MAX_LOG_ENTRIES = 1000
+_SENSITIVE_FLAGS = {"--token", "--api-key", "--key", "--password", "--secret"}
+
+
+def redact_command(command: str) -> str:
+    """Redact values for known-sensitive flags in a command string."""
+    parts = command.split()
+    redacted = []
+    skip_next = False
+    for part in parts:
+        if skip_next:
+            redacted.append("[REDACTED]")
+            skip_next = False
+        elif part.lower() in _SENSITIVE_FLAGS:
+            redacted.append(part)
+            skip_next = True
+        elif "=" in part:
+            flag, _, _ = part.partition("=")
+            if flag.lower() in _SENSITIVE_FLAGS:
+                redacted.append(f"{flag}=[REDACTED]")
+            else:
+                redacted.append(part)
+        else:
+            redacted.append(part)
+    return " ".join(redacted)
 
 
 def get_log_path() -> Path:
@@ -810,14 +837,16 @@ def log_error(
     error_message: str,
     exit_code: int = 1,
     extra: dict | None = None,
+    exception_type: str | None = None,
 ) -> None:
     """Append an error entry to the JSON Lines log file.
 
     Each entry is a single JSON object on its own line with:
     - timestamp (ISO 8601)
-    - command attempted
+    - command attempted (sensitive flags redacted)
     - error message
     - exit code
+    - exception_type (optional, e.g. "UsageError")
     - optional extra context
 
     The log file is capped at MAX_LOG_ENTRIES (1000). When the cap is
@@ -828,17 +857,22 @@ def log_error(
 
     entry = {
         "timestamp": datetime.now().isoformat(),
-        "command": command,
-        "error": error_message,
+        "command": redact_command(command),
+        "error": error_message[:2000],  # Cap error length
         "exit_code": exit_code,
     }
+    if exception_type:
+        entry["exception_type"] = exception_type
     if extra:
         entry["extra"] = extra
 
-    # Append the new entry
+    # Append the new entry with restricted permissions
     try:
+        is_new = not log_path.exists()
         with open(log_path, "a") as f:
             f.write(json.dumps(entry) + "\n")
+        if is_new:
+            log_path.chmod(0o600)
     except OSError:
         return  # Silently fail if we cannot write logs
 
