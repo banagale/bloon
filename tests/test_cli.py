@@ -4721,6 +4721,70 @@ def test_rename_no_leftover_ids_in_any_table():
 
 
 # =============================================================================
+# --tag filter tests (BL-212)
+# =============================================================================
+
+
+def test_list_tag_single():
+    """Test that --tag filters tasks by a single tag."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Tagged task", "-p", "proj", "--tag", "feature"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Another tagged", "-p", "proj", "--tag", "bug"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Multi tag", "-p", "proj", "--tag", "feature,bug"]).exit_code == 0
+        assert runner.invoke(main, ["add", "No tags", "-p", "proj"]).exit_code == 0
+
+        result = runner.invoke(main, ["list", "-p", "proj", "--tag", "feature", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 2
+        titles = {t["title"] for t in data}
+        assert "Tagged task" in titles
+        assert "Multi tag" in titles
+
+
+def test_list_tag_multiple_and():
+    """Test that multiple --tag options use AND semantics."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Both tags", "-p", "proj", "--tag", "feature,bug"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Only feature", "-p", "proj", "--tag", "feature"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Only bug", "-p", "proj", "--tag", "bug"]).exit_code == 0
+
+        result = runner.invoke(
+            main, ["list", "-p", "proj", "--tag", "feature", "--tag", "bug", "--json"]
+        )
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["title"] == "Both tags"
+
+
+def test_list_tag_no_matches():
+    """Test --tag with no matching tasks returns empty list."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "A task", "-p", "proj", "--tag", "feature"]).exit_code == 0
+
+        result = runner.invoke(main, ["list", "-p", "proj", "--tag", "nonexistent", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 0
+
+
+# =============================================================================
 # Worktrees command tests (BL-197)
 # =============================================================================
 

@@ -1112,6 +1112,7 @@ def list_tasks(
     has_attachments: bool = False,
     ref_type: str | None = None,
     no_ref_type: str | None = None,
+    tags: list[str] | None = None,
     sort_field: str | None = None,
     sort_direction: str = "asc",
 ) -> list[dict]:
@@ -1168,6 +1169,11 @@ def list_tasks(
     if no_ref_type:
         conditions.append("id NOT IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
         params.append(no_ref_type)
+
+    if tags:
+        for tag in tags:
+            conditions.append("(',' || tags || ',' LIKE ? ESCAPE '\\')")
+            params.append(f"%,{_escape_like(tag)},%")
 
     where = " AND ".join(conditions) if conditions else "1=1"
 

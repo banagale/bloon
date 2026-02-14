@@ -480,6 +480,10 @@ def bulk_add(project, prefix, json_output):
 @click.option("--ref-type", help="Filter to tasks with refs of this type (e.g., pr, branch)")
 @click.option("--no-ref-type", help="Filter to tasks WITHOUT refs of this type")
 @click.option(
+    "--tag", "tags", multiple=True,
+    help="Filter by tag (repeatable AND; comma-sep OK)",
+)
+@click.option(
     "--format",
     "output_format",
     type=click.Choice(["table", "markdown", "md", "csv", "json"]),
@@ -515,6 +519,7 @@ def list_cmd(
     has_attachments,
     ref_type,
     no_ref_type,
+    tags,
     output_format,
     json_output,
     quiet,
@@ -610,6 +615,17 @@ def list_cmd(
             )
             sys.exit(1)
 
+    # Normalize tags: accept both repeated --tag flags and comma-separated values
+    tag_list: list[str] | None = None
+    if tags:
+        normalized: list[str] = []
+        for raw in tags:
+            for part in raw.split(","):
+                t = part.strip()
+                if t and t not in normalized:
+                    normalized.append(t)
+        tag_list = normalized or None
+
     tasks = list_tasks(
         conn,
         project=project,
@@ -624,6 +640,7 @@ def list_cmd(
         has_attachments=has_attachments,
         ref_type=ref_type,
         no_ref_type=no_ref_type,
+        tags=tag_list,
         sort_field=sort_field,
         sort_direction=sort_direction,
     )
