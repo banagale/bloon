@@ -1112,6 +1112,7 @@ def list_tasks(
     has_attachments: bool = False,
     ref_type: str | None = None,
     no_ref_type: str | None = None,
+    tags: list[str] | None = None,
     sort_field: str | None = None,
     sort_direction: str = "asc",
 ) -> list[dict]:
@@ -1168,6 +1169,11 @@ def list_tasks(
     if no_ref_type:
         conditions.append("id NOT IN (SELECT task_id FROM task_refs WHERE ref_type = ?)")
         params.append(no_ref_type)
+
+    if tags:
+        for tag in tags:
+            conditions.append("(',' || tags || ',' LIKE ? ESCAPE '\\')")
+            params.append(f"%,{_escape_like(tag)},%")
 
     where = " AND ".join(conditions) if conditions else "1=1"
 
@@ -1679,9 +1685,18 @@ def rename_project(
         # Run foreign key check to ensure integrity
         fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
         if fk_violations:
-            conn.execute("ROLLBACK")
             raise ValueError(
                 f"Rename would violate foreign key constraints: {len(fk_violations)} violation(s)"
+            )
+
+        # Mapping-driven audit: scan _TASK_ID_COLUMNS for remaining old-prefix IDs
+        leftovers = _audit_old_prefix_refs(conn, old_prefix)
+        if leftovers:
+            detail = "; ".join(
+                f"{table}.{col}: {count}" for table, col, count in leftovers
+            )
+            raise ValueError(
+                f"Rename incomplete: old prefix '{old_prefix}-' still found in: {detail}"
             )
 
         conn.execute("COMMIT")
@@ -1701,14 +1716,99 @@ def rename_project(
     return id_mapping
 
 
+_TASK_ID_COLUMNS: dict[str, list[str]] = {
+    "tasks": ["id", "parent_id"],
+    "task_refs": ["task_id"],
+    "task_comments": ["task_id"],
+    "task_events": ["task_id"],
+    "task_activity": ["task_id"],
+    "task_links": ["source_task_id", "target_task_id"],
+    "task_attachments": ["task_id"],
+    "sessions": ["task_id"],
+    "task_work_log": ["task_id"],
+    "work_queue": ["task_id"],
+    # task_aliases.old_id is intentionally excluded: it's a historical lookup
+    # key that must survive renames for backward-compatible resolution.
+    "task_aliases": ["new_id"],
+}
+
+
+def _escape_like(value: str, escape: str = "\\") -> str:
+    """Escape %, _ and the escape char itself for SQLite LIKE patterns."""
+    value = value.replace(escape, escape + escape)
+    value = value.replace("%", escape + "%")
+    value = value.replace("_", escape + "_")
+    return value
+
+
+def _quote_ident(ident: str) -> str:
+    """Safely quote a SQLite identifier (table/column name)."""
+    return f'"{ident.replace(chr(34), chr(34) + chr(34))}"'
+
+
+def _audit_old_prefix_refs(
+    conn: sqlite3.Connection, old_prefix: str
+) -> list[tuple[str, str, int]]:
+    """Scan all mapping-registered task-ID columns for leftover old-prefix refs.
+
+    Returns list of (table, column, count) for any remaining matches.
+    Only checks tables that exist (safe for schema migrations).
+    """
+    escaped = _escape_like(old_prefix)
+    pattern = f"{escaped}-%"
+    leftovers = []
+
+    # Get existing tables
+    existing = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+
+    for table, columns in _TASK_ID_COLUMNS.items():
+        if table not in existing:
+            continue
+        q_table = _quote_ident(table)
+        for col in columns:
+            q_col = _quote_ident(col)
+            found = conn.execute(
+                f"SELECT 1 FROM {q_table} WHERE {q_col} LIKE ? ESCAPE '\\' LIMIT 1",
+                (pattern,),
+            ).fetchone()
+            if found:
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM {q_table} WHERE {q_col} LIKE ? ESCAPE '\\'",
+                    (pattern,),
+                ).fetchone()[0]
+                leftovers.append((table, col, count))
+
+    # Special case: blocked_by is a comma-separated list, not a direct ID column
+    if "tasks" in existing:
+        found = conn.execute(
+            "SELECT 1 FROM tasks WHERE blocked_by LIKE ? ESCAPE '\\' LIMIT 1",
+            (f"%{escaped}-%",),
+        ).fetchone()
+        if found:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE blocked_by LIKE ? ESCAPE '\\'",
+                (f"%{escaped}-%",),
+            ).fetchone()[0]
+            leftovers.append(("tasks", "blocked_by", count))
+
+    return leftovers
+
+
 def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     """Update all references to a task ID (internal helper, no commit)."""
     # Update parent_id references
     conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
 
     # Update blocked_by references (comma-separated list)
+    escaped_old = _escape_like(old_id)
     cursor = conn.execute(
-        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",)
+        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ? ESCAPE '\\'",
+        (f"%{escaped_old}%",),
     )
     rows = cursor.fetchall()
     for row in rows:
@@ -1753,6 +1853,11 @@ def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     # Update work_queue
     conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
+    # Update task_aliases new_id (where the alias points to).
+    # old_id is a historical lookup key and must NOT be updated -- it preserves
+    # backward-compatible resolution of stale references.
+    conn.execute("UPDATE task_aliases SET new_id = ? WHERE new_id = ?", (new_id, old_id))
+
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
 
@@ -1772,8 +1877,10 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
     conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
 
     # Update blocked_by references (comma-separated list)
+    escaped_old = _escape_like(old_id)
     cursor = conn.execute(
-        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ?", (f"%{old_id}%",)
+        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ? ESCAPE '\\'",
+        (f"%{escaped_old}%",),
     )
     rows = cursor.fetchall()  # Fetch all before modifying
     for row in rows:
@@ -1817,6 +1924,11 @@ def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
 
     # Update work_queue
     conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
+    # Update task_aliases new_id (where the alias points to).
+    # old_id is a historical lookup key and must NOT be updated -- it preserves
+    # backward-compatible resolution of stale references.
+    conn.execute("UPDATE task_aliases SET new_id = ? WHERE new_id = ?", (new_id, old_id))
 
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
