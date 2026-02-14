@@ -518,6 +518,28 @@ bloon gc --attachments --dry-run # Preview what would be removed
 
 ## Workflows
 
+### Periodic task review
+
+During long sessions, the AI should occasionally suggest a quick task review to prevent pile-up. This is a suggestion, not a hard interrupt.
+
+**When to prompt (breakpoints only, never mid-task):**
+- After `bloon done` completes, if **3+ tasks** have been completed since the last review.
+- At a task switch or "what next?" moment, if **~45-60 minutes** have passed since the last review (when timestamps are available). If elapsed time cannot be measured reliably, rely on the 3+ tasks trigger only.
+
+Suggested prompt: "It's been a bit since we reviewed the backlog. Want a quick triage?"
+
+**If the user agrees, run (current project by default):**
+```bash
+bloon ready                    # What's actionable?
+bloon blocked                  # What's stuck?
+```
+
+Then summarize: N ready, M blocked, any overdue items. Suggest re-prioritizing or clearing stale items. Run `bloon audit` only when the session has seen heavy churn (many creates/done/blocks).
+
+**If the user declines:**
+- Do not ask again until 3 more tasks are completed or ~60 minutes pass.
+- If the user declines twice in the same session, suppress periodic review prompts for the rest of the session unless they explicitly ask for triage.
+
 ### Daily standup
 
 ```bash
