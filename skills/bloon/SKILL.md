@@ -38,6 +38,33 @@ When a task is completed via `bloon done`, the CLI auto-advances focus:
 - Multi-session work that needs to survive context exhaustion
 - Breaking down an epic: `bloon queue add --from-subtasks bl-XXX`
 
+## Workflow Guide
+
+This is the standard cycle for working with bloon. Follow this order:
+
+| When you need to... | Do this |
+|---------------------|---------|
+| **Orient** (start of session) | `/start` runs the decision tree automatically |
+| **Triage** (clean up backlog) | `bloon ready` to see what's actionable, `/triage` for bulk cleanup |
+| **Pick work** | `bloon suggest` ranks candidates; `bloon queue set` to lock in a sequence |
+| **Decompose** | `bloon add "subtask" --parent bl-XXX`, then `bloon queue add --from-subtasks bl-XXX` |
+| **Focus** | `bloon focus bl-XXX` (auto-set per Auto-Focus Rules in most cases) |
+| **Track progress** | `bloon checkpoint bl-XXX "status update"` during work |
+| **Complete** | `bloon done bl-XXX --note "what happened"` (auto-advances focus) |
+| **Re-sequence** (plans changed) | `bloon queue set ...` to reorder, or `bloon queue clear` + `bloon suggest` |
+| **Switch focus** (interrupted) | `bloon checkpoint` on current task, then `bloon focus bl-XXX` for the new one |
+| **Unblock** | `bloon unblock bl-XXX --from bl-YYY` or `/triage` to review blocked items |
+| **Edit/clarify** | `bloon edit bl-XXX --priority 1 --tags ...` or `bloon comment bl-XXX "context"` |
+| **Review** | `bloon status` for dashboard, `bloon audit` for quality checks |
+
+**Decision tree (canonical for agents):**
+- If the user explicitly asks to re-plan, explore alternatives, or switch tasks, follow their lead.
+- If **queue is set** -> follow queue. Don't suggest alternatives.
+- Else if **focus exists** -> operate on focused task. Don't suggest alternatives.
+- Else -> `bloon suggest`, then optionally `bloon queue set` to lock in a sequence.
+
+When a queue exists, `bloon done` advances within the queue. Otherwise, focus advances per Auto-Focus Rules.
+
 ## Trigger Phrases
 
 - "what should I work on?"
@@ -658,9 +685,28 @@ description: Brief description
 task:
   type: bloon
   default_priority: 1
+  onboarding: auto    # auto (default) | true | false
 ```
 
 When both exist, `project-config.yaml` settings take priority.
+
+### Onboarding mode
+
+Controls whether the AI provides extra workflow guidance after key operations.
+
+**Values:** `auto` (default when absent), `true`, `false`
+
+- `auto`: enabled for newly registered projects. Disabled when the user demonstrates fluency in-session (uses `queue set`, `focus`, `done --note` without prompting, or says "stop explaining" / "be concise").
+- `true`: always show hints.
+- `false`: never show hints.
+
+**When enabled, append a single "Next:" line after these commands (max one hint per assistant turn, never repeat the same hint consecutively):**
+
+- After `bloon done` -> "Next: run `bloon suggest` or check your queue with `bloon queue list`."
+- After `bloon add` -> "Next: use `--parent bl-XXX` for subtasks, or `bloon queue set` to plan a sequence."
+- On session start (if no queue and no focus) -> "Tip: `bloon suggest` ranks candidates, or `bloon queue set` to lock in a work sequence."
+
+Respect `task.onboarding: false` in project-config.yaml; do not override it automatically. Only re-enable if the user changes the config or explicitly asks.
 
 ## Setting Up a New Project
 
