@@ -84,6 +84,21 @@ from bloon.db import (
 from bloon.ids import is_valid_id
 
 # =============================================================================
+# Removed option guard
+# =============================================================================
+
+
+def _note_not_an_option(ctx, param, value):
+    """Guide users away from --note to the correct command."""
+    if value:
+        raise click.UsageError(
+            "--note is not an option. "
+            "Use --description/--desc for task metadata, "
+            "or 'bloon comment <task> \"text\"' to add a note."
+        )
+
+
+# =============================================================================
 # Helper functions for tree display
 # =============================================================================
 
@@ -169,7 +184,11 @@ def get_task_status_icon(task: dict, conn) -> str:
     help="Reference (type:value or just PROJ-123 for auto-detect)",
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
-@click.option("--description", help="Task description")
+@click.option("--description", "--desc", help="Task description")
+@click.option(
+    "--note", hidden=True, expose_value=False,
+    callback=_note_not_an_option, is_eager=True,
+)
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
@@ -1231,7 +1250,11 @@ def show(task_id, json_output, full):
 @click.option("--tags", "--tag", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
-@click.option("--description", help="Set task description")
+@click.option("--description", "--desc", help="Set task description")
+@click.option(
+    "--note", hidden=True, expose_value=False,
+    callback=_note_not_an_option, is_eager=True,
+)
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
@@ -3099,7 +3122,11 @@ def context(task_id, json_output, markdown_output):
 )
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
-@click.option("--description", help="Task description (for --create)")
+@click.option("--description", "--desc", help="Task description (for --create)")
+@click.option(
+    "--note", hidden=True, expose_value=False,
+    callback=_note_not_an_option, is_eager=True,
+)
 @click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def shadow(

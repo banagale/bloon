@@ -56,7 +56,7 @@ bloon delete <task-id> --force
 
 **MERGE** - Duplicate of another task
 ```bash
-bloon edit <target> --note "Merged: <source> - <reason>"
+bloon comment <target> "Merged: <source> - <reason>"
 bloon delete <source> --force
 ```
 
