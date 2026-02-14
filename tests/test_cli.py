@@ -4721,6 +4721,253 @@ def test_rename_no_leftover_ids_in_any_table():
 
 
 # =============================================================================
+# Worktrees command tests (BL-197)
+# =============================================================================
+
+
+def test_worktrees_happy_path_json():
+    """Happy path: worktrees with valid paths and focus show correct JSON."""
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Create two worktree directories
+        wt1_dir = Path(tmpdir) / "wt1"
+        wt1_dir.mkdir()
+        wt2_dir = Path(tmpdir) / "wt2"
+        wt2_dir.mkdir()
+
+        # Give wt1 a focused task
+        claude_dir = wt1_dir / ".claude"
+        claude_dir.mkdir()
+        (claude_dir / "current-task").write_text("bl-42")
+
+        # wt2 has no focus
+
+        # Write project-config.yaml
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(yaml.dump({
+            "repo": "testproject",
+            "worktrees": [
+                {"name": "wb1", "path": str(wt1_dir)},
+                {"name": "wb2", "path": str(wt2_dir)},
+            ],
+        }))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        data = json.loads(result.output)
+        assert "worktrees" in data
+        assert len(data["worktrees"]) == 2
+
+        wt1 = data["worktrees"][0]
+        assert wt1["name"] == "wb1"
+        assert wt1["path_exists"] is True
+        assert wt1["focus"] == "bl-42"
+
+        wt2 = data["worktrees"][1]
+        assert wt2["name"] == "wb2"
+        assert wt2["path_exists"] is True
+        assert wt2["focus"] is None
+
+
+def test_worktrees_missing_path():
+    """Missing path shows path_exists: false, not 'no focus'."""
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Reference a path that does not exist
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(yaml.dump({
+            "repo": "testproject",
+            "worktrees": [
+                {"name": "ghost", "path": str(Path(tmpdir) / "nonexistent")},
+            ],
+        }))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        data = json.loads(result.output)
+        wt = data["worktrees"][0]
+        assert wt["path_exists"] is False
+        assert wt["focus"] is None
+
+
+def test_worktrees_empty_path():
+    """Empty path string is treated as missing, not as cwd."""
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(yaml.dump({
+            "repo": "testproject",
+            "worktrees": [
+                {"name": "empty", "path": ""},
+            ],
+        }))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        data = json.loads(result.output)
+        wt = data["worktrees"][0]
+        assert wt["path_exists"] is False
+        assert wt["focus"] is None
+
+
+def test_worktrees_yaml_parse_error():
+    """Invalid YAML in project-config.yaml shows parse error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(":\n  - :\n    bad: [unclosed")
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert "error" in data
+        assert "Invalid YAML" in data["error"] or "parse_error" in data.get("error_type", "")
+
+
+def test_worktrees_schema_error_not_dict():
+    """YAML root that is a list (not dict) shows schema error."""
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(yaml.dump(["item1", "item2"]))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert "error" in data
+        assert "schema_error" in data.get("error_type", "")
+
+
+def test_worktrees_json_output_format():
+    """Validate complete JSON structure has all expected fields."""
+    import yaml
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        wt_dir = Path(tmpdir) / "wt1"
+        wt_dir.mkdir()
+
+        # Set up focus
+        claude_dir = wt_dir / ".claude"
+        claude_dir.mkdir()
+        (claude_dir / "current-task").write_text("bl-10")
+
+        config_path = Path(tmpdir) / "project-config.yaml"
+        config_path.write_text(yaml.dump({
+            "repo": "testproject",
+            "worktrees": [
+                {"name": "wb1", "path": str(wt_dir)},
+            ],
+        }))
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0, f"Exit code {result.exit_code}: {result.output}"
+        data = json.loads(result.output)
+        assert "worktrees" in data
+
+        wt = data["worktrees"][0]
+        expected_fields = {"name", "path", "path_exists", "focus", "last_activity", "time_ago", "stale"}
+        assert set(wt.keys()) == expected_fields, f"Fields mismatch: got {set(wt.keys())}"
+
+        # Type checks
+        assert isinstance(wt["name"], str)
+        assert isinstance(wt["path"], str)
+        assert isinstance(wt["path_exists"], bool)
+        assert isinstance(wt["stale"], bool)
+        # focus can be str or None
+        assert wt["focus"] is None or isinstance(wt["focus"], str)
+        # last_activity can be str or None
+        assert wt["last_activity"] is None or isinstance(wt["last_activity"], str)
+        # time_ago can be str or None
+        assert wt["time_ago"] is None or isinstance(wt["time_ago"], str)
+
+
+def test_worktrees_no_config():
+    """No project-config.yaml at all shows missing config error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # No project-config.yaml created
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmpdir)
+            result = runner.invoke(main, ["worktrees", "--json"])
+        finally:
+            os.chdir(old_cwd)
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert "error" in data
+        assert "No project-config.yaml" in data["error"]
+        assert data.get("error_type") == "missing"
+
+
+# =============================================================================
 # Task alias / redirect tests (BL-210)
 # =============================================================================
 
