@@ -3,6 +3,10 @@ repo: bloon
 description: Cross-project task management CLI
 canonical_branch: main
 remote: origin
+# Make this project's AI artifacts available across all your projects
+cross_project_availability:
+  skills: all
+
 sync:
   strategy: merge
   push_landing: true

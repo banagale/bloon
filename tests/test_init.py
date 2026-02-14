@@ -401,3 +401,36 @@ class TestAgentsMdDetection:
             result = runner.invoke(main, ["init", "--yes"])
             assert result.exit_code == 0
             assert "Add a Task Management section" not in result.output
+
+    def test_dry_run_json_reports_agents_md_needs_section(self, runner):
+        """dry-run --json should report agents_md: needs_section."""
+        with runner.isolated_filesystem():
+            Path("AGENTS.md").write_text("# My Project\n\nOverview.\n")
+
+            result = runner.invoke(main, ["init", "--dry-run", "--json"])
+            assert result.exit_code == 0
+
+            data = json.loads(result.output)
+            assert data["agents_md"] == "needs_section"
+
+    def test_dry_run_json_reports_agents_md_has_section(self, runner):
+        """dry-run --json should report has_section when section exists."""
+        with runner.isolated_filesystem():
+            Path("AGENTS.md").write_text(
+                "# My Project\n\n## Task Management\n\nDone.\n"
+            )
+
+            result = runner.invoke(main, ["init", "--dry-run", "--json"])
+            assert result.exit_code == 0
+
+            data = json.loads(result.output)
+            assert data["agents_md"] == "has_section"
+
+    def test_dry_run_json_reports_agents_md_no_file(self, runner):
+        """dry-run --json should report no_file when AGENTS.md missing."""
+        with runner.isolated_filesystem():
+            result = runner.invoke(main, ["init", "--dry-run", "--json"])
+            assert result.exit_code == 0
+
+            data = json.loads(result.output)
+            assert data["agents_md"] == "no_file"

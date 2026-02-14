@@ -13,6 +13,7 @@
 #   $1          REPO_ROOT (required) - absolute path to the git repo root
 #   --bloon     Bloon project detected (has project-config.yaml + bloon installed)
 #   --worktree  Worktree-managed project (has .worktrees.json)
+#   --project NAME  Scope bloon data to this project (optional; uses cwd auto-detection if absent)
 #
 # Output:
 #   JSON object to stdout with all gathered data.
@@ -42,12 +43,21 @@ fi
 
 IS_BLOON=false
 IS_WORKTREE=false
+PROJECT=""
 
 shift
 while [ $# -gt 0 ]; do
     case "$1" in
         --bloon)    IS_BLOON=true ;;
         --worktree) IS_WORKTREE=true ;;
+        --project)
+            shift
+            PROJECT="${1:-}"
+            if [ -z "$PROJECT" ]; then
+                echo "start-gather.sh: --project requires a value" >&2
+                exit 1
+            fi
+            ;;
         *)
             echo "start-gather.sh: unknown flag: $1" >&2
             exit 1
@@ -55,6 +65,12 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# Build project scoping flag for bloon commands
+PROJECT_FLAG=""
+if [ -n "$PROJECT" ]; then
+    PROJECT_FLAG="-p $PROJECT"
+fi
 
 # --- Temp directory for parallel outputs, cleaned up on exit ---
 TMPDIR_GATHER=$(mktemp -d "${TMPDIR:-/tmp}/start-gather.XXXXXX")
@@ -103,6 +119,10 @@ validate_json_object() {
 if [ "$IS_BLOON" = true ]; then
     (
         result=$(bloon queue list --json 2>/dev/null) || result="[]"
+        if [ -n "$PROJECT" ]; then
+            # Filter queue to items belonging to this project
+            result=$(echo "$result" | jq --arg p "$PROJECT" '[.[] | select(.project == $p)]' 2>/dev/null) || result="[]"
+        fi
         echo "$result" > "$TMPDIR_GATHER/queue.json"
     ) &
 fi
@@ -125,7 +145,7 @@ fi
 # 3. Suggestions (bloon only)
 if [ "$IS_BLOON" = true ]; then
     (
-        result=$(bloon suggest --json --limit 5 2>/dev/null) || result="[]"
+        result=$(bloon suggest --json --limit 5 $PROJECT_FLAG 2>/dev/null) || result="[]"
         echo "$result" > "$TMPDIR_GATHER/suggestions.json"
     ) &
 fi
@@ -133,7 +153,7 @@ fi
 # 4. Recent done (bloon only)
 if [ "$IS_BLOON" = true ]; then
     (
-        result=$(bloon list --status done --sort recent --limit 3 --json 2>/dev/null) || result="[]"
+        result=$(bloon list --status done --sort recent --limit 3 --json $PROJECT_FLAG 2>/dev/null) || result="[]"
         echo "$result" > "$TMPDIR_GATHER/recent_done.json"
     ) &
 fi
@@ -141,7 +161,7 @@ fi
 # 5. Recent created (bloon only)
 if [ "$IS_BLOON" = true ]; then
     (
-        result=$(bloon list --sort newest --limit 5 --json 2>/dev/null) || result="[]"
+        result=$(bloon list --sort newest --limit 5 --json $PROJECT_FLAG 2>/dev/null) || result="[]"
         echo "$result" > "$TMPDIR_GATHER/recent_created.json"
     ) &
 fi
