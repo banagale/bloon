@@ -196,6 +196,20 @@ bloon ready --all-worktrees         # Include tasks focused in other worktrees
 **Focus is per-worktree:**
 Each worktree maintains its own focus. When you run `bloon focus bl-99` in worktree wb2, it only affects wb2's focus.
 
+## Auto-Focus Rules
+
+These rules override any earlier guidance about waiting for the user to request focus. The AI MUST set focus automatically in these situations:
+
+1. **After creating a task or shadow:** After any `bloon add` or `bloon shadow --create`, assume immediate work and set focus using the ID from the command output, unless the user explicitly signals backlog/capture ("capture this", "log this", "backlog", "later", "not working on it now", "just create the ticket").
+
+2. **At session start when work context is clear:** Set focus when any of these apply: the user names a specific task ID, the user says "work on X" and it matches uniquely via `bloon search`, or `/start` output identifies an active task. The `/start` skill handles this automatically via its decision tree.
+
+3. **Before bloon work commands:** Before running `bloon comment`, `bloon edit`, `bloon attach`, `bloon done`, `bloon context`, or generating a patch for a specific task, ensure focus is on that task. Set it if empty, switch if different. Exception: looking up another task's status or details via `bloon show` (read-only) does not require switching focus.
+
+4. **After task completion with explicit next:** When you `bloon done` a task, focus auto-advances per Task completion behavior above. If the user indicates the next task, set focus to it immediately.
+
+5. **When a single task is the clear subject of the next action** and focus is empty or on a different task, set focus. This keeps bias toward action without causing focus thrash during multi-task discussions.
+
 ## Quick Reference
 
 **List available projects:**
@@ -1028,6 +1042,13 @@ bloon shadow PROJ-XXX -p product --description "Initial investigation context"
 bloon shadow owner/repo#123 -p project-name
 ```
 
+**Auto-focus after creation:** When creating a shadow for immediate work, always set focus using the ID printed by the shadow command:
+```bash
+bloon shadow PROJ-XXX --create -p product
+# Read the task ID from the output above (e.g., "Created pd-42: Shadow: ...")
+bloon focus <task-id>
+```
+
 ### Linking an Existing Task to Linear
 
 If you already have a bloon task and want to link it to a Linear issue (making it a shadow):
@@ -1066,8 +1087,9 @@ When given an external issue (e.g., Linear PROJ-XXX) to work on:
 # 1. Check for existing shadow ticket
 bloon search --ref linear:PROJ-XXX
 
-# 2. If none exists, create one
+# 2. If none exists, create one and set focus (use ID from output)
 bloon shadow PROJ-XXX -p product
+bloon focus <task-id>
 
 # 3. Load full context (combines Bloon + external)
 bloon context gh-N --json
