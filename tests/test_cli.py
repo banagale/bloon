@@ -4404,6 +4404,323 @@ def test_project_rename_empty_project():
 
 
 # =============================================================================
+# rename_project edge-case tests (BL-195/BL-196)
+# =============================================================================
+
+
+def test_rename_updates_blocked_by():
+    """Test that blocked_by comma-separated lists are correctly updated."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        create_task(conn, "pr-2", "Task 2", "proj")
+        create_task(conn, "pr-3", "Task 3", "proj")
+
+        # Set pr-3 blocked by pr-1 and pr-2
+        conn.execute(
+            "UPDATE tasks SET blocked_by = ? WHERE id = ?",
+            ("pr-1,pr-2", "pr-3"),
+        )
+        conn.commit()
+
+        from bloon.db import rename_project
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        # Verify blocked_by was updated
+        row = conn.execute(
+            "SELECT blocked_by FROM tasks WHERE id = 'np-3'"
+        ).fetchone()
+        blocked = row["blocked_by"].split(",")
+        assert "np-1" in blocked
+        assert "np-2" in blocked
+        assert "pr-1" not in blocked
+        assert "pr-2" not in blocked
+
+
+def test_rename_updates_blocked_by_with_spacing():
+    """Test that blocked_by with spacing variants is correctly updated."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        create_task(conn, "pr-2", "Task 2", "proj")
+
+        # Set blocked_by with spaces around commas
+        conn.execute(
+            "UPDATE tasks SET blocked_by = ? WHERE id = ?",
+            ("pr-1, pr-2", "pr-2"),
+        )
+        conn.commit()
+
+        from bloon.db import rename_project
+
+        # This should not leave any pr- IDs behind
+        rename_project(conn, "proj", "newproj", "np")
+
+        row = conn.execute(
+            "SELECT blocked_by FROM tasks WHERE id = 'np-2'"
+        ).fetchone()
+        # Verify no old-prefix IDs remain
+        assert "pr-" not in row["blocked_by"]
+
+
+def test_rename_updates_sessions():
+    """Test that session task references are updated during rename."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+
+        from bloon.db import create_session, rename_project
+
+        create_session(conn, "sess-123", task_id="pr-1")
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        row = conn.execute(
+            "SELECT task_id FROM sessions WHERE id = 'sess-123'"
+        ).fetchone()
+        assert row["task_id"] == "np-1"
+
+
+def test_rename_updates_work_queue():
+    """Test that work queue entries are updated during rename."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        create_task(conn, "pr-2", "Task 2", "proj")
+
+        from bloon.db import queue_add, rename_project
+
+        queue_add(conn, "pr-1")
+        queue_add(conn, "pr-2")
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        rows = conn.execute(
+            "SELECT task_id FROM work_queue ORDER BY position"
+        ).fetchall()
+        task_ids = [r["task_id"] for r in rows]
+        assert "np-1" in task_ids
+        assert "np-2" in task_ids
+        assert "pr-1" not in task_ids
+        assert "pr-2" not in task_ids
+
+
+def test_rename_updates_task_attachments():
+    """Test that task_attachments references are updated during rename."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+
+        # Create a minimal attachment and link it
+        from bloon.db import rename_project
+
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) "
+            "VALUES ('abc123', X'48454C4C4F', 5)"
+        )
+        conn.execute(
+            "INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'abc123')"
+        )
+        conn.commit()
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        row = conn.execute(
+            "SELECT task_id FROM task_attachments WHERE hash = 'abc123'"
+        ).fetchone()
+        assert row["task_id"] == "np-1"
+
+
+def test_rename_updates_task_work_log():
+    """Test that task_work_log entries are updated during rename."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+
+        from bloon.db import rename_project
+
+        # Insert directly to avoid deprecated API issues
+        conn.execute(
+            "INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-1', 'started')"
+        )
+        conn.commit()
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        row = conn.execute(
+            "SELECT task_id FROM task_work_log WHERE task_id = 'np-1'"
+        ).fetchone()
+        assert row is not None
+        assert row["task_id"] == "np-1"
+
+        # Verify no old refs remain
+        old = conn.execute(
+            "SELECT COUNT(*) FROM task_work_log WHERE task_id = 'pr-1'"
+        ).fetchone()[0]
+        assert old == 0
+
+
+def test_rename_updates_task_aliases():
+    """Test that task_aliases are updated during rename."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+        create_task(conn, "pr-2", "Task 2", "proj")
+
+        # Simulate a prior move: old-1 -> pr-1
+        conn.execute(
+            "INSERT INTO task_aliases (old_id, new_id, moved_at) "
+            "VALUES ('old-1', 'pr-1', datetime('now'))"
+        )
+        # Simulate: pr-2 used to be pr-99
+        conn.execute(
+            "INSERT INTO task_aliases (old_id, new_id, moved_at) "
+            "VALUES ('pr-99', 'pr-2', datetime('now'))"
+        )
+        conn.commit()
+
+        from bloon.db import rename_project
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        # old-1 -> np-1 (new_id updated, old_id preserved as lookup key)
+        row = conn.execute(
+            "SELECT new_id FROM task_aliases WHERE old_id = 'old-1'"
+        ).fetchone()
+        assert row["new_id"] == "np-1"
+
+        # pr-99 -> np-2 (new_id updated, old_id preserved for backward compat)
+        row = conn.execute(
+            "SELECT old_id, new_id FROM task_aliases WHERE old_id = 'pr-99'"
+        ).fetchone()
+        assert row is not None
+        assert row["old_id"] == "pr-99"  # historical lookup key preserved
+        assert row["new_id"] == "np-2"
+
+
+def test_rename_audit_catches_missed_refs():
+    """Test the post-rename audit catches leftover old-prefix IDs."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Task 1", "proj")
+
+        # Manually insert a rogue reference that _update_task_id_refs won't find
+        # (simulates a new table/column added without updating the rename logic)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS test_extra (id INTEGER PRIMARY KEY, task_id TEXT)"
+        )
+        conn.execute("INSERT INTO test_extra (task_id) VALUES ('pr-1')")
+        conn.commit()
+
+        from bloon.db import _TASK_ID_COLUMNS, rename_project
+
+        # Temporarily register the extra table so the audit checks it
+        _TASK_ID_COLUMNS["test_extra"] = ["task_id"]
+        try:
+            # This should raise because the audit finds pr-1 in test_extra
+            import pytest
+
+            with pytest.raises(ValueError, match="Rename incomplete"):
+                rename_project(conn, "proj", "newproj", "np")
+        finally:
+            del _TASK_ID_COLUMNS["test_extra"]
+            conn.execute("DROP TABLE IF EXISTS test_extra")
+
+
+def test_rename_no_leftover_ids_in_any_table():
+    """Comprehensive check: after rename, no old-prefix IDs in any tracked table."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "proj", "pr")
+        create_task(conn, "pr-1", "Parent", "proj")
+        create_task(conn, "pr-2", "Child", "proj")
+        create_task(conn, "pr-3", "Blocked", "proj")
+
+        # Set up parent-child
+        conn.execute("UPDATE tasks SET parent_id = 'pr-1' WHERE id = 'pr-2'")
+        # Set up blocked_by
+        conn.execute("UPDATE tasks SET blocked_by = 'pr-1,pr-2' WHERE id = 'pr-3'")
+        # Add ref, comment, link, session, work_log, queue, attachment, alias
+        add_ref(conn, "pr-1", "linear", "PROJ-1")
+        add_comment(conn, "pr-1", "A comment")
+        add_link(conn, "pr-1", "blocks", "pr-2")
+
+        from bloon.db import (
+            _TASK_ID_COLUMNS,
+            create_session,
+            queue_add,
+            rename_project,
+        )
+
+        create_session(conn, "sess-1", task_id="pr-1")
+        conn.execute(
+            "INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-2', 'started')"
+        )
+        queue_add(conn, "pr-1")
+        queue_add(conn, "pr-2")
+
+        # Attachment
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) "
+            "VALUES ('hash1', X'48454C4C4F', 5)"
+        )
+        conn.execute(
+            "INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'hash1')"
+        )
+
+        # Alias
+        conn.execute(
+            "INSERT INTO task_aliases (old_id, new_id, moved_at) "
+            "VALUES ('pr-99', 'pr-1', datetime('now'))"
+        )
+        conn.commit()
+
+        rename_project(conn, "proj", "newproj", "np")
+
+        # Sweep all tracked columns for old prefix
+        from bloon.db import _audit_old_prefix_refs
+
+        leftovers = _audit_old_prefix_refs(conn, "pr")
+        assert leftovers == [], f"Leftover old-prefix refs found: {leftovers}"
+
+
+# =============================================================================
 # Task alias / redirect tests (BL-210)
 # =============================================================================
 
