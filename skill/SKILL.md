@@ -237,7 +237,7 @@ bloon add "Task title" --priority high             # also valid
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add "Fix login button alignment" -p client --priority p1 --note "Noticed during QA review"
+bloon add "Fix login button alignment" -p client --priority p1 --description "Noticed during QA review"
 ```
 
 ## Core Commands
@@ -295,14 +295,14 @@ bloon add "Task title" -p PROJECT --priority 1               # explicit project
 - `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
 - `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
 - `--parent bl-xxxx` - Parent task ID for subtasks
-- `--note "Details"` - Additional notes
+- `--description "Details"` - Task description
 
 ### Session attribution (Total Recall integration)
 
 When creating tasks, include the session ID for future context retrieval:
 
 ```bash
-bloon add "Task title" --priority 1 --note "Source: session ${CLAUDE_SESSION_ID}"
+bloon add "Task title" --priority 1 --description "Source: session ${CLAUDE_SESSION_ID}"
 ```
 
 This enables:
@@ -341,7 +341,7 @@ bloon show bl-xxxx --json       # JSON output (always includes full comments)
 ```bash
 bloon edit bl-xxxx --priority 0 --tags urgent
 bloon edit bl-xxxx --add-tag blocked
-bloon edit bl-xxxx --note "Updated context"
+bloon edit bl-xxxx --description "Updated context"
 bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
 bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 bloon move bl-xxxx otherproject        # Move to different project (ID changes)
@@ -398,8 +398,8 @@ AI agents often write blocker information incorrectly in notes/status text inste
 **Incorrect (don't do this):**
 ```bash
 # This stores the blocker as text, not as a trackable dependency
-bloon edit pd-10 --note "BLOCKED - waiting for pd-9"
-bloon edit bl-a1b2 --add-tag blocked --note "Can't proceed until API is ready"
+bloon comment pd-10 "BLOCKED - waiting for pd-9"
+bloon edit bl-a1b2 --add-tag blocked --description "Can't proceed until API is ready"
 ```
 
 **Correct (do this):**
@@ -585,7 +585,7 @@ When a Bloon command fails due to a missing option that seems like a reasonable 
 # And got: Error: No such option: --limit
 # Suggest:
 bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,cli" \
-  --note "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
+  --description "Common CLI pattern. AI tried to use this option. Session: ${CLAUDE_SESSION_ID}"
 ```
 
 **When to suggest:**
@@ -1021,8 +1021,8 @@ Shadow tickets let you maintain a private notes layer for issues that live in ex
 # Create shadow for a Linear issue
 bloon shadow PROJ-XXX -p product
 
-# Shadow with initial notes
-bloon shadow PROJ-XXX -p product --note "Initial investigation notes"
+# Shadow with description
+bloon shadow PROJ-XXX -p product --description "Initial investigation context"
 
 # Shadow a GitHub issue
 bloon shadow owner/repo#123 -p project-name
@@ -1127,7 +1127,7 @@ For formatted comment history, use `bloon comment TASK --list`.
 
 1. **Project auto-detects from cwd** - Most commands infer project from `project-config.yaml`. Use `-p` to override or `--global` to show all.
 2. **Use --json for parsing** - Structured data is easier to process
-3. **Note completions** - Add context with `--note` for future reference
+3. **Note completions** - Add context with `done --note` or `bloon comment` for future reference
 4. **Check blocked first** - `bloon blocked` before starting new work
 5. **Tags over search** - Filter by tags is more reliable than keyword search
 
