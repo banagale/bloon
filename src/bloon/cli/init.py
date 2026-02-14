@@ -167,6 +167,9 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     existing_prefixes = _get_existing_prefixes()
     suggested_prefix = suggest_project_prefix(settings["repo"], existing_prefixes)
 
+    # Check AGENTS.md status (needed for both dry-run and creation flows)
+    agents_md_status = _check_agents_md_status(cwd)
+
     # Dry-run mode: show what would be created and exit
     if dry_run:
         if json_output:
@@ -177,6 +180,7 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
                 "settings": settings,
                 "suggested_prefix": suggested_prefix,
                 "path": str(cwd),
+                "agents_md": agents_md_status,
             }
 
         console.print("[bold]Detected settings:[/bold]")
@@ -190,6 +194,7 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
             "action": "dry_run",
             "settings": settings,
             "suggested_prefix": suggested_prefix,
+            "agents_md": agents_md_status,
         }
 
     if json_output:
@@ -254,9 +259,6 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     conn.commit()
 
     console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
-
-    # Check if AGENTS.md needs a Task Management section
-    agents_md_status = _check_agents_md_status(cwd)
 
     if agents_md_status == "needs_section":
         console.print()

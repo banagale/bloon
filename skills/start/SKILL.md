@@ -105,23 +105,7 @@ This approach lets the AI adapt to any AGENTS.md format (prose, tables, minimal,
 
 **Zero-tasks bootstrap (after successful registration):**
 
-After successful registration, check if the project has zero open tasks. Use the re-gathered data from `/tmp/start-data.json` - if `suggestions` is empty and `queue` is empty, the project likely has no tasks.
-
-Verify with: `bloon list --project {repo} --json 2>/dev/null | python3 -c "import sys,json; print(len(json.load(sys.stdin)))"`
-
-If task count is 0:
-1. Run `bloon bootstrap --scan --json` to get deterministic candidates from project docs
-2. Also explore the project yourself: read AGENTS.md, README.md, check for inbox/ or TODO files
-3. Merge your findings with scan results (deduplicate by title similarity)
-4. Present unified candidate list to user via AskUserQuestion: "Found N potential tasks from project docs. Create them?" with options:
-   - "Yes, create all"
-   - "Let me review first"
-   - "Skip for now"
-5. If "Yes": write candidates to `/tmp/bootstrap-{project}.json` and run `bloon bootstrap --file /tmp/bootstrap-{project}.json --yes`
-6. If "Let me review first": show the full list with priorities and sources, let user edit/remove items, then create approved ones
-7. If "Skip": continue to Step 2 without creating tasks
-
-This keeps /start lean - the skill calls `bloon bootstrap`, doesn't implement scanning logic.
+After registration completes and data is re-gathered, the decision tree (Step 1.5b) will detect zero tasks via the "Zero Tasks: Bootstrap Offer" gate and handle AGENTS.md section addition and bootstrap automatically. No separate logic needed here.
 
 **IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
 
@@ -132,7 +116,9 @@ Instead of running individual bloon/worktree commands sequentially, use `start-g
 ```bash
 # Write output to temp file (avoids shell variable mangling of Unicode/control chars)
 # Use IS_WORKTREE from Step 1 (checks both .worktrees.json and project-config.yaml worktrees: section)
-~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
+# Extract repo name for project-scoped data gathering
+BLOON_REPO=$(grep '^repo:' "$REPO_ROOT/project-config.yaml" 2>/dev/null | head -1 | sed 's/^repo:[[:space:]]*//')
+~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") $([ -n "$BLOON_REPO" ] && echo "--project $BLOON_REPO") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
 ```
 
 The `/tmp/start-data.json` file contains all gathered state. **Use the Read tool to read `/tmp/start-data.json` and parse the JSON directly in context.** Do NOT run individual `jq` commands to extract fields - that defeats the purpose of parallelizing the gather step. One Read call gives you everything.
@@ -158,6 +144,37 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 #### 1.5b: Decision Tree (queue > focus > suggest)
 
 Execute this decision tree in order. Stop at the first match:
+
+**Zero Tasks: Bootstrap Offer**
+
+Before checking queue/focus/suggest, detect if this is an empty project that needs bootstrapping. If `suggestions` is empty AND `queue` is empty AND `recent_created` is empty, the project may have no tasks at all. Verify with:
+
+```bash
+bloon list --project "$BLOON_REPO" --json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d))"
+```
+
+If the count is 0:
+
+1. **AGENTS.md check:** Run `bloon init --dry-run --json` and check for `agents_md: "needs_section"`. If present, offer to add a Task Management section:
+   - Read the project's AGENTS.md (or CLAUDE.md) to understand its structure and style
+   - Compose a Task Management section that fits the document's conventions (heading style, tone, format)
+   - Choose an appropriate insertion point (after project overview, not buried at the bottom)
+   - The section should cover: `bloon list`, `bloon ready`, `bloon add`, `bloon done {prefix}-<id>`, `bloon show {prefix}-<id>`, and AI session commands `/start`, `/bloon`, `/bloon-resume {prefix}-<id>`
+   - Use the Edit tool to insert the section
+
+2. **Bootstrap flow:**
+   - Run `bloon bootstrap --scan --json` to get deterministic candidates from project docs
+   - Also explore the project yourself: read AGENTS.md, README.md, check for inbox/ or TODO files
+   - Merge your findings with scan results (deduplicate by title similarity)
+   - Present unified candidate list to user via AskUserQuestion: "Found N potential tasks from project docs. Create them?" with options:
+     - "Yes, create all"
+     - "Let me review first"
+     - "Skip for now"
+   - If "Yes": write candidates to `/tmp/bootstrap-{project}.json` and run `bloon bootstrap --file /tmp/bootstrap-{project}.json --yes`
+   - If "Let me review first": show the full list with priorities and sources, let user edit/remove items, then create approved ones
+   - If "Skip": fall through to the "No ready tasks" message in the Suggest section below
+
+This applies whether the project was just registered in Step 1.5a or was already registered. If bootstrap creates tasks, re-read `/tmp/start-data.json` is stale; instead use `bloon suggest --json --limit 5 -p "$BLOON_REPO"` to get fresh suggestions and continue to the Suggest section below with those results.
 
 **Queue: Has items**
 
@@ -213,7 +230,7 @@ If neither queue nor focus exists:
    If any candidates are related to the recently completed task (same parent, same tags, spawned from it), note the relationship.
 
 3. Wait for user selection. Selected task becomes TARGET_TASK.
-4. If `suggestions` is empty: "No ready tasks. Consider: `/triage` to clean up backlog, sync external PM, or add new work."
+4. If `suggestions` is empty: "No ready tasks. Consider: `bloon add` to create tasks, `/triage` to clean up backlog, or sync external PM."
 
 #### 1.5c: Load Context and Force TaskCreate (for TARGET_TASK)
 
