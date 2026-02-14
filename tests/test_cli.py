@@ -157,7 +157,7 @@ def test_add_with_options():
             "--priority", "0",
             "--tags", "deadline,finance",
             "--owner", "alex",
-            "--note", "Important task",
+            "--description", "Important task",
         ])
         assert result.exit_code == 0
         # Prefix should be "ad" as specified (matches default generation)
@@ -968,8 +968,8 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v15():
-    """Test that fresh install creates all v15 tables correctly."""
+def test_fresh_install_schema_v16():
+    """Test that fresh install creates all v16 tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -978,7 +978,7 @@ def test_fresh_install_schema_v15():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 15
+        assert version == 16
 
         # Check all tables exist
         cursor = conn.execute(
@@ -1001,6 +1001,8 @@ def test_fresh_install_schema_v15():
         columns = [col["name"] for col in cursor.fetchall()]
         assert "state_reason" in columns
         assert "expectations" in columns  # New in v14
+        assert "description" in columns  # Renamed from notes in v16
+        assert "notes" not in columns
 
         # Check path and has_project_config columns exist in projects
         cursor = conn.execute("PRAGMA table_info(projects)")
@@ -1613,7 +1615,7 @@ def test_cli_shadow_with_title():
 
 
 def test_cli_shadow_with_note():
-    """Test shadow command with --note option."""
+    """Test shadow command with --description option."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1624,15 +1626,15 @@ def test_cli_shadow_with_note():
             "--create",
             "-p", "client",
             "--prefix", "op",
-            "-t", "Shadow: Note Test",
-            "--note", "This is my shadow note"
+            "-t", "Shadow: Description Test",
+            "--description", "This is my shadow description"
         ])
         assert result.exit_code == 0
 
-        # Verify note was saved
+        # Verify description was saved
         task_id = _extract_task_id(result.output)
         result = runner.invoke(main, ["show", task_id])
-        assert "This is my shadow note" in result.output
+        assert "This is my shadow description" in result.output
 
 
 def test_cli_shadow_json_output():
@@ -1940,7 +1942,7 @@ def test_cli_context_json():
         result = runner.invoke(main, [
             "add", "Context test task", "-p", "test",
             "--prefix", "te",
-            "--note", "This is a task note",
+            "--description", "This is a task description",
             "--done-when", "Tests pass"
         ])
         task_id = _extract_task_id(result.output)
@@ -1960,7 +1962,7 @@ def test_cli_context_json():
 
         assert data["task"]["id"] == task_id
         assert data["task"]["title"] == "Context test task"
-        assert data["task"]["notes"] == "This is a task note"
+        assert data["task"]["description"] == "This is a task description"
         assert data["task"]["done_when"] == "Tests pass"
 
         assert len(data["comments"]) == 1
@@ -1978,7 +1980,7 @@ def test_cli_context_markdown():
         result = runner.invoke(main, [
             "add", "Markdown context test", "-p", "test",
             "--prefix", "te",
-            "--note", "Task notes here",
+            "--description", "Task description here",
             "--done-when", "Feature complete"
         ])
         task_id = _extract_task_id(result.output)
@@ -1994,8 +1996,8 @@ def test_cli_context_markdown():
         assert f"# Task: {task_id}" in result.output
         assert "**Title:** Markdown context test" in result.output
         assert "**Status:** open" in result.output
-        assert "## Notes" in result.output
-        assert "Task notes here" in result.output
+        assert "## Description" in result.output
+        assert "Task description here" in result.output
         assert "**Done when:** Feature complete" in result.output
         assert "## Comments" in result.output
         assert "Comment for markdown" in result.output
@@ -3353,18 +3355,18 @@ def test_list_format_csv_escapes_commas():
         assert '"Task with, comma, in title"' in result.output
 
 
-def test_list_format_csv_multiline_notes():
-    """CSV handles multi-line notes correctly."""
+def test_list_format_csv_multiline_description():
+    """CSV handles multi-line description correctly."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        # Create task with multi-line note
+        # Create task with multi-line description
         result = runner.invoke(main, [
-            "add", "Multi-line note task", "-p", "test",
+            "add", "Multi-line desc task", "-p", "test",
             "--prefix", "te",
-            "--note", "Line one\nLine two\nLine three"
+            "--description", "Line one\nLine two\nLine three"
         ])
         assert result.exit_code == 0
 

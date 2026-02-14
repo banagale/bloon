@@ -1482,7 +1482,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                         "status": task["status"],
                         "project": task["project"],
                         "parent_id": task.get("parent_id"),
-                        "notes": task.get("notes"),
+                        "description": task.get("description"),
                         "done_when": task.get("done_when"),
                     }
 
@@ -1567,7 +1567,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                         "status": task["status"],
                         "project": task["project"],
                         "parent_id": task.get("parent_id"),
-                        "notes": task.get("notes"),
+                        "description": task.get("description"),
                         "done_when": task.get("done_when"),
                     }
 
