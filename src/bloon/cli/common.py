@@ -784,6 +784,134 @@ def fetch_linear_issue(identifier: str) -> dict:
 
 
 # =============================================================================
+# Error logging
+# =============================================================================
+
+MAX_LOG_ENTRIES = 1000
+
+
+def get_log_path() -> Path:
+    """Get error log file path.
+
+    Respects BLOON_LOG_PATH environment variable for test isolation.
+    Default: ~/.local/share/bloon/errors.log (same dir as the database).
+    """
+    env_path = os.environ.get("BLOON_LOG_PATH")
+    if env_path:
+        return Path(env_path)
+
+    # Use same parent directory as the database
+    db_path = get_db_path()
+    return db_path.parent / "errors.log"
+
+
+def log_error(
+    command: str,
+    error_message: str,
+    exit_code: int = 1,
+    extra: dict | None = None,
+) -> None:
+    """Append an error entry to the JSON Lines log file.
+
+    Each entry is a single JSON object on its own line with:
+    - timestamp (ISO 8601)
+    - command attempted
+    - error message
+    - exit code
+    - optional extra context
+
+    The log file is capped at MAX_LOG_ENTRIES (1000). When the cap is
+    exceeded, the oldest entries are trimmed.
+    """
+    log_path = get_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    entry = {
+        "timestamp": datetime.now().isoformat(),
+        "command": command,
+        "error": error_message,
+        "exit_code": exit_code,
+    }
+    if extra:
+        entry["extra"] = extra
+
+    # Append the new entry
+    try:
+        with open(log_path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        return  # Silently fail if we cannot write logs
+
+    # Enforce rotation cap
+    try:
+        _rotate_log(log_path)
+    except OSError:
+        pass
+
+
+def _rotate_log(log_path: Path) -> None:
+    """Trim log file to MAX_LOG_ENTRIES if it exceeds the cap."""
+    try:
+        with open(log_path, "r") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+
+    if len(lines) <= MAX_LOG_ENTRIES:
+        return
+
+    # Keep only the most recent entries
+    trimmed = lines[-MAX_LOG_ENTRIES:]
+    with open(log_path, "w") as f:
+        f.writelines(trimmed)
+
+
+def read_log_entries(limit: int | None = None) -> list[dict]:
+    """Read log entries from the error log file.
+
+    Args:
+        limit: If set, return only the last N entries.
+
+    Returns:
+        List of log entry dicts, ordered oldest to newest.
+    """
+    log_path = get_log_path()
+    if not log_path.exists():
+        return []
+
+    entries = []
+    try:
+        with open(log_path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+
+    if limit is not None:
+        entries = entries[-limit:]
+
+    return entries
+
+
+def clear_log() -> bool:
+    """Clear the error log file.
+
+    Returns True if the file was cleared, False if it didn't exist.
+    """
+    log_path = get_log_path()
+    if log_path.exists():
+        log_path.write_text("")
+        return True
+    return False
+
+
+# =============================================================================
 # Exports
 # =============================================================================
 
@@ -827,4 +955,10 @@ __all__ = [
     "clear_session_state",
     # External integrations
     "fetch_linear_issue",
+    # Error logging
+    "get_log_path",
+    "log_error",
+    "read_log_entries",
+    "clear_log",
+    "MAX_LOG_ENTRIES",
 ]

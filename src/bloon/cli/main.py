@@ -1,10 +1,27 @@
 """Bloon CLI main group definition."""
 
+import sys
+import warnings
 from difflib import get_close_matches
 
 import click
 
 from bloon import __version__
+
+
+def _log_cli_error(args: list[str] | None, error_message: str, exit_code: int = 1) -> None:
+    """Log an error to the bloon error log.
+
+    Imports lazily to avoid circular imports at module load time.
+    Silently ignores any failures so error logging never breaks the CLI.
+    """
+    try:
+        from bloon.cli.common import log_error
+
+        command = " ".join(args) if args else "unknown"
+        log_error(command=command, error_message=error_message, exit_code=exit_code)
+    except Exception:
+        pass  # Never let error logging break the CLI
 
 
 class AliasedGroup(click.Group):
@@ -111,6 +128,78 @@ class AliasedGroup(click.Group):
                     f"Tip: Use /bloon to load the correct command reference.\n"
                     f"Run 'bloon --help' for available commands."
                 )
+            raise
+
+    @staticmethod
+    def _get_cli_args(ctx) -> list[str]:
+        """Extract CLI args from the Click context.
+
+        Works both in normal CLI usage and in test contexts (CliRunner)
+        where sys.argv does not reflect the actual bloon arguments.
+
+        In the group's invoke(), ctx.protected_args holds the subcommand
+        name and ctx.args holds remaining unparsed tokens.
+        """
+        # protected_args is the reliable way to get the subcommand name
+        # from a Group context in Click 8.x. Suppress deprecation warning
+        # since this is the documented pattern until Click 9.
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                parts = list(ctx.protected_args) + list(ctx.args)
+            if parts:
+                return parts
+        except Exception:
+            pass
+
+        # Fallback to sys.argv if it looks like a bloon invocation
+        if len(sys.argv) > 1:
+            prog = sys.argv[0]
+            if "bloon" in prog or prog.endswith("__main__.py"):
+                return sys.argv[1:]
+
+        return ["unknown"]
+
+    def invoke(self, ctx):
+        """Override invoke to catch and log errors during command execution.
+
+        Logs:
+        - Click usage errors (bad arguments, missing params)
+        - Unhandled exceptions (crashes)
+        - sys.exit() with non-zero codes
+
+        Does NOT log:
+        - Normal exits (SystemExit(0), click.exceptions.Exit)
+        - Keyboard interrupts (click.Abort)
+        """
+        try:
+            return super().invoke(ctx)
+        except click.UsageError as e:
+            args = self._get_cli_args(ctx)
+            _log_cli_error(args, str(e.format_message()), exit_code=2)
+            raise
+        except (click.Abort, click.exceptions.Exit):
+            raise  # Normal Click control flow
+        except click.ClickException as e:
+            args = self._get_cli_args(ctx)
+            _log_cli_error(args, str(e.format_message()), exit_code=e.exit_code)
+            raise
+        except SystemExit as e:
+            if e.code and e.code != 0:
+                args = self._get_cli_args(ctx)
+                _log_cli_error(
+                    args,
+                    f"Command exited with code {e.code}",
+                    exit_code=e.code if isinstance(e.code, int) else 1,
+                )
+            raise
+        except Exception as e:
+            args = self._get_cli_args(ctx)
+            _log_cli_error(
+                args,
+                f"{type(e).__name__}: {e}",
+                exit_code=1,
+            )
             raise
 
 
