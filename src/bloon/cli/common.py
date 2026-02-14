@@ -24,6 +24,23 @@ from bloon.db import (
     prefix_exists,
 )
 
+_SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
+def normalize_datetime(dt_str: str | None) -> str | None:
+    """Normalize a datetime string to ISO 8601 format with T separator.
+
+    SQLite CURRENT_TIMESTAMP produces 'YYYY-MM-DD HH:MM:SS' while Python
+    datetime.isoformat() produces 'YYYY-MM-DDTHH:MM:SS.ffffff'. This function
+    ensures consistent ISO 8601 output for JSON APIs.
+    """
+    if dt_str is None:
+        return None
+    # Only replace if the string looks like a SQLite datetime
+    if _SQLITE_DATETIME_RE.match(dt_str):
+        return dt_str.replace(" ", "T", 1)
+    return dt_str
+
 # =============================================================================
 # Console instances
 # =============================================================================
@@ -325,7 +342,7 @@ def task_to_dict(
                 "mime_type": a.get("mime_type"),
                 "storage": a.get("storage", "unknown"),
                 "status": a.get("status", "unknown"),
-                "added_at": a.get("added_at"),
+                "added_at": normalize_datetime(a.get("added_at")),
             }
             for a in attachments
         ]
@@ -334,7 +351,7 @@ def task_to_dict(
             {
                 "id": c["id"],
                 "body": c["body"],
-                "created_at": c["created_at"],
+                "created_at": normalize_datetime(c["created_at"]),
             }
             for c in comments
         ]
@@ -769,6 +786,165 @@ def fetch_linear_issue(identifier: str) -> dict:
 
 
 # =============================================================================
+# Error logging
+# =============================================================================
+
+MAX_LOG_ENTRIES = 1000
+_SENSITIVE_FLAGS = {"--token", "--api-key", "--key", "--password", "--secret"}
+
+
+def redact_command(command: str) -> str:
+    """Redact values for known-sensitive flags in a command string."""
+    parts = command.split()
+    redacted = []
+    skip_next = False
+    for part in parts:
+        if skip_next:
+            redacted.append("[REDACTED]")
+            skip_next = False
+        elif part.lower() in _SENSITIVE_FLAGS:
+            redacted.append(part)
+            skip_next = True
+        elif "=" in part:
+            flag, _, _ = part.partition("=")
+            if flag.lower() in _SENSITIVE_FLAGS:
+                redacted.append(f"{flag}=[REDACTED]")
+            else:
+                redacted.append(part)
+        else:
+            redacted.append(part)
+    return " ".join(redacted)
+
+
+def get_log_path() -> Path:
+    """Get error log file path.
+
+    Respects BLOON_LOG_PATH environment variable for test isolation.
+    Default: ~/.local/share/bloon/errors.log (same dir as the database).
+    """
+    env_path = os.environ.get("BLOON_LOG_PATH")
+    if env_path:
+        return Path(env_path)
+
+    # Use same parent directory as the database
+    db_path = get_db_path()
+    return db_path.parent / "errors.log"
+
+
+def log_error(
+    command: str,
+    error_message: str,
+    exit_code: int = 1,
+    extra: dict | None = None,
+    exception_type: str | None = None,
+) -> None:
+    """Append an error entry to the JSON Lines log file.
+
+    Each entry is a single JSON object on its own line with:
+    - timestamp (ISO 8601)
+    - command attempted (sensitive flags redacted)
+    - error message
+    - exit code
+    - exception_type (optional, e.g. "UsageError")
+    - optional extra context
+
+    The log file is capped at MAX_LOG_ENTRIES (1000). When the cap is
+    exceeded, the oldest entries are trimmed.
+    """
+    log_path = get_log_path()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    entry = {
+        "timestamp": datetime.now().isoformat(),
+        "command": redact_command(command),
+        "error": error_message[:2000],  # Cap error length
+        "exit_code": exit_code,
+    }
+    if exception_type:
+        entry["exception_type"] = exception_type
+    if extra:
+        entry["extra"] = extra
+
+    # Append the new entry with restricted permissions
+    try:
+        is_new = not log_path.exists()
+        with open(log_path, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+        if is_new:
+            log_path.chmod(0o600)
+    except OSError:
+        return  # Silently fail if we cannot write logs
+
+    # Enforce rotation cap
+    try:
+        _rotate_log(log_path)
+    except OSError:
+        pass
+
+
+def _rotate_log(log_path: Path) -> None:
+    """Trim log file to MAX_LOG_ENTRIES if it exceeds the cap."""
+    try:
+        with open(log_path) as f:
+            lines = f.readlines()
+    except OSError:
+        return
+
+    if len(lines) <= MAX_LOG_ENTRIES:
+        return
+
+    # Keep only the most recent entries
+    trimmed = lines[-MAX_LOG_ENTRIES:]
+    with open(log_path, "w") as f:
+        f.writelines(trimmed)
+
+
+def read_log_entries(limit: int | None = None) -> list[dict]:
+    """Read log entries from the error log file.
+
+    Args:
+        limit: If set, return only the last N entries.
+
+    Returns:
+        List of log entry dicts, ordered oldest to newest.
+    """
+    log_path = get_log_path()
+    if not log_path.exists():
+        return []
+
+    entries = []
+    try:
+        with open(log_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return []
+
+    if limit is not None:
+        entries = entries[-limit:]
+
+    return entries
+
+
+def clear_log() -> bool:
+    """Clear the error log file.
+
+    Returns True if the file was cleared, False if it didn't exist.
+    """
+    log_path = get_log_path()
+    if log_path.exists():
+        log_path.write_text("")
+        return True
+    return False
+
+
+# =============================================================================
 # Exports
 # =============================================================================
 
@@ -812,4 +988,10 @@ __all__ = [
     "clear_session_state",
     # External integrations
     "fetch_linear_issue",
+    # Error logging
+    "get_log_path",
+    "log_error",
+    "read_log_entries",
+    "clear_log",
+    "MAX_LOG_ENTRIES",
 ]

@@ -26,6 +26,7 @@ from bloon.cli.common import (
     get_current_task,
     get_db,
     get_git_context,
+    normalize_datetime,
     parse_date,
     parse_due_within,
     parse_ref,
@@ -1915,7 +1916,7 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
                     "number": i + 1,
                     "id": c["id"],
                     "body": c["body"],
-                    "created_at": c["created_at"],
+                    "created_at": normalize_datetime(c["created_at"]),
                 }
                 for i, c in enumerate(comments)
             ]
@@ -2772,6 +2773,7 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
                 "status": task["status"],
                 "priority": task["priority"],
                 "refs": [{"type": r["ref_type"], "value": r["ref_value"]} for r in refs],
+                "done_when": task.get("done_when"),
                 "expectations": expectations,
                 "children": []
             }
@@ -3100,7 +3102,7 @@ def context(task_id, json_output, markdown_output):
                 {
                     "id": c["id"],
                     "body": c["body"],
-                    "created_at": c["created_at"],
+                    "created_at": normalize_datetime(c["created_at"]),
                 }
                 for c in comments
             ],
