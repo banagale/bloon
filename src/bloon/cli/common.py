@@ -11,6 +11,21 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+
+def normalize_datetime(dt_str: str | None) -> str | None:
+    """Normalize a datetime string to ISO 8601 format with T separator.
+
+    SQLite CURRENT_TIMESTAMP produces 'YYYY-MM-DD HH:MM:SS' while Python
+    datetime.isoformat() produces 'YYYY-MM-DDTHH:MM:SS.ffffff'. This function
+    ensures consistent ISO 8601 output for JSON APIs.
+    """
+    if dt_str is None:
+        return None
+    # Replace space separator with T if present (SQLite format)
+    if " " in dt_str and "T" not in dt_str:
+        return dt_str.replace(" ", "T", 1)
+    return dt_str
+
 import click
 from rich.console import Console
 
@@ -325,7 +340,7 @@ def task_to_dict(
                 "mime_type": a.get("mime_type"),
                 "storage": a.get("storage", "unknown"),
                 "status": a.get("status", "unknown"),
-                "added_at": a.get("added_at"),
+                "added_at": normalize_datetime(a.get("added_at")),
             }
             for a in attachments
         ]
@@ -334,7 +349,7 @@ def task_to_dict(
             {
                 "id": c["id"],
                 "body": c["body"],
-                "created_at": c["created_at"],
+                "created_at": normalize_datetime(c["created_at"]),
             }
             for c in comments
         ]
