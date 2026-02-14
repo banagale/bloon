@@ -169,7 +169,7 @@ def get_task_status_icon(task: dict, conn) -> str:
     help="Reference (type:value or just PROJ-123 for auto-detect)",
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
-@click.option("--note", help="Task notes")
+@click.option("--description", help="Task description")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
@@ -185,7 +185,7 @@ def add(
     tags,
     refs,
     parent,
-    note,
+    description,
     done_when,
     needs_linear,
     needs_pr,
@@ -272,7 +272,7 @@ def add(
         owner=owner,
         tags=tags,
         parent_id=parent,
-        notes=note,
+        description=description,
         done_when=done_when,
         session_id=session_id,
         session_source=session_source,
@@ -305,7 +305,7 @@ def bulk_add(project, prefix, json_output):
     [{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]
 
     Supported fields: title (required), priority, due, defer, owner, tags,
-    parent, note, done_when
+    parent, description, done_when
     """
     import yaml  # Support YAML as well
 
@@ -371,7 +371,7 @@ def bulk_add(project, prefix, json_output):
             defer = parse_date(task_data.get("defer")) if task_data.get("defer") else None
             tags = task_data.get("tags")
             parent = task_data.get("parent")
-            note = task_data.get("note")
+            description = task_data.get("description")
             done_when = task_data.get("done_when")
 
             # Validate parent exists
@@ -400,7 +400,7 @@ def bulk_add(project, prefix, json_output):
                 owner=owner,
                 tags=tags,
                 parent_id=parent,
-                notes=note,
+                description=description,
                 done_when=done_when,
                 session_id=session_id,
                 session_source=session_source,
@@ -1196,8 +1196,8 @@ def show(task_id, json_output, full):
             nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
             console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
 
-    if task["notes"]:
-        console.print(f"\n[bold]Notes:[/bold]\n{task['notes']}")
+    if task["description"]:
+        console.print(f"\n[bold]Description:[/bold]\n{task['description']}")
 
     # Display comments
     if comments:
@@ -1231,7 +1231,7 @@ def show(task_id, json_output, full):
 @click.option("--tags", "--tag", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
-@click.option("--note", help="Replace notes")
+@click.option("--description", help="Set task description")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
@@ -1250,7 +1250,7 @@ def edit(
     tags,
     add_tag,
     rm_tag,
-    note,
+    description,
     done_when,
     parent,
     needs_linear,
@@ -1281,8 +1281,8 @@ def edit(
         updates["priority"] = priority
     if owner:
         updates["owner"] = owner
-    if note:
-        updates["notes"] = note
+    if description:
+        updates["description"] = description
     if done_when:
         updates["done_when"] = done_when
 
@@ -1440,7 +1440,7 @@ def move(task_id, target_project, json_output, force, yes):
 
 @main.command()
 @click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
-@click.option("--note", help="Completion note (creates a comment)")
+@click.option("--note", help="Completion note (added as a comment)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
 @click.option("--no-git", is_flag=True, help="Disable git context capture")
@@ -2282,7 +2282,7 @@ def unlink(source_id, link_type, target_id):
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 def search(query, project, show_global, ref_pattern, has_attachments, json_output, quiet, limit):
-    """Search tasks by title and notes, or by ref pattern.
+    """Search tasks by title, description, and comments, or by ref pattern.
 
     By default, auto-detects project from cwd.
     Use --global to search all projects, or -p to specify one.
@@ -2310,7 +2310,7 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
         console.print("[red]Error: Must provide QUERY, --ref, or --has-attachments[/red]")
         sys.exit(1)
 
-    # Search by ref or by title/notes
+    # Search by ref or by title/description/comments
     if ref_pattern:
         tasks = search_by_ref(conn, ref_pattern, project=project)
         search_desc = f"ref '{ref_pattern}'"
@@ -2372,11 +2372,13 @@ def audit(project, json_output):
 
     Checks for:
     - Tasks missing done_when criteria
-    - Tasks with empty notes
+    - In-progress or P0/P1 tasks with no context (no description AND no comments)
     - Stale tasks (no update in 30+ days)
 
     Exit code 0 if clean, 1 if issues found.
     """
+    from bloon.db import get_comments
+
     conn = get_db()
 
     # Get all open tasks for project
@@ -2398,9 +2400,12 @@ def audit(project, json_output):
         if not task.get("done_when"):
             task_issues.append("missing_done_when")
 
-        # Check for empty notes
-        if not task.get("notes"):
-            task_issues.append("empty_notes")
+        # Check for no context (no description AND no comments) on important tasks
+        if task.get("status") == "in_progress" or task.get("priority", 2) <= 1:
+            if not task.get("description"):
+                comments = get_comments(conn, task["id"])
+                if not comments:
+                    task_issues.append("no_context")
 
         # Check for stale tasks (no update in 30+ days)
         if task.get("updated_at"):
@@ -2441,7 +2446,7 @@ def audit(project, json_output):
 
             # Group by issue type for summary
             missing_done_when = [i for i in issues if "missing_done_when" in i["issues"]]
-            empty_notes = [i for i in issues if "empty_notes" in i["issues"]]
+            no_context = [i for i in issues if "no_context" in i["issues"]]
             stale = [i for i in issues if "stale" in i["issues"]]
 
             if missing_done_when:
@@ -2452,12 +2457,14 @@ def audit(project, json_output):
                     console.print(f"  ... and {len(missing_done_when) - 5} more")
                 console.print()
 
-            if empty_notes:
-                console.print(f"[bold]Empty notes ({len(empty_notes)}):[/bold]")
-                for i in empty_notes[:5]:
+            if no_context:
+                console.print(
+                    f"[bold]No context - no description or comments ({len(no_context)}):[/bold]"
+                )
+                for i in no_context[:5]:
                     console.print(f"  {i['id']}: {i['title'][:50]}")
-                if len(empty_notes) > 5:
-                    console.print(f"  ... and {len(empty_notes) - 5} more")
+                if len(no_context) > 5:
+                    console.print(f"  ... and {len(no_context) - 5} more")
                 console.print()
 
             if stale:
@@ -2978,12 +2985,12 @@ def context(task_id, json_output, markdown_output):
         if task.get("done_when"):
             output_lines.append(f"**Done when:** {task['done_when']}")
 
-        # Notes section
-        if task["notes"]:
+        # Description section
+        if task["description"]:
             output_lines.append("")
-            output_lines.append("## Notes")
+            output_lines.append("## Description")
             output_lines.append("")
-            output_lines.append(task["notes"])
+            output_lines.append(task["description"])
 
         # References section
         if refs:
@@ -3092,10 +3099,13 @@ def context(task_id, json_output, markdown_output):
 )
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
-@click.option("--note", help="Initial notes (for --create)")
+@click.option("--description", help="Task description (for --create)")
 @click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def shadow(external_id, create, focus, quiet, project, prefix, title, note, force, json_output):
+def shadow(
+    external_id, create, focus, quiet, project, prefix, title,
+    description, force, json_output,
+):
     """Find or create a shadow task for an external issue.
 
     By default, looks up existing shadow for the given external ID (Linear or GitHub).
@@ -3273,7 +3283,7 @@ def shadow(external_id, create, focus, quiet, project, prefix, title, note, forc
         project=project,
         priority=priority,
         owner=owner,
-        notes=note,
+        description=description,
         session_id=session_id,
         session_source=session_source,
         created_in_session=created_in_session,

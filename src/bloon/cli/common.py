@@ -298,7 +298,7 @@ def task_to_dict(
         "tags": task["tags"].split(",") if task["tags"] else [],
         "blocked_by": task["blocked_by"].split(",") if task["blocked_by"] else [],
         "parent_id": task["parent_id"],
-        "notes": task["notes"],
+        "description": task["description"],
         "done_when": task.get("done_when"),
         "created_in_session": task.get("created_in_session"),
         "created_at": task["created_at"],
@@ -433,14 +433,13 @@ def format_tasks_markdown(tasks: list[dict], project: str | None = None) -> str:
                 ref_strs = [f"[{r['type']}] {r['value']}" for r in refs]
                 lines.append(f"  - Refs: {', '.join(ref_strs)}")
 
-            # Add notes as sub-item (truncated)
-            notes = task.get("notes")
-            if notes:
-                # Truncate multi-line notes to first 100 chars
-                notes_preview = notes.replace("\n", " ")
-                if len(notes_preview) > 100:
-                    notes_preview = notes_preview[:100] + "..."
-                lines.append(f"  - Notes: {notes_preview}")
+            # Add description as sub-item (truncated)
+            description = task.get("description")
+            if description:
+                desc_preview = description.replace("\n", " ")
+                if len(desc_preview) > 100:
+                    desc_preview = desc_preview[:100] + "..."
+                lines.append(f"  - Description: {desc_preview}")
 
         lines.append("")
 
@@ -464,7 +463,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
         "tags",
         "blocked_by",
         "parent_id",
-        "notes",
+        "description",
         "created_at",
         "updated_at",
         "completed_at",
@@ -493,7 +492,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
             "tags": task.get("tags") or "",
             "blocked_by": task.get("blocked_by") or "",
             "parent_id": task.get("parent_id") or "",
-            "notes": task.get("notes") or "",
+            "description": task.get("description") or "",
             "created_at": task.get("created_at") or "",
             "updated_at": task.get("updated_at") or "",
             "completed_at": task.get("completed_at") or "",

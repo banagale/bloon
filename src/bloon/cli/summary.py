@@ -129,13 +129,13 @@ def _build_summary_content(
             lines.append(f"- {body}")
         lines.append("")
 
-    # Task notes if present
-    if task.get("notes"):
+    # Task description if present
+    if task.get("description"):
         lines.append("## Task Context")
-        notes = task["notes"]
-        if len(notes) > 500:
-            notes = notes[:497] + "..."
-        lines.append(notes)
+        desc = task["description"]
+        if len(desc) > 500:
+            desc = desc[:497] + "..."
+        lines.append(desc)
         lines.append("")
 
     # Done criteria if present

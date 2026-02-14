@@ -268,7 +268,7 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
         candidates.append({
             "title": title,
             "priority": priority,
-            "notes": f"From {source}",
+            "description": f"From {source}",
             "source": source,
         })
 
@@ -400,12 +400,12 @@ def _create_tasks_bulk(
     for c in candidates:
         try:
             task_id = get_next_task_id(conn, project_name)
-            notes = c.get("notes", "")
+            description = c.get("description", "")
             if c.get("source"):
-                if notes:
-                    notes += f"\nSource: {c['source']}"
+                if description:
+                    description += f"\nSource: {c['source']}"
                 else:
-                    notes = f"Source: {c['source']}"
+                    description = f"Source: {c['source']}"
 
             create_task(
                 conn,
@@ -414,7 +414,7 @@ def _create_tasks_bulk(
                 project=project_name,
                 priority=c.get("priority", 2),
                 tags=c.get("tags"),
-                notes=notes or None,
+                description=description or None,
                 due=c.get("due"),
                 defer=c.get("defer"),
                 owner=c.get("owner"),

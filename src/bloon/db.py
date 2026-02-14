@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ STATE_EVENT_TYPES = {
     "created", "closed", "reopened", "status_changed", "priority_changed", "assigned"
 }
 
-# Work events (session-linked)
+# Work events (session-linked) - "note" is a work-log annotation, not task description
 WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
 
 # Annotation events
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     tags TEXT,
     blocked_by TEXT,
     parent_id TEXT,
-    notes TEXT,
+    description TEXT,
     done_when TEXT,
     session_id TEXT,
     session_source TEXT,
@@ -559,6 +559,21 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         )
         conn.execute("UPDATE schema_version SET version = 15")
 
+    # Migration to v16: rename notes column to description
+    if current_version < 16:
+        if sqlite3.sqlite_version_info < (3, 25, 0):
+            raise RuntimeError(
+                f"bloon requires SQLite >= 3.25.0 for RENAME COLUMN "
+                f"(have {sqlite3.sqlite_version}). Upgrade Python or system SQLite."
+            )
+        with conn:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+            if "notes" in cols and "description" not in cols:
+                conn.execute(
+                    "ALTER TABLE tasks RENAME COLUMN notes TO description"
+                )
+            conn.execute("UPDATE schema_version SET version = 16")
+
     conn.commit()
 
 
@@ -903,7 +918,7 @@ def create_task(
     tags: str | None = None,
     blocked_by: str | None = None,
     parent_id: str | None = None,
-    notes: str | None = None,
+    description: str | None = None,
     done_when: str | None = None,
     session_id: str | None = None,
     session_source: str | None = None,
@@ -920,14 +935,14 @@ def create_task(
         """
         INSERT INTO tasks (
             id, title, project, status, priority, due, defer, owner, tags,
-            blocked_by, parent_id, notes, done_when, session_id, session_source,
+            blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations, created_at, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             id, title, project, status, priority, due, defer, owner, tags,
-            blocked_by, parent_id, notes, done_when, session_id, session_source,
+            blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations_json, now, now,
         ),
     )
@@ -979,6 +994,14 @@ def get_task(conn: sqlite3.Connection, id: str) -> dict | None:
     return None
 
 
+UPDATABLE_COLUMNS = {
+    "title", "status", "priority", "due", "defer", "owner", "tags",
+    "blocked_by", "parent_id", "description", "done_when", "session_id",
+    "session_source", "state_reason", "expectations", "completed_at",
+    "updated_at",
+}
+
+
 def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
     """Update task fields."""
     # Resolve alias if the ID has been moved
@@ -988,6 +1011,11 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
 
     if not fields:
         return get_task(conn, id)
+
+    # Validate field names against allowlist
+    unknown = set(fields.keys()) - UPDATABLE_COLUMNS
+    if unknown:
+        raise ValueError(f"Unknown task fields: {unknown}")
 
     # Always update updated_at
     fields["updated_at"] = datetime.now().isoformat()
@@ -1265,11 +1293,12 @@ def search_tasks(
     project: str | None = None,
     has_attachments: bool = False,
 ) -> list[dict]:
-    """Search tasks by title and notes."""
+    """Search tasks by title, description, and comments."""
     conditions = [
-        "(title LIKE ? OR notes LIKE ?)",
+        "(title LIKE ? OR description LIKE ? OR EXISTS "
+        "(SELECT 1 FROM task_comments WHERE task_id = tasks.id AND body LIKE ?))",
     ]
-    params = [f"%{query}%", f"%{query}%"]
+    params = [f"%{query}%", f"%{query}%", f"%{query}%"]
 
     if project:
         conditions.append("project = ?")
