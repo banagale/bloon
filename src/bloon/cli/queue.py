@@ -10,6 +10,7 @@ from bloon.cli.common import (
     console,
     error_console,
     get_db,
+    normalize_datetime,
 )
 from bloon.cli.main import main
 from bloon.db import (
@@ -142,6 +143,9 @@ def queue_list_cmd(json_output):
     items = queue_list(conn)
 
     if json_output:
+        for item in items:
+            if "added_at" in item:
+                item["added_at"] = normalize_datetime(item["added_at"])
         click.echo(json.dumps(items, indent=2))
         return
 
