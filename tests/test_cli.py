@@ -99,6 +99,77 @@ def test_add_basic():
         assert "Test task" in result.output
 
 
+def test_add_with_note():
+    """Test adding a task with --note creates a comment."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(
+            main,
+            ["add", "Task with note", "-p", "test", "--prefix", "te",
+             "--note", "Some important context"],
+        )
+        assert result.exit_code == 0
+        task_id = _extract_task_id(result.output)
+        assert task_id == "te-1"
+
+        # Verify the comment was created
+        conn = get_connection(db_path)
+        comments = get_comments(conn, task_id)
+        assert len(comments) == 1
+        assert comments[0]["body"] == "Some important context"
+        conn.close()
+
+
+def test_add_with_note_json():
+    """Test --note is included in JSON output."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Register project first so "Registered project" message doesn't mix with JSON
+        runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+
+        result = runner.invoke(
+            main,
+            ["add", "Task with note", "-p", "test",
+             "--note", "Context for AI", "--json"],
+        )
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["note"] == "Context for AI"
+        assert data["id"] == "te-1"
+
+        # Verify the comment was also persisted in the database
+        conn = get_connection(db_path)
+        comments = get_comments(conn, data["id"])
+        assert len(comments) == 1
+        assert comments[0]["body"] == "Context for AI"
+        conn.close()
+
+
+def test_add_without_note_no_comment():
+    """Test that adding a task without --note creates no comments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(
+            main,
+            ["add", "Task without note", "-p", "test", "--prefix", "te"],
+        )
+        assert result.exit_code == 0
+
+        conn = get_connection(db_path)
+        comments = get_comments(conn, "te-1")
+        assert len(comments) == 0
+        conn.close()
+
+
 def test_add_cwd_auto_detect():
     """Test that add auto-detects project from cwd via project-config.yaml."""
     runner = CliRunner()
