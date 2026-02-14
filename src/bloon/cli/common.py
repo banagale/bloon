@@ -11,6 +11,18 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import click
+from rich.console import Console
+
+from bloon.config import get_db_path
+from bloon.db import (
+    create_project,
+    get_connection,
+    get_project,
+    init_db,
+    list_projects,
+    prefix_exists,
+)
 
 _SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
@@ -28,19 +40,6 @@ def normalize_datetime(dt_str: str | None) -> str | None:
     if _SQLITE_DATETIME_RE.match(dt_str):
         return dt_str.replace(" ", "T", 1)
     return dt_str
-
-import click
-from rich.console import Console
-
-from bloon.config import get_db_path
-from bloon.db import (
-    create_project,
-    get_connection,
-    get_project,
-    init_db,
-    list_projects,
-    prefix_exists,
-)
 
 # =============================================================================
 # Console instances
@@ -886,7 +885,7 @@ def log_error(
 def _rotate_log(log_path: Path) -> None:
     """Trim log file to MAX_LOG_ENTRIES if it exceeds the cap."""
     try:
-        with open(log_path, "r") as f:
+        with open(log_path) as f:
             lines = f.readlines()
     except OSError:
         return
@@ -915,7 +914,7 @@ def read_log_entries(limit: int | None = None) -> list[dict]:
 
     entries = []
     try:
-        with open(log_path, "r") as f:
+        with open(log_path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
