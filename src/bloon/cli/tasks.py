@@ -89,12 +89,12 @@ from bloon.ids import is_valid_id
 
 
 def _note_not_an_option(ctx, param, value):
-    """Guide users away from --note to the correct command."""
+    """Guide users away from --note on commands that don't support it."""
     if value:
         raise click.UsageError(
-            "--note is not an option. "
-            "Use --description for task metadata, "
-            "or 'bloon comment <task> \"text\"' to add a note."
+            "--note is not supported on this command. "
+            "Use 'bloon comment <task> \"text\"' to add a note, "
+            "or --note on 'bloon add' or 'bloon done'."
         )
 
 
@@ -185,10 +185,7 @@ def get_task_status_icon(task: dict, conn) -> str:
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option("--description", "--desc", help="Task description")
-@click.option(
-    "--note", hidden=True, expose_value=False,
-    callback=_note_not_an_option, is_eager=True,
-)
+@click.option("--note", default=None, help="Add a note/comment to the task after creation")
 @click.option("--done-when", help="Completion criteria (definition of done)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
@@ -205,6 +202,7 @@ def add(
     refs,
     parent,
     description,
+    note,
     done_when,
     needs_linear,
     needs_pr,
@@ -304,9 +302,16 @@ def add(
         ref_type, ref_value = parse_ref(ref_str)
         add_ref(conn, task_id, ref_type, ref_value)
 
+    # Add note as a comment if provided
+    if note:
+        add_comment(conn, task_id, note)
+
     if json_output:
         task_refs = get_refs(conn, task_id)
-        click.echo(json.dumps(task_to_dict(task, task_refs), indent=2))
+        task_dict = task_to_dict(task, task_refs)
+        if note:
+            task_dict["note"] = note
+        click.echo(json.dumps(task_dict, indent=2))
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
 
