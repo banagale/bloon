@@ -93,7 +93,7 @@ def _note_not_an_option(ctx, param, value):
     if value:
         raise click.UsageError(
             "--note is not an option. "
-            "Use --description/--desc for task metadata, "
+            "Use --description for task metadata, "
             "or 'bloon comment <task> \"text\"' to add a note."
         )
 
