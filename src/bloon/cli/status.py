@@ -483,7 +483,7 @@ def get_tasks_focused_elsewhere() -> set[str]:
     Returns set of task IDs that are focused in other worktrees,
     useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
     """
-    config = _get_project_config()
+    config, _err = _get_project_config()
     if not config:
         return set()
 
@@ -518,7 +518,7 @@ def get_worktree_focus_info(conn) -> dict[str, dict]:
 
     Only includes tasks focused in worktrees OTHER than the current one.
     """
-    config = _get_project_config()
+    config, _err = _get_project_config()
     if not config:
         return {}
 

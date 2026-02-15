@@ -8,7 +8,7 @@ Priority-aware thresholds:
     P2: 7 days    - Standard priority, normal backlog cadence
     P3: 14 days   - Low priority, fine to sit in backlog
 
-Workday-aware: Weekends and holidays don't count against you.
+Workday-aware: Weekends don't count against you (holidays not modeled yet).
 A task worked on Friday afternoon is NOT stale on Monday morning.
 """
 
@@ -76,9 +76,13 @@ def is_stale(
     if isinstance(last_activity, str):
         try:
             if "+" in last_activity or last_activity.endswith("Z"):
-                last_activity = datetime.fromisoformat(
+                dt = datetime.fromisoformat(
                     last_activity.replace("Z", "+00:00")
-                ).replace(tzinfo=None)
+                )
+                # Convert to local wall-time for consistent naive comparisons
+                if dt.tzinfo is not None:
+                    dt = dt.astimezone().replace(tzinfo=None)
+                last_activity = dt
             else:
                 last_activity = datetime.fromisoformat(last_activity)
         except (ValueError, TypeError):
@@ -86,7 +90,7 @@ def is_stale(
 
     now = datetime.now()
     if last_activity.tzinfo is not None:
-        last_activity = last_activity.replace(tzinfo=None)
+        last_activity = last_activity.astimezone().replace(tzinfo=None)
 
     # For P0, always use strict hours (urgent means urgent)
     if priority == 0:

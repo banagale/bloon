@@ -2445,7 +2445,19 @@ def decompose(task_id, execute, refresh, json_output):
     completed = [s for s in existing if s["status"] in ("done", "archived")]
     pending = [s for s in existing if s["status"] not in ("done", "archived")]
 
-    # Handle --refresh: delete pending subtasks
+    # Guard: if subtasks already exist and --refresh not set, prevent duplicates
+    if execute and pending and not refresh:
+        msg = (
+            f"Task {task_id} already has {len(pending)} pending subtask(s). "
+            "Use --refresh --execute to regenerate."
+        )
+        if json_output:
+            click.echo(json.dumps({"error": msg}))
+        else:
+            console.print(f"[red]{msg}[/red]")
+        sys.exit(1)
+
+    # Handle --refresh: validate flags
     if refresh and pending:
         if not execute:
             if json_output:
@@ -2458,10 +2470,6 @@ def decompose(task_id, execute, refresh, json_output):
                     "[red]--refresh requires --execute to take effect[/red]"
                 )
             sys.exit(1)
-
-        for s in pending:
-            delete_task(conn, s["id"])
-        conn.commit()
 
     # Build output
     output = {
@@ -2485,26 +2493,37 @@ def decompose(task_id, execute, refresh, json_output):
         output["items"].append(entry)
 
     if execute:
-        # Create subtasks
         session_id = os.environ.get("CLAUDE_SESSION_ID")
         created_ids = []
         project = task["project"]
 
-        for item in items:
-            new_id = get_next_task_id(conn, project)
-            create_task(
-                conn,
-                id=new_id,
-                title=item["title"],
-                project=project,
-                priority=task.get("priority", 2),
-                parent_id=task_id,
-                description=item.get("description"),
-                created_in_session=session_id,
-            )
-            created_ids.append(new_id)
+        try:
+            # Atomic: delete pending (if refresh) + create new subtasks
+            with conn:
+                if refresh and pending:
+                    for s in pending:
+                        delete_task(conn, s["id"])
 
-        conn.commit()
+                for item in items:
+                    new_id = get_next_task_id(conn, project)
+                    create_task(
+                        conn,
+                        id=new_id,
+                        title=item["title"],
+                        project=project,
+                        priority=task.get("priority", 2),
+                        parent_id=task_id,
+                        description=item.get("description"),
+                        created_in_session=session_id,
+                    )
+                    created_ids.append(new_id)
+        except Exception as e:
+            if json_output:
+                click.echo(json.dumps({"error": str(e)}))
+            else:
+                console.print(f"[red]Failed to create subtasks: {e}[/red]")
+            sys.exit(1)
+
         output["created"] = created_ids
         output["mode"] = "execute"
     else:

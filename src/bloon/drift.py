@@ -102,7 +102,7 @@ def check_drift(
         try:
             result_git = subprocess.run(
                 ["git", "log", "--oneline", "-3",
-                 "--since=60.minutes.ago", "--format=%s"],
+                 "--since=60 minutes ago", "--format=%s"],
                 capture_output=True,
                 text=True,
                 timeout=5,
