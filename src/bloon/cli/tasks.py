@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import click
 from rich.table import Table
@@ -921,7 +921,8 @@ def suggest(project, show_global, limit, json_output):
 
     # Output
     if json_output:
-        from bloon.staleness import is_stale as check_stale, staleness_label
+        from bloon.staleness import is_stale as check_stale
+        from bloon.staleness import staleness_label
 
         output = []
         for c in candidates:
@@ -2857,7 +2858,10 @@ def audit(project, json_output):
                 console.print()
 
             if stale:
-                console.print(f"[bold]Stale tasks - exceeded priority threshold ({len(stale)}):[/bold]")
+                console.print(
+                    f"[bold]Stale tasks - exceeded priority threshold"
+                    f" ({len(stale)}):[/bold]"
+                )
                 for i in stale[:5]:
                     console.print(f"  {i['id']}: {i['title'][:50]}")
                 if len(stale) > 5:
