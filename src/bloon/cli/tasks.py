@@ -2497,32 +2497,27 @@ def decompose(task_id, execute, refresh, json_output):
         created_ids = []
         project = task["project"]
 
-        try:
-            # Atomic: delete pending (if refresh) + create new subtasks
-            with conn:
-                if refresh and pending:
-                    for s in pending:
-                        delete_task(conn, s["id"])
+        # Delete pending subtasks first (if refresh), then create new ones.
+        # Note: DB helpers commit individually (each calls conn.commit()).
+        # True atomicity would require refactoring all helpers to defer commits.
+        # The duplicate guard above prevents the most common footgun.
+        if refresh and pending:
+            for s in pending:
+                delete_task(conn, s["id"])
 
-                for item in items:
-                    new_id = get_next_task_id(conn, project)
-                    create_task(
-                        conn,
-                        id=new_id,
-                        title=item["title"],
-                        project=project,
-                        priority=task.get("priority", 2),
-                        parent_id=task_id,
-                        description=item.get("description"),
-                        created_in_session=session_id,
-                    )
-                    created_ids.append(new_id)
-        except Exception as e:
-            if json_output:
-                click.echo(json.dumps({"error": str(e)}))
-            else:
-                console.print(f"[red]Failed to create subtasks: {e}[/red]")
-            sys.exit(1)
+        for item in items:
+            new_id = get_next_task_id(conn, project)
+            create_task(
+                conn,
+                id=new_id,
+                title=item["title"],
+                project=project,
+                priority=task.get("priority", 2),
+                parent_id=task_id,
+                description=item.get("description"),
+                created_in_session=session_id,
+            )
+            created_ids.append(new_id)
 
         output["created"] = created_ids
         output["mode"] = "execute"
