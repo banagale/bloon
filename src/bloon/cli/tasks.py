@@ -2983,6 +2983,7 @@ def display_tree_from(
 
 
 @main.command()
+@click.argument("task_id_arg", type=TASK_ID, required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
@@ -2990,11 +2991,11 @@ def display_tree_from(
 @click.option("--no-refs", is_flag=True, help="Hide external references")
 @click.option("--depth", type=int, help="Limit tree depth")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def tree(project, show_global, show_all, from_task, no_refs, depth, json_output):
+def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth, json_output):
     """Display tasks in a tree hierarchy.
 
     Shows task hierarchies with status icons and optional external references.
-    Use --from to focus on a specific task's subtree.
+    Pass a task ID to focus on a subtree, or use --from.
 
     By default, shows tasks for the current project (detected from cwd).
     Use --global to show all projects.
@@ -3009,13 +3010,20 @@ def tree(project, show_global, show_all, from_task, no_refs, depth, json_output)
     \b
     Examples:
       bloon tree                    # Show current project's tasks
+      bloon tree bl-75              # Show subtree starting at bl-75
       bloon tree --global           # Show all projects
       bloon tree -p myproject       # Filter to specific project
-      bloon tree --from bl-75       # Show subtree starting at bl-75
+      bloon tree --from bl-75       # Show subtree (flag form)
       bloon tree --depth 1          # Show only top-level tasks
       bloon tree --no-refs          # Hide external references
       bloon tree --json             # JSON output for scripting
     """
+    # Accept task ID as positional arg or --from flag
+    if task_id_arg and from_task:
+        console.print("[red]Specify task ID as argument or --from, not both[/red]")
+        sys.exit(1)
+    if task_id_arg:
+        from_task = task_id_arg
     from bloon.config import get_project_from_cwd
 
     conn = get_db()

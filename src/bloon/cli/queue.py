@@ -275,16 +275,26 @@ def queue_set_cmd(task_ids, json_output):
 
 @queue.command("move")
 @click.argument("task_id", type=TASK_ID)
-@click.option("--to", "position", type=int, required=True, help="Target position")
+@click.argument("pos_arg", type=int, required=False, default=None)
+@click.option("--to", "position", type=int, default=None, help="Target position")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_move_cmd(task_id, position, json_output):
+def queue_move_cmd(task_id, pos_arg, position, json_output):
     """Move a task to a different position in the queue.
 
     \b
     Examples:
-        bloon queue move bl-125 --to 0    # Move to front
+        bloon queue move bl-125 0         # Move to front
+        bloon queue move bl-125 --to 0    # Same (flag form)
         bloon queue move bl-125 --to 3    # Move to position 3
     """
+    # Accept position as positional arg or --to flag
+    if pos_arg is not None and position is not None:
+        error_console.print("[red]Specify position as argument or --to, not both[/red]")
+        sys.exit(1)
+    position = pos_arg if pos_arg is not None else position
+    if position is None:
+        error_console.print("[red]Position required: bloon queue move TASK_ID POSITION[/red]")
+        sys.exit(1)
     conn = get_db()
 
     try:
