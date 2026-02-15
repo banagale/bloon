@@ -3198,7 +3198,14 @@ def shadow(
             set_current_task(existing_shadow)
             # Update session state if in a Claude session
             if os.environ.get("CLAUDE_SESSION_ID"):
-                update_session_state(focused_task=existing_shadow)
+                update_session_state(
+                    focused_task=existing_shadow,
+                    focus={
+                        "issue": existing_shadow,
+                        "title": task["title"],
+                        "started_at": datetime.now().isoformat(),
+                    },
+                )
 
         # Output format
         if quiet:
@@ -3347,7 +3354,14 @@ def shadow(
     if focus:
         set_current_task(task_id)
         if os.environ.get("CLAUDE_SESSION_ID"):
-            update_session_state(focused_task=task_id)
+            update_session_state(
+                focused_task=task_id,
+                focus={
+                    "issue": task_id,
+                    "title": task["title"],
+                    "started_at": datetime.now().isoformat(),
+                },
+            )
 
     if quiet:
         click.echo(task_id)

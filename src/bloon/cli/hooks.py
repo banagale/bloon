@@ -1753,3 +1753,31 @@ def hook_alignment_update(task_id, json_output):
         result["error"] = str(e)
 
     click.echo(json.dumps(result, indent=2))
+
+
+@hook.command("checkpoint-log")
+@click.option("--task-id", required=True, help="Task ID to log checkpoint for")
+@click.option(
+    "--json", "json_output", is_flag=True, default=True,
+    help="Output as JSON",
+)
+def hook_checkpoint_log(task_id, json_output):
+    """Log a checkpoint for drift tracking (internal).
+
+    Updates session-state.json with a fresh checkpoint timestamp for
+    the given task, resetting the idle timer used by drift detection.
+
+    Called by bloon-checkpoint.sh after recording a comment.
+    """
+    result = {"ok": True, "task_id": task_id}
+
+    try:
+        from bloon.drift import log_checkpoint
+
+        log_checkpoint(task_id)
+        result["logged"] = True
+    except Exception as e:
+        result["ok"] = False
+        result["error"] = str(e)
+
+    click.echo(json.dumps(result, indent=2))

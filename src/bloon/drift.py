@@ -96,11 +96,13 @@ def check_drift(
             pass
 
     # Signal 2: Check recent git commits for task reference
+    # Only check commits from the last 60 minutes to avoid false positives
+    # from old commits that predate the current focus session.
     if focus_task_id:
         try:
-            # Get last 3 commits
             result_git = subprocess.run(
-                ["git", "log", "--oneline", "-3", "--format=%s"],
+                ["git", "log", "--oneline", "-3",
+                 "--since=60.minutes.ago", "--format=%s"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -121,6 +123,7 @@ def check_drift(
                             "message": f"Recent commits don't mention {focus_task_id}",
                             "severity": "info",
                         })
+                # If no commits in the last hour, skip this signal entirely
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
 
@@ -163,13 +166,15 @@ def check_drift(
     has_idle = len(idle_signals) > 0
     has_non_idle = len(non_idle_signals) > 0
 
-    # Check for very long idle (>120 min) which can drift on its own
+    # Check for very long idle (>480 min / 8 hours) which can drift on its own.
+    # 120 min was too aggressive - fires after normal breaks, meetings, and
+    # overnight gaps. 8 hours better represents a genuinely stale session.
     very_long_idle = False
     if has_idle:
         for sig in idle_signals:
             # Use numeric minutes field for robustness (avoids text parsing)
             minutes = sig.get("minutes", 0)
-            if minutes > 120:
+            if minutes > 480:
                 very_long_idle = True
                 break
 
