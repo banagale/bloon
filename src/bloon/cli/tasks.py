@@ -921,10 +921,16 @@ def suggest(project, show_global, limit, json_output):
 
     # Output
     if json_output:
+        from bloon.staleness import is_stale as check_stale, staleness_label
+
         output = []
         for c in candidates:
             entry = task_to_dict(c["task"])
             entry["reason"] = c["reason"]
+            priority = c["task"].get("priority", 2)
+            updated = c["task"].get("updated_at")
+            entry["stale"] = check_stale(updated, priority) if updated else False
+            entry["staleness_threshold"] = staleness_label(priority)
             output.append(entry)
         click.echo(json.dumps(output, indent=2))
         return
@@ -2761,9 +2767,9 @@ def audit(project, json_output):
         include_archived=False,
     )
 
+    from bloon.staleness import is_stale as check_stale
+
     issues = []
-    now = datetime.now()
-    stale_threshold = timedelta(days=30)
 
     for task in tasks:
         task_issues = []
@@ -2779,14 +2785,11 @@ def audit(project, json_output):
                 if not comments:
                     task_issues.append("no_context")
 
-        # Check for stale tasks (no update in 30+ days)
+        # Check for stale tasks using priority-aware thresholds
         if task.get("updated_at"):
-            try:
-                updated = datetime.fromisoformat(task["updated_at"].replace("Z", "+00:00"))
-                if now - updated > stale_threshold:
-                    task_issues.append("stale")
-            except (ValueError, TypeError):
-                pass
+            priority = task.get("priority", 2)
+            if check_stale(task["updated_at"], priority):
+                task_issues.append("stale")
 
         if task_issues:
             issues.append(
@@ -2840,7 +2843,7 @@ def audit(project, json_output):
                 console.print()
 
             if stale:
-                console.print(f"[bold]Stale tasks - no update in 30+ days ({len(stale)}):[/bold]")
+                console.print(f"[bold]Stale tasks - exceeded priority threshold ({len(stale)}):[/bold]")
                 for i in stale[:5]:
                     console.print(f"  {i['id']}: {i['title'][:50]}")
                 if len(stale) > 5:

@@ -39,7 +39,7 @@ bloon list -p "$PROJECT" --json 2>/dev/null
 
 For each task, evaluate:
 
-1. **Staleness** - When was it last updated? Tasks untouched >7 days are stale
+1. **Staleness** - When was it last updated? Use priority-aware thresholds: P0 stale after 24h, P1 after 48h, P2 after 7 days, P3 after 14 days
 2. **Clarity** - Does it have clear done_when criteria?
 3. **Priority fit** - Is priority appropriate for actual urgency?
 4. **Duplicates** - Does it overlap with another task?
@@ -128,7 +128,7 @@ Remaining open tasks: Y
 
 Support optional filters:
 
-- `/triage bloon --stale 7` - Only tasks untouched >7 days
+- `/triage bloon --stale` - Only tasks exceeding their priority-based staleness threshold
 - `/triage bloon --untagged` - Only tasks with no tags
 - `/triage bloon --p2-plus` - Only P2 and lower priority
 
