@@ -483,7 +483,7 @@ def get_tasks_focused_elsewhere() -> set[str]:
     Returns set of task IDs that are focused in other worktrees,
     useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
     """
-    config = _get_project_config()
+    config, _err = _get_project_config()
     if not config:
         return set()
 
@@ -518,7 +518,7 @@ def get_worktree_focus_info(conn) -> dict[str, dict]:
 
     Only includes tasks focused in worktrees OTHER than the current one.
     """
-    config = _get_project_config()
+    config, _err = _get_project_config()
     if not config:
         return {}
 
@@ -569,10 +569,12 @@ def _format_worktree_time_ago(last_activity: datetime | None) -> tuple[str, bool
 
     Returns:
         Tuple of (formatted_string, is_stale)
-        is_stale is True if > 4 hours
+        Uses centralized worktree staleness threshold (8h workday).
     """
     if last_activity is None:
         return "unknown", False
+
+    from bloon.staleness import is_worktree_stale
 
     now = datetime.now()
     # Make both naive for comparison if needed
@@ -583,16 +585,16 @@ def _format_worktree_time_ago(last_activity: datetime | None) -> tuple[str, bool
     total_minutes = int(delta.total_seconds() / 60)
     total_hours = total_minutes / 60
 
-    is_stale = total_hours > 4
+    stale = is_worktree_stale(last_activity)
 
     if total_minutes < 60:
-        return f"{total_minutes}m", is_stale
+        return f"{total_minutes}m", stale
     elif total_hours < 24:
         hours = int(total_hours)
-        return f"{hours}h", is_stale
+        return f"{hours}h", stale
     else:
         days = int(total_hours / 24)
-        return f"{days}d", is_stale
+        return f"{days}d", stale
 
 
 @main.command()
@@ -604,12 +606,12 @@ def worktrees(json_output):
     - Worktree name
     - Currently focused task
     - Time since last activity
-    - Staleness warning if > 4 hours inactive
+    - Staleness warning if inactive for a workday (8h)
 
     \b
     Example output:
         Worktrees:
-          wb1      bl-107  4h stale
+          wb1      bl-107  9h stale
           wb2      bl-99   active
           primary  -       no focus
     """

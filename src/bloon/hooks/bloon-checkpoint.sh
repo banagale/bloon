@@ -72,6 +72,8 @@ fi
 if [ -n "$TASK_ID" ] && [ -n "$CHECKPOINT_NOTE" ]; then
     # Add work log entry
     bloon comment "$TASK_ID" "[Checkpoint] $CHECKPOINT_NOTE" 2>/dev/null || true
+    # Update drift tracking (resets idle timer for this task)
+    bloon hook checkpoint-log --task-id "$TASK_ID" --json 2>/dev/null || true
 fi
 
 exit 0
