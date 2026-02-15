@@ -2225,6 +2225,332 @@ def subtasks(task_id, phases_only, json_output):
         console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
 
 
+# =============================================================================
+# Decompose command (BL-240)
+# =============================================================================
+
+
+def parse_done_when(text: str) -> list[dict]:
+    """Parse done_when text into structured items.
+
+    Extracts top-level items (bullets or numbered) and includes
+    indented sub-bullets as description on the parent item.
+
+    Handles both newline-separated and single-line ' - ' formats
+    (the latter is common when done_when is set via CLI flags).
+
+    Returns list of dicts with 'title' and 'description' keys.
+    """
+    if not text or not text.strip():
+        return []
+
+    # Normalize single-line format: "- item1 - item2" -> "- item1\n- item2"
+    # Only apply if there are no newlines and multiple " - " separators
+    import re
+
+    if "\n" not in text.strip():
+        parts = re.split(r"\s+-\s+", text.strip())
+        if len(parts) > 1:
+            # Strip leading "- " from first part if present
+            cleaned = [re.sub(r"^[-*]\s+", "", p) for p in parts]
+            text = "\n".join(f"- {p}" for p in cleaned)
+
+    items: list[dict] = []
+    current_title = ""
+    current_desc_lines: list[str] = []
+    in_code_block = False
+
+    for line in text.split("\n"):
+        stripped = line.strip()
+
+        # Track fenced code blocks
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
+            if current_title:
+                current_desc_lines.append(line)
+            continue
+
+        if in_code_block:
+            if current_title:
+                current_desc_lines.append(line)
+            continue
+
+        # Check for top-level item (no leading whitespace)
+        top_level_match = re.match(
+            r"^[-*]\s+(.+)$|^(\d+)[.)]\s+(.+)$", line
+        )
+        if top_level_match:
+            # Save previous item
+            if current_title:
+                desc = "\n".join(current_desc_lines).strip()
+                items.append({
+                    "title": current_title,
+                    "description": desc if desc else None,
+                })
+            # Start new item
+            if top_level_match.group(1):
+                current_title = top_level_match.group(1).strip()
+            else:
+                current_title = top_level_match.group(3).strip()
+            current_desc_lines = []
+        elif current_title and stripped:
+            # Indented sub-bullet or continuation
+            current_desc_lines.append(stripped)
+        elif not current_title and stripped:
+            # Plain text without bullet (treat as single item)
+            items.append({"title": stripped, "description": None})
+
+    # Save last item
+    if current_title:
+        desc = "\n".join(current_desc_lines).strip()
+        items.append({
+            "title": current_title,
+            "description": desc if desc else None,
+        })
+
+    return items
+
+
+# Words that signal vague/unclear items when used without specifics
+_VAGUE_PATTERNS = [
+    r"^(?:implement|fix|update|improve|handle|support|add|make)\s",
+    r"^(?:ensure|verify|check|validate)\s.*(?:works?|correct|proper)",
+    r"^(?:clean ?up|refactor|optimize)\b",
+]
+
+
+def assess_clarity(item: dict) -> str:
+    """Assess whether a done_when item is clear or vague.
+
+    Returns 'clear', 'vague', or 'mixed'.
+    """
+    import re
+
+    title = item["title"].lower()
+
+    # Short items with generic verbs are vague
+    for pattern in _VAGUE_PATTERNS:
+        if re.match(pattern, title, re.IGNORECASE):
+            # But if there's a description with specifics, upgrade
+            if item.get("description"):
+                return "mixed"
+            return "vague"
+
+    # Items with concrete deliverables are clear
+    clear_indicators = [
+        r"test[s]?\s+(pass|cover|exist)",
+        r"returns?\s",
+        r"output[s]?\s",
+        r"flag\s",
+        r"--\w+",
+        r"\.py\b|\.sh\b|\.md\b",
+        r"JSON|YAML|SQL|API|CLI|DB",
+        r"error\s.*message",
+        r"accept[s]?\s",
+        r"reject[s]?\s",
+    ]
+    for pattern in clear_indicators:
+        if re.search(pattern, title, re.IGNORECASE):
+            return "clear"
+
+    # Default: items with some specifics are clear enough
+    if len(title.split()) >= 4:
+        return "clear"
+
+    return "vague"
+
+
+@main.command()
+@click.argument("task_id", type=TASK_ID)
+@click.option("--execute", is_flag=True, help="Create subtasks (default: preview)")
+@click.option(
+    "--refresh", is_flag=True,
+    help="Regenerate: delete pending subtasks, preserve completed",
+)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def decompose(task_id, execute, refresh, json_output):
+    """Decompose a task's done_when into subtasks.
+
+    Parses done_when criteria into individual items, assesses clarity,
+    and optionally creates subtasks.
+
+    \b
+    Default: preview mode (shows what would be created)
+    --execute: actually create subtasks
+    --refresh: delete pending subtasks, regenerate from done_when
+
+    \b
+    Examples:
+        bloon decompose bl-123              # Preview
+        bloon decompose bl-123 --execute    # Create subtasks
+        bloon decompose bl-123 --refresh    # Regenerate pending
+        bloon decompose bl-123 --json       # Machine-readable
+    """
+    conn = get_db()
+
+    task = get_task(conn, task_id)
+    if not task:
+        if json_output:
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+        else:
+            console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    # Resolve alias
+    if task["id"] != task_id:
+        task_id = task["id"]
+
+    done_when = task.get("done_when")
+    if not done_when:
+        if json_output:
+            click.echo(json.dumps({
+                "error": f"Task {task_id} has no done_when criteria",
+                "hint": "Set with: bloon edit {task_id} --done-when '...'",
+            }))
+        else:
+            console.print(
+                f"[red]Task {task_id} has no done_when criteria[/red]"
+            )
+            console.print(
+                f"[dim]Set with: bloon edit {task_id} "
+                f"--done-when '- criterion 1\\n- criterion 2'[/dim]"
+            )
+        sys.exit(1)
+
+    # Parse done_when into items
+    items = parse_done_when(done_when)
+    if not items:
+        if json_output:
+            click.echo(json.dumps({
+                "error": "Could not parse any items from done_when",
+                "done_when": done_when,
+            }))
+        else:
+            console.print("[red]Could not parse any items from done_when[/red]")
+            console.print(f"[dim]Raw text: {done_when}[/dim]")
+        sys.exit(1)
+
+    # Assess clarity for each item
+    for item in items:
+        item["clarity"] = assess_clarity(item)
+
+    # Get existing subtasks
+    existing = get_subtasks(conn, task_id)
+    completed = [s for s in existing if s["status"] in ("done", "archived")]
+    pending = [s for s in existing if s["status"] not in ("done", "archived")]
+
+    # Handle --refresh: delete pending subtasks
+    if refresh and pending:
+        if not execute:
+            if json_output:
+                click.echo(json.dumps({
+                    "error": "--refresh requires --execute",
+                    "hint": "bloon decompose {task_id} --refresh --execute",
+                }))
+            else:
+                console.print(
+                    "[red]--refresh requires --execute to take effect[/red]"
+                )
+            sys.exit(1)
+
+        for s in pending:
+            delete_task(conn, s["id"])
+        conn.commit()
+
+    # Build output
+    output = {
+        "task_id": task_id,
+        "title": task["title"],
+        "item_count": len(items),
+        "items": [],
+        "existing_completed": len(completed),
+        "existing_pending": len(pending) if not refresh else 0,
+    }
+
+    clarity_icons = {"clear": "✓", "vague": "?", "mixed": "~"}
+
+    for i, item in enumerate(items, 1):
+        entry = {
+            "index": i,
+            "title": item["title"],
+            "description": item.get("description"),
+            "clarity": item["clarity"],
+        }
+        output["items"].append(entry)
+
+    if execute:
+        # Create subtasks
+        session_id = os.environ.get("CLAUDE_SESSION_ID")
+        created_ids = []
+        project = task["project"]
+
+        for item in items:
+            new_id = get_next_task_id(conn, project)
+            create_task(
+                conn,
+                id=new_id,
+                title=item["title"],
+                project=project,
+                priority=task.get("priority", 2),
+                parent_id=task_id,
+                description=item.get("description"),
+                created_in_session=session_id,
+            )
+            created_ids.append(new_id)
+
+        conn.commit()
+        output["created"] = created_ids
+        output["mode"] = "execute"
+    else:
+        output["mode"] = "preview"
+
+    if json_output:
+        click.echo(json.dumps(output, indent=2))
+        return
+
+    # Human-readable output
+    mode_label = "[green]CREATED[/green]" if execute else "[yellow]PREVIEW[/yellow]"
+    console.print(
+        f"\n[bold]{task_id}:[/bold] {task['title']}  {mode_label}"
+    )
+
+    if completed:
+        console.print(
+            f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]"
+        )
+    if refresh and pending:
+        console.print(
+            f"[dim]  {len(pending)} pending subtask(s) removed[/dim]"
+        )
+
+    console.print()
+    for i, item in enumerate(items):
+        icon = clarity_icons.get(item["clarity"], " ")
+        clarity_color = {
+            "clear": "green", "vague": "yellow", "mixed": "blue",
+        }.get(item["clarity"], "white")
+
+        prefix = ""
+        if execute:
+            prefix = f"[green]{output['created'][i]}[/green] "
+
+        console.print(
+            f"  [{clarity_color}]{icon}[/{clarity_color}] "
+            f"{prefix}{item['title']}"
+        )
+        if item.get("description"):
+            for desc_line in item["description"].split("\n"):
+                console.print(f"      [dim]{desc_line}[/dim]")
+
+    if not execute:
+        console.print(
+            f"\n[dim]Run with --execute to create {len(items)} "
+            f"subtask(s)[/dim]"
+        )
+
+    console.print()
+
+
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
