@@ -79,6 +79,12 @@ bloon session list [task]                     # List sessions
 bloon time <task>                             # Show total time on task
 bloon focus <task>                            # Set current task focus
 bloon unfocus                                 # Clear task focus
+
+# Task decomposition
+bloon decompose <task>                        # Preview subtasks from done_when
+bloon decompose <task> --execute              # Create subtasks
+bloon decompose <task> --refresh --execute    # Regenerate pending, preserve completed
+bloon decompose <task> --json                 # Machine-readable output
 ```
 
 ## Work Alignment

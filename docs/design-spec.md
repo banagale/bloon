@@ -623,6 +623,28 @@ bloon unblock bl-a1b2 --from bl-c3d4
 bloon unblock bl-a1b2 --from "doctor-response"
 ```
 
+### Task Decomposition
+
+```bash
+# Preview what subtasks would be created from done_when
+bloon decompose bl-a1b2
+
+# Create subtasks (each becomes a child with parent_id set)
+bloon decompose bl-a1b2 --execute
+
+# Regenerate: delete pending subtasks, preserve completed, create fresh
+bloon decompose bl-a1b2 --refresh --execute
+
+# JSON output for AI consumption
+bloon decompose bl-a1b2 --json
+```
+
+Decompose parses a task's `done_when` field into individual items, assesses clarity (clear vs vague), and optionally creates subtasks. Default mode is preview. Items flagged as "vague" (generic verbs without specifics) are still created but marked for refinement.
+
+The `--refresh` flag supports iterative refinement: it deletes pending subtasks while preserving completed ones, then regenerates from the current `done_when` text. Requires `--execute` to take effect.
+
+Duplicate guard: `--execute` without `--refresh` fails if pending subtasks already exist, preventing accidental duplicates.
+
 ### References
 
 ```bash
