@@ -1331,6 +1331,18 @@ def get_subtasks(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
+def get_tasks_with_children(conn: sqlite3.Connection, task_ids: list[str]) -> set[str]:
+    """Return subset of task_ids that have at least one child task."""
+    if not task_ids:
+        return set()
+    placeholders = ",".join("?" for _ in task_ids)
+    cursor = conn.execute(
+        f"SELECT DISTINCT parent_id FROM tasks WHERE parent_id IN ({placeholders})",
+        task_ids,
+    )
+    return {row[0] for row in cursor.fetchall()}
+
+
 def get_subtask_progress(
     conn: sqlite3.Connection,
     parent_id: str,

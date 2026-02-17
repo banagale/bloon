@@ -63,6 +63,22 @@ Features for AI-assisted workflows:
    Session A                    Session B                     Session C
 ```
 
+## Task Lifecycle
+
+Tasks evolve through phases: **Captured** (just a title) --> **Research** (exploring the problem) --> **Defined** (success criteria set) --> **Decomposed** (broken into subtasks) --> **In Progress** --> **Done**.
+
+The core principle: bloon stores intent (`done_when`), AI generates execution (subtasks). A task's success criteria are the stable artifact. The subtasks to get there change based on current context, tools, and project state.
+
+```bash
+bloon add "Implement search"                          # Captured
+bloon edit bl-1 --desc "FTS5 latency issues..."       # Research
+bloon edit bl-1 --done-when "- Index covers tags..."  # Defined
+bloon decompose bl-1 --execute                        # Decomposed
+bloon list --phase defined                            # Query by phase
+```
+
+See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full philosophy.
+
 ## Installation
 
 ```bash
