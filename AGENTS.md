@@ -28,6 +28,14 @@ The CLI accepts common variations:
 
 But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
 
+## Task Lifecycle
+
+Tasks move through phases: **Captured** (just a title) --> **Research** (has context, no criteria) --> **Defined** (has done_when) --> **Decomposed** (subtasks created) --> **In Progress** --> **Done**. Decomposition is an optional fork where the parent becomes an organizer and children start their own lifecycle.
+
+Bloon stores intent (done_when), AI generates execution (subtasks). Phase is inferred from state, not stored. Use `bloon list --phase captured` to find vague tasks, `--phase defined` for tasks ready to decompose.
+
+See `docs/task-lifecycle.md` for the full philosophy.
+
 ## Project Auto-Detection
 
 Most commands auto-detect the current project from `project-config.yaml` in the working directory (or ancestor dirs). This means running bloon from within a project directory scopes results automatically.

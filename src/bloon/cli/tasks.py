@@ -26,6 +26,7 @@ from bloon.cli.common import (
     get_current_task,
     get_db,
     get_git_context,
+    infer_phase,
     normalize_datetime,
     parse_date,
     parse_due_within,
@@ -67,6 +68,7 @@ from bloon.db import (
     get_task,
     get_task_aliases,
     get_task_attachments,
+    get_tasks_with_children,
     is_blocked_by_task,
     list_tasks,
     move_task,
@@ -497,6 +499,12 @@ def bulk_add(project, prefix, json_output):
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option(
+    "--phase",
+    "phase_filter",
+    type=click.Choice(["captured", "research", "defined", "decomposed", "in_progress", "done"]),
+    help="Filter by lifecycle phase",
+)
+@click.option(
     "--sort",
     "sort_spec",
     default="newest",
@@ -525,6 +533,7 @@ def list_cmd(
     quiet,
     count,
     limit,
+    phase_filter,
     sort_spec,
 ):
     """List tasks.
@@ -654,6 +663,18 @@ def list_cmd(
         parent_ids = {t["parent_id"] for t in tasks if t["parent_id"]}
         tasks = [t for t in tasks if t["id"] not in parent_ids]
 
+    # Compute phases for filtering and output
+    task_ids = [t["id"] for t in tasks]
+    parents_with_children = get_tasks_with_children(conn, task_ids)
+    task_phases = {
+        t["id"]: infer_phase(t, has_subtasks=t["id"] in parents_with_children)
+        for t in tasks
+    }
+
+    # Filter by phase if requested
+    if phase_filter:
+        tasks = [t for t in tasks if task_phases[t["id"]] == phase_filter]
+
     # Apply limit if specified
     if limit > 0:
         tasks = tasks[:limit]
@@ -669,7 +690,7 @@ def list_cmd(
 
     # Handle different output formats
     if output_format == "json":
-        output = [task_to_dict(t) for t in tasks]
+        output = [task_to_dict(t, phase=task_phases.get(t["id"])) for t in tasks]
         click.echo(json.dumps(output, indent=2))
         return
 
@@ -1082,7 +1103,8 @@ def show(task_id, json_output, full):
     comments = get_comments(conn, actual_id)
 
     if json_output:
-        output = task_to_dict(task, refs, attachments, comments)
+        phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
+        output = task_to_dict(task, refs, attachments, comments, phase=phase)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
         # Add progress info
@@ -1115,6 +1137,8 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
+    console.print(f"[bold]Phase:[/bold]    {phase}")
     console.print(f"[bold]Priority:[/bold] P{task['priority']}")
 
     if task["due"]:
@@ -2409,19 +2433,64 @@ def decompose(task_id, execute, refresh, json_output):
 
     done_when = task.get("done_when")
     if not done_when:
+        phase = infer_phase(task)
         if json_output:
             click.echo(json.dumps({
                 "error": f"Task {task_id} has no done_when criteria",
-                "hint": "Set with: bloon edit {task_id} --done-when '...'",
+                "phase": phase,
+                "hint": f"bloon edit {task_id} --done-when '- criterion 1\\n- criterion 2'",
+                "lifecycle": {
+                    "captured": "Task is just a title. Research the problem first, "
+                                "then define done_when criteria.",
+                    "research": "Task has a description but no success criteria. "
+                                "Define done_when to make it decomposable.",
+                }.get(phase, "Define done_when criteria to enable decomposition."),
             }))
         else:
-            console.print(
-                f"[red]Task {task_id} has no done_when criteria[/red]"
-            )
-            console.print(
-                f"[dim]Set with: bloon edit {task_id} "
-                f"--done-when '- criterion 1\\n- criterion 2'[/dim]"
-            )
+            console.print(f"[bold]{task_id}:[/bold] {task['title']}")
+            console.print(f"[bold]Phase:[/bold] [yellow]{phase}[/yellow]")
+            console.print()
+            if phase == "captured":
+                console.print(
+                    "[yellow]This task is just a title (captured phase).[/yellow]"
+                )
+                console.print(
+                    "Before decomposing, it needs research and definition:"
+                )
+                console.print(
+                    f"  1. Add context:    bloon edit {task_id} "
+                    f"--desc 'what this involves'"
+                )
+                console.print(
+                    f"  2. Define criteria: bloon edit {task_id} "
+                    f"--done-when '- criterion 1\\n- criterion 2'"
+                )
+                console.print(
+                    f"  3. Then decompose: bloon decompose {task_id} --execute"
+                )
+            elif phase == "research":
+                console.print(
+                    "[yellow]This task has context but no success criteria "
+                    "(research phase).[/yellow]"
+                )
+                console.print(
+                    "Define done_when to make it decomposable:"
+                )
+                console.print(
+                    f"  1. Define criteria: bloon edit {task_id} "
+                    f"--done-when '- criterion 1\\n- criterion 2'"
+                )
+                console.print(
+                    f"  2. Then decompose: bloon decompose {task_id} --execute"
+                )
+            else:
+                console.print(
+                    f"[red]Task {task_id} has no done_when criteria[/red]"
+                )
+                console.print(
+                    f"[dim]Set with: bloon edit {task_id} "
+                    f"--done-when '- criterion 1\\n- criterion 2'[/dim]"
+                )
         sys.exit(1)
 
     # Parse done_when into items

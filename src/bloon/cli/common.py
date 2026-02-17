@@ -296,11 +296,40 @@ def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dic
     return result
 
 
+def infer_phase(task: dict, has_subtasks: bool = False) -> str:
+    """Infer lifecycle phase from task state.
+
+    Phases (in priority order):
+        done        - status is done or archived
+        in_progress - status is in_progress
+        decomposed  - has subtasks
+        defined     - has done_when criteria
+        research    - has description but no done_when
+        captured    - just a title
+    """
+    status = task.get("status", "open")
+    if status in ("done", "archived"):
+        return "done"
+    if status == "in_progress":
+        return "in_progress"
+    if has_subtasks:
+        return "decomposed"
+    if task.get("done_when"):
+        return "defined"
+    if task.get("description"):
+        return "research"
+    return "captured"
+
+
+LIFECYCLE_PHASES = ("captured", "research", "defined", "decomposed", "in_progress", "done")
+
+
 def task_to_dict(
     task: dict,
     refs: list | None = None,
     attachments: list | None = None,
     comments: list | None = None,
+    phase: str | None = None,
 ) -> dict:
     """Convert task to JSON-serializable dict."""
     result = {
@@ -322,6 +351,8 @@ def task_to_dict(
         "updated_at": task["updated_at"],
         "completed_at": task["completed_at"],
     }
+    if phase is not None:
+        result["phase"] = phase
     if refs is not None:
         result["refs"] = [
             {
