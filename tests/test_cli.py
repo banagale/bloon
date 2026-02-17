@@ -5114,8 +5114,8 @@ def test_decompose_refresh():
         assert len(data["created"]) == 2
 
 
-def test_decompose_no_done_when():
-    """Test decompose with no done_when shows error."""
+def test_decompose_no_done_when_guidance():
+    """Test decompose without done_when outputs guidance instead of hard error."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -5125,9 +5125,112 @@ def test_decompose_no_done_when():
         assert runner.invoke(main, ["add", "No criteria", "-p", "proj"]).exit_code == 0
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
-        assert result.exit_code == 1
+        assert result.exit_code == 0
         data = json.loads(result.output)
-        assert "error" in data
+        assert data["status"] == "needs_definition"
+        assert data["phase"] == "captured"
+        assert data["task_id"] == "pr-1"
+        assert "suggested_actions" in data
+        assert any(a["action"] == "define" for a in data["suggested_actions"])
+
+
+def test_decompose_no_done_when_research_phase():
+    """Test guidance infers research phase when task has description or comments."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, [
+            "add", "Has context", "-p", "proj",
+            "--description", "Some research findings",
+        ]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["status"] == "needs_definition"
+        assert data["phase"] == "research"
+        assert data["has_description"] is True
+        assert data["context"] is not None
+
+
+def test_decompose_no_done_when_with_comments():
+    """Test guidance includes comment context and infers research phase."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Bare task", "-p", "proj"]).exit_code == 0
+        assert runner.invoke(main, ["comment", "pr-1", "Research: found approach"]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["phase"] == "research"
+        assert data["has_comments"] is True
+        assert data["comment_count"] == 1
+
+
+def test_decompose_no_done_when_human_output():
+    """Test guidance human-readable output includes key elements."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Undefined task", "-p", "proj"]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1"])
+        assert result.exit_code == 0
+        assert "NEEDS DEFINITION" in result.output
+        assert "captured" in result.output
+        assert "Next steps" in result.output
+
+
+def test_decompose_define_flag():
+    """Test --define sets done_when and proceeds with decompose."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Task to define", "-p", "proj"]).exit_code == 0
+
+        result = runner.invoke(main, [
+            "decompose", "pr-1", "--json",
+            "--define", "- Step A\n- Step B\n- Step C",
+        ])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["mode"] == "preview"
+        assert data["item_count"] == 3
+        assert data["items"][0]["title"] == "Step A"
+
+
+def test_decompose_define_and_execute():
+    """Test --define combined with --execute creates subtasks in one shot."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, ["add", "Task to define", "-p", "proj"]).exit_code == 0
+
+        result = runner.invoke(main, [
+            "decompose", "pr-1", "--execute", "--json",
+            "--define", "- Alpha\n- Beta",
+        ])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["mode"] == "execute"
+        assert len(data["created"]) == 2
 
 
 def test_decompose_single_line_format():
