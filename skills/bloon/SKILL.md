@@ -38,6 +38,61 @@ When a task is completed via `bloon done`, the CLI auto-advances focus:
 - Multi-session work that needs to survive context exhaustion
 - Breaking down an epic: `bloon queue add --from-subtasks bl-XXX`
 
+## Lifecycle Escort: From Idea to Implementation
+
+Users never run bloon commands directly. The AI operates bloon on their behalf. When a user expresses an idea, the AI escorts it through the task lifecycle to completion.
+
+### The definition gate
+
+The lifecycle has one required human decision: approving the success criteria (done_when). Everything before it is AI-driven research. Everything after it is AI-driven execution. The AI's job is to reach that gate as fast as possible, present clear criteria, and then execute autonomously.
+
+```
+INTERACTIVE                              AUTONOMOUS
+Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> AI: decompose, queue, execute, done
+```
+
+### How to escort
+
+**When the user expresses a vague idea** ("search is too slow", "we need dark mode", "auth is broken"):
+
+1. Create the task: `bloon add "<idea>" -p <project> --priority <inferred>`
+2. Research autonomously: read relevant code, check related tasks, explore the problem. Do NOT ask the user what to investigate - figure it out.
+3. Come back with proposed done_when criteria. Present them clearly:
+   > "Based on my research, here's what I think done looks like:
+   > - FTS5 index covers tags column
+   > - Search under 100ms for 500+ results
+   > - Existing tests pass with new index
+   >
+   > Want me to adjust anything?"
+4. On approval (or after adjustments): set done_when, decompose, queue subtasks, focus on first one, begin executing. No further input needed.
+
+**When the user has a clear feature request** ("add --limit to list"):
+
+1. Create the task. This is clear enough to propose criteria immediately - skip research.
+2. Propose done_when: "Done when --limit N truncates output on list/ready/blocked, with tests. Sound right?"
+3. On approval: implement directly (may not even need decomposition for simple tasks).
+
+**When the user provides a plan document or spec:**
+
+1. Create parent task with done_when extracted directly from the document.
+2. Quick confirmation: "Extracted these criteria from your plan: [list]. Creating subtasks now."
+3. Decompose, queue, execute.
+
+**When /start surfaces a captured or research-phase task:**
+
+1. Don't just list it - recognize it needs escorting.
+2. Check the phase: `bloon show <task> --json` and look at the `phase` field.
+3. If captured: "This is just a title. Let me research it and propose criteria."
+4. If research: "This has context but no success criteria. Let me propose what done looks like."
+5. Proceed with the escort from that point.
+
+### What NOT to do
+
+- Do NOT ask the user "what should the done_when be?" - that's the AI's job to propose
+- Do NOT leave captured tasks as-is and move on - escort them forward
+- Do NOT skip the approval gate for complex tasks - the human must confirm criteria
+- Do NOT require the user to run CLI commands - the AI handles all bloon operations
+
 ## Workflow Guide
 
 This is the standard cycle for working with bloon. Follow this order:
