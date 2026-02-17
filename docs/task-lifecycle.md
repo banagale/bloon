@@ -80,83 +80,109 @@ The task is complete.
 **State:** Status is `done` or `archived`.
 **Inferred when:** Task status field equals "done" or "archived".
 
+## Who Does What: AI and Human Roles
+
+The lifecycle has a clear division of labor. The human provides intent and approval. The AI handles research, structuring, and execution.
+
+```
+INTERACTIVE (human approval required)          AUTONOMOUS (AI drives to completion)
+┌─────────────────────────────────────┐       ┌──────────────────────────────────┐
+│ Captured --> Research --> Defined  --+------>│ Decomposed --> In Progress --> Done │
+│                                     │       └──────────────────────────────────┘
+│ Human: expresses idea               │       AI: decomposes, queues, executes,
+│ AI: researches, proposes criteria   │       completes, advances to next task.
+│ Human: approves/adjusts criteria    │       No further input needed.
+└─────────────────────────────────────┘
+                 ▲
+           DEFINITION GATE
+      (the only required human input)
+```
+
+### The Definition Gate
+
+The single most important moment in the lifecycle is when done_when criteria are approved. Everything before it is exploration. Everything after it is execution. The human's job is to say "yes, that's what done looks like" or "no, also need X" or "drop Y."
+
+This is the only point where human input is required. Everything else the AI handles autonomously.
+
+### Phase-by-phase roles
+
+| Phase | Human role | AI role |
+|-------|-----------|---------|
+| **Captured** | Express an idea in plain language ("search is too slow") | Create the task, recognize it needs research |
+| **Research** | Answer clarifying questions if needed | Explore the codebase, read related code, check existing tasks, build understanding |
+| **Defined** | Approve or adjust proposed done_when criteria | Propose concrete, verifiable success criteria based on research |
+| **Decomposed** | None (autonomous) | Break criteria into subtasks, set queue order |
+| **In Progress** | None (autonomous) | Implement each subtask, update status, advance through queue |
+| **Done** | None (autonomous) | Mark complete with context, advance to next task |
+
+### The Escort Pattern
+
+Users never run bloon CLI commands directly. The AI operates bloon on their behalf. When a user expresses an idea, the AI should escort it through the lifecycle:
+
+**Vague idea (captured phase):**
+> User: "search is too slow on large projects"
+>
+> AI: Creates task. Investigates the search code, profiles the queries, checks the schema. Reports back: "Found the issue - FTS5 doesn't cover tags, and there's a LIKE fallback hitting 3s. Here's what I think done looks like:
+> - FTS5 index covers tags column
+> - Search under 100ms for 500+ results
+> - Migration added for schema change
+> - Existing tests pass
+>
+> Want me to adjust anything?"
+>
+> User: "looks good" (or "also add a benchmark test")
+>
+> AI: Sets done_when, decomposes into subtasks, queues them, starts executing. No further input needed.
+
+**Clear idea (skips research):**
+> User: "add a --limit flag to the list command"
+>
+> AI: Creates task. This is clear enough to define immediately: "Done when --limit N on list/ready/blocked truncates output. I'll implement and test. Sound right?"
+>
+> User: "yep"
+>
+> AI: Decomposes (or just starts directly if simple enough), implements, done.
+
+**Plan document (skips to defined):**
+> User: [pastes briefing or spec]
+>
+> AI: Creates parent task, extracts done_when from the document. "I've extracted these success criteria from your plan: [list]. Creating subtasks and starting execution."
+>
+> User: (nothing needed unless they want to adjust)
+
+The common thread: the AI drives toward the definition gate as fast as possible, gets approval, then executes autonomously.
+
 ## Phase Transitions
 
-Each transition from one phase to the next maps to a bloon command or AI skill:
+Each transition maps to AI behavior, not CLI commands. The CLI commands are implementation details the AI handles internally.
 
-| Transition | Mechanism |
-|-----------|-----------|
-| Captured --> Research | AI explores the problem, adds description/notes via `bloon edit --desc` or `bloon comment` |
-| Research --> Defined | AI (with human guidance) produces done_when criteria via `bloon edit --done-when` |
-| Defined --> Decomposed | `bloon decompose --execute` creates subtasks from done_when |
-| Defined --> In Progress | `bloon focus` + start working (simple tasks skip decomposition) |
-| Decomposed --> In Progress | Work begins on subtasks via `bloon focus` on children |
-| In Progress --> Done | `bloon done` with optional note and git context capture |
+| Transition | What happens |
+|-----------|-------------|
+| Captured --> Research | AI explores the problem: reads code, checks related tasks, builds understanding |
+| Research --> Defined | AI proposes done_when criteria. **Human approves at the definition gate.** |
+| Defined --> Decomposed | AI runs `bloon decompose --execute` to create subtasks |
+| Defined --> In Progress | AI starts working directly (simple tasks that don't need decomposition) |
+| Decomposed --> In Progress | AI queues subtasks and begins executing through the queue |
+| In Progress --> Done | AI completes work, marks done, auto-advances to next task |
 
 ## The Briefing-to-Execution Pipeline
 
-The most powerful bloon workflow takes a plan document through the full lifecycle in one session:
+When a plan document or spec already exists, the lifecycle compresses. The research phase is replaced by the document itself.
 
-### Step 1: Create the Epic
+**From a conversation or idea:**
+1. Human expresses intent
+2. AI creates task (captured), researches (research), proposes criteria
+3. Human approves (definition gate)
+4. AI decomposes, queues, executes to completion
 
-Start with a high-level task. This can come from a conversation, a plan document, or an AI-generated spec.
+**From a plan document:**
+1. Human provides document
+2. AI creates parent task, extracts done_when directly from the document
+3. Human confirms (quick definition gate)
+4. AI decomposes, queues, executes to completion
 
-```bash
-bloon add "Implement document ingestion CLI" --priority 1
-```
-
-### Step 2: Define Success Criteria
-
-Set done_when from a plan document or briefing. The criteria should be concrete and independently verifiable.
-
-```bash
-bloon edit bl-100 --done-when "- CLI accepts PDF/DOCX/TXT files via positional arg
-- Files are classified by domain (health, finance, legal, etc.)
-- Metadata extracted and stored in SQLite
-- Full text indexed for search
-- Audit command shows ingestion history
-- Doctor command validates setup"
-```
-
-### Step 3: Decompose into Subtasks
-
-```bash
-bloon decompose bl-100           # Preview what would be created
-bloon decompose bl-100 --execute # Create the subtasks
-```
-
-### Step 4: Queue for Execution
-
-```bash
-bloon queue set bl-101 bl-102 bl-103 bl-104 bl-105 bl-106
-```
-
-### Step 5: Execute
-
-Each subtask gets worked on via `/bloon-resume` or `bloon focus`:
-
-```bash
-bloon focus bl-101               # Set focus to first subtask
-# ... work happens ...
-bloon done bl-101 --note "Schema migration system working"
-# Focus auto-advances to next queued task
-```
-
-The parent task's progress updates automatically as children complete. When all subtasks are done, the parent can be marked done.
-
-### Bulk Import from a Document
-
-For structured briefing documents, use `bloon bootstrap` to create multiple tasks at once:
-
-```bash
-# From a JSON file with full task definitions
-bloon bootstrap --file /tmp/tasks.json --yes
-
-# Scan project docs for task candidates
-bloon bootstrap --scan
-```
-
-The JSON format supports all task fields including `done_when`, `parent`, `priority`, `tags`, and `description`. This is the bridge between "here's a plan document" and "here are bloon tasks."
+**From structured JSON (bulk import):**
+For pre-structured task definitions with done_when already set, `bloon bootstrap --file` creates everything at once. This skips the definition gate because the criteria are already explicit in the input.
 
 ## Why Decomposition is a Fork
 
@@ -188,11 +214,10 @@ This enables workflows like:
 
 **Phase is computed, not stored.** Bloon infers phase from task state (status, done_when, subtasks, description) rather than adding a "phase" column. This means phase is always consistent with reality and can't drift from actual state.
 
-**Humans rarely write done_when directly.** The realistic flow is:
-1. Human says what they want in plain language
-2. AI does research/design and produces done_when criteria
-3. Human reviews and approves (or adjusts)
-4. `bloon decompose` breaks approved criteria into subtasks
-5. AI executes
+**The definition gate is the only required human decision.** Everything before it (research, exploration, context-building) is AI work. Everything after it (decomposition, implementation, completion) is AI work. The human's sole job is to approve or adjust the success criteria. This means the AI should drive toward that gate as fast as possible, present clear criteria, and get out of the way.
 
-**Decompose is planning, not design.** It takes known criteria (done_when) and breaks them into actionable subtasks. It assumes someone (human or AI) already decided WHAT to build. If you run decompose on a task without done_when, bloon tells you what phase the task is in and what to do next, rather than hard-stopping with an opaque error.
+**Humans never run bloon commands.** The AI operates bloon. When designing features, the question isn't "what CLI flags does the user need" but "what does the AI need to understand about the lifecycle to escort the user's idea to completion."
+
+**Decompose is planning, not design.** It takes known criteria (done_when) and breaks them into actionable subtasks. It assumes someone (human or AI) already decided WHAT to build. If you run decompose on a task without done_when, bloon tells you what phase the task is in and what to do next.
+
+**Ideas enter at different points.** A vague thought enters at captured. A clear feature request might enter at defined. A plan document might create a task already at defined with enough criteria to decompose immediately. The AI should recognize where an idea enters and escort from there, not force every idea through every phase.
