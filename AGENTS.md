@@ -84,6 +84,7 @@ bloon unfocus                                 # Clear task focus
 bloon decompose <task>                        # Preview subtasks from done_when
 bloon decompose <task> --execute              # Create subtasks
 bloon decompose <task> --refresh --execute    # Regenerate pending, preserve completed
+bloon decompose <task> --define '- A\n- B'    # Set done_when then decompose
 bloon decompose <task> --json                 # Machine-readable output
 ```
 

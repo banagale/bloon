@@ -635,6 +635,9 @@ bloon decompose bl-a1b2 --execute
 # Regenerate: delete pending subtasks, preserve completed, create fresh
 bloon decompose bl-a1b2 --refresh --execute
 
+# Define done_when criteria and decompose in one step
+bloon decompose bl-a1b2 --define '- Step A\n- Step B'
+
 # JSON output for AI consumption
 bloon decompose bl-a1b2 --json
 ```
@@ -642,6 +645,8 @@ bloon decompose bl-a1b2 --json
 Decompose parses a task's `done_when` field into individual items, assesses clarity (clear vs vague), and optionally creates subtasks. Default mode is preview. Items flagged as "vague" (generic verbs without specifics) are still created but marked for refinement.
 
 The `--refresh` flag supports iterative refinement: it deletes pending subtasks while preserving completed ones, then regenerates from the current `done_when` text. Requires `--execute` to take effect.
+
+When called on a task without `done_when`, decompose outputs lifecycle-aware guidance instead of hard-stopping. It infers the task's phase (captured vs research) based on available context (description, comments) and suggests appropriate next steps. The `--define` flag lets AI agents set `done_when` and decompose in a single command, bridging the Research-to-Defined transition.
 
 Duplicate guard: `--execute` without `--refresh` fails if pending subtasks already exist, preventing accidental duplicates.
 
