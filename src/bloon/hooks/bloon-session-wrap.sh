@@ -63,11 +63,7 @@ ARTIFACT_COUNT=$(echo "$ARTIFACTS" | wc -l | tr -d ' ')
 # Build list of artifact names
 ARTIFACT_LIST=$(echo "$ARTIFACTS" | xargs -I{} basename {} | tr '\n' ', ' | sed 's/,$//')
 
-# Output JSON to block stop and prompt attachment
-# Note: This is advisory - Claude may or may not act on it
-cat << EOF
-{
-  "decision": "block",
-  "reason": "Found $ARTIFACT_COUNT potential artifact(s) in /tmp that may be relevant to task $TASK_ID: $ARTIFACT_LIST. Consider using 'bloon attachment add $TASK_ID <file>' to attach any valuable artifacts before ending the session."
-}
-EOF
+# Block stop and prompt attachment
+# Exit code 2 signals blocking; reason on stderr is shown to Claude
+echo "Found $ARTIFACT_COUNT artifact(s) in /tmp for task $TASK_ID: $ARTIFACT_LIST. Consider 'bloon attachment add $TASK_ID <file>' before ending." >&2
+exit 2
