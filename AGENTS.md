@@ -122,6 +122,19 @@ bloon hooks list                     # List available hooks
 bloon hooks check                    # Validate hook configuration
 ```
 
+## Execution Skill (/execute)
+
+For complex multi-phase work (3+ done_when items), use `/execute bl-XXX` to drive a task to completion through specialized agent delegation. The skill:
+
+1. Decomposes the task into subtasks (via `bloon decompose --execute`)
+2. Classifies each subtask and spawns the appropriate agent (research, design, impl, audit)
+3. Uses the bloon task tree as the sole state machine (no state.json)
+4. Recovers naturally from context exhaustion (task tree + artifacts in /tmp/ persist)
+
+Use `/execute` after the definition gate (done_when is approved). For simple tasks, implement directly without the skill.
+
+See `skills/execute/SKILL.md` for full documentation.
+
 ## Work Alignment
 
 Run `bloon init` at the start of a work session to align with the current project. It auto-detects the project type and performs appropriate initialization:

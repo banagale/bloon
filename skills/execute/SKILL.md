@@ -1,0 +1,320 @@
+---
+name: execute
+description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "/autopilot", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria (post-definition-gate).
+---
+
+# Execute Skill
+
+Drive a defined bloon task to completion through specialized agent delegation. This skill replaces `/autopilot` by using the bloon task tree as the state machine instead of a separate state.json.
+
+## When to Use
+
+Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
+
+The escort pattern (in `/bloon` SKILL.md) handles idea-to-definition-gate. This skill picks up AFTER the definition gate: given a task with approved done_when, decompose it, queue subtasks, and execute each through the appropriate agent.
+
+## Trigger Phrases
+
+- `/execute` or `/execute bl-XXX`
+- `/autopilot` (backward compatibility)
+- "execute this task"
+- "drive this to completion"
+- "implement end to end"
+- "run this through"
+
+## Preconditions
+
+Before starting, verify:
+1. `bloon` CLI is available
+2. Task ID is resolved (from argument or `bloon focus`)
+3. Task has `done_when` criteria (phase must be "defined" or later)
+4. Task is not already done
+5. Task is not blocked
+
+**Agent types:** This skill uses built-in agent types (`research-agent`, `design-agent`, `impl-agent`, `audit-agent`) available via the Task tool's `subagent_type` parameter. The reference files in `skills/execute/agents/` document each agent's expected behavior and output format. To customize agent behavior for a project, install them to `.claude/agents/`.
+
+## Entry Point Algorithm
+
+Load the task state using `bloon show <id> --json`. If the task has subtasks, also load them with `bloon subtasks <id> --json` (or check the `subtask_count` field). Then route based on inferred phase:
+
+### Phase Routing
+
+**captured or research** (no done_when):
+> "This task needs success criteria before execution. Use the escort pattern to research and propose done_when, then run `/execute` after approval."
+
+Do NOT proceed. The escort pattern in `/bloon` SKILL.md handles this.
+
+**defined** (has done_when, no subtasks):
+Start at the DECOMPOSE step below. This is the most common entry point.
+
+**decomposed** (has subtasks, none in_progress):
+Skip decompose. Load existing subtasks, classify them, queue them, and begin the EXECUTION LOOP.
+
+**in_progress** (some subtasks done, some open):
+This is a resume. Read completed subtask notes to recover artifact paths. Find the next incomplete subtask and continue the EXECUTION LOOP from there.
+
+**done**:
+> "Task is already complete."
+
+### Pre-flight
+
+After phase routing, before execution:
+1. Set focus: `bloon focus <task-id>`
+2. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
+3. Load parent context if this task has a `parent_id` (for broader context).
+
+## Execution Flow
+
+### Step 1: DECOMPOSE
+
+If starting from "defined" phase (no subtasks yet):
+
+1. Run `bloon decompose <parent-id> --execute --json`
+2. Parse the JSON output to get created subtask IDs and their titles
+3. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
+4. Proceed to classification
+
+If subtasks already exist (resuming from "decomposed" or "in_progress"), skip this step.
+
+### Step 2: CLASSIFY SUBTASKS
+
+Examine each subtask title to determine which agent should handle it. This is a heuristic classification:
+
+| Keywords in title | Agent type | When to use |
+|------------------|-----------|-------------|
+| "research", "investigate", "explore", "analyze", "understand" | research-agent | Gathering context, reading code, understanding existing patterns |
+| "design", "spec", "specification", "architecture", "technical plan" | design-agent | Creating technical specifications and design documents |
+| "audit", "review", "verify" | audit-agent | Reviewing implementation against spec |
+| Everything else | impl-agent | Code changes, tests, documentation, configuration |
+
+The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
+
+**Important:** Do NOT assign the audit-agent to regular subtasks. Audit is injected as a synthetic step in POST-EXECUTION after all other subtasks complete.
+
+### Step 3: EXECUTION LOOP
+
+For each subtask, in queue order:
+
+**3a. Get next task**
+
+Use `bloon queue next --json` to get the next unblocked subtask. If queue is empty or exhausted, proceed to POST-EXECUTION.
+
+**3b. Load context**
+
+Gather inputs for the agent:
+- The subtask itself: `bloon show <subtask-id> --json`
+- The parent task context: title, done_when, project
+- Predecessor artifacts: read completion notes from done subtasks to find `/tmp/<id>-*.ext` paths. Verify the files still exist before passing to agents.
+- For impl subtasks after a design subtask: pass the design-spec artifact path
+- For impl subtasks after a research subtask: pass the research artifact path
+
+**3c. Spawn agent**
+
+Use the Task tool to spawn the appropriate agent. The prompt should include:
+- The subtask description and success criteria
+- The parent task's done_when for overall context
+- Paths to predecessor artifacts (research.json, design-spec.md, etc.)
+- The project's codebase location
+
+Agent file references are in `skills/execute/agents/`. Each agent has specific output format requirements documented in its .md file.
+
+**Agent spawn parameters:**
+
+| Agent | subagent_type | model |
+|-------|--------------|-------|
+| research-agent | research-agent | sonnet |
+| design-agent | design-agent | opus |
+| impl-agent | impl-agent | opus |
+| audit-agent | audit-agent | sonnet |
+
+**3d. Process result**
+
+When the agent returns:
+1. Read the artifact it produced (path returned in agent output)
+2. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>"`
+3. Notify: `say "<type> complete for <subtask title>"`
+4. Loop back to 3a for next subtask
+
+**3e. Handle agent failure**
+
+If an agent returns blocked or failed:
+1. Record the issue: `bloon comment <subtask-id> "Agent failed: <reason>"`
+2. If retryable: spawn a NEW agent (never resume) with failure context
+3. If blocked on external dependency: pause and ask user for guidance
+4. After 2 failed attempts on same subtask: pause and present the issue to user
+
+### Step 4: POST-EXECUTION
+
+After all subtasks from done_when are complete:
+
+**4a. Synthetic audit**
+
+Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`
+
+Spawn the audit-agent with:
+- The design-spec artifact (if one was produced by a design subtask)
+- The parent task's done_when criteria (as the "spec" if no formal design-spec)
+- The git diff of all changes: `git diff <base>..HEAD`
+- Test results: run the project's test command and capture output
+- Do NOT pass any implementation agent reasoning or progress notes (blind review)
+
+**4b. Handle audit result**
+
+If PASS:
+- Run pre-push checks if the project has them (check project-config.yaml or AGENTS.md for lint/test commands)
+- Mark audit subtask done
+- Mark parent task done: `bloon done <parent-id> --note "All criteria met. Audit passed."`
+- Notify: `say "Task complete. Audit passed."`
+
+If FAIL:
+- Present audit findings to user
+- Ask: "The audit found N issues. Fix them and re-audit, or mark complete anyway?"
+- If fix: create new subtasks for each critical issue, add to queue, return to EXECUTION LOOP
+- If proceed: mark audit done with note, mark parent done with caveat
+
+## Artifact Naming Convention
+
+All artifacts go to `/tmp/` with the task ID prefix for auto-attachment by the artifact watcher daemon.
+
+```
+/tmp/<subtask-id>-research.json        # Research agent output
+/tmp/<subtask-id>-design-spec.md       # Design agent output
+/tmp/<subtask-id>-impl-report.json     # Implementation agent report
+/tmp/<parent-id>-audit.md              # Audit agent output (attaches to parent)
+```
+
+The artifact watcher daemon automatically attaches files from `/tmp/` that contain a bloon task ID in their filename. No manual attachment needed.
+
+**Artifact discovery on resume:** When resuming after context exhaustion, read the `--note` on each completed subtask. The note contains the artifact path. Verify the file exists before passing to subsequent agents.
+
+## Error Recovery
+
+### Context Exhaustion
+
+Context exhaustion is the primary failure mode. Recovery is natural because the bloon task tree IS the state:
+
+1. Parent task still has subtasks with accurate status
+2. Completed subtasks have notes with artifact paths
+3. Queue position persists across sessions
+4. Git commits persist on the branch
+5. Artifacts persist in `/tmp/` (until system restart)
+
+**Recovery flow:**
+- `/start` detects the focused task or queue position
+- User says `/execute` (or AI recognizes the task needs it)
+- Entry algorithm routes to "in_progress" (some done, some open)
+- Orchestrator reads completion notes from done subtasks to recover artifact paths
+- Spawns NEW agent for the current subtask with accumulated artifacts
+- Continues from where it left off
+
+### Agent Failure
+
+**Never resume agents. Always spawn new ones.**
+
+If a spawned agent fails:
+1. Read any artifacts it produced before failing
+2. Record in a comment: `bloon comment <subtask-id> "Agent attempt failed: <reason>"`
+3. Spawn a NEW agent with the failure context added to the prompt
+4. If 2 consecutive failures: pause and ask user
+
+### Missing Artifacts
+
+If `/tmp/` files are cleaned up (system restart):
+- Attachment records in bloon still exist (the watcher already attached them)
+- Use `bloon attachment show <hash>` to recover content
+- If attachments also missing: reconstruct from git commits (code is there) and bloon comments (summaries are there)
+- For research artifacts: re-run research agent if needed
+
+## Scope Change
+
+If during execution the AI discovers the done_when criteria are incomplete or wrong:
+
+1. Pause execution
+2. Present findings: "While implementing, I discovered X. The done_when should also include Y."
+3. Wait for user approval
+4. If approved: `bloon edit <parent-id> --done-when "<updated criteria>"`
+5. Regenerate subtasks: `bloon decompose <parent-id> --refresh --execute`
+6. Re-queue: `bloon queue add --from-subtasks <parent-id>`
+7. Resume execution loop
+
+## Notifications
+
+Use `say` for audio notifications at key milestones:
+- After research subtask completes: `say "Research complete for <task title>"`
+- After design subtask completes: `say "Design spec ready"`
+- After all implementation subtasks: `say "Implementation complete. Running audit."`
+- After audit passes: `say "Audit passed. Task complete."`
+- After audit fails: `say "Audit found issues. Review needed."`
+
+## Critical Invariants
+
+1. **Never resume subagents.** If a subagent fails, spawn a new one with filesystem artifacts.
+2. **Never accumulate implementation context.** Pass artifacts via `/tmp/` files, not conversation history.
+3. **Blind audit.** The audit agent never sees implementation reasoning or progress notes.
+4. **Definition gate already passed.** `/execute` assumes done_when is approved. Do not re-validate criteria.
+5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
+6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
+7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
+
+## Integration with /mission
+
+The `/mission` skill (multi-worktree orchestrator) reads task progress from bloon, not from filesystem state:
+
+- Mission queries: `bloon show <task-id> --json` for phase, `bloon subtasks <task-id> --json` for N/M progress
+- No `/tmp/workflow-*/` directories to poll
+- Worktree assignment is tracked in mission's `current-mission.yaml`, not in bloon
+
+This means `/execute` works transparently with `/mission` - no special integration needed. Mission sees subtask completion progress in real-time via bloon queries.
+
+## Example Walkthrough
+
+Given task bl-100 with done_when:
+```
+- Research: understand current search implementation and FTS5 capabilities
+- Design: specify new index schema and migration plan
+- Implement FTS5 index on tags column
+- Add migration script
+- Tests pass with new index, search under 100ms for 500+ results
+```
+
+```
+/execute bl-100
+
+1. DECOMPOSE
+   bloon decompose bl-100 --execute --json
+   -> Creates bl-101 through bl-105
+   bloon queue add --from-subtasks bl-100
+
+2. CLASSIFY
+   bl-101 "Research..." -> research-agent
+   bl-102 "Design..." -> design-agent
+   bl-103 "Implement FTS5..." -> impl-agent
+   bl-104 "Add migration..." -> impl-agent
+   bl-105 "Tests pass..." -> impl-agent
+
+3. EXECUTION LOOP
+   bl-101: Spawn research-agent -> /tmp/bl-101-research.json
+   say "Research complete"
+   bloon done bl-101 --note "Artifact: /tmp/bl-101-research.json"
+
+   bl-102: Spawn design-agent (input: research.json) -> /tmp/bl-102-design-spec.md
+   say "Design spec ready"
+   bloon done bl-102 --note "Artifact: /tmp/bl-102-design-spec.md"
+
+   bl-103: Spawn impl-agent (input: design-spec.md + research.json) -> commits
+   bloon done bl-103 --note "FTS5 index added. Artifact: /tmp/bl-103-impl-report.json"
+
+   bl-104: Spawn impl-agent (input: design-spec.md) -> commits
+   bloon done bl-104 --note "Migration script created"
+
+   bl-105: Spawn impl-agent -> commits + test results
+   bloon done bl-105 --note "All tests passing, <50ms search time"
+
+4. POST-EXECUTION
+   bloon add "Audit implementation" -p search --parent bl-100
+   Spawn audit-agent (input: design-spec.md + git diff + test output)
+   -> /tmp/bl-100-audit.md: PASS
+
+   bloon done bl-100 --note "All criteria met. Audit passed."
+   say "Task complete. Audit passed."
+```
