@@ -443,6 +443,38 @@ bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 bloon move bl-xxxx otherproject        # Move to different project (ID changes)
 ```
 
+### Keeping descriptions current (description vs comments)
+
+Task descriptions are loaded at session start via `bloon show` and `bloon context`. Comments may be lost during context compaction. This has a critical implication:
+
+**When the intent or approach of a task fundamentally changes, update the description, not just add a comment.**
+
+Comments are appropriate for incremental progress notes, checkpoints, and context that supplements the description. But if the core understanding of what a task is about has shifted, the description must reflect that, because the next session (or a new agent) will read the description to understand the task and may never see buried comments.
+
+**Update the description when:**
+- The task's goal or scope has changed ("build regex classifier" becomes "build AI-driven classifier")
+- The approach was rejected and a new one chosen
+- Key constraints or requirements were discovered that redefine the work
+- The original description is now misleading about what needs to happen
+
+**Use comments when:**
+- Logging progress checkpoints ("completed phase 1, starting phase 2")
+- Adding supplementary context that doesn't change the core intent
+- Recording decisions that inform but don't redefine the task
+- Noting blockers or dependencies discovered during work
+
+**Example:**
+```bash
+# Task was "Build regex-based file classifier"
+# User explicitly redirected to AI-driven approach
+
+# WRONG: comment gets lost in compaction
+bloon comment bl-xxx "User wants AI classification, not regex scripts"
+
+# RIGHT: description survives across sessions
+bloon edit bl-xxx --description "Build AI-driven file classifier that reads each document individually and makes classification decisions using LLM. Do NOT use regex/heuristic scripts. Each file should be reviewed for domain, type, owner, and proper filename."
+```
+
 ### Task hierarchy (roadmap/tree)
 
 Display tasks in a hierarchical tree with status icons and external references.
