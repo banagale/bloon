@@ -360,31 +360,27 @@ bloon sync github -p contextify --repo banagale/contextify
 
 ### For AI skill authors
 
-When the following improvements are implemented, update the bloon skill:
+All improvements below are now documented in the `/bloon` SKILL.md. The skill covers all 82 commands/subcommands.
 
-| Improvement | Skill impact |
-|-------------|--------------|
-| `-q` / `--ids-only` | Use for batch operations |
-| Bulk `done` | Simplify multi-task completion |
-| `--dry-run` | Add to dangerous operation warnings |
-| `stats` command | Use in status reports |
-| `tree` command | Use for hierarchy display |
+### Implementation Status
 
-### Versioning
-
-Track which version implements each feature:
-
-| Feature | Target Version | Status | Priority |
-|---------|----------------|--------|----------|
-| `--done-when` field | v1.1 | Proposed | P0 |
-| `audit` command | v1.1 | Proposed | P0 |
-| `--tag` alias | v1.1 | Proposed | P2 |
-| `-q` flag | v1.1 | Proposed | P1 |
-| `--bulk` add/done | v1.1 | Proposed | P1 |
-| `--dry-run` | v1.1 | Proposed | P2 |
-| `import-todos` | v2.0 | Planned | P1 |
-| `export` | v2.0 | Planned | P1 |
-| `stats` | v2.0 | Proposed | P2 |
-| `tree` | v2.0 | Proposed | P2 |
-| Session metadata | v2.0 | Proposed | P1 |
-| Linear sync | v3.0+ | Future | P3 |
+| Feature | Status | Notes |
+|---------|--------|-------|
+| `--done-when` field | **Implemented** | Schema column, CLI flag on add/edit, decompose uses it |
+| `audit` command | **Implemented** | `bloon audit -p PROJECT [--json]` |
+| `--tag` alias | Not implemented | Use `--tags` (plural) |
+| `-q` / `--ids-only` flag | **Implemented** | On list, ready, blocked, search |
+| `bulk-add` | **Implemented** | `bloon bulk-add` from stdin JSON |
+| `bulk done` | **Implemented** | `bloon done bl-1 bl-2 bl-3` (variadic) |
+| `--dry-run` | **Implemented** | On done, delete, decompose, bootstrap |
+| `import-todos` | Superseded | `bloon bootstrap --scan` scans project docs |
+| `export` (markdown/csv) | **Implemented** | `bloon list --format md/csv/json` |
+| `stats` command | **Implemented** | `bloon stats [-p PROJECT] [--json]` |
+| `tree` command | **Implemented** | `bloon tree` / `bloon roadmap` |
+| Session metadata | **Implemented** | `created_in_session` field, hooks auto-capture |
+| Linear sync | **Implemented** | `bloon sync`, `bloon shadow`, external_pm module |
+| Task templates | Not implemented | |
+| Due date queries | **Partially** | `--due-within` exists, no `--overdue` or `--due-today` |
+| Task links | **Implemented** | `bloon link`/`unlink` with blocks/duplicates/relates-to/spawned-from |
+| Watch mode | Not implemented | |
+| Git hooks | **Implemented** | `bloon hooks install [--global]` |
