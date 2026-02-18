@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "/autopilot", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria (post-definition-gate).
+description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria (post-definition-gate).
 ---
 
 # Execute Skill
@@ -16,7 +16,6 @@ The escort pattern (in `/bloon` SKILL.md) handles idea-to-definition-gate. This 
 ## Trigger Phrases
 
 - `/execute` or `/execute bl-XXX`
-- `/autopilot` (backward compatibility)
 - "execute this task"
 - "drive this to completion"
 - "implement end to end"
