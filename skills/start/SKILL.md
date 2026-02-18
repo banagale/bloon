@@ -197,7 +197,11 @@ If `focus.task_id` is set (from `$REPO_ROOT/.claude/current-task`) and `focus.ta
 2. **Pre-flight checks:**
    - If `status` is "done": "Task {id} is already completed. Clearing focus." Run `bloon unfocus`, fall through to Suggest.
    - If `blocked_by` is non-empty (array of task IDs with open status): select the first blocker that is itself open and not blocked as TARGET_TASK. Message: "Task {id} is blocked by {blocker_id}. Working on blocker first." If all blockers are themselves blocked or done, fall through to Suggest. (Deterministic, no prompt needed.)
-   - **Stale focus check (priority-aware, workday-aware):** Check if the focused task is stale using these thresholds: P0 = 24h, P1 = 48h (skips weekends), P2 = 7 days, P3 = 14 days. Weekends don't count against P1 tasks (a task worked on Friday is NOT stale Monday morning). If stale: Show warning "Task {id} (P{priority}) last updated {time_ago}, exceeds {threshold} threshold." Use `suggestions` from the JSON (take the first 3) and present alternatives: "Resuming {id}, but you may also want to consider: {suggestion_1}, {suggestion_2}." Default: resume the stale task.
+   - **Stale focus check (priority-aware, workday-aware):** Check if the focused task is stale using these thresholds: P0 = 24h, P1 = 48h (skips weekends), P2 = 7 days, P3 = 14 days. Weekends don't count against P1 tasks (a task worked on Friday is NOT stale Monday morning). If stale:
+     - **P0 tasks:** Always show the warning (urgent = always surface), regardless of alternatives.
+     - **P1-P3 tasks:** Only show the staleness warning if there are meaningful alternatives in `suggestions`. If `suggestions` is empty or all suggestions are lower priority than the current task, silently resume without the warning (the user would work on it anyway, so the warning is just noise).
+     - **When warning is shown:** "Task {id} (P{priority}) last updated {time_ago}, exceeds {threshold} threshold." Use `suggestions` from the JSON (take the first 3) and present alternatives: "Resuming {id}, but you may also want to consider: {suggestion_1}, {suggestion_2}." Default: resume the stale task.
+     - **When warning is suppressed:** Just resume normally. The staleness is noted internally but not surfaced as noise.
 3. If pre-flight passes (not done, not blocked): focused task becomes TARGET_TASK.
 
 **Suggest: No queue, no focus**
