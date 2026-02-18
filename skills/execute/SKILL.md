@@ -34,7 +34,7 @@ Before starting, verify:
 
 ## Entry Point Algorithm
 
-Load the task state using `bloon show <id> --json`. If the task has subtasks, also load them with `bloon subtasks <id> --json` (or check the `subtask_count` field). Then route based on inferred phase:
+Load the task state using `bloon show <id> --json`. The JSON includes a `phase` field (computed by `infer_phase()`). Use `phase` as the primary routing key. If subtask details are needed, load with `bloon subtasks <id> --json`.
 
 ### Phase Routing
 
@@ -81,22 +81,25 @@ Examine each subtask title to determine which agent should handle it. This is a 
 
 | Keywords in title | Agent type | When to use |
 |------------------|-----------|-------------|
-| "research", "investigate", "explore", "analyze", "understand" | research-agent | Gathering context, reading code, understanding existing patterns |
-| "design", "spec", "specification", "architecture", "technical plan" | design-agent | Creating technical specifications and design documents |
-| "audit", "review", "verify" | audit-agent | Reviewing implementation against spec |
-| Everything else | impl-agent | Code changes, tests, documentation, configuration |
+| "research", "investigate", "explore", "analyze", "understand", "debug", "triage", "root cause", "benchmark", "profile" | research-agent | Gathering context, reading code, understanding existing patterns |
+| "design", "spec", "specification", "architecture", "technical plan", "rfc", "proposal", "interface" | design-agent | Creating technical specifications and design documents |
+| Everything else (including "verify", "review", "test") | impl-agent | Code changes, tests, documentation, verification, configuration |
 
 The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
 
-**Important:** Do NOT assign the audit-agent to regular subtasks. Audit is injected as a synthetic step in POST-EXECUTION after all other subtasks complete.
+**Important:** The audit-agent is NEVER assigned via classification. It is only used as a synthetic step in POST-EXECUTION. Subtasks with words like "verify" or "review" go to impl-agent.
 
 ### Step 3: EXECUTION LOOP
 
 For each subtask, in queue order:
 
-**3a. Get next task**
+**3a. Get next subtask for this parent**
 
-Use `bloon queue next --json` to get the next unblocked subtask. If queue is empty or exhausted, proceed to POST-EXECUTION.
+Use `bloon queue list --json` and select the first item where `parent_id == <parent-id>` and status is open and not blocked. Do not use `bloon queue next` directly, as it may return unrelated queued work.
+
+If no eligible subtask is found in the queue, fall back to `bloon subtasks <parent-id> --json` and pick the first open, unblocked subtask in creation order. If neither source has eligible work, proceed to POST-EXECUTION.
+
+Only execute subtasks belonging to the parent epic. Never execute unrelated queued work during an `/execute` run.
 
 **3b. Load context**
 
@@ -113,7 +116,7 @@ Use the Task tool to spawn the appropriate agent. The prompt should include:
 - The subtask description and success criteria
 - The parent task's done_when for overall context
 - Paths to predecessor artifacts (research.json, design-spec.md, etc.)
-- The project's codebase location
+- The project's codebase location (use `bloon project list --json` to get the registered path, or use cwd)
 
 Agent file references are in `skills/execute/agents/`. Each agent has specific output format requirements documented in its .md file.
 
@@ -150,12 +153,15 @@ After all subtasks from done_when are complete:
 
 Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`
 
-Spawn the audit-agent with:
+**Audit has its own input assembly. Do NOT reuse Step 3b's generic context gathering.**
+
+Allowed inputs for audit-agent (exhaustive list):
 - The design-spec artifact (if one was produced by a design subtask)
 - The parent task's done_when criteria (as the "spec" if no formal design-spec)
-- The git diff of all changes: `git diff <base>..HEAD`
+- The git diff of all changes: `git diff "$(git merge-base origin/main HEAD)"..HEAD` (requires clean working tree; if `origin/main` doesn't exist, use `main` as fallback)
 - Test results: run the project's test command and capture output
-- Do NOT pass any implementation agent reasoning or progress notes (blind review)
+
+**Never pass to audit-agent:** impl-report.json files, bloon checkpoints, bloon comments, completion notes, or any implementation agent reasoning. This enforces blind review.
 
 **4b. Handle audit result**
 
@@ -182,9 +188,18 @@ All artifacts go to `/tmp/` with the task ID prefix for auto-attachment by the a
 /tmp/<parent-id>-audit.md              # Audit agent output (attaches to parent)
 ```
 
-The artifact watcher daemon automatically attaches files from `/tmp/` that contain a bloon task ID in their filename. No manual attachment needed.
+The artifact watcher daemon automatically attaches files from `/tmp/` that contain a bloon task ID in their filename. However, the daemon runs on a 5-minute cadence, so for critical artifacts (design-spec, audit), attach immediately after creation:
 
-**Artifact discovery on resume:** When resuming after context exhaustion, read the `--note` on each completed subtask. The note contains the artifact path. Verify the file exists before passing to subsequent agents.
+```
+bloon attachment add <design-subtask-id> /tmp/<design-subtask-id>-design-spec.md
+bloon attachment add <parent-id> /tmp/<parent-id>-audit.md
+```
+
+Note: the audit artifact attaches to the **parent task** (not the audit subtask) since it's the parent's overall audit report. This matches the naming convention (`/tmp/<parent-id>-audit.md`).
+
+Duplicate attachment is safe (bloon deduplicates by content hash). This ensures the artifact survives `/tmp/` cleanup even if the daemon hasn't swept yet.
+
+**Artifact discovery on resume:** When resuming after context exhaustion, read the `--note` on each completed subtask. The note contains the artifact path. Verify the file exists before passing to subsequent agents. If the file is missing, recover via `bloon attachment list <subtask-id> --json` and `bloon attachment export <hash> /tmp/<filename>` to restore it.
 
 ## Error Recovery
 
@@ -219,10 +234,10 @@ If a spawned agent fails:
 ### Missing Artifacts
 
 If `/tmp/` files are cleaned up (system restart):
-- Attachment records in bloon still exist (the watcher already attached them)
-- Use `bloon attachment show <hash>` to recover content
-- If attachments also missing: reconstruct from git commits (code is there) and bloon comments (summaries are there)
-- For research artifacts: re-run research agent if needed
+1. Check bloon attachments: `bloon attachment list <subtask-id> --json` to find the hash
+2. Export to restore: `bloon attachment export <hash> /tmp/<subtask-id>-<type>.<ext>`
+3. If no attachment exists (daemon didn't sweep before cleanup): reconstruct from git commits (code changes are there) and bloon comments (summaries are there)
+4. For research/design artifacts with no attachment: re-run the producing agent
 
 ## Scope Change
 
@@ -238,7 +253,7 @@ If during execution the AI discovers the done_when criteria are incomplete or wr
 
 ## Notifications
 
-Use `say` for audio notifications at key milestones:
+Use `say` for audio notifications at key milestones (macOS only; skip if `say` is not available):
 - After research subtask completes: `say "Research complete for <task title>"`
 - After design subtask completes: `say "Design spec ready"`
 - After all implementation subtasks: `say "Implementation complete. Running audit."`
