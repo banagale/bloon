@@ -93,6 +93,12 @@ Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> A
 - Do NOT skip the approval gate for complex tasks - the human must confirm criteria
 - Do NOT require the user to run CLI commands - the AI handles all bloon operations
 
+### Full execution: /execute skill
+
+For complex multi-phase work (3+ done_when items), use the `/execute` skill after the definition gate. It decomposes the task, classifies subtasks, and delegates each to a specialized agent (research, design, implementation, audit). The bloon task tree is the state machine - no separate state files.
+
+Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
+
 ## Workflow Guide
 
 This is the standard cycle for working with bloon. Follow this order:
