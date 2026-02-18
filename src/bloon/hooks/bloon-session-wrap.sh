@@ -39,7 +39,7 @@ find_current_task() {
     return 1
 }
 
-TASK_ID=$(find_current_task)
+TASK_ID=$(find_current_task) || true
 if [ -z "$TASK_ID" ]; then
     # No task focused, nothing to do
     exit 0
