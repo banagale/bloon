@@ -94,6 +94,32 @@ bloon decompose <task> --execute              # Create subtasks
 bloon decompose <task> --refresh --execute    # Regenerate pending, preserve completed
 bloon decompose <task> --define '- A\n- B'    # Set done_when then decompose
 bloon decompose <task> --json                 # Machine-readable output
+
+# Work queue (persists across context loss)
+bloon queue add <task>               # Add task to end of queue
+bloon queue add <task> --top         # Add at front of queue
+bloon queue set <id1> <id2> <id3>    # Replace entire queue (atomic)
+bloon queue list                     # Show queue in order
+bloon queue next                     # Get next unblocked task
+bloon queue remove <task>            # Remove from queue
+bloon queue move <task> <position>   # Reorder within queue
+bloon queue clear                    # Clear entire queue
+
+# Task suggestions
+bloon suggest                        # Top 5 candidates for current project
+bloon suggest --global               # Across all projects
+bloon suggest --limit 3 --json       # JSON output for AI parsing
+
+# Task audit
+bloon audit -p <project>             # Check for quality issues (missing done_when, stale, etc.)
+bloon audit -p <project> --json      # JSON output for CI integration
+
+# Hooks (Claude Code integration)
+bloon hooks install                  # Configure hooks in settings.json
+bloon hooks install --global         # Install to ~/.claude/ for all projects
+bloon hooks status                   # Check installation status
+bloon hooks list                     # List available hooks
+bloon hooks check                    # Validate hook configuration
 ```
 
 ## Work Alignment
