@@ -1226,6 +1226,8 @@ For projects with external PM (Linear/GitHub):
 bloon init --status in_progress    # Sync issues assigned to you
 ```
 
+After initialization, tasks follow the lifecycle: **Captured** (just a title) -> **Research** (has context) -> **Defined** (has done_when criteria) -> **Decomposed** (subtasks created) -> **In Progress** -> **Done**. The AI escorts ideas through this lifecycle, with the only required human input being approval of done_when criteria at the definition gate. See the "Lifecycle Escort" section above and `docs/task-lifecycle.md` for details.
+
 ## Linear/External PM Sync
 
 Sync shadows with external PM systems:
@@ -1430,6 +1432,18 @@ Use `/triage` or `/triage PROJECT` to review and clean up task backlogs:
 Analyzes open tasks and recommends: DELETE, MERGE, REPRIORITIZE, DEFER, CLARIFY, or KEEP.
 
 Trigger phrases: "clean up tasks", "review my backlog", "too many open issues", "groom the backlog"
+
+## Task State Operations
+
+```bash
+bloon archive bl-xxxx              # Hide from normal queries (still in DB)
+bloon reopen bl-xxxx               # Reopen a completed task
+bloon delete bl-xxxx --force       # Permanently delete (requires --force)
+bloon delete bl-xxxx --dry-run     # Preview deletion
+bloon verify --attachments         # Check data integrity
+bloon verify --attachments --json  # JSON output
+bloon phases bl-xxxx               # List phase subtasks (alias for subtasks --phases-only)
+```
 
 ## Version Info
 
