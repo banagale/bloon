@@ -26,6 +26,7 @@ from bloon.cli.common import (
     get_current_task,
     get_db,
     get_git_context,
+    infer_phase,
     normalize_datetime,
     parse_date,
     parse_due_within,
@@ -67,6 +68,7 @@ from bloon.db import (
     get_task,
     get_task_aliases,
     get_task_attachments,
+    get_tasks_with_children,
     is_blocked_by_task,
     list_tasks,
     move_task,
@@ -497,6 +499,12 @@ def bulk_add(project, prefix, json_output):
 @click.option("--count", is_flag=True, help="Only show count")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option(
+    "--phase",
+    "phase_filter",
+    type=click.Choice(["captured", "research", "defined", "decomposed", "in_progress", "done"]),
+    help="Filter by lifecycle phase",
+)
+@click.option(
     "--sort",
     "sort_spec",
     default="newest",
@@ -525,6 +533,7 @@ def list_cmd(
     quiet,
     count,
     limit,
+    phase_filter,
     sort_spec,
 ):
     """List tasks.
@@ -654,6 +663,18 @@ def list_cmd(
         parent_ids = {t["parent_id"] for t in tasks if t["parent_id"]}
         tasks = [t for t in tasks if t["id"] not in parent_ids]
 
+    # Compute phases for filtering and output
+    task_ids = [t["id"] for t in tasks]
+    parents_with_children = get_tasks_with_children(conn, task_ids)
+    task_phases = {
+        t["id"]: infer_phase(t, has_subtasks=t["id"] in parents_with_children)
+        for t in tasks
+    }
+
+    # Filter by phase if requested
+    if phase_filter:
+        tasks = [t for t in tasks if task_phases[t["id"]] == phase_filter]
+
     # Apply limit if specified
     if limit > 0:
         tasks = tasks[:limit]
@@ -669,7 +690,7 @@ def list_cmd(
 
     # Handle different output formats
     if output_format == "json":
-        output = [task_to_dict(t) for t in tasks]
+        output = [task_to_dict(t, phase=task_phases.get(t["id"])) for t in tasks]
         click.echo(json.dumps(output, indent=2))
         return
 
@@ -1082,7 +1103,8 @@ def show(task_id, json_output, full):
     comments = get_comments(conn, actual_id)
 
     if json_output:
-        output = task_to_dict(task, refs, attachments, comments)
+        phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
+        output = task_to_dict(task, refs, attachments, comments, phase=phase)
         output["subtasks"] = [task_to_dict(s) for s in subtasks]
         output["links"] = links
         # Add progress info
@@ -1115,6 +1137,8 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
+    console.print(f"[bold]Phase:[/bold]    {phase}")
     console.print(f"[bold]Priority:[/bold] P{task['priority']}")
 
     if task["due"]:
@@ -2367,6 +2391,96 @@ def assess_clarity(item: dict) -> str:
     return "vague"
 
 
+def _decompose_guidance(conn, task: dict, task_id: str, json_output: bool):
+    """Output guidance when decompose is called on a task without done_when."""
+    comments = get_comments(conn, task_id)
+    phase = infer_phase(task)
+    # Comments indicate research activity even without a description
+    if phase == "captured" and comments:
+        phase = "research"
+
+    context_pieces = []
+    if task.get("description"):
+        context_pieces.append(task["description"])
+    for c in comments[:5]:
+        context_pieces.append(c["body"])
+
+    if json_output:
+        guidance = {
+            "status": "needs_definition",
+            "task_id": task_id,
+            "title": task["title"],
+            "phase": phase,
+            "has_description": bool(task.get("description")),
+            "has_comments": bool(comments),
+            "comment_count": len(comments),
+            "context": context_pieces if context_pieces else None,
+            "guidance": _build_guidance_text(phase, task_id),
+            "suggested_actions": _build_suggested_actions(phase, task_id),
+        }
+        click.echo(json.dumps(guidance, indent=2))
+    else:
+        console.print(
+            f"\n[bold]{task_id}:[/bold] {task['title']}  "
+            f"[yellow]NEEDS DEFINITION[/yellow]"
+        )
+        console.print(f"[dim]Lifecycle phase: {phase}[/dim]\n")
+
+        if context_pieces:
+            console.print("[bold]Available context:[/bold]")
+            for piece in context_pieces:
+                for line in piece.split("\n")[:3]:
+                    console.print(f"  [dim]{line}[/dim]")
+            console.print()
+
+        console.print("[bold]Next steps:[/bold]")
+        for step in _build_guidance_text(phase, task_id).split("\n"):
+            if step.strip():
+                console.print(f"  {step}")
+        console.print()
+
+
+def _build_guidance_text(phase: str, task_id: str) -> str:
+    """Build phase-appropriate guidance text."""
+    if phase == "captured":
+        return (
+            f"This task has no context yet. Before defining done_when criteria:\n"
+            f"1. Research what this task involves\n"
+            f"2. Add findings: bloon comment {task_id} \"Research: ...\"\n"
+            f"3. Define criteria: bloon decompose {task_id} "
+            f"--define '- criterion 1\\n- criterion 2'"
+        )
+    else:  # research phase - has some context
+        return (
+            f"This task has context but needs concrete done_when criteria.\n"
+            f"Review the context above, then:\n"
+            f"  bloon decompose {task_id} "
+            f"--define '- criterion 1\\n- criterion 2'"
+        )
+
+
+def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
+    """Build structured suggested actions for JSON output."""
+    actions = []
+    if phase == "captured":
+        actions.append({
+            "action": "research",
+            "description": "Investigate what this task involves",
+            "command": f"bloon comment {task_id} \"Research: ...\"",
+        })
+    actions.append({
+        "action": "define",
+        "description": "Set done_when criteria and decompose",
+        "command": f"bloon decompose {task_id} --define '- criterion 1\\n- criterion 2'",
+    })
+    actions.append({
+        "action": "set_done_when",
+        "description": "Set done_when directly (without decomposing)",
+        "command": f"bloon edit {task_id} --done-when '- criterion 1\\n- criterion 2'",
+    })
+    return actions
+
+
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--execute", is_flag=True, help="Create subtasks (default: preview)")
@@ -2374,8 +2488,12 @@ def assess_clarity(item: dict) -> str:
     "--refresh", is_flag=True,
     help="Regenerate: delete pending subtasks, preserve completed",
 )
+@click.option(
+    "--define", "define_criteria", default=None, type=str,
+    help="Set done_when criteria then decompose (e.g. '- criterion 1\\n- criterion 2')",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def decompose(task_id, execute, refresh, json_output):
+def decompose(task_id, execute, refresh, define_criteria, json_output):
     """Decompose a task's done_when into subtasks.
 
     Parses done_when criteria into individual items, assesses clarity,
@@ -2385,12 +2503,14 @@ def decompose(task_id, execute, refresh, json_output):
     Default: preview mode (shows what would be created)
     --execute: actually create subtasks
     --refresh: delete pending subtasks, regenerate from done_when
+    --define: set done_when criteria first, then decompose
 
     \b
     Examples:
         bloon decompose bl-123              # Preview
         bloon decompose bl-123 --execute    # Create subtasks
         bloon decompose bl-123 --refresh    # Regenerate pending
+        bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
         bloon decompose bl-123 --json       # Machine-readable
     """
     conn = get_db()
@@ -2407,22 +2527,15 @@ def decompose(task_id, execute, refresh, json_output):
     if task["id"] != task_id:
         task_id = task["id"]
 
+    # Handle --define: set done_when on the task, then proceed
+    if define_criteria:
+        update_task(conn, task_id, done_when=define_criteria)
+        task = get_task(conn, task_id)
+
     done_when = task.get("done_when")
     if not done_when:
-        if json_output:
-            click.echo(json.dumps({
-                "error": f"Task {task_id} has no done_when criteria",
-                "hint": "Set with: bloon edit {task_id} --done-when '...'",
-            }))
-        else:
-            console.print(
-                f"[red]Task {task_id} has no done_when criteria[/red]"
-            )
-            console.print(
-                f"[dim]Set with: bloon edit {task_id} "
-                f"--done-when '- criterion 1\\n- criterion 2'[/dim]"
-            )
-        sys.exit(1)
+        _decompose_guidance(conn, task, task_id, json_output)
+        return
 
     # Parse done_when into items
     items = parse_done_when(done_when)

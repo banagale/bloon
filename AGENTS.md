@@ -28,6 +28,14 @@ The CLI accepts common variations:
 
 But it won't guess ambiguous intent (no auto-creating projects, no fuzzy matching that could misfire). Input normalization happens at the boundary; canonical forms are stored and displayed.
 
+## Task Lifecycle
+
+Tasks move through phases: **Captured** (just a title) --> **Research** (has context, no criteria) --> **Defined** (has done_when) --> **Decomposed** (subtasks created) --> **In Progress** --> **Done**. Decomposition is an optional fork where the parent becomes an organizer and children start their own lifecycle.
+
+Bloon stores intent (done_when), AI generates execution (subtasks). Phase is inferred from state, not stored. Use `bloon list --phase captured` to find vague tasks, `--phase defined` for tasks ready to decompose.
+
+See `docs/task-lifecycle.md` for the full philosophy.
+
 ## Project Auto-Detection
 
 Most commands auto-detect the current project from `project-config.yaml` in the working directory (or ancestor dirs). This means running bloon from within a project directory scopes results automatically.
@@ -84,8 +92,48 @@ bloon unfocus                                 # Clear task focus
 bloon decompose <task>                        # Preview subtasks from done_when
 bloon decompose <task> --execute              # Create subtasks
 bloon decompose <task> --refresh --execute    # Regenerate pending, preserve completed
+bloon decompose <task> --define '- A\n- B'    # Set done_when then decompose
 bloon decompose <task> --json                 # Machine-readable output
+
+# Work queue (persists across context loss)
+bloon queue add <task>               # Add task to end of queue
+bloon queue add <task> --top         # Add at front of queue
+bloon queue set <id1> <id2> <id3>    # Replace entire queue (atomic)
+bloon queue list                     # Show queue in order
+bloon queue next                     # Get next unblocked task
+bloon queue remove <task>            # Remove from queue
+bloon queue move <task> <position>   # Reorder within queue
+bloon queue clear                    # Clear entire queue
+
+# Task suggestions
+bloon suggest                        # Top 5 candidates for current project
+bloon suggest --global               # Across all projects
+bloon suggest --limit 3 --json       # JSON output for AI parsing
+
+# Task audit
+bloon audit -p <project>             # Check for quality issues (missing done_when, stale, etc.)
+bloon audit -p <project> --json      # JSON output for CI integration
+
+# Hooks (Claude Code integration)
+bloon hooks install                  # Configure hooks in settings.json
+bloon hooks install --global         # Install to ~/.claude/ for all projects
+bloon hooks status                   # Check installation status
+bloon hooks list                     # List available hooks
+bloon hooks check                    # Validate hook configuration
 ```
+
+## Execution Skill (/execute)
+
+For complex multi-phase work (3+ done_when items), use `/execute bl-XXX` to drive a task to completion through specialized agent delegation. The skill:
+
+1. Decomposes the task into subtasks (via `bloon decompose --execute`)
+2. Classifies each subtask and spawns the appropriate agent (research, design, impl, audit)
+3. Uses the bloon task tree as the sole state machine (no state.json)
+4. Recovers naturally from context exhaustion (task tree + artifacts in /tmp/ persist)
+
+Use `/execute` after the definition gate (done_when is approved). For simple tasks, implement directly without the skill.
+
+See `skills/execute/SKILL.md` for full documentation.
 
 ## Work Alignment
 

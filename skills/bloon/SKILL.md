@@ -38,6 +38,67 @@ When a task is completed via `bloon done`, the CLI auto-advances focus:
 - Multi-session work that needs to survive context exhaustion
 - Breaking down an epic: `bloon queue add --from-subtasks bl-XXX`
 
+## Lifecycle Escort: From Idea to Implementation
+
+Users never run bloon commands directly. The AI operates bloon on their behalf. When a user expresses an idea, the AI escorts it through the task lifecycle to completion.
+
+### The definition gate
+
+The lifecycle has one required human decision: approving the success criteria (done_when). Everything before it is AI-driven research. Everything after it is AI-driven execution. The AI's job is to reach that gate as fast as possible, present clear criteria, and then execute autonomously.
+
+```
+INTERACTIVE                              AUTONOMOUS
+Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> AI: decompose, queue, execute, done
+```
+
+### How to escort
+
+**When the user expresses a vague idea** ("search is too slow", "we need dark mode", "auth is broken"):
+
+1. Create the task: `bloon add "<idea>" -p <project> --priority <inferred>`
+2. Research autonomously: read relevant code, check related tasks, explore the problem. Do NOT ask the user what to investigate - figure it out.
+3. Come back with proposed done_when criteria. Present them clearly:
+   > "Based on my research, here's what I think done looks like:
+   > - FTS5 index covers tags column
+   > - Search under 100ms for 500+ results
+   > - Existing tests pass with new index
+   >
+   > Want me to adjust anything?"
+4. On approval (or after adjustments): set done_when, decompose, queue subtasks, focus on first one, begin executing. No further input needed.
+
+**When the user has a clear feature request** ("add --limit to list"):
+
+1. Create the task. This is clear enough to propose criteria immediately - skip research.
+2. Propose done_when: "Done when --limit N truncates output on list/ready/blocked, with tests. Sound right?"
+3. On approval: implement directly (may not even need decomposition for simple tasks).
+
+**When the user provides a plan document or spec:**
+
+1. Create parent task with done_when extracted directly from the document.
+2. Quick confirmation: "Extracted these criteria from your plan: [list]. Creating subtasks now."
+3. Decompose, queue, execute.
+
+**When /start surfaces a captured or research-phase task:**
+
+1. Don't just list it - recognize it needs escorting.
+2. Check the phase: `bloon show <task> --json` and look at the `phase` field.
+3. If captured: "This is just a title. Let me research it and propose criteria."
+4. If research: "This has context but no success criteria. Let me propose what done looks like."
+5. Proceed with the escort from that point.
+
+### What NOT to do
+
+- Do NOT ask the user "what should the done_when be?" - that's the AI's job to propose
+- Do NOT leave captured tasks as-is and move on - escort them forward
+- Do NOT skip the approval gate for complex tasks - the human must confirm criteria
+- Do NOT require the user to run CLI commands - the AI handles all bloon operations
+
+### Full execution: /execute skill
+
+For complex multi-phase work (3+ done_when items), use the `/execute` skill after the definition gate. It decomposes the task, classifies subtasks, and delegates each to a specialized agent (research, design, implementation, audit). The bloon task tree is the state machine - no separate state files.
+
+Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
+
 ## Workflow Guide
 
 This is the standard cycle for working with bloon. Follow this order:
@@ -47,7 +108,7 @@ This is the standard cycle for working with bloon. Follow this order:
 | **Orient** (start of session) | `/start` runs the decision tree automatically |
 | **Triage** (clean up backlog) | `bloon ready` to see what's actionable, `/triage` for bulk cleanup |
 | **Pick work** | `bloon suggest` ranks candidates; `bloon queue set` to lock in a sequence |
-| **Decompose** | `bloon add "subtask" --parent bl-XXX`, then `bloon queue add --from-subtasks bl-XXX` |
+| **Decompose** | `bloon decompose bl-XXX` (preview), `bloon decompose bl-XXX --execute` (create subtasks) |
 | **Focus** | `bloon focus bl-XXX` (auto-set per Auto-Focus Rules in most cases) |
 | **Track progress** | `bloon checkpoint bl-XXX "status update"` during work |
 | **Complete** | `bloon done bl-XXX --note "what happened"` (auto-advances focus) |
@@ -388,6 +449,38 @@ bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 bloon move bl-xxxx otherproject        # Move to different project (ID changes)
 ```
 
+### Keeping descriptions current (description vs comments)
+
+Task descriptions are loaded at session start via `bloon show` and `bloon context`. Comments may be lost during context compaction. This has a critical implication:
+
+**When the intent or approach of a task fundamentally changes, update the description, not just add a comment.**
+
+Comments are appropriate for incremental progress notes, checkpoints, and context that supplements the description. But if the core understanding of what a task is about has shifted, the description must reflect that, because the next session (or a new agent) will read the description to understand the task and may never see buried comments.
+
+**Update the description when:**
+- The task's goal or scope has changed ("build regex classifier" becomes "build AI-driven classifier")
+- The approach was rejected and a new one chosen
+- Key constraints or requirements were discovered that redefine the work
+- The original description is now misleading about what needs to happen
+
+**Use comments when:**
+- Logging progress checkpoints ("completed phase 1, starting phase 2")
+- Adding supplementary context that doesn't change the core intent
+- Recording decisions that inform but don't redefine the task
+- Noting blockers or dependencies discovered during work
+
+**Example:**
+```bash
+# Task was "Build regex-based file classifier"
+# User explicitly redirected to AI-driven approach
+
+# WRONG: comment gets lost in compaction
+bloon comment bl-xxx "User wants AI classification, not regex scripts"
+
+# RIGHT: description survives across sessions
+bloon edit bl-xxx --description "Build AI-driven file classifier that reads each document individually and makes classification decisions using LLM. Do NOT use regex/heuristic scripts. Each file should be reviewed for domain, type, owner, and proper filename."
+```
+
 ### Task hierarchy (roadmap/tree)
 
 Display tasks in a hierarchical tree with status icons and external references.
@@ -559,6 +652,115 @@ bloon done bl-xxxx --note "Completed in commit abc123"
 # If task spawned follow-up work
 bloon add "Follow-up: address edge case" --priority 2 --tags followup
 ```
+
+### Decomposing tasks
+
+Break a task's `done_when` criteria into subtasks automatically:
+
+```bash
+# Preview what subtasks would be created
+bloon decompose bl-xxxx
+
+# Actually create the subtasks
+bloon decompose bl-xxxx --execute
+
+# Regenerate: delete pending subtasks, preserve completed, recreate from done_when
+bloon decompose bl-xxxx --refresh --execute
+
+# JSON output for parsing
+bloon decompose bl-xxxx --json
+```
+
+Each `done_when` item becomes a subtask with `parent_id` set. Items are assessed for clarity (clear vs vague). The duplicate guard prevents `--execute` if pending subtasks already exist; use `--refresh --execute` to regenerate.
+
+**Typical workflow:**
+1. Define criteria: `bloon edit bl-xxxx --done-when "- Feature works\n- Tests pass\n- Docs updated"`
+2. Preview: `bloon decompose bl-xxxx`
+3. Create: `bloon decompose bl-xxxx --execute`
+4. Queue subtasks: `bloon queue add --from-subtasks bl-xxxx`
+
+### Briefing to Execution Pipeline
+
+This is the end-to-end workflow for turning a plan document, technical briefing, or spec into executing bloon tasks. This is the most powerful bloon workflow.
+
+**Step 1: Create the epic from the document**
+
+Read the briefing/plan document and create a parent task with `done_when` extracted from the document's success criteria, deliverables, or requirements:
+
+```bash
+bloon add "Implement document ingestion CLI" -p myproject --priority 1 \
+  --done-when "- CLI accepts PDF/DOCX/TXT files
+- Files classified by domain
+- Metadata stored in SQLite
+- Full text indexed for search
+- Audit command shows history
+- Doctor command validates setup"
+```
+
+For bulk task creation from structured JSON (when the briefing defines multiple independent tasks):
+
+```bash
+# Create JSON with full task definitions including done_when
+cat > /tmp/tasks.json << 'EOF'
+[
+  {"title": "Build auth system", "priority": 1, "done_when": "- JWT tokens work\n- Refresh flow works\n- Tests pass"},
+  {"title": "Add search API", "priority": 2, "done_when": "- FTS5 index built\n- REST endpoint works"}
+]
+EOF
+bloon bootstrap --file /tmp/tasks.json --yes
+```
+
+**Step 2: Preview and decompose**
+
+```bash
+bloon decompose bl-100           # Preview subtasks with clarity assessment
+bloon decompose bl-100 --execute # Create the subtasks
+```
+
+If the task has no `done_when` yet (captured or research phase), decompose will tell you what phase it's in and what to do next instead of hard-stopping.
+
+**Step 3: Queue and start**
+
+```bash
+bloon queue add --from-subtasks bl-100  # Queue all subtasks
+# OR set a specific order:
+bloon queue set bl-101 bl-103 bl-102    # Custom sequence
+bloon focus bl-101                      # Start on first task
+```
+
+**Step 4: Execute with auto-advance**
+
+Work on each task. When done:
+```bash
+bloon done bl-101 --note "Schema migration working"
+# Focus auto-advances to next queued task (bl-103)
+```
+
+The parent (bl-100) tracks progress automatically. `/bloon-resume` picks up wherever you left off across sessions. `bloon show bl-100` shows subtask completion percentage.
+
+**One-shot version** (AI does it all in sequence):
+1. AI reads the briefing document
+2. `bloon add` with done_when extracted from the doc
+3. `bloon decompose --execute` to create subtasks
+4. `bloon queue add --from-subtasks` to queue them
+5. `bloon focus` on first subtask
+6. Begin implementation
+
+This is how pd-63 (13 subtasks) and pd-77 (10 subtasks) were executed successfully.
+
+### Querying by lifecycle phase
+
+Tasks can be filtered by their inferred lifecycle phase:
+
+```bash
+bloon list --phase captured       # Just titles, need research
+bloon list --phase research       # Have context, need done_when
+bloon list --phase defined        # Have done_when, ready to decompose
+bloon list --phase decomposed     # Broken into subtasks
+bloon list --phase in_progress    # Currently active
+```
+
+Phase is computed from task state (not stored). Useful for finding neglected ideas, tasks ready to work on, or tasks that need definition. See `docs/task-lifecycle.md` for the full philosophy.
 
 ### Triaging new work
 
@@ -1030,6 +1232,8 @@ For projects with external PM (Linear/GitHub):
 bloon init --status in_progress    # Sync issues assigned to you
 ```
 
+After initialization, tasks follow the lifecycle: **Captured** (just a title) -> **Research** (has context) -> **Defined** (has done_when criteria) -> **Decomposed** (subtasks created) -> **In Progress** -> **Done**. The AI escorts ideas through this lifecycle, with the only required human input being approval of done_when criteria at the definition gate. See the "Lifecycle Escort" section above and `docs/task-lifecycle.md` for details.
+
 ## Linear/External PM Sync
 
 Sync shadows with external PM systems:
@@ -1234,6 +1438,18 @@ Use `/triage` or `/triage PROJECT` to review and clean up task backlogs:
 Analyzes open tasks and recommends: DELETE, MERGE, REPRIORITIZE, DEFER, CLARIFY, or KEEP.
 
 Trigger phrases: "clean up tasks", "review my backlog", "too many open issues", "groom the backlog"
+
+## Task State Operations
+
+```bash
+bloon archive bl-xxxx              # Hide from normal queries (still in DB)
+bloon reopen bl-xxxx               # Reopen a completed task
+bloon delete bl-xxxx --force       # Permanently delete (requires --force)
+bloon delete bl-xxxx --dry-run     # Preview deletion
+bloon verify --attachments         # Check data integrity
+bloon verify --attachments --json  # JSON output
+bloon phases bl-xxxx               # List phase subtasks (alias for subtasks --phases-only)
+```
 
 ## Version Info
 
