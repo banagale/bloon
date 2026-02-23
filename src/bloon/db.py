@@ -1272,24 +1272,35 @@ def get_blocked_tasks(
     conn: sqlite3.Connection,
     project: str | None = None,
 ) -> list[dict]:
-    """Get blocked tasks."""
-    conditions = [
-        "status = 'open'",
-        "blocked_by IS NOT NULL",
-        "blocked_by != ''",
-    ]
-    params = []
+    """Get blocked tasks.
 
-    if project:
-        conditions.append("project = ?")
-        params.append(project)
+    Includes tasks blocked via:
+    1. blocked_by column (freeform strings or legacy task IDs)
+    2. task_links table (structured blocks links from open tasks)
+    """
+    project_filter = "AND t.project = ?" if project else ""
+    params: list[str] = [project, project] if project else []
 
-    where = " AND ".join(conditions)
+    query = f"""
+        SELECT t.* FROM tasks t
+        WHERE t.status = 'open'
+          AND (t.blocked_by IS NOT NULL AND t.blocked_by != '')
+          {project_filter}
 
-    cursor = conn.execute(
-        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC",
-        params,
-    )
+        UNION
+
+        SELECT t.* FROM tasks t
+        JOIN task_links tl ON tl.target_task_id = t.id
+        JOIN tasks blocker ON tl.source_task_id = blocker.id
+        WHERE t.status = 'open'
+          AND tl.link_type = 'blocks'
+          AND blocker.status = 'open'
+          {project_filter}
+
+        ORDER BY priority ASC, due ASC
+    """
+
+    cursor = conn.execute(query, params)
     return [dict(row) for row in cursor.fetchall()]
 
 
