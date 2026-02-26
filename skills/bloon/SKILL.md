@@ -99,6 +99,71 @@ For complex multi-phase work (3+ done_when items), use the `/execute` skill afte
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
 
+## Epic Intent Recognition
+
+When a user signals that tasks are growing beyond a single work item, recognize the intent and offer concrete structural options. This is a special case of the lifecycle escort.
+
+### Trigger signals
+
+**Scope overwhelm:**
+- "this is too big", "this got too large", "this is more than one task"
+
+**Grouping:**
+- "group these", "these belong together", "these are related", "these go together"
+
+**Structure declaration:**
+- "umbrella issue", "umbrella task", "make this an epic", "this should be an epic"
+- "parent task for these", "these should all be under X"
+
+**Decomposition:**
+- "break this down", "split this up", "this needs subtasks"
+
+### Structured response
+
+Do not just acknowledge the signal - respond with specific structural options:
+
+**Option A: Create a new parent (tasks exist but lack an organizer)**
+
+> "These look like they belong under an umbrella. I can create a parent and reparent them:
+> - New parent: 'X'
+> - Children: bl-NNN, bl-NNN, bl-NNN
+>
+> Should I set this up?"
+
+```bash
+bloon add "X" -p <project> --priority <inferred>
+bloon edit bl-NNN --parent bl-NEW   # repeat for each child
+```
+
+**Option B: Decompose a single large task into subtasks**
+
+> "bl-NNN sounds like an epic. I can break it into subtasks:
+> - <proposed subtask 1>
+> - <proposed subtask 2>
+>
+> Want me to create these under bl-NNN?"
+
+```bash
+bloon decompose bl-NNN --execute
+bloon queue add --from-subtasks bl-NNN
+```
+
+**Option C: Reparent tasks under an existing task**
+
+> "I can make bl-AAA, bl-BBB, and bl-CCC subtasks of bl-NNN (which already exists).
+> That gives you progress rollup on bl-NNN. Sound right?"
+
+```bash
+bloon edit bl-AAA --parent bl-NNN   # repeat for each
+```
+
+### Rules
+
+- Always offer a concrete structural option - never just say "yes, they could be grouped"
+- Show the proposed outcome (name the parent, list the children) before executing
+- Wait for confirmation before reparenting or creating structure
+- After creating structure, set focus on the parent for progress tracking
+
 ## Workflow Guide
 
 This is the standard cycle for working with bloon. Follow this order:
