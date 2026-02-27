@@ -75,14 +75,32 @@ def time(task_id, json_output):
 
 
 @main.command()
-@click.argument("task_id", type=TASK_ID)
+@click.argument("task_id", type=TASK_ID, required=False)
+@click.option("--clear", is_flag=True, help="Clear current focus (same as unfocus)")
+@click.option("--none", "clear_none", is_flag=True, help="Clear current focus (alias for --clear)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def focus(task_id, json_output):
+def focus(task_id, clear, clear_none, json_output):
     """Set current focus task.
 
     Writes task ID to .claude/current-task. This file is read by
     session start hooks to automatically link sessions to tasks.
+
+    \b
+    Use --clear or --none to clear focus (same as 'bloon unfocus').
     """
+    # Handle --clear / --none: delegate to unfocus logic
+    if clear or clear_none:
+        if task_id:
+            error_console.print("[red]Cannot specify both a task ID and --clear/--none[/red]")
+            sys.exit(1)
+        ctx = click.get_current_context()
+        ctx.invoke(unfocus, json_output=json_output)
+        return
+
+    if not task_id:
+        error_console.print("[red]Missing task ID. Use 'bloon focus <task-id>' or 'bloon focus --clear'[/red]")
+        sys.exit(1)
+
     conn = get_db()
 
     task = get_task(conn, task_id)
