@@ -376,11 +376,12 @@ def _render_status(data: dict) -> None:
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter to specific project")
 @click.option("-g", "--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--hours", default=24, help="Hours of recent activity to show (default: 24)")
-def status(project, show_global, json_output, hours):
+def status(project_arg, project, show_global, json_output, hours):
     """Show bird's-eye view of work status.
 
     Displays a dashboard with:
@@ -403,9 +404,17 @@ def status(project, show_global, json_output, hours):
         bloon status              # Auto-detect project from cwd
         bloon status --global     # Show all projects
         bloon status -p bloon     # Filter to bloon project
+        bloon status bloon        # Same as above (positional)
         bloon status --hours 48   # Show 48h of activity
     """
+    from bloon.db import get_project
+
     conn = get_db()
+
+    # Resolve positional project arg
+    if project_arg and not project:
+        if get_project(conn, project_arg):
+            project = project_arg
 
     # Determine project filter
     if show_global:
