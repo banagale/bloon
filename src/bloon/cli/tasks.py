@@ -1625,14 +1625,13 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             advance_target = None
             advance_source = None
 
-            if was_in_queue:
-                # Queue is authoritative - advance to queue's next
-                next_queued = db_queue_next(conn)
-                if next_queued:
-                    advance_target = next_queued["id"]
-                    advance_source = "queue"
+            # Always check queue first (authoritative source for what's next)
+            next_queued = db_queue_next(conn)
+            if next_queued:
+                advance_target = next_queued["id"]
+                advance_source = "queue"
             else:
-                # Not in queue - use leaf sibling logic
+                # No queue items - try leaf sibling logic
                 subtasks = get_subtasks(conn, task_id)
                 is_leaf = len(subtasks) == 0
 
@@ -1673,7 +1672,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                         "source": advance_source,
                     }
                     if not json_output:
-                        src = f" ({advance_source})" if was_in_queue else ""
+                        src = f" ({advance_source})"
                         console.print(
                             f"  Focus advanced to {advance_target}:"
                             f" {advance_task['title']}{src}"
