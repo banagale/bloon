@@ -227,6 +227,10 @@ def queue_clear_cmd(json_output, yes):
         return
 
     if not yes and not json_output:
+        console.print(
+            "[dim]Tip: 'bloon queue set <ids...>' atomically"
+            " replaces the queue without clearing first.[/dim]"
+        )
         if not click.confirm(f"Clear {count} items from the queue?"):
             console.print("[dim]Cancelled[/dim]")
             return

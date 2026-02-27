@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime
@@ -317,6 +318,11 @@ def add(
         click.echo(json.dumps(task_dict, indent=2))
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+        if parent:
+            console.print(
+                f"[dim]Tip: 'bloon decompose {parent} --execute'"
+                " auto-creates subtasks from done_when criteria.[/dim]"
+            )
 
 
 @main.command("bulk-add")
@@ -1054,9 +1060,10 @@ def blocked(project, show_global, json_output, quiet, limit):
     table.add_column("Blocked By", style="yellow")
 
     for task in tasks:
-        # Resolve blocker names if they're task IDs
-        blockers = task["blocked_by"].split(",") if task["blocked_by"] else []
         blocker_strs = []
+
+        # Blockers from blocked_by column (freeform strings or legacy task IDs)
+        blockers = task["blocked_by"].split(",") if task["blocked_by"] else []
         for b in blockers:
             b = b.strip()
             if is_valid_id(b):
@@ -1067,6 +1074,20 @@ def blocked(project, show_global, json_output, quiet, limit):
                     blocker_strs.append(b)
             else:
                 blocker_strs.append(b)
+
+        # Blockers from task_links (structured blocks links)
+        links = get_links(conn, task["id"])
+        seen_ids = {b.strip() for b in blockers if is_valid_id(b.strip())}
+        for link in links:
+            if link["link_type"] == "blocks" and link["target_task_id"] == task["id"]:
+                source_id = link["source_task_id"]
+                if source_id in seen_ids:
+                    continue  # already shown from blocked_by column
+                blocker_task = get_task(conn, source_id)
+                if blocker_task and blocker_task["status"] == "open":
+                    blocker_strs.append(
+                        f"{source_id} ({blocker_task['title'][:20]})"
+                    )
 
         table.add_row(
             task["project"],
@@ -1604,14 +1625,13 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             advance_target = None
             advance_source = None
 
-            if was_in_queue:
-                # Queue is authoritative - advance to queue's next
-                next_queued = db_queue_next(conn)
-                if next_queued:
-                    advance_target = next_queued["id"]
-                    advance_source = "queue"
+            # Always check queue first (authoritative source for what's next)
+            next_queued = db_queue_next(conn)
+            if next_queued:
+                advance_target = next_queued["id"]
+                advance_source = "queue"
             else:
-                # Not in queue - use leaf sibling logic
+                # No queue items - try leaf sibling logic
                 subtasks = get_subtasks(conn, task_id)
                 is_leaf = len(subtasks) == 0
 
@@ -1652,7 +1672,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                         "source": advance_source,
                     }
                     if not json_output:
-                        src = f" ({advance_source})" if was_in_queue else ""
+                        src = f" ({advance_source})"
                         console.print(
                             f"  Focus advanced to {advance_target}:"
                             f" {advance_task['title']}{src}"
@@ -1787,7 +1807,12 @@ def delete(task_id, force, dry_run):
 @click.argument("task_id", type=TASK_ID)
 @click.option("--by", required=True, help="Blocker (task ID or string)")
 def block(task_id, by):
-    """Block a task by another task or external dependency."""
+    """Block a task by another task or external dependency.
+
+    If --by resolves to an existing task, creates a task_links 'blocks' entry
+    (auto-resolves when blocker completes). Otherwise stores as a freeform
+    string in blocked_by.
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -1795,13 +1820,51 @@ def block(task_id, by):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    # Add to blocked_by
-    current = task["blocked_by"].split(",") if task["blocked_by"] else []
-    if by not in current:
-        current.append(by)
+    by_norm = by.strip()
+    if not by_norm:
+        raise click.UsageError("--by cannot be empty/whitespace")
 
-    update_task(conn, task_id, blocked_by=",".join(current))
-    console.print(f"[green]{task_id}[/green] blocked by [yellow]{by}[/yellow]")
+    # Check if blocker is an existing task
+    blocker_task = get_task(conn, by_norm)
+    if blocker_task and blocker_task["id"] != by_norm:
+        console.print(f"[yellow]Note:[/yellow] {by_norm} resolved to {blocker_task['id']}")
+        by_norm = blocker_task["id"]
+
+    # Error on task-like IDs that don't exist
+    if is_valid_id(by_norm) and not blocker_task:
+        raise click.UsageError(
+            f"--by {by_norm} looks like a task ID, but no such task exists. "
+            "If this is an external blocker, use a descriptive string."
+        )
+
+    if blocker_task:
+        # Task-to-task blocking via task_links (auto-resolves when blocker completes)
+        try:
+            add_link(conn, by_norm, "blocks", task_id)
+            console.print(f"[green]{task_id}[/green] blocked by [yellow]{by_norm}[/yellow]")
+            console.print(
+                f"[dim]Using task_links (auto-resolves when {by_norm} is completed).[/dim]"
+            )
+        except sqlite3.IntegrityError as e:
+            if "UNIQUE constraint failed" in str(e):
+                console.print(f"[yellow]{task_id} is already blocked by {by_norm}[/yellow]")
+            else:
+                console.print(f"[red]Error: {e}[/red]")
+                sys.exit(1)
+        except Exception as e:
+            console.print(f"[red]Error: {e}[/red]")
+            sys.exit(1)
+    else:
+        # Freeform blocker (external dependency) in blocked_by column
+        if "," in by_norm:
+            raise click.UsageError(
+                "Freeform blockers cannot contain commas (blocked_by is comma-separated)."
+            )
+        current = [b.strip() for b in task["blocked_by"].split(",")] if task["blocked_by"] else []
+        if by_norm not in current:
+            current.append(by_norm)
+        update_task(conn, task_id, blocked_by=",".join(current))
+        console.print(f"[green]{task_id}[/green] blocked by [yellow]{by_norm}[/yellow]")
 
 
 @main.command()
@@ -1816,11 +1879,32 @@ def unblock(task_id, from_blocker):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    current = task["blocked_by"].split(",") if task["blocked_by"] else []
-    current = [b for b in current if b != from_blocker]
+    from_norm = from_blocker.strip()
+    if not from_norm:
+        raise click.UsageError("--from cannot be empty/whitespace")
 
-    update_task(conn, task_id, blocked_by=",".join(current) if current else None)
-    console.print(f"[green]{task_id}[/green] unblocked from [yellow]{from_blocker}[/yellow]")
+    # Resolve aliases for task-to-task unblock
+    blocker_task = get_task(conn, from_norm)
+    blocker_id = blocker_task["id"] if blocker_task else from_norm
+
+    removed_any = False
+
+    # Try task_links first (task-to-task blocking)
+    removed_link = remove_link(conn, blocker_id, "blocks", task_id)
+    if removed_link:
+        removed_any = True
+
+    # Also check blocked_by column (freeform blockers)
+    current = [b.strip() for b in task["blocked_by"].split(",")] if task["blocked_by"] else []
+    if from_norm in current:
+        current = [b for b in current if b != from_norm]
+        update_task(conn, task_id, blocked_by=",".join(current) if current else None)
+        removed_any = True
+
+    if removed_any:
+        console.print(f"[green]{task_id}[/green] unblocked from [yellow]{from_norm}[/yellow]")
+    else:
+        console.print(f"[yellow]{task_id} is not blocked by {from_norm}[/yellow]")
 
 
 @main.command()
@@ -2738,6 +2822,12 @@ def link(source_id, link_type, target_id):
         console.print(
             f"Linked: [green]{source_id}[/green] {display_type} [green]{target_id}[/green]"
         )
+        if normalized_type == "blocks":
+            console.print(
+                f"[dim]Tip: 'bloon block {target_id} --by"
+                f" {source_id}' also works and supports"
+                " non-task blockers (e.g. --by \"PR review\").[/dim]"
+            )
     except Exception as e:
         if "UNIQUE constraint failed" in str(e):
             console.print("[yellow]Link already exists[/yellow]")
