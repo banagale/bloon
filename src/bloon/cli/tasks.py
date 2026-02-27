@@ -19,6 +19,7 @@ from bloon.cli.common import (
     detect_session_info,
     ensure_project_exists,
     fetch_linear_issue,
+    file_reference_callback,
     format_date,
     format_size,
     format_tasks_csv,
@@ -32,6 +33,7 @@ from bloon.cli.common import (
     parse_date,
     parse_due_within,
     parse_ref,
+    resolve_file_reference,
     set_current_task,
     task_to_dict,
     update_session_state,
@@ -188,9 +190,18 @@ def get_task_status_icon(task: dict, conn) -> str:
     help="Reference (type:value or just PROJ-123 for auto-detect)",
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
-@click.option("--description", "--desc", help="Task description")
-@click.option("--note", default=None, help="Add a note/comment to the task after creation")
-@click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option(
+    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    help="Task description (use @path to read from file)",
+)
+@click.option(
+    "--note", default=None, callback=file_reference_callback, is_eager=False,
+    help="Add a note/comment to the task after creation (use @path to read from file)",
+)
+@click.option(
+    "--done-when", callback=file_reference_callback, is_eager=False,
+    help="Completion criteria (use @path to read from file)",
+)
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -1325,12 +1336,18 @@ def show(task_id, json_output, full):
 @click.option("--tags", "--tag", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
-@click.option("--description", "--desc", help="Set task description")
+@click.option(
+    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    help="Set task description (use @path to read from file)",
+)
 @click.option(
     "--note", hidden=True, expose_value=False,
     callback=_note_not_an_option, is_eager=True,
 )
-@click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option(
+    "--done-when", callback=file_reference_callback, is_eager=False,
+    help="Completion criteria (use @path to read from file)",
+)
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
@@ -1977,10 +1994,17 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 @click.option("--edit", type=int, default=None, help="Edit comment by number (#1, #2, ...)")
 @click.option("--delete", type=int, default=None, help="Delete comment by number (#1, #2, ...)")
 def comment(task_id, message, list_comments, json_output, edit, delete):
-    """Add, list, edit, or delete comments on a task."""
+    """Add, list, edit, or delete comments on a task.
+
+    MESSAGE supports @path to read from a file (e.g. bloon comment bl-1 @/tmp/note.md).
+    """
     from bloon.db import delete_comment, update_comment
 
     conn = get_db()
+
+    # Resolve @path for the positional message argument
+    if message:
+        message = resolve_file_reference(message)
 
     task = get_task(conn, task_id)
     if not task:
@@ -2574,7 +2598,8 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 )
 @click.option(
     "--define", "define_criteria", default=None, type=str,
-    help="Set done_when criteria then decompose (e.g. '- criterion 1\\n- criterion 2')",
+    callback=file_reference_callback, is_eager=False,
+    help="Set done_when criteria then decompose (use @path to read from file)",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def decompose(task_id, execute, refresh, define_criteria, json_output):
