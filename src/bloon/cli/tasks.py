@@ -105,6 +105,29 @@ def _note_not_an_option(ctx, param, value):
 
 
 # =============================================================================
+# Positional project resolution
+# =============================================================================
+
+
+def _resolve_positional_project(conn, positional_arg, flag_project):
+    """Resolve an optional positional arg that might be a project name.
+
+    Used by commands that accept `-p PROJECT` but also want to allow
+    `bloon <cmd> PROJECT` as a shorthand. If the positional arg matches
+    a known project, returns it. Otherwise returns None (treat it as
+    something else or error).
+
+    Returns:
+        project name if positional_arg is a known project (and flag_project
+        was not set), else None.
+    """
+    if positional_arg and not flag_project:
+        if get_project(conn, positional_arg):
+            return positional_arg
+    return None
+
+
+# =============================================================================
 # Helper functions for tree display
 # =============================================================================
 
@@ -177,8 +200,10 @@ def get_task_status_icon(task: dict, conn) -> str:
 
 
 @main.command()
-@click.argument("title")
+@click.argument("title_or_project", required=False, default=None)
+@click.argument("title_extra", required=False, default=None)
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
+@click.option("--title", "title_opt", default=None, help="Task title (alternative to positional arg)")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
@@ -207,7 +232,9 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def add(
     project,
-    title,
+    title_or_project,
+    title_extra,
+    title_opt,
     prefix,
     due,
     defer,
@@ -225,17 +252,66 @@ def add(
 ):
     """Add a new task.
 
-    Project is auto-detected from cwd if not specified via -p/--project.
+    \b
+    Usage:
+      bloon add "Fix the bug"                      # auto-detect project from cwd
+      bloon add -p myproject "Fix the bug"          # explicit project via flag
+      bloon add myproject "Fix the bug"             # project as first positional arg
+      bloon add --title "Fix the bug" -p myproject  # fully explicit
+
+    Project is auto-detected from cwd if not specified.
     """
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
 
+    # Resolve title from --title flag or positional args
+    title = title_opt  # --title takes precedence if provided
+
+    if title is not None:
+        # --title was given; positional arg is project only
+        if title_or_project and not project:
+            if get_project(conn, title_or_project):
+                project = title_or_project
+            else:
+                console.print(
+                    f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+                )
+                console.print(
+                    '[dim]Use: bloon add -p PROJECT --title "TITLE"[/dim]'
+                )
+                sys.exit(1)
+    elif title_extra is not None:
+        # Two positional args: first is project, second is title
+        if get_project(conn, title_or_project):
+            if not project:
+                project = title_or_project
+            title = title_extra
+        else:
+            console.print(
+                f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+            )
+            console.print(
+                '[dim]Use: bloon add -p PROJECT "TITLE" '
+                'or bloon add "TITLE" -p PROJECT[/dim]'
+            )
+            sys.exit(1)
+    elif title_or_project is not None:
+        title = title_or_project
+    else:
+        console.print("[red]Error: No title provided.[/red]")
+        console.print(
+            '[dim]Use: bloon add "TITLE" or bloon add --title "TITLE"[/dim]'
+        )
+        sys.exit(1)
+
     # Auto-detect project from cwd if not provided
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print("[red]Error: No project specified and none detected from cwd.[/red]")
+            console.print(
+                "[red]Error: No project specified and none detected from cwd.[/red]"
+            )
             console.print(
                 "[dim]Use -p/--project to specify, or run from a "
                 "directory with project-config.yaml.[/dim]"
@@ -479,6 +555,7 @@ def bulk_add(project, prefix, json_output):
 
 
 @main.command("list")
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--status", help="Filter by status")
@@ -530,6 +607,7 @@ def bulk_add(project, prefix, json_output):
     "Default: newest (created:desc). Example: --sort priority or --sort due:asc",
 )
 def list_cmd(
+    project_arg,
     project,
     show_global,
     status,
@@ -583,6 +661,11 @@ def list_cmd(
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -746,6 +829,7 @@ def list_cmd(
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--owner", help="Filter by owner")
@@ -757,7 +841,7 @@ def list_cmd(
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
 def ready(
-    project, show_global, owner, tags, due_within,
+    project_arg, project, show_global, owner, tags, due_within,
     json_output, quiet, count, limit, all_worktrees,
 ):
     """Show tasks ready to work on (unblocked, not deferred).
@@ -769,6 +853,11 @@ def ready(
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -837,11 +926,12 @@ def ready(
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--limit", type=int, default=5, help="Number of candidates to show (default: 5)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def suggest(project, show_global, limit, json_output):
+def suggest(project_arg, project, show_global, limit, json_output):
     """Suggest next tasks to work on, ranked by relevance.
 
     Checks the work queue first, then falls back to ready tasks sorted by priority.
@@ -857,6 +947,11 @@ def suggest(project, show_global, limit, json_output):
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Validate: --global and -p are mutually exclusive
     if project and show_global:
@@ -1025,12 +1120,13 @@ def suggest(project, show_global, limit, json_output):
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def blocked(project, show_global, json_output, quiet, limit):
+def blocked(project_arg, project, show_global, json_output, quiet, limit):
     """Show blocked tasks.
 
     By default, auto-detects project from cwd.
@@ -1039,6 +1135,11 @@ def blocked(project, show_global, json_output, quiet, limit):
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -2986,9 +3087,10 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
 
 @main.command()
-@click.option("-p", "--project", required=True, help="Project to audit")
+@click.argument("project_arg", required=False, default=None)
+@click.option("-p", "--project", help="Project to audit")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON (for CI integration)")
-def audit(project, json_output):
+def audit(project_arg, project, json_output):
     """Audit tasks for quality issues.
 
     Checks for:
@@ -2998,9 +3100,23 @@ def audit(project, json_output):
 
     Exit code 0 if clean, 1 if issues found.
     """
+    from bloon.config import get_project_from_cwd
     from bloon.db import get_comments
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
+
+    # Auto-detect from cwd if not provided
+    if not project:
+        project = get_project_from_cwd()
+        if not project:
+            console.print("[red]Error: No project specified.[/red]")
+            console.print("[dim]Use: bloon audit PROJECT or bloon audit -p PROJECT[/dim]")
+            sys.exit(1)
 
     # Get all open tasks for project
     tasks = list_tasks(

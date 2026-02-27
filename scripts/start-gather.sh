@@ -66,6 +66,37 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# Resolve bloon project name from --project argument.
+# The caller may pass a repo name (e.g., "client-contract") that differs from
+# the bloon project name (e.g., "client"). Resolve by:
+#   1. Check if --project matches an existing bloon project name exactly
+#   2. If not, try matching via the current-task file prefix
+#   3. If still no match, use the value as-is (best effort)
+if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
+    # Check if the project name exists in bloon
+    if ! bloon list --project "$PROJECT" --json --limit 1 &>/dev/null 2>&1 || \
+       [ "$(bloon list --project "$PROJECT" --json --limit 1 2>/dev/null)" = "[]" ]; then
+        # Project name didn't match. Try resolving from current-task prefix.
+        resolved=""
+        if [ -f "$REPO_ROOT/.claude/current-task" ]; then
+            task_id=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null | tr -d '[:space:]')
+            if [ -n "$task_id" ]; then
+                # Extract prefix (e.g., "oa" from "pd-134")
+                prefix=$(echo "$task_id" | sed 's/-[0-9]*$//')
+                if [ -n "$prefix" ]; then
+                    # Look up project by prefix
+                    resolved=$(bloon project list --json 2>/dev/null | \
+                        jq -r --arg pfx "$prefix" '.[] | select(.prefix == $pfx) | .name' 2>/dev/null)
+                fi
+            fi
+        fi
+        if [ -n "$resolved" ] && [ "$resolved" != "null" ]; then
+            PROJECT="$resolved"
+        fi
+        # If still unresolved, keep original value (bloon commands will just return empty)
+    fi
+fi
+
 # Build project scoping flag for bloon commands
 PROJECT_FLAG=""
 if [ -n "$PROJECT" ]; then
