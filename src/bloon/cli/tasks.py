@@ -203,7 +203,7 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.argument("title_or_project", required=False, default=None)
 @click.argument("title_extra", required=False, default=None)
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
-@click.option("--title", "title_opt", default=None, help="Task title (alternative to positional arg)")
+@click.option("--title", "title_opt", default=None, help="Task title (alternative to positional)")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
@@ -1739,7 +1739,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         current_focus = get_current_task()
         if current_focus == task_id:
             # Remove from queue if present (always clean up)
-            was_in_queue = queue_remove(conn, task_id)
+            queue_remove(conn, task_id)
             advance_target = None
             advance_source = None
 

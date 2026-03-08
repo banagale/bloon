@@ -98,7 +98,9 @@ def focus(task_id, clear, clear_none, json_output):
         return
 
     if not task_id:
-        error_console.print("[red]Missing task ID. Use 'bloon focus <task-id>' or 'bloon focus --clear'[/red]")
+        error_console.print(
+            "[red]Missing task ID. Use 'bloon focus <task-id>' or 'bloon focus --clear'[/red]"
+        )
         sys.exit(1)
 
     conn = get_db()

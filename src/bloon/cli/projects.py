@@ -86,8 +86,11 @@ def project_add(name, prefix, force):
             )
             console.print("No new project registration needed.")
             console.print()
-            console.print(f"  To add tasks:  [cyan]bloon add \"Task title\"[/cyan]  (auto-routes to {routed_project})")
-            console.print(f"  To list tasks: [cyan]bloon list[/cyan]")
+            console.print(
+                f"  To add tasks:  [cyan]bloon add \"Task title\"[/cyan]"
+                f"  (auto-routes to {routed_project})"
+            )
+            console.print("  To list tasks: [cyan]bloon list[/cyan]")
             return
 
         # Check if repo field matches an existing bloon project (soft warn)
