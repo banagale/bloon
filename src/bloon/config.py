@@ -256,13 +256,18 @@ def get_task_autofocus(project_settings: dict) -> bool:
 def get_project_from_cwd() -> str | None:
     """Try to determine project name from current working directory.
 
-    Looks for project-config.yaml and reads the 'repo' field.
+    Checks task.project override first, then falls back to the 'repo' field.
+    task.project allows a repo to route all bloon operations to a different project,
+    e.g. contextify-cloud routing tasks to the 'contextify' project.
     """
     cwd = Path.cwd()
     config_path = find_project_config(cwd)
 
     if config_path:
         project_config = load_project_config(config_path)
+        task_config = project_config.get("task", {})
+        if isinstance(task_config, dict) and "project" in task_config:
+            return task_config["project"]
         return project_config.get("repo")
 
     return None
