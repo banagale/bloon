@@ -49,15 +49,15 @@ For each task, evaluate:
 
 Categorize into actions:
 
-**DELETE** - Obsolete, duplicate, or test artifacts
+**CLOSE** - Obsolete, completed, superseded, or one-time events that have passed
 ```bash
-bloon delete <task-id> --force
+bloon done <task-id> --note "<reason>"
 ```
 
-**MERGE** - Duplicate of another task
+**MERGE** - Duplicate of another task (close the duplicate, note the target)
 ```bash
-bloon comment <target> "Merged: <source> - <reason>"
-bloon delete <source> --force
+bloon note <target> "Absorbed: <source> - <reason>"
+bloon done <source> --note "Merged into <target>"
 ```
 
 **REPRIORITIZE** - Wrong priority level
@@ -84,7 +84,7 @@ Format output as:
 ```
 ## Triage: <project> (<count> open tasks)
 
-### DELETE (X tasks)
+### CLOSE (X tasks)
 - <task-id>: <title> - <reason>
 - ...
 
@@ -115,7 +115,7 @@ On approval, run the bloon commands for each recommendation.
 After execution, show summary:
 ```
 Triage complete:
-  X deleted
+  X closed
   X merged
   X reprioritized
   X deferred
@@ -141,7 +141,7 @@ AI: Analyzing 19 open tasks in bloon...
 
 ## Triage: bloon (19 open tasks)
 
-### DELETE (2 tasks)
+### CLOSE (2 tasks)
 - bl-131: Test task for audit - stale test artifact, no longer needed
 - bl-154: Review loop for bl-152 - parent bl-152 is done, obsolete
 
@@ -165,15 +165,15 @@ Approve all recommendations? [y/n/edit]
 User: y
 
 AI: Executing triage...
-  Deleted bl-131
-  Deleted bl-154
+  Closed bl-131
+  Closed bl-154
   Merged bl-171 into bl-150
   Reprioritized bl-188 to P1
   Reprioritized bl-74 to P3
   Deferred bl-170 (tagged backlog)
 
 Triage complete:
-  2 deleted
+  2 closed
   1 merged
   2 reprioritized
   1 deferred
