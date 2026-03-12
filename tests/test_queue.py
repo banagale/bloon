@@ -726,3 +726,35 @@ class TestQueueCLI:
             assert child_ids[0] in task_ids
             assert child_ids[1] not in task_ids  # was closed
             assert child_ids[2] in task_ids
+
+    def test_cli_queue_clear_fails_closed_without_project(self):
+        """Test queue clear errors instead of silently clearing global queue."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+            tid = _extract_task_id(result.output)
+            runner.invoke(main, ["queue", "add", tid])
+
+            # Without -p or --global, should fail closed
+            result = runner.invoke(main, ["queue", "clear", "-y"])
+            assert result.exit_code != 0
+            assert "No project specified" in result.output
+
+    def test_cli_queue_set_rejects_cross_project_tasks(self):
+        """Test queue set rejects tasks from wrong project."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "alpha", "--prefix", "al"])
+            alpha_id = _extract_task_id(result.output)
+            result = runner.invoke(main, ["add", "Task B", "-p", "beta", "--prefix", "be"])
+            beta_id = _extract_task_id(result.output)
+
+            result = runner.invoke(main, ["queue", "set", beta_id, "-p", "alpha"])
+            assert result.exit_code != 0
+            assert "belongs to project beta, not alpha" in result.output
