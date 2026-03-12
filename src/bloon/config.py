@@ -273,6 +273,54 @@ def get_project_from_cwd() -> str | None:
     return None
 
 
+def get_worktree_from_cwd() -> str | None:
+    """Detect current worktree name from cwd.
+
+    Loads project-config.yaml, iterates worktrees section,
+    matches resolved paths against cwd.
+
+    Returns:
+        Worktree name (e.g., 'primary', 'wb1') or None if:
+        - No project-config.yaml found
+        - No worktrees section in config
+        - No path matches cwd
+    """
+    cwd = Path.cwd()
+    config_path = find_project_config(cwd)
+
+    if not config_path:
+        return None
+
+    project_config = load_project_config(config_path)
+    worktrees = project_config.get("worktrees")
+
+    if not worktrees or not isinstance(worktrees, list):
+        return None
+
+    resolved_cwd = cwd.resolve()
+
+    for wt in worktrees:
+        if not isinstance(wt, dict):
+            continue
+        wt_path = wt.get("path")
+        if not wt_path:
+            continue
+        resolved_wt = Path(wt_path).expanduser().resolve()
+        if resolved_cwd == resolved_wt or _is_subpath(resolved_cwd, resolved_wt):
+            return wt.get("name")
+
+    return None
+
+
+def _is_subpath(child: Path, parent: Path) -> bool:
+    """Check if child is a subdirectory of parent."""
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
 def get_project_for_linear_team(team: str) -> str | None:
     """Find project name that has this Linear team configured.
 

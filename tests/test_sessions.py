@@ -488,9 +488,9 @@ def test_schema_migration_v9():
         )
         assert cursor.fetchone() is not None
 
-        # Verify schema version is 16 (migration continues to latest)
+        # Verify schema version is 17 (migration continues to latest)
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 17
 
 
 def test_fresh_install_schema_v11():
@@ -501,7 +501,7 @@ def test_fresh_install_schema_v11():
         init_db(conn)
 
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 17
 
         # Verify tables exist
         cursor = conn.execute(
@@ -1132,7 +1132,7 @@ def test_schema_migration_v10_to_v11():
 
         # Verify schema version is latest
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 17
 
 
 # =============================================================================

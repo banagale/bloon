@@ -14,7 +14,7 @@ from bloon.cli.common import (
     normalize_datetime,
 )
 from bloon.cli.main import main
-from bloon.config import get_project_from_cwd
+from bloon.config import get_project_from_cwd, get_worktree_from_cwd
 from bloon.db import (
     get_project,
     get_subtasks,
@@ -74,6 +74,9 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     """
     conn = get_db()
 
+    # Detect worktree for queue scoping
+    worktree_id = get_worktree_from_cwd()
+
     # Resolve task list
     ids_to_add = list(task_ids)
     if from_subtasks:
@@ -93,7 +96,7 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     added = []
     for tid in ids_to_add:
         try:
-            position = queue_add(conn, tid, top=top)
+            position = queue_add(conn, tid, top=top, worktree_id=worktree_id)
             task = get_task(conn, tid)
             added.append({"task_id": tid, "title": task["title"], "position": position})
         except ValueError as e:
@@ -167,10 +170,14 @@ def queue_list_cmd(project, show_global, json_output):
     """
     conn = get_db()
 
-    # Resolve project filter
-    effective_project = _resolve_queue_project(conn, project, show_global)
+    # Resolve project and worktree scope
+    effective_project, worktree_id = _resolve_queue_scope(
+        conn, project, show_global
+    )
 
-    items = queue_list(conn, project=effective_project)
+    items = queue_list(
+        conn, project=effective_project, worktree_id=worktree_id
+    )
 
     if json_output:
         for item in items:
@@ -223,10 +230,14 @@ def queue_next_cmd(project, show_global, json_output):
     """
     conn = get_db()
 
-    # Resolve project filter
-    effective_project = _resolve_queue_project(conn, project, show_global)
+    # Resolve project and worktree scope
+    effective_project, worktree_id = _resolve_queue_scope(
+        conn, project, show_global
+    )
 
-    task = queue_next(conn, project=effective_project)
+    task = queue_next(
+        conn, project=effective_project, worktree_id=worktree_id
+    )
 
     if json_output:
         if task:
@@ -274,12 +285,14 @@ def queue_clear_cmd(project, show_global, json_output, yes):
     """
     conn = get_db()
 
-    # Resolve project filter (fail closed for destructive operation)
-    effective_project = _resolve_queue_project(
+    # Resolve project and worktree scope (fail closed for destructive operation)
+    effective_project, worktree_id = _resolve_queue_scope(
         conn, project, show_global, allow_global_fallback=False
     )
 
-    count = queue_count(conn, project=effective_project)
+    count = queue_count(
+        conn, project=effective_project, worktree_id=worktree_id
+    )
 
     if count == 0:
         if json_output:
@@ -306,7 +319,9 @@ def queue_clear_cmd(project, show_global, json_output, yes):
             console.print("[dim]Cancelled[/dim]")
             return
 
-    cleared = queue_clear(conn, project=effective_project)
+    cleared = queue_clear(
+        conn, project=effective_project, worktree_id=worktree_id
+    )
 
     if json_output:
         click.echo(json.dumps({"cleared": cleared}))
@@ -345,13 +360,17 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
     """
     conn = get_db()
 
-    # Resolve project filter (fail closed for destructive operation)
-    effective_project = _resolve_queue_project(
+    # Resolve project and worktree scope (fail closed for destructive operation)
+    effective_project, worktree_id = _resolve_queue_scope(
         conn, project, show_global, allow_global_fallback=False
     )
 
     try:
-        count = queue_set(conn, list(task_ids), project=effective_project)
+        count = queue_set(
+            conn, list(task_ids),
+            project=effective_project,
+            worktree_id=worktree_id,
+        )
     except ValueError as e:
         if json_output:
             click.echo(json.dumps({"error": str(e)}))
@@ -360,7 +379,9 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
         sys.exit(1)
 
     if json_output:
-        items = queue_list(conn, project=effective_project)
+        items = queue_list(
+            conn, project=effective_project, worktree_id=worktree_id
+        )
         click.echo(json.dumps({"set": count, "items": items}, indent=2))
     else:
         if effective_project:
@@ -428,34 +449,35 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
 # =============================================================================
 
 
-def _resolve_queue_project(
+def _resolve_queue_scope(
     conn: sqlite3.Connection,
     project: str | None,
     show_global: bool,
     *,
     allow_global_fallback: bool = True,
-) -> str | None:
-    """Resolve the effective project filter for queue commands.
+) -> tuple[str | None, str | None]:
+    """Resolve project AND worktree for queue scope.
 
-    Follows the same pattern as list, suggest, and ready commands:
-    1. If --global, return None (all projects)
-    2. If -p/--project, use that (validated against DB)
-    3. Otherwise, auto-detect from cwd (validated against DB)
+    Returns (project, worktree_id) tuple.
+    When --global: (None, None) = all projects, all worktrees
+    When project detected: (project, worktree_id) where worktree_id from cwd
 
-    When allow_global_fallback=False (for mutating commands like clear/set),
-    raises UsageError instead of silently falling back to global scope.
+    The worktree_id is auto-detected from cwd. Non-worktree projects
+    get worktree_id=None, which means all queue operations work as before.
     """
     if show_global:
-        return None
+        return None, None
     if project:
         if not get_project(conn, project):
             raise click.UsageError(f"Unknown project: {project}")
-        return project
+        worktree_id = get_worktree_from_cwd()
+        return project, worktree_id
     detected = get_project_from_cwd()
     if detected and get_project(conn, detected):
-        return detected
+        worktree_id = get_worktree_from_cwd()
+        return detected, worktree_id
     if allow_global_fallback:
-        return None
+        return None, None
     raise click.UsageError(
         "No project specified and none detected from cwd. "
         "Use -p/--project or --global."
@@ -486,7 +508,11 @@ def _render_queue_flat(conn, items: list[dict]) -> None:
 
 
 def _render_queue_grouped(conn, items: list[dict]) -> None:
-    """Render queue items grouped by project (global view)."""
+    """Render queue items grouped by project (global view).
+
+    Shows worktree annotation when multiple worktrees have queue items
+    for the same project.
+    """
     # Group items by project while preserving order
     projects: dict[str, list[dict]] = {}
     for item in items:
@@ -496,12 +522,21 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
         projects[proj].append(item)
 
     for proj_name, proj_items in projects.items():
+        # Check if this project has items from multiple worktrees
+        worktree_ids = {
+            item.get("worktree_id") for item in proj_items
+        }
+        show_worktree = len(worktree_ids) > 1
+
         console.print(f"  [cyan]{proj_name}[/cyan]:")
         for item in proj_items:
             task_id = item["task_id"]
             title = item["title"]
             position = item["position"]
             priority = f"P{item['priority']}"
+            wt_tag = ""
+            if show_worktree and item.get("worktree_id"):
+                wt_tag = f" [dim]@{item['worktree_id']}[/dim]"
 
             # Check for subtasks
             subtasks = get_subtasks(conn, task_id)
@@ -509,7 +544,8 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
 
             if open_subtasks:
                 console.print(
-                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority})"
+                    f"    {position}. [bold]{task_id}[/bold]"
+                    f" {title} ({priority}){wt_tag}"
                 )
                 for st in open_subtasks[:3]:
                     console.print(f"       └─ {st['id']}: {st['title']}")
@@ -519,5 +555,6 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
                     )
             else:
                 console.print(
-                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority})"
+                    f"    {position}. [bold]{task_id}[/bold]"
+                    f" {title} ({priority}){wt_tag}"
                 )

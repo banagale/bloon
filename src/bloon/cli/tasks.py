@@ -1742,8 +1742,12 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             advance_source = None
 
             # Always check queue first (authoritative source for what's next)
-            # Scope to same project so auto-advance stays within project
-            next_queued = db_queue_next(conn, project=task.get("project"))
+            # Scope to same project+worktree so auto-advance stays in scope
+            from bloon.config import get_worktree_from_cwd
+            worktree_id = get_worktree_from_cwd()
+            next_queued = db_queue_next(
+                conn, project=task.get("project"), worktree_id=worktree_id
+            )
             if next_queued:
                 advance_target = next_queued["id"]
                 advance_source = "queue"
