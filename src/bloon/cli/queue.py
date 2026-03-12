@@ -102,7 +102,8 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
             task = get_task(conn, tid)
             task_wt = worktree_id if task and task.get("project") == detected_project else None
             position = queue_add(conn, tid, top=top, worktree_id=task_wt)
-            added.append({"task_id": tid, "title": task["title"] if task else tid, "position": position})
+            title = task["title"] if task else tid
+            added.append({"task_id": tid, "title": title, "position": position})
         except ValueError as e:
             if json_output:
                 click.echo(json.dumps({"error": str(e)}))
