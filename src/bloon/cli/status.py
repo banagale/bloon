@@ -150,9 +150,14 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
             if total_seconds:
                 data["focus_task"]["time_spent"] = format_duration(total_seconds)
 
-    # Work queue - filtered by project and worktree if specified
+    # Work queue - scope to current worktree only when viewing the cwd project
     from bloon.config import get_worktree_from_cwd
-    worktree_id = get_worktree_from_cwd()
+    detected_project = get_project_from_cwd()
+    worktree_id = (
+        get_worktree_from_cwd()
+        if project and project == detected_project
+        else None
+    )
     queue_items = queue_list(conn, project=project, worktree_id=worktree_id)
     data["queue"]["count"] = len(queue_items)
     data["queue"]["items"] = [

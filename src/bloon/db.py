@@ -3412,7 +3412,7 @@ def queue_list(
         conditions.append("t.project = ?")
         params.append(project)
     if worktree_id:
-        conditions.append("q.worktree_id = ?")
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
         params.append(worktree_id)
 
     where = ""
@@ -3495,7 +3495,7 @@ def queue_clear(
         conditions.append("t.project = ?")
         params.append(project)
     if worktree_id:
-        conditions.append("q.worktree_id = ?")
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
         params.append(worktree_id)
 
     if conditions:
@@ -3635,7 +3635,7 @@ def queue_count(
         conditions.append("t.project = ?")
         params.append(project)
     if worktree_id:
-        conditions.append("q.worktree_id = ?")
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
         params.append(worktree_id)
 
     if conditions:
@@ -3695,21 +3695,18 @@ def queue_set(
             out_params: list[str] = []
             if project and worktree_id:
                 # When both: preserve items from other projects OR
-                # same project with different worktree
-                out_where = (
-                    "(t.project != ? OR "
-                    "(q.worktree_id != ? OR q.worktree_id IS NULL))"
-                )
+                # same project with different worktree.
+                # NULL worktree_id rows are treated as legacy in-scope
+                # (replaced, not preserved).
+                out_where = "(t.project != ? OR q.worktree_id != ?)"
                 out_params = [project, worktree_id]
             elif project:
                 out_conditions.append("t.project != ?")
                 out_params.append(project)
                 out_where = " OR ".join(out_conditions)
             else:
-                # worktree_id only
-                out_conditions.append(
-                    "(q.worktree_id != ? OR q.worktree_id IS NULL)"
-                )
+                # worktree_id only. NULL rows are legacy in-scope.
+                out_conditions.append("q.worktree_id != ?")
                 out_params.append(worktree_id)
                 out_where = " OR ".join(out_conditions)
 

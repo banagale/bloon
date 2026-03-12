@@ -110,7 +110,7 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     if json_output:
         output = {
             "added": added,
-            "queue_size": queue_count(conn),
+            "queue_size": queue_count(conn, worktree_id=worktree_id),
         }
         click.echo(json.dumps(output, indent=2))
     else:
@@ -467,12 +467,13 @@ def _resolve_queue_scope(
     """
     if show_global:
         return None, None
+    detected = get_project_from_cwd()
     if project:
         if not get_project(conn, project):
             raise click.UsageError(f"Unknown project: {project}")
-        worktree_id = get_worktree_from_cwd()
+        # Only apply worktree scoping when the explicit project matches cwd
+        worktree_id = get_worktree_from_cwd() if project == detected else None
         return project, worktree_id
-    detected = get_project_from_cwd()
     if detected and get_project(conn, detected):
         worktree_id = get_worktree_from_cwd()
         return detected, worktree_id

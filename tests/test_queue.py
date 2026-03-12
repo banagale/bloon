@@ -973,10 +973,12 @@ class TestQueueWorktreeScoping:
             all_items = queue_list(conn)
             assert len(all_items) == 2
 
-            # Worktree filter should only show wb1 item
+            # Worktree filter should show wb1 item AND legacy NULL item
             wb1_items = queue_list(conn, worktree_id="wb1")
-            assert len(wb1_items) == 1
-            assert wb1_items[0]["task_id"] == "te-2"
+            assert len(wb1_items) == 2
+            task_ids = [i["task_id"] for i in wb1_items]
+            assert "te-1" in task_ids  # NULL worktree_id = legacy, included
+            assert "te-2" in task_ids  # explicit wb1
 
     def test_fresh_db_has_worktree_column(self):
         """Test that fresh DB includes worktree_id column in work_queue."""
