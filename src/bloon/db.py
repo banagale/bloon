@@ -3374,33 +3374,56 @@ def queue_remove(
 
 def queue_list(
     conn: sqlite3.Connection,
+    project: str | None = None,
 ) -> list[dict]:
     """Get all tasks in the work queue, ordered by position.
 
+    Args:
+        conn: Database connection
+        project: Filter to tasks in this project (None = all projects)
+
     Returns list of queue entries with task details.
     """
-    cursor = conn.execute(
-        """
-        SELECT q.task_id, q.position, q.added_at,
-               t.title, t.project, t.status, t.priority, t.parent_id
-        FROM work_queue q
-        JOIN tasks t ON q.task_id = t.id
-        ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
-        """
-    )
+    if project:
+        cursor = conn.execute(
+            """
+            SELECT q.task_id, q.position, q.added_at,
+                   t.title, t.project, t.status, t.priority, t.parent_id
+            FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            WHERE t.project = ?
+            ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
+            """,
+            (project,),
+        )
+    else:
+        cursor = conn.execute(
+            """
+            SELECT q.task_id, q.position, q.added_at,
+                   t.title, t.project, t.status, t.priority, t.parent_id
+            FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
+            """
+        )
     return [dict(row) for row in cursor.fetchall()]
 
 
 def queue_next(
     conn: sqlite3.Connection,
+    project: str | None = None,
 ) -> dict | None:
     """Get the next task to work on from the queue.
+
+    Args:
+        conn: Database connection
+        project: Filter to tasks in this project (None = all projects)
 
     Returns the first actionable task. Scans forward if first queue items are closed.
     For umbrella tasks with open subtasks, returns the first ready subtask.
     Returns None if queue is empty or has no actionable tasks.
     """
-    queue = queue_list(conn)
+    queue = queue_list(conn, project=project)
     if not queue:
         return None
 
@@ -3427,16 +3450,63 @@ def queue_next(
 
 def queue_clear(
     conn: sqlite3.Connection,
+    project: str | None = None,
 ) -> int:
-    """Clear the entire work queue.
+    """Clear the work queue.
+
+    Args:
+        conn: Database connection
+        project: Clear only items for this project (None = clear all)
 
     Returns the number of items removed.
     """
-    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
-    count = cursor.fetchone()[0]
-    conn.execute("DELETE FROM work_queue")
+    if project:
+        cursor = conn.execute(
+            """
+            SELECT COUNT(*) FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            WHERE t.project = ?
+            """,
+            (project,),
+        )
+        count = cursor.fetchone()[0]
+        conn.execute(
+            """
+            DELETE FROM work_queue WHERE task_id IN (
+                SELECT q.task_id FROM work_queue q
+                JOIN tasks t ON q.task_id = t.id
+                WHERE t.project = ?
+            )
+            """,
+            (project,),
+        )
+    else:
+        cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+        count = cursor.fetchone()[0]
+        conn.execute("DELETE FROM work_queue")
     conn.commit()
+    # Renumber positions to close gaps after project-scoped deletion
+    if project and count > 0:
+        _renumber_queue_positions(conn)
     return count
+
+
+def _renumber_queue_positions(conn: sqlite3.Connection) -> None:
+    """Renumber all queue positions sequentially starting from 0.
+
+    Used after project-scoped deletions to close gaps in position numbering.
+    Preserves relative ordering.
+    """
+    cursor = conn.execute(
+        "SELECT task_id FROM work_queue ORDER BY position ASC, added_at ASC, task_id ASC"
+    )
+    rows = cursor.fetchall()
+    for i, row in enumerate(rows):
+        conn.execute(
+            "UPDATE work_queue SET position = ? WHERE task_id = ?",
+            (i, row[0]),
+        )
+    conn.commit()
 
 
 def queue_reorder(
@@ -3507,19 +3577,42 @@ def queue_reorder(
     return True
 
 
-def queue_count(conn: sqlite3.Connection) -> int:
-    """Get the number of items in the work queue."""
-    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+def queue_count(
+    conn: sqlite3.Connection,
+    project: str | None = None,
+) -> int:
+    """Get the number of items in the work queue.
+
+    Args:
+        conn: Database connection
+        project: Count only items for this project (None = count all)
+    """
+    if project:
+        cursor = conn.execute(
+            """
+            SELECT COUNT(*) FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            WHERE t.project = ?
+            """,
+            (project,),
+        )
+    else:
+        cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
     return cursor.fetchone()[0]
 
 
 def queue_set(
     conn: sqlite3.Connection,
     task_ids: list[str],
+    project: str | None = None,
 ) -> int:
-    """Replace the entire queue with the given task IDs in order.
+    """Replace the queue with the given task IDs in order.
 
-    Atomically clears the queue and inserts all tasks at sequential positions.
+    When project is set, only replaces items for that project, preserving
+    other projects' queue items in their relative order. When project is
+    None (global), replaces the entire queue.
+
+    Atomically clears and inserts tasks at sequential positions.
     Validates all task IDs exist before making changes.
 
     Returns the number of items added.
@@ -3535,11 +3628,56 @@ def queue_set(
         raise ValueError("Duplicate task IDs in queue set")
 
     with conn:
-        conn.execute("DELETE FROM work_queue")
-        for position, tid in enumerate(task_ids):
-            conn.execute(
-                "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
-                (tid, position),
+        if project:
+            # Project-scoped: preserve other projects' items
+            # 1. Get items from OTHER projects in order
+            cursor = conn.execute(
+                """
+                SELECT q.task_id FROM work_queue q
+                JOIN tasks t ON q.task_id = t.id
+                WHERE t.project != ?
+                ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
+                """,
+                (project,),
             )
+            other_items = [row[0] for row in cursor.fetchall()]
+
+            # 2. Clear all items for this project
+            conn.execute(
+                """
+                DELETE FROM work_queue WHERE task_id IN (
+                    SELECT q.task_id FROM work_queue q
+                    JOIN tasks t ON q.task_id = t.id
+                    WHERE t.project = ?
+                )
+                """,
+                (project,),
+            )
+
+            # 3. Remove all remaining items (other projects)
+            conn.execute("DELETE FROM work_queue")
+
+            # 4. Re-insert: new project items first, then other projects
+            position = 0
+            for tid in task_ids:
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
+                    (tid, position),
+                )
+                position += 1
+            for tid in other_items:
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
+                    (tid, position),
+                )
+                position += 1
+        else:
+            # Global: replace everything
+            conn.execute("DELETE FROM work_queue")
+            for position, tid in enumerate(task_ids):
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
+                    (tid, position),
+                )
 
     return len(task_ids)

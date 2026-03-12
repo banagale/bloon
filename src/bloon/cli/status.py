@@ -151,9 +151,7 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
                 data["focus_task"]["time_spent"] = format_duration(total_seconds)
 
     # Work queue - filtered by project if specified
-    queue_items = queue_list(conn)
-    if project:
-        queue_items = [q for q in queue_items if q.get("project") == project]
+    queue_items = queue_list(conn, project=project)
     data["queue"]["count"] = len(queue_items)
     data["queue"]["items"] = [
         {

@@ -987,10 +987,8 @@ def suggest(project_arg, project, show_global, limit, json_output):
     candidate_ids = set()
 
     # 1. Check queue first - queue items are highest priority
-    queue_items = queue_list(conn)
+    queue_items = queue_list(conn, project=project)
     for item in queue_items:
-        if project and item.get("project") != project:
-            continue
         if item.get("status") != "open":
             continue
 
@@ -1744,7 +1742,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             advance_source = None
 
             # Always check queue first (authoritative source for what's next)
-            next_queued = db_queue_next(conn)
+            # Scope to same project so auto-advance stays within project
+            next_queued = db_queue_next(conn, project=task.get("project"))
             if next_queued:
                 advance_target = next_queued["id"]
                 advance_source = "queue"

@@ -13,7 +13,9 @@ from bloon.cli.common import (
     normalize_datetime,
 )
 from bloon.cli.main import main
+from bloon.config import get_project_from_cwd
 from bloon.db import (
+    get_project,
     get_subtasks,
     get_task,
     queue_add,
@@ -34,14 +36,19 @@ def queue():
     The work queue persists "what to work on next" across context loss.
     Queue items are task references - add tasks with 'queue add'.
 
+    By default, queue commands auto-detect the current project from the
+    working directory. Use --global to see/manage the full queue across
+    all projects.
+
     \b
     Examples:
         bloon queue add bl-125        # Add task to queue
         bloon queue add bl-127 --top  # Add at front of queue
-        bloon queue list              # Show queue
+        bloon queue list              # Show queue (current project)
+        bloon queue list --global     # Show full queue (all projects)
         bloon queue next              # Get next actionable task
         bloon queue remove bl-125     # Remove from queue
-        bloon queue clear             # Clear entire queue
+        bloon queue clear             # Clear current project's queue
     """
     pass
 
@@ -135,12 +142,34 @@ def queue_remove_cmd(task_id, json_output):
 
 
 @queue.command("list")
+@click.option(
+    "-p", "--project",
+    help="Filter by project (default: auto-detect from cwd)",
+)
+@click.option(
+    "-g", "--global", "show_global",
+    is_flag=True,
+    help="Show all projects",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_list_cmd(json_output):
-    """List all tasks in the work queue."""
+def queue_list_cmd(project, show_global, json_output):
+    """List tasks in the work queue.
+
+    By default, auto-detects project from cwd and shows only that
+    project's queue items. Use --global to see the full queue.
+
+    \b
+    Examples:
+        bloon queue list              # Current project's queue
+        bloon queue list --global     # Full queue (all projects)
+        bloon queue list -p bloon     # Specific project's queue
+    """
     conn = get_db()
 
-    items = queue_list(conn)
+    # Resolve project filter
+    effective_project = _resolve_queue_project(conn, project, show_global)
+
+    items = queue_list(conn, project=effective_project)
 
     if json_output:
         for item in items:
@@ -150,44 +179,53 @@ def queue_list_cmd(json_output):
         return
 
     if not items:
-        console.print("[dim]Queue is empty[/dim]")
+        if effective_project:
+            console.print(f"[dim]Queue is empty for project {effective_project}[/dim]")
+        else:
+            console.print("[dim]Queue is empty[/dim]")
         return
 
-    console.print(f"[bold]Work Queue ({len(items)} items):[/bold]\n")
+    # Build header
+    if effective_project:
+        header = f"Work Queue - {effective_project} ({len(items)} items)"
+    else:
+        header = f"Work Queue ({len(items)} items)"
+    console.print(f"[bold]{header}:[/bold]\n")
 
-    for item in items:
-        task_id = item["task_id"]
-        title = item["title"]
-        position = item["position"]
-        priority = f"P{item['priority']}"
-
-        # Check for subtasks
-        subtasks = get_subtasks(conn, task_id)
-        open_subtasks = [s for s in subtasks if s["status"] == "open"]
-
-        if open_subtasks:
-            # Show umbrella with subtasks
-            console.print(f"  {position}. [bold]{task_id}[/bold] {title} ({priority})")
-            for st in open_subtasks[:3]:  # Show first 3
-                console.print(f"     └─ {st['id']}: {st['title']}")
-            if len(open_subtasks) > 3:
-                console.print(f"     └─ ... and {len(open_subtasks) - 3} more")
-        else:
-            console.print(f"  {position}. [bold]{task_id}[/bold] {title} ({priority})")
+    # Group by project when showing global view
+    if not effective_project:
+        _render_queue_grouped(conn, items)
+    else:
+        _render_queue_flat(conn, items)
 
 
 @queue.command("next")
+@click.option(
+    "-p", "--project",
+    help="Filter by project (default: auto-detect from cwd)",
+)
+@click.option(
+    "-g", "--global", "show_global",
+    is_flag=True,
+    help="Search all projects",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_next_cmd(json_output):
+def queue_next_cmd(project, show_global, json_output):
     """Get the next task to work on.
 
     Returns the first actionable task from the queue.
     If the first queue item is an umbrella task with open subtasks,
     returns the first ready subtask instead.
+
+    By default, auto-detects project from cwd and returns the next
+    task for that project only.
     """
     conn = get_db()
 
-    task = queue_next(conn)
+    # Resolve project filter
+    effective_project = _resolve_queue_project(conn, project, show_global)
+
+    task = queue_next(conn, project=effective_project)
 
     if json_output:
         if task:
@@ -197,7 +235,12 @@ def queue_next_cmd(json_output):
         return
 
     if not task:
-        console.print("[dim]Queue is empty - no next task[/dim]")
+        if effective_project:
+            console.print(
+                f"[dim]No next task in queue for project {effective_project}[/dim]"
+            )
+        else:
+            console.print("[dim]Queue is empty - no next task[/dim]")
         return
 
     task_id = task["id"]
@@ -211,55 +254,99 @@ def queue_next_cmd(json_output):
 
 
 @queue.command("clear")
+@click.option(
+    "-p", "--project",
+    help="Clear queue for specific project (default: auto-detect from cwd)",
+)
+@click.option(
+    "-g", "--global", "show_global",
+    is_flag=True,
+    help="Clear entire queue (all projects)",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
-def queue_clear_cmd(json_output, yes):
-    """Clear the entire work queue."""
+def queue_clear_cmd(project, show_global, json_output, yes):
+    """Clear the work queue.
+
+    By default, clears only the current project's queue items.
+    Use --global to clear the entire queue across all projects.
+    """
     conn = get_db()
 
-    count = queue_count(conn)
+    # Resolve project filter
+    effective_project = _resolve_queue_project(conn, project, show_global)
+
+    count = queue_count(conn, project=effective_project)
 
     if count == 0:
         if json_output:
             click.echo(json.dumps({"cleared": 0}))
         else:
-            console.print("[dim]Queue is already empty[/dim]")
+            if effective_project:
+                console.print(
+                    f"[dim]Queue is already empty for project {effective_project}[/dim]"
+                )
+            else:
+                console.print("[dim]Queue is already empty[/dim]")
         return
 
     if not yes and not json_output:
+        if effective_project:
+            scope = f"{count} items for project {effective_project}"
+        else:
+            scope = f"{count} items"
         console.print(
             "[dim]Tip: 'bloon queue set <ids...>' atomically"
             " replaces the queue without clearing first.[/dim]"
         )
-        if not click.confirm(f"Clear {count} items from the queue?"):
+        if not click.confirm(f"Clear {scope} from the queue?"):
             console.print("[dim]Cancelled[/dim]")
             return
 
-    cleared = queue_clear(conn)
+    cleared = queue_clear(conn, project=effective_project)
 
     if json_output:
         click.echo(json.dumps({"cleared": cleared}))
     else:
-        console.print(f"[green]Cleared {cleared} items from the queue[/green]")
+        if effective_project:
+            console.print(
+                f"[green]Cleared {cleared} items from"
+                f" {effective_project} queue[/green]"
+            )
+        else:
+            console.print(f"[green]Cleared {cleared} items from the queue[/green]")
 
 
 @queue.command("set")
 @click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
+@click.option(
+    "-p", "--project",
+    help="Replace queue for specific project (default: auto-detect from cwd)",
+)
+@click.option(
+    "-g", "--global", "show_global",
+    is_flag=True,
+    help="Replace entire queue (all projects)",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_set_cmd(task_ids, json_output):
-    """Replace the entire queue with the given tasks in order.
+def queue_set_cmd(task_ids, project, show_global, json_output):
+    """Replace the queue with the given tasks in order.
 
-    Atomically clears and repopulates the queue. This is the primary
-    way to set a planned work sequence.
+    By default, only replaces items for the current project, preserving
+    other projects' queue items. Use --global to replace the entire queue.
 
     \b
     Examples:
-        bloon queue set bl-125 bl-127 bl-130    # Set 3-item sequence
+        bloon queue set bl-125 bl-127 bl-130    # Set project queue
+        bloon queue set bl-125 bl-127 --global  # Replace entire queue
     """
     conn = get_db()
 
+    # Resolve project filter
+    effective_project = _resolve_queue_project(conn, project, show_global)
+
     try:
-        count = queue_set(conn, list(task_ids))
+        count = queue_set(conn, list(task_ids), project=effective_project)
     except ValueError as e:
         if json_output:
             click.echo(json.dumps({"error": str(e)}))
@@ -268,10 +355,16 @@ def queue_set_cmd(task_ids, json_output):
         sys.exit(1)
 
     if json_output:
-        items = queue_list(conn)
+        items = queue_list(conn, project=effective_project)
         click.echo(json.dumps({"set": count, "items": items}, indent=2))
     else:
-        console.print(f"[green]Queue set with {count} items:[/green]")
+        if effective_project:
+            console.print(
+                f"[green]Queue set with {count} items"
+                f" for {effective_project}:[/green]"
+            )
+        else:
+            console.print(f"[green]Queue set with {count} items:[/green]")
         for i, tid in enumerate(task_ids):
             task = get_task(conn, tid)
             console.print(f"  {i}. [bold]{tid}[/bold] {task['title']}")
@@ -323,3 +416,94 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
         console.print(
             f"[green]Moved {task_id} to position {position}[/green]"
         )
+
+
+# =============================================================================
+# Internal helpers
+# =============================================================================
+
+
+def _resolve_queue_project(
+    conn,
+    project: str | None,
+    show_global: bool,
+) -> str | None:
+    """Resolve the effective project filter for queue commands.
+
+    Follows the same pattern as list, suggest, and ready commands:
+    1. If --global, return None (all projects)
+    2. If -p/--project, use that
+    3. Otherwise, auto-detect from cwd (validated against DB)
+
+    If the auto-detected project doesn't exist in the database,
+    falls back to global (None) for graceful degradation.
+    """
+    if show_global:
+        return None
+    if project:
+        return project
+    detected = get_project_from_cwd()
+    if detected and get_project(conn, detected):
+        return detected
+    return None
+
+
+def _render_queue_flat(conn, items: list[dict]) -> None:
+    """Render queue items as a flat list (single project view)."""
+    for item in items:
+        task_id = item["task_id"]
+        title = item["title"]
+        position = item["position"]
+        priority = f"P{item['priority']}"
+
+        # Check for subtasks
+        subtasks = get_subtasks(conn, task_id)
+        open_subtasks = [s for s in subtasks if s["status"] == "open"]
+
+        if open_subtasks:
+            # Show umbrella with subtasks
+            console.print(f"  {position}. [bold]{task_id}[/bold] {title} ({priority})")
+            for st in open_subtasks[:3]:  # Show first 3
+                console.print(f"     └─ {st['id']}: {st['title']}")
+            if len(open_subtasks) > 3:
+                console.print(f"     └─ ... and {len(open_subtasks) - 3} more")
+        else:
+            console.print(f"  {position}. [bold]{task_id}[/bold] {title} ({priority})")
+
+
+def _render_queue_grouped(conn, items: list[dict]) -> None:
+    """Render queue items grouped by project (global view)."""
+    # Group items by project while preserving order
+    projects: dict[str, list[dict]] = {}
+    for item in items:
+        proj = item.get("project", "unknown")
+        if proj not in projects:
+            projects[proj] = []
+        projects[proj].append(item)
+
+    for proj_name, proj_items in projects.items():
+        console.print(f"  [cyan]{proj_name}[/cyan]:")
+        for item in proj_items:
+            task_id = item["task_id"]
+            title = item["title"]
+            position = item["position"]
+            priority = f"P{item['priority']}"
+
+            # Check for subtasks
+            subtasks = get_subtasks(conn, task_id)
+            open_subtasks = [s for s in subtasks if s["status"] == "open"]
+
+            if open_subtasks:
+                console.print(
+                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority})"
+                )
+                for st in open_subtasks[:3]:
+                    console.print(f"       └─ {st['id']}: {st['title']}")
+                if len(open_subtasks) > 3:
+                    console.print(
+                        f"       └─ ... and {len(open_subtasks) - 3} more"
+                    )
+            else:
+                console.print(
+                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority})"
+                )
