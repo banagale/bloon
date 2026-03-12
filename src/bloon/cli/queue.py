@@ -74,8 +74,10 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     """
     conn = get_db()
 
-    # Detect worktree for queue scoping
-    worktree_id = get_worktree_from_cwd()
+    # Detect worktree for queue scoping - only apply when tasks belong
+    # to the cwd project, to avoid cross-project worktree leaking
+    detected_project = get_project_from_cwd()
+    worktree_id = get_worktree_from_cwd() if detected_project else None
 
     # Resolve task list
     ids_to_add = list(task_ids)
@@ -96,9 +98,11 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     added = []
     for tid in ids_to_add:
         try:
-            position = queue_add(conn, tid, top=top, worktree_id=worktree_id)
+            # Only stamp worktree when task belongs to cwd project
             task = get_task(conn, tid)
-            added.append({"task_id": tid, "title": task["title"], "position": position})
+            task_wt = worktree_id if task and task.get("project") == detected_project else None
+            position = queue_add(conn, tid, top=top, worktree_id=task_wt)
+            added.append({"task_id": tid, "title": task["title"] if task else tid, "position": position})
         except ValueError as e:
             if json_output:
                 click.echo(json.dumps({"error": str(e)}))
