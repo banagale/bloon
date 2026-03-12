@@ -565,7 +565,7 @@ class TestQueueCLI:
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
-            result = runner.invoke(main, ["queue", "clear", "-y"])
+            result = runner.invoke(main, ["queue", "clear", "-p", "test", "-y"])
             assert result.exit_code == 0
             assert "Cleared 1 items" in result.output
 
@@ -584,7 +584,7 @@ class TestQueueCLI:
                 ids.append(_extract_task_id(result.output))
 
             # Set queue
-            result = runner.invoke(main, ["queue", "set", ids[2], ids[0], ids[1]])
+            result = runner.invoke(main, ["queue", "set", ids[2], ids[0], ids[1], "-p", "test"])
             assert result.exit_code == 0
             assert "Queue set with 3 items" in result.output
 
@@ -605,7 +605,7 @@ class TestQueueCLI:
             result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
             tid = _extract_task_id(result.output)
 
-            result = runner.invoke(main, ["queue", "set", tid, "--json"])
+            result = runner.invoke(main, ["queue", "set", tid, "-p", "test", "--json"])
             assert result.exit_code == 0
 
             output = json.loads(result.output)
@@ -629,7 +629,7 @@ class TestQueueCLI:
             runner.invoke(main, ["queue", "add", ids[1]])
 
             # Set to just the third
-            result = runner.invoke(main, ["queue", "set", ids[2]])
+            result = runner.invoke(main, ["queue", "set", ids[2], "-p", "test"])
             assert result.exit_code == 0
 
             result = runner.invoke(main, ["queue", "list", "--json"])
@@ -649,7 +649,7 @@ class TestQueueCLI:
                 result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
                 ids.append(_extract_task_id(result.output))
 
-            runner.invoke(main, ["queue", "set", ids[0], ids[1], ids[2]])
+            runner.invoke(main, ["queue", "set", ids[0], ids[1], ids[2], "-p", "test"])
 
             # Move last to front
             result = runner.invoke(main, ["queue", "move", ids[2], "--to", "0"])

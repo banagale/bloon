@@ -3617,11 +3617,15 @@ def queue_set(
 
     Returns the number of items added.
     """
-    # Validate all tasks exist
+    # Validate all tasks exist and belong to the scoped project
     for tid in task_ids:
         task = get_task(conn, tid)
         if not task:
             raise ValueError(f"Task {tid} not found")
+        if project and task["project"] != project:
+            raise ValueError(
+                f"Task {tid} belongs to project {task['project']}, not {project}"
+            )
 
     # Check for duplicates
     if len(task_ids) != len(set(task_ids)):

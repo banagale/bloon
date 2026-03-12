@@ -1,6 +1,7 @@
 """Bloon CLI - Work queue commands."""
 
 import json
+import sqlite3
 import sys
 
 import click
@@ -273,8 +274,10 @@ def queue_clear_cmd(project, show_global, json_output, yes):
     """
     conn = get_db()
 
-    # Resolve project filter
-    effective_project = _resolve_queue_project(conn, project, show_global)
+    # Resolve project filter (fail closed for destructive operation)
+    effective_project = _resolve_queue_project(
+        conn, project, show_global, allow_global_fallback=False
+    )
 
     count = queue_count(conn, project=effective_project)
 
@@ -342,8 +345,10 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
     """
     conn = get_db()
 
-    # Resolve project filter
-    effective_project = _resolve_queue_project(conn, project, show_global)
+    # Resolve project filter (fail closed for destructive operation)
+    effective_project = _resolve_queue_project(
+        conn, project, show_global, allow_global_fallback=False
+    )
 
     try:
         count = queue_set(conn, list(task_ids), project=effective_project)
@@ -424,28 +429,37 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
 
 
 def _resolve_queue_project(
-    conn,
+    conn: sqlite3.Connection,
     project: str | None,
     show_global: bool,
+    *,
+    allow_global_fallback: bool = True,
 ) -> str | None:
     """Resolve the effective project filter for queue commands.
 
     Follows the same pattern as list, suggest, and ready commands:
     1. If --global, return None (all projects)
-    2. If -p/--project, use that
+    2. If -p/--project, use that (validated against DB)
     3. Otherwise, auto-detect from cwd (validated against DB)
 
-    If the auto-detected project doesn't exist in the database,
-    falls back to global (None) for graceful degradation.
+    When allow_global_fallback=False (for mutating commands like clear/set),
+    raises UsageError instead of silently falling back to global scope.
     """
     if show_global:
         return None
     if project:
+        if not get_project(conn, project):
+            raise click.UsageError(f"Unknown project: {project}")
         return project
     detected = get_project_from_cwd()
     if detected and get_project(conn, detected):
         return detected
-    return None
+    if allow_global_fallback:
+        return None
+    raise click.UsageError(
+        "No project specified and none detected from cwd. "
+        "Use -p/--project or --global."
+    )
 
 
 def _render_queue_flat(conn, items: list[dict]) -> None:
