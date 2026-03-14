@@ -71,6 +71,7 @@ from bloon.db import (
     get_task,
     get_task_aliases,
     get_task_attachments,
+    get_task_depth,
     get_tasks_with_children,
     is_blocked_by_task,
     list_tasks,
@@ -92,6 +93,76 @@ from bloon.ids import is_valid_id
 # =============================================================================
 # Removed option guard
 # =============================================================================
+
+
+def _find_advance_candidate(
+    conn: sqlite3.Connection,
+    task: dict,
+    worktree_id: str | None,
+) -> dict | None:
+    """Find the next focus candidate without setting focus.
+
+    Checks queue first (authoritative), then same-parent sibling.
+
+    Returns dict with keys: id, title, source ("queue" or "sibling"), or None.
+    """
+    from bloon.config import get_project_from_cwd, get_worktree_from_cwd
+
+    task_project = task.get("project")
+    detected_project = get_project_from_cwd()
+    wt_id = (
+        get_worktree_from_cwd()
+        if task_project and task_project == detected_project
+        else None
+    )
+    if worktree_id is not None:
+        wt_id = worktree_id
+
+    next_queued = db_queue_next(conn, project=task_project, worktree_id=wt_id)
+    if next_queued:
+        return {
+            "id": next_queued["id"],
+            "title": next_queued["title"],
+            "source": "queue",
+        }
+
+    # Try sibling logic (leaf subtask with same parent)
+    task_id = task["id"]
+    subtasks = get_subtasks(conn, task_id)
+    is_leaf = len(subtasks) == 0
+
+    if is_leaf and task["parent_id"] is not None:
+        next_task_id = find_next_focus_task(conn, task_id)
+        if next_task_id:
+            next_data = get_task(conn, next_task_id)
+            if next_data and next_data["parent_id"] == task["parent_id"]:
+                return {
+                    "id": next_task_id,
+                    "title": next_data["title"],
+                    "source": "sibling",
+                }
+
+    return None
+
+
+def _clear_focus_interactive(
+    completed_task_id: str, depth_class: str
+) -> None:
+    """Clear focus and log the transition as interactive_clear."""
+    try:
+        from bloon.focus_inference import log_focus_transition
+        log_focus_transition(
+            completed_task_id, None, source="interactive_clear",
+        )
+    except ImportError:
+        pass
+
+    clear_current_task()
+    update_session_state(
+        focus=None,
+        alignment="unknown",
+        last_focus_change=datetime.now().isoformat(),
+    )
 
 
 def _note_not_an_option(ctx, param, value):
@@ -1732,102 +1803,143 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         conn.commit()
 
         # Auto-advance focus if this task was the current focus
-        # Priority: queue (authoritative) > leaf sibling > interactive clear
+        # Depth-aware: leaf (2+) auto-advances, subissue (1) presents
+        # candidate, top-level (0) always clears.
         focus_change = None
         current_focus = get_current_task()
         if current_focus == task_id:
             # Remove from queue if present (always clean up)
             queue_remove(conn, task_id)
-            advance_target = None
-            advance_source = None
 
-            # Always check queue first (authoritative source for what's next)
-            # Scope to same project+worktree so auto-advance stays in scope
-            # Only apply worktree when task's project matches cwd project
-            from bloon.config import get_project_from_cwd, get_worktree_from_cwd
-            task_project = task.get("project")
-            detected_project = get_project_from_cwd()
-            worktree_id = (
-                get_worktree_from_cwd()
-                if task_project and task_project == detected_project
-                else None
-            )
-            next_queued = db_queue_next(
-                conn, project=task_project, worktree_id=worktree_id
-            )
-            if next_queued:
-                advance_target = next_queued["id"]
-                advance_source = "queue"
-            else:
-                # No queue items - try leaf sibling logic
-                subtasks = get_subtasks(conn, task_id)
-                is_leaf = len(subtasks) == 0
+            depth = get_task_depth(conn, task_id)
 
-                if is_leaf and task["parent_id"] is not None:
-                    next_task_id = find_next_focus_task(conn, task_id)
-                    if next_task_id:
-                        next_data = get_task(conn, next_task_id)
-                        if next_data and next_data["parent_id"] == task["parent_id"]:
-                            advance_target = next_task_id
-                            advance_source = "sibling"
+            if depth >= 2:
+                # LEAF EXECUTION STEP: auto-advance silently (existing behavior)
+                candidate = _find_advance_candidate(conn, task, None)
 
-            if advance_target:
-                advance_task = get_task(conn, advance_target)
-                if advance_task:
-                    set_current_task(advance_target)
+                if candidate:
+                    advance_task = get_task(conn, candidate["id"])
+                    if advance_task:
+                        set_current_task(candidate["id"])
 
-                    try:
-                        from bloon.focus_inference import log_focus_transition
-                        log_focus_transition(
-                            task_id, advance_target,
-                            source=f"auto_advance_{advance_source}",
+                        try:
+                            from bloon.focus_inference import log_focus_transition
+                            log_focus_transition(
+                                task_id,
+                                candidate["id"],
+                                source=f"auto_advance_{candidate['source']}",
+                            )
+                        except ImportError:
+                            pass
+
+                        update_session_state(
+                            focus={
+                                "issue": candidate["id"],
+                                "title": advance_task["title"],
+                                "started_at": datetime.now().isoformat(),
+                            },
+                            alignment="unknown",
+                            last_focus_change=datetime.now().isoformat(),
                         )
-                    except ImportError:
-                        pass
 
+                        focus_change = {
+                            "advanced_to": candidate["id"],
+                            "source": candidate["source"],
+                            "depth_class": "leaf",
+                        }
+                        if not json_output:
+                            src = f" ({candidate['source']})"
+                            console.print(
+                                f"  Focus advanced to {candidate['id']}:"
+                                f" {advance_task['title']}{src}"
+                            )
+
+                if not focus_change:
+                    # No candidate found at depth 2+, clear focus
+                    _clear_focus_interactive(task_id, "leaf")
+                    focus_change = {
+                        "cleared": True,
+                        "suggest": True,
+                        "depth_class": "leaf",
+                    }
+                    if not json_output:
+                        console.print(
+                            "  Focus cleared (run [bold]bloon suggest[/bold]"
+                            " for next task candidates)"
+                        )
+
+            elif depth == 1:
+                # SUBSTANTIAL SUBISSUE: output candidate, don't auto-set
+                candidate = _find_advance_candidate(conn, task, None)
+
+                if candidate:
+                    # Clear focus on completed task, but don't set new focus
+                    clear_current_task()
                     update_session_state(
-                        focus={
-                            "issue": advance_target,
-                            "title": advance_task["title"],
-                            "started_at": datetime.now().isoformat(),
-                        },
+                        focus=None,
                         alignment="unknown",
                         last_focus_change=datetime.now().isoformat(),
                     )
 
+                    try:
+                        from bloon.focus_inference import log_focus_transition
+                        log_focus_transition(
+                            task_id,
+                            candidate["id"],
+                            source="candidate_presented",
+                        )
+                    except ImportError:
+                        pass
+
                     focus_change = {
-                        "advanced_to": advance_target,
-                        "source": advance_source,
+                        "candidate": candidate["id"],
+                        "candidate_title": candidate["title"],
+                        "candidate_source": candidate["source"],
+                        "depth_class": "subissue",
+                        "action": "confirm_before_advance",
                     }
                     if not json_output:
-                        src = f" ({advance_source})"
+                        src = f" ({candidate['source']})"
                         console.print(
-                            f"  Focus advanced to {advance_target}:"
-                            f" {advance_task['title']}{src}"
+                            f"  Next candidate: {candidate['id']}"
+                            f" - {candidate['title']}{src}"
+                        )
+                        console.print(
+                            f"  Confirm with: [bold]bloon focus"
+                            f" {candidate['id']}[/bold]"
+                        )
+                else:
+                    # No candidate at depth 1, clear focus
+                    _clear_focus_interactive(task_id, "subissue")
+                    focus_change = {
+                        "cleared": True,
+                        "suggest": True,
+                        "depth_class": "subissue",
+                    }
+                    if not json_output:
+                        console.print(
+                            "  Subissue completed. Focus cleared."
+                        )
+                        console.print(
+                            "  Run [bold]bloon suggest[/bold]"
+                            " for next task candidates."
                         )
 
-            if not advance_target or not advance_task:
-                # Clear focus - interactive selection via bloon suggest
-                try:
-                    from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(
-                        task_id, None, source="interactive_clear",
-                    )
-                except ImportError:
-                    pass
-
-                clear_current_task()
-                update_session_state(
-                    focus=None,
-                    alignment="unknown",
-                    last_focus_change=datetime.now().isoformat(),
-                )
-
-                focus_change = {"cleared": True, "suggest": True}
+            else:
+                # TOP-LEVEL TASK (depth 0): always clear focus
+                _clear_focus_interactive(task_id, "top_level")
+                focus_change = {
+                    "cleared": True,
+                    "suggest": True,
+                    "depth_class": "top_level",
+                }
                 if not json_output:
                     console.print(
-                        "  Focus cleared (run [bold]bloon suggest[/bold]"
-                        " for next task candidates)"
+                        "  Top-level task completed. Focus cleared."
+                    )
+                    console.print(
+                        "  Run [bold]bloon suggest[/bold]"
+                        " for next task candidates."
                     )
 
         if json_output:
@@ -1839,10 +1951,22 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                     output["focus_advanced_to"] = focus_change["advanced_to"]
                     if focus_change.get("source"):
                         output["focus_source"] = focus_change["source"]
+                    if focus_change.get("depth_class"):
+                        output["depth_class"] = focus_change["depth_class"]
+                elif "action" in focus_change:
+                    output["focus_action"] = focus_change["action"]
+                    output["depth_class"] = focus_change["depth_class"]
+                    output["candidate"] = {
+                        "id": focus_change["candidate"],
+                        "title": focus_change["candidate_title"],
+                        "source": focus_change["candidate_source"],
+                    }
                 elif "cleared" in focus_change:
                     output["focus_cleared"] = True
                     if focus_change.get("suggest"):
                         output["suggest_next"] = True
+                    if focus_change.get("depth_class"):
+                        output["depth_class"] = focus_change["depth_class"]
             click.echo(json.dumps(output, indent=2))
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")

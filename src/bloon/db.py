@@ -2259,6 +2259,29 @@ def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def get_task_depth(conn: sqlite3.Connection, task_id: str) -> int:
+    """Compute hierarchy depth of a task by walking parent_id chain.
+
+    Returns:
+        0 = top-level (no parent)
+        1 = direct child of top-level
+        2+ = deeply nested subtask
+    """
+    depth = 0
+    current_id = task_id
+    visited: set[str] = set()
+    while True:
+        if current_id in visited:
+            break  # cycle protection
+        visited.add(current_id)
+        task = get_task(conn, current_id)
+        if not task or task["parent_id"] is None:
+            break
+        depth += 1
+        current_id = task["parent_id"]
+    return depth
+
+
 def find_next_focus_task(
     conn: sqlite3.Connection,
     completed_task_id: str,

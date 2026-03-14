@@ -27,10 +27,29 @@ Generic "resume" or "pick up where I left off" without an ID triggers /start, no
 
 ### Task completion auto-advance (bloon CLI behavior)
 
-When a task is completed via `bloon done`, the CLI auto-advances focus:
-- If in queue: focus advances to `queue_next()` (queue is authoritative)
-- If leaf subtask (not in queue): advance to next same-parent sibling
-- Otherwise: focus clears, run `bloon suggest` for candidates
+When a task is completed via `bloon done`, the CLI's focus transition behavior depends on the task's
+hierarchy depth:
+
+**Leaf execution steps (depth 2+, e.g., subtask of a subtask):**
+Auto-advance silently. The CLI sets focus to the next queue item or same-parent sibling automatically.
+No user interaction needed. These are mechanical steps within a larger work unit.
+
+**Substantial subissues (depth 1, direct child of a top-level task):**
+The CLI outputs a candidate but does NOT auto-set focus. Present the candidate to the user:
+> "bl-125 (Implement auth flow) is next. Want me to switch focus?"
+
+If the user confirms, run `bloon focus bl-125`. If they want something else, run `bloon suggest`
+and let them pick.
+
+**Top-level tasks (depth 0, no parent):**
+The CLI clears focus entirely. This is a moment of reflection. Do NOT silently move to the next thing.
+Instead:
+1. Run `bloon suggest --json` to get ranked candidates
+2. Present the top candidate with reasoning, plus 2-3 alternatives
+3. Wait for the user to pick, then `bloon focus <selected>`
+
+The reasoning should explain WHY the top pick makes sense: "bl-200 is next in queue and is P1 priority"
+or "bl-180 has a due date approaching" -- not just list tasks.
 
 ### When to use the queue
 
@@ -218,17 +237,21 @@ bloon time bl-75             # Total time spent on task
 **Interrupted session recovery:**
 On session start, if an interrupted session is detected, the hooks will output context about the previous session. Follow the recommended actions to resume work.
 
-**Task completion behavior:**
+**Task completion behavior (hierarchy-aware):**
 
-Bloon auto-advances focus when a task is completed, using this priority:
+Bloon's focus transition after `bloon done` depends on the completed task's hierarchy depth:
 
-1. **Queue (authoritative)**: If the completed task is in the work queue, focus advances to `queue_next()`. The queue drives the work sequence.
-2. **Leaf sibling**: If not in queue, and it's a leaf subtask, advance to next same-parent sibling.
-3. **Interactive clear**: Otherwise, focus clears. Follow the interactive flow:
-   1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
+1. **Leaf execution steps (depth 2+)**: Auto-advance silently to next queue item or same-parent sibling. No user interaction needed. These are mechanical steps.
+
+2. **Substantial subissues (depth 1)**: The CLI outputs a candidate but does NOT auto-set focus. Present it to the user:
+   - "bl-125 (Implement auth flow) is next. Want me to switch focus?"
+   - If confirmed, run `bloon focus bl-125`. If they want something else, run `bloon suggest`.
+
+3. **Top-level tasks (depth 0)**: Focus always clears. This is a moment of reflection:
+   1. When you believe the task is done, ask the user: "I think bl-XXX is done, shall I close it?"
    2. On confirmation, run the **completion checklist** (see below), then `bloon done bl-XXX --note "..."`
-   3. If focus clears (no auto-advance), run `bloon suggest --json` to get ranked candidates
-   4. Present the top candidate with reasoning, plus 2-3 runners-up as options
+   3. Run `bloon suggest --json` to get ranked candidates
+   4. Present the top candidate with reasoning (why it makes sense next), plus 2-3 alternatives
    5. Wait for the user to pick one, then `bloon focus <selected>`
 
 **Task completion checklist (run before `bloon done`):**
