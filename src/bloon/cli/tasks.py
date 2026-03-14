@@ -146,7 +146,7 @@ def _find_advance_candidate(
 
 
 def _clear_focus_interactive(
-    completed_task_id: str, depth_class: str
+    completed_task_id: str,
 ) -> None:
     """Clear focus and log the transition as interactive_clear."""
     try:
@@ -1856,7 +1856,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
                 if not focus_change:
                     # No candidate found at depth 2+, clear focus
-                    _clear_focus_interactive(task_id, "leaf")
+                    _clear_focus_interactive(task_id)
                     focus_change = {
                         "cleared": True,
                         "suggest": True,
@@ -1910,7 +1910,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                         )
                 else:
                     # No candidate at depth 1, clear focus
-                    _clear_focus_interactive(task_id, "subissue")
+                    _clear_focus_interactive(task_id)
                     focus_change = {
                         "cleared": True,
                         "suggest": True,
@@ -1927,7 +1927,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
 
             else:
                 # TOP-LEVEL TASK (depth 0): always clear focus
-                _clear_focus_interactive(task_id, "top_level")
+                _clear_focus_interactive(task_id)
                 focus_change = {
                     "cleared": True,
                     "suggest": True,
