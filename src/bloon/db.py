@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
+    started_at DATETIME,
     FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
@@ -590,6 +591,13 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         )
         conn.execute("UPDATE schema_version SET version = 17")
 
+    if current_version < 18:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if "started_at" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN started_at DATETIME")
+        conn.execute("UPDATE schema_version SET version = 18")
+
     conn.commit()
 
 
@@ -946,20 +954,21 @@ def create_task(
 
     now = datetime.now().isoformat()
     expectations_json = json_module.dumps(expectations) if expectations else None
+    started_at = now if status == "in_progress" else None
 
     conn.execute(
         """
         INSERT INTO tasks (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
-            created_in_session, expectations, created_at, updated_at
+            created_in_session, expectations, created_at, updated_at, started_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
-            created_in_session, expectations_json, now, now,
+            created_in_session, expectations_json, now, now, started_at,
         ),
     )
     conn.commit()
@@ -1014,12 +1023,19 @@ UPDATABLE_COLUMNS = {
     "title", "status", "priority", "due", "defer", "owner", "tags",
     "blocked_by", "parent_id", "description", "done_when", "session_id",
     "session_source", "state_reason", "expectations", "completed_at",
-    "updated_at",
+    "started_at", "updated_at",
 }
 
 
 def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
-    """Update task fields."""
+    """Update task fields.
+
+    Concurrency contract: atomic status transition logging is guaranteed when
+    update_task() owns the transaction (the common case). Callers that wrap
+    this function in an outer transaction must ensure that transaction has
+    already acquired a write lock (BEGIN IMMEDIATE) before invoking status
+    changes, otherwise the stale-read audit race is not fully prevented.
+    """
     # Resolve alias if the ID has been moved
     resolved = resolve_task_alias(conn, id)
     if resolved:
@@ -1034,16 +1050,61 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
         raise ValueError(f"Unknown task fields: {unknown}")
 
     # Always update updated_at
-    fields["updated_at"] = datetime.now().isoformat()
+    now = datetime.now().isoformat()
+    fields["updated_at"] = now
 
-    # If completing, set completed_at
-    if fields.get("status") == "done":
-        fields["completed_at"] = datetime.now().isoformat()
+    # Auto-set timestamps on status transitions
+    new_status = fields.get("status")
+    if new_status == "done":
+        fields["completed_at"] = now
+    elif new_status == "in_progress":
+        # Queue for SQL-conditional assignment (race-safe: only sets if currently NULL)
+        fields["started_at"] = now
 
-    set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
-    values = list(fields.values()) + [id]
+    # For status transitions, use a write-serializing transaction so that the
+    # SELECT and UPDATE/add_activity are atomic under concurrent writers.
+    # BEGIN IMMEDIATE acquires a write lock before the SELECT, preventing two
+    # agents from both reading the same old_status and both emitting the same
+    # audit event.
+    _started_tx = False
+    if new_status and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        _started_tx = True  # noqa: F841 - used implicitly; commit() below closes it
+
+    # Fetch current status for audit comparison (inside write-locked transaction)
+    old_status = None
+    if new_status:
+        cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
+        row = cursor.fetchone()
+        old_status = row["status"] if row else None
+
+    # Build SET clause; started_at uses SQL CASE to avoid read-then-write race
+    set_parts = []
+    set_values = []
+    for k, v in fields.items():
+        if k == "started_at":
+            set_parts.append(
+                "started_at = CASE WHEN started_at IS NULL THEN ? ELSE started_at END"
+            )
+            set_values.append(v)
+        else:
+            set_parts.append(f"{k} = ?")
+            set_values.append(v)
+
+    set_clause = ", ".join(set_parts)
+    values = set_values + [id]
 
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+
+    # Log actual status transitions only (skip re-saves of the same status)
+    if new_status and old_status is not None and new_status != old_status:
+        add_activity(
+            conn,
+            task_id=id,
+            event_type="status_changed",
+            metadata={"from": old_status, "to": new_status},
+        )
+
     conn.commit()
 
     return get_task(conn, id)

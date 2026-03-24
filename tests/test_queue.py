@@ -1003,7 +1003,7 @@ class TestQueueWorktreeScoping:
             cursor = conn.execute(
                 "SELECT version FROM schema_version"
             )
-            assert cursor.fetchone()["version"] == 17
+            assert cursor.fetchone()["version"] == 18
 
 
 class TestGetWorktreeFromCwd:

@@ -59,8 +59,9 @@ This is a resume. Read completed subtask notes to recover artifact paths. Find t
 
 After phase routing, before execution:
 1. Set focus: `bloon focus <task-id>`
-2. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
-3. Load parent context if this task has a `parent_id` (for broader context).
+2. Mark the parent task in progress: `bloon edit <task-id> --status in_progress` (only if the parent itself is the active work item and has no active subtasks yet)
+3. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
+4. Load parent context if this task has a `parent_id` (for broader context).
 
 ## Execution Flow
 
@@ -111,6 +112,11 @@ Gather inputs for the agent:
 - For impl subtasks after a research subtask: pass the research artifact path
 
 **3c. Spawn agent**
+
+Before spawning, mark the subtask in progress:
+```
+bloon edit <subtask-id> --status in_progress
+```
 
 Use the Task tool to spawn the appropriate agent. The prompt should include:
 - The subtask description and success criteria

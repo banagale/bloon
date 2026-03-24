@@ -1339,6 +1339,8 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    if task.get("started_at"):
+        console.print(f"[bold]Started:[/bold]  {task['started_at'][:10]}")
     phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
     console.print(f"[bold]Phase:[/bold]    {phase}")
     console.print(f"[bold]Priority:[/bold] P{task['priority']}")

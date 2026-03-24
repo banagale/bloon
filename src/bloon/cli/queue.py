@@ -246,7 +246,12 @@ def queue_next_cmd(project, show_global, json_output):
 
     if json_output:
         if task:
-            click.echo(json.dumps(task, indent=2))
+            output = dict(task)
+            output["_hint"] = (
+                f"Set in progress when starting work: "
+                f"bloon edit {task['id']} --status in_progress"
+            )
+            click.echo(json.dumps(output, indent=2))
         else:
             click.echo(json.dumps({"next": None}))
         return
@@ -268,6 +273,10 @@ def queue_next_cmd(project, show_global, json_output):
 
     if task.get("parent_id"):
         console.print(f"  [dim](subtask of {task['parent_id']})[/dim]")
+
+    console.print(
+        f"  [dim]Mark in progress: bloon edit {task_id} --status in_progress[/dim]"
+    )
 
 
 @queue.command("clear")

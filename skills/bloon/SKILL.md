@@ -307,6 +307,30 @@ bloon ready --all-worktrees         # Include tasks focused in other worktrees
 **Focus is per-worktree:**
 Each worktree maintains its own focus. When you run `bloon focus bl-99` in worktree wb2, it only affects wb2's focus.
 
+## IN-PROGRESS DISCIPLINE (required)
+
+When you begin active work on a task -- not just discussing it, but actually
+implementing, researching, or otherwise driving it forward -- you MUST set it
+in_progress:
+
+    bloon edit <task-id> --status in_progress
+
+**When to set in_progress:**
+- Immediately after `bloon focus <id>` when starting a work session
+- After `bloon queue next` when you pick up the returned task
+- Before spawning any agent or tool to work on the task
+
+**Why this matters:**
+- `in_progress` is stored in the shared SQLite DB (synced via Dropbox)
+- Other worktrees and agents can see which tasks are actively claimed
+- Without this, two agents can pick up the same task from the queue
+- `started_at` timestamp is auto-recorded on first transition
+
+**Re-opening a task:**
+If a task goes back to `open` (via `bloon reopen`), the `started_at`
+timestamp is preserved (records first start, not current start).
+Setting it `in_progress` again does NOT update `started_at`.
+
 ## Auto-Focus Rules
 
 These rules override any earlier guidance about waiting for the user to request focus. The AI MUST set focus automatically in these situations:
