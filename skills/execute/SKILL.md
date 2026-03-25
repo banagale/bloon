@@ -71,8 +71,20 @@ If starting from "defined" phase (no subtasks yet):
 
 1. Run `bloon decompose <parent-id> --execute --json`
 2. Parse the JSON output to get created subtask IDs and their titles
-3. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
-4. Proceed to classification
+3. **Ensure closing subtasks exist.** After decomposition, verify the subtask list ends with these two. If `bloon decompose` did not create them, add them manually:
+
+   **a. Review subtask** (second-to-last):
+   ```
+   bloon add "Review: /review-prep and /review-loop with no remaining P0/P1 issues" -p <project> --parent <parent-id> --priority 1
+   ```
+
+   **b. Documentation subtask** (last):
+   ```
+   bloon add "Documentation: check and update affected docs (ops guides, env vars, API docs, architecture)" -p <project> --parent <parent-id> --priority 1
+   ```
+
+4. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
+5. Proceed to classification
 
 If subtasks already exist (resuming from "decomposed" or "in_progress"), skip this step.
 
@@ -84,7 +96,8 @@ Examine each subtask title to determine which agent should handle it. This is a 
 |------------------|-----------|-------------|
 | "research", "investigate", "explore", "analyze", "understand", "debug", "triage", "root cause", "benchmark", "profile" | research-agent | Gathering context, reading code, understanding existing patterns |
 | "design", "spec", "specification", "architecture", "technical plan", "rfc", "proposal", "interface" | design-agent | Creating technical specifications and design documents |
-| Everything else (including "verify", "review", "test") | impl-agent | Code changes, tests, documentation, verification, configuration |
+| "/review-prep", "/review-loop", "Review:" | main thread | Run /review-prep and /review-loop in the main conversation (not a subagent) since review-loop requires browser automation and iterative feedback implementation |
+| Everything else (including "verify", "test", "Documentation:") | impl-agent | Code changes, tests, documentation, verification, configuration |
 
 The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
 
@@ -311,6 +324,8 @@ Given task bl-100 with done_when:
    bl-103 "Implement FTS5..." -> impl-agent
    bl-104 "Add migration..." -> impl-agent
    bl-105 "Tests pass..." -> impl-agent
+   bl-106 "Review: /review-prep..." -> main thread (review-loop)
+   bl-107 "Documentation: check..." -> impl-agent
 
 3. EXECUTION LOOP
    bl-101: Spawn research-agent -> /tmp/bl-101-research.json
@@ -329,6 +344,14 @@ Given task bl-100 with done_when:
 
    bl-105: Spawn impl-agent -> commits + test results
    bloon done bl-105 --note "All tests passing, <50ms search time"
+
+   bl-106: Run /review-prep --loop-mode, then /review-loop on the branch
+   Implement feedback, re-submit until approved or max iterations
+   bloon done bl-106 --note "Review approved after 2 iterations"
+
+   bl-107: Spawn impl-agent to audit docs (ops guides, env vars, API docs)
+   Update affected docs, create follow-up issues for gaps
+   bloon done bl-107 --note "Updated ops docs, created bl-108 for UI gap"
 
 4. POST-EXECUTION
    bloon add "Audit implementation" -p search --parent bl-100
