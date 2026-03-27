@@ -71,22 +71,24 @@ If starting from "defined" phase (no subtasks yet):
 
 1. Run `bloon decompose <parent-id> --execute --json`
 2. Parse the JSON output to get created subtask IDs and their titles
-3. **Ensure closing subtasks exist.** After decomposition, verify the subtask list ends with these two. If `bloon decompose` did not create them, add them manually:
+3. **MANDATORY: Verify closing subtasks exist.** After decomposition, check the subtask list for a review subtask and a documentation subtask. These are NOT optional. Run `bloon subtasks <parent-id> --json` and check titles.
 
-   **a. Review subtask** (second-to-last):
+   **a. Review subtask** - Look for any subtask containing "Review:" AND "/review-prep" or "/review-loop" in the title. If missing, create it:
    ```
    bloon add "Review: /review-prep and /review-loop with no remaining P0/P1 issues" -p <project> --parent <parent-id> --priority 1
    ```
 
-   **b. Documentation subtask** (last):
+   **b. Documentation subtask** - Look for any subtask containing "Documentation:" in the title. If missing, create it:
    ```
    bloon add "Documentation: check and update affected docs (ops guides, env vars, API docs, architecture)" -p <project> --parent <parent-id> --priority 1
    ```
 
+   **Verification**: After adding, run `bloon subtasks <parent-id> --json` again and confirm both exist. Log confirmation: `bloon comment <parent-id> "Closing subtasks verified: review=<id>, docs=<id>"`
+
 4. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
 5. Proceed to classification
 
-If subtasks already exist (resuming from "decomposed" or "in_progress"), skip this step.
+**Resuming from "decomposed" or "in_progress":** Do NOT skip closing subtask verification. Run the same check from step 3 above. Previous sessions may have decomposed without adding them. If they're missing, add them now before continuing execution.
 
 ### Step 2: CLASSIFY SUBTASKS
 
@@ -124,12 +126,16 @@ Gather inputs for the agent:
 - For impl subtasks after a design subtask: pass the design-spec artifact path
 - For impl subtasks after a research subtask: pass the research artifact path
 
-**3c. Spawn agent**
+**3c. Execute subtask**
 
-Before spawning, mark the subtask in progress:
+Before executing, mark the subtask in progress:
 ```
 bloon edit <subtask-id> --status in_progress
 ```
+
+Check the classification from Step 2. If the subtask is classified as **main thread**, go to **3c-review** below. Otherwise, continue with **3c-agent**.
+
+**3c-agent. Spawn agent**
 
 Use the Task tool to spawn the appropriate agent. The prompt should include:
 - The subtask description and success criteria
@@ -148,9 +154,46 @@ Agent file references are in `skills/execute/agents/`. Each agent has specific o
 | impl-agent | impl-agent | opus |
 | audit-agent | audit-agent | sonnet |
 
+**3c-review. Execute review in main thread**
+
+This step runs `/review-prep` + `/review-loop` directly in the main conversation. It MUST NOT be delegated to a subagent because `/review-loop` requires browser automation (Playwright) and iterative feedback implementation.
+
+**WARNING: This step is the most commonly skipped step in /execute runs.** It has historically been dropped due to context exhaustion or the AI rationalizing it away. Do NOT skip it. Do NOT mark it done without actually running both commands. If context is low, record state and let the next session pick it up (see 3c-review step 5).
+
+Procedure:
+
+1. **Run /review-prep**: Invoke the `/review-prep` skill in `--loop-mode` to generate the review package. This is a shell script that assembles the package without reading source files into LLM context.
+   ```
+   /review-prep --loop-mode
+   ```
+   This produces a file at `/tmp/review-loop-<slug>/iter-01-request.md`.
+
+2. **Run /review-loop**: Invoke the `/review-loop` skill to submit the package to ChatGPT for external review.
+   ```
+   /review-loop branch
+   ```
+   The review loop runs autonomously for up to 4 iterations: submit -> read feedback -> implement fixes -> re-submit. It terminates when the reviewer approves or max iterations are reached.
+
+3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), do NOT block the entire /execute run. Instead:
+   - Log the failure: `bloon comment <subtask-id> "Review loop failed: <reason>. Skipped non-blockingly."`
+   - Mark the subtask done with a warning note: `bloon done <subtask-id> --note "SKIPPED: review-loop failed (<reason>). Manual review recommended."`
+   - Notify: `say "Review loop failed. Proceeding with warning."`
+   - Continue to the next subtask
+
+4. **On success**: Mark done with results:
+   ```
+   bloon done <subtask-id> --note "Review loop: N iterations, approved. Artifacts: /tmp/review-loop-<slug>/"
+   ```
+   Notify: `say "Review loop complete"`
+
+5. **Context exhaustion guard**: If context is running low when this subtask is reached, do NOT skip it silently. Instead:
+   - Record the review subtask ID and branch state: `bloon comment <subtask-id> "Ready for review but session context exhausted. Branch: <branch>, commits: <range>. Next session: run /review-prep --loop-mode then /review-loop branch."`
+   - Leave the subtask open (do NOT mark it done)
+   - The next `/execute` session will pick it up via the "in_progress" phase routing
+
 **3d. Process result**
 
-When the agent returns:
+When the agent returns (for 3c-agent) or the review completes (for 3c-review):
 1. Read the artifact it produced (path returned in agent output)
 2. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>"`
 3. Notify: `say "<type> complete for <subtask title>"`
@@ -240,6 +283,8 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 - Spawns NEW agent for the current subtask with accumulated artifacts
 - Continues from where it left off
 
+**Review subtask is the most at-risk step.** It is always last and most likely to be dropped by context exhaustion. When resuming, check specifically whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If it is, prioritize it - do not re-run completed implementation subtasks.
+
 ### Agent Failure
 
 **Never resume agents. Always spawn new ones.**
@@ -288,6 +333,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
+8. **Never skip the review subtask.** The /review-prep + /review-loop closing subtask must be executed or explicitly failed (non-blocking), never silently dropped. If context is low, leave it open for the next session rather than marking it done without running it.
 
 ## Integration with /mission
 
