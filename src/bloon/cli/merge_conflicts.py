@@ -16,7 +16,7 @@ from pathlib import Path
 
 import click
 
-from bloon.cli.common import console, error_console, format_size, get_db
+from bloon.cli.common import console, format_size, get_db
 from bloon.cli.main import main
 from bloon.config import get_db_path
 
@@ -463,7 +463,7 @@ def _run_merge(
     if as_json:
         click.echo(json.dumps(result, indent=2))
     elif not dry_run:
-        console.print(f"\n[bold]Summary:[/bold]")
+        console.print("\n[bold]Summary:[/bold]")
         console.print(f"  Tasks merged: {inserted}")
         console.print(
             f"  Tasks skipped: {skipped_total} "
