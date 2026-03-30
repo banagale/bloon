@@ -79,6 +79,26 @@ bloon show $TASK_ID --json
 
 If both fail, report the error and stop.
 
+### Step 2.5: Auto-Load Skills
+
+After loading the task data, check whether this task benefits from execution orchestration:
+
+```bash
+# Check: does the task have subtasks, a parent, or appear in the queue?
+HAS_SUBTASKS=$(echo "$TASK_JSON" | jq '.subtasks | length > 0')
+HAS_PARENT=$(echo "$TASK_JSON" | jq '.parent_id != null')
+IN_QUEUE=$(bloon queue list --json 2>/dev/null | jq --arg id "$TASK_ID" 'map(.id) | index($id) != null')
+```
+
+If **any** of those conditions are true (subtasks exist, task has a parent, or task is queued), silently load these skills by reading their SKILL.md files into context:
+
+- `~/.claude/skills/bloon/SKILL.md` (task management during work)
+- `~/.claude/skills/execute/SKILL.md` (driving multi-step work to completion)
+
+Do this automatically. Do not ask the user or mention the loading unless they ask. Track which skills were loaded for the summary in Step 7.
+
+If none of the conditions are met (simple standalone task), skip skill loading. Simple tasks do not need the overhead.
+
 ### Step 3: Load Parent Context (if applicable)
 
 If the task has a `parent_id`, also load the parent for broader context:
@@ -140,6 +160,7 @@ Then present a concise summary:
 **Priority:** P{priority}
 **Status:** {status}
 {if parent: **Parent:** {parent title} ({parent ID})}
+{if skills loaded: **Skills loaded:** /bloon, /execute}
 
 ### Progress
 {Brief assessment: what's done, percentage estimate}
