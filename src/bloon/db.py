@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 18
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
+    started_at DATETIME,
     FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
@@ -213,10 +214,12 @@ CREATE TABLE IF NOT EXISTS work_queue (
     task_id TEXT PRIMARY KEY,
     position INTEGER NOT NULL,
     added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    worktree_id TEXT,
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position);
+CREATE INDEX IF NOT EXISTS idx_work_queue_worktree ON work_queue(worktree_id);
 
 CREATE TABLE IF NOT EXISTS task_aliases (
     old_id TEXT PRIMARY KEY,
@@ -574,6 +577,27 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 )
             conn.execute("UPDATE schema_version SET version = 16")
 
+    # Migration to v17: add worktree_id to work_queue for per-worktree scoping
+    if current_version < 17:
+        cursor = conn.execute("PRAGMA table_info(work_queue)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if "worktree_id" not in columns:
+            conn.execute(
+                "ALTER TABLE work_queue ADD COLUMN worktree_id TEXT"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_work_queue_worktree"
+            " ON work_queue(worktree_id)"
+        )
+        conn.execute("UPDATE schema_version SET version = 17")
+
+    if current_version < 18:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if "started_at" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN started_at DATETIME")
+        conn.execute("UPDATE schema_version SET version = 18")
+
     conn.commit()
 
 
@@ -930,20 +954,21 @@ def create_task(
 
     now = datetime.now().isoformat()
     expectations_json = json_module.dumps(expectations) if expectations else None
+    started_at = now if status == "in_progress" else None
 
     conn.execute(
         """
         INSERT INTO tasks (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
-            created_in_session, expectations, created_at, updated_at
+            created_in_session, expectations, created_at, updated_at, started_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             id, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
-            created_in_session, expectations_json, now, now,
+            created_in_session, expectations_json, now, now, started_at,
         ),
     )
     conn.commit()
@@ -998,12 +1023,19 @@ UPDATABLE_COLUMNS = {
     "title", "status", "priority", "due", "defer", "owner", "tags",
     "blocked_by", "parent_id", "description", "done_when", "session_id",
     "session_source", "state_reason", "expectations", "completed_at",
-    "updated_at",
+    "started_at", "updated_at",
 }
 
 
 def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
-    """Update task fields."""
+    """Update task fields.
+
+    Concurrency contract: atomic status transition logging is guaranteed when
+    update_task() owns the transaction (the common case). Callers that wrap
+    this function in an outer transaction must ensure that transaction has
+    already acquired a write lock (BEGIN IMMEDIATE) before invoking status
+    changes, otherwise the stale-read audit race is not fully prevented.
+    """
     # Resolve alias if the ID has been moved
     resolved = resolve_task_alias(conn, id)
     if resolved:
@@ -1018,16 +1050,61 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
         raise ValueError(f"Unknown task fields: {unknown}")
 
     # Always update updated_at
-    fields["updated_at"] = datetime.now().isoformat()
+    now = datetime.now().isoformat()
+    fields["updated_at"] = now
 
-    # If completing, set completed_at
-    if fields.get("status") == "done":
-        fields["completed_at"] = datetime.now().isoformat()
+    # Auto-set timestamps on status transitions
+    new_status = fields.get("status")
+    if new_status == "done":
+        fields["completed_at"] = now
+    elif new_status == "in_progress":
+        # Queue for SQL-conditional assignment (race-safe: only sets if currently NULL)
+        fields["started_at"] = now
 
-    set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
-    values = list(fields.values()) + [id]
+    # For status transitions, use a write-serializing transaction so that the
+    # SELECT and UPDATE/add_activity are atomic under concurrent writers.
+    # BEGIN IMMEDIATE acquires a write lock before the SELECT, preventing two
+    # agents from both reading the same old_status and both emitting the same
+    # audit event.
+    _started_tx = False
+    if new_status and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        _started_tx = True  # noqa: F841 - used implicitly; commit() below closes it
+
+    # Fetch current status for audit comparison (inside write-locked transaction)
+    old_status = None
+    if new_status:
+        cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
+        row = cursor.fetchone()
+        old_status = row["status"] if row else None
+
+    # Build SET clause; started_at uses SQL CASE to avoid read-then-write race
+    set_parts = []
+    set_values = []
+    for k, v in fields.items():
+        if k == "started_at":
+            set_parts.append(
+                "started_at = CASE WHEN started_at IS NULL THEN ? ELSE started_at END"
+            )
+            set_values.append(v)
+        else:
+            set_parts.append(f"{k} = ?")
+            set_values.append(v)
+
+    set_clause = ", ".join(set_parts)
+    values = set_values + [id]
 
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+
+    # Log actual status transitions only (skip re-saves of the same status)
+    if new_status and old_status is not None and new_status != old_status:
+        add_activity(
+            conn,
+            task_id=id,
+            event_type="status_changed",
+            metadata={"from": old_status, "to": new_status},
+        )
+
     conn.commit()
 
     return get_task(conn, id)
@@ -1272,24 +1349,35 @@ def get_blocked_tasks(
     conn: sqlite3.Connection,
     project: str | None = None,
 ) -> list[dict]:
-    """Get blocked tasks."""
-    conditions = [
-        "status = 'open'",
-        "blocked_by IS NOT NULL",
-        "blocked_by != ''",
-    ]
-    params = []
+    """Get blocked tasks.
 
-    if project:
-        conditions.append("project = ?")
-        params.append(project)
+    Includes tasks blocked via:
+    1. blocked_by column (freeform strings or legacy task IDs)
+    2. task_links table (structured blocks links from open tasks)
+    """
+    project_filter = "AND t.project = ?" if project else ""
+    params: list[str] = [project, project] if project else []
 
-    where = " AND ".join(conditions)
+    query = f"""
+        SELECT t.* FROM tasks t
+        WHERE t.status = 'open'
+          AND (t.blocked_by IS NOT NULL AND t.blocked_by != '')
+          {project_filter}
 
-    cursor = conn.execute(
-        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, due ASC",
-        params,
-    )
+        UNION
+
+        SELECT t.* FROM tasks t
+        JOIN task_links tl ON tl.target_task_id = t.id
+        JOIN tasks blocker ON tl.source_task_id = blocker.id
+        WHERE t.status = 'open'
+          AND tl.link_type = 'blocks'
+          AND blocker.status = 'open'
+          {project_filter}
+
+        ORDER BY priority ASC, due ASC
+    """
+
+    cursor = conn.execute(query, params)
     return [dict(row) for row in cursor.fetchall()]
 
 
@@ -2230,6 +2318,29 @@ def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
         (task_id,),
     )
     return cursor.fetchone() is not None
+
+
+def get_task_depth(conn: sqlite3.Connection, task_id: str) -> int:
+    """Compute hierarchy depth of a task by walking parent_id chain.
+
+    Returns:
+        0 = top-level (no parent)
+        1 = direct child of top-level
+        2+ = deeply nested subtask
+    """
+    depth = 0
+    current_id = task_id
+    visited: set[str] = set()
+    while True:
+        if current_id in visited:
+            break  # cycle protection
+        visited.add(current_id)
+        task = get_task(conn, current_id)
+        if not task or task["parent_id"] is None:
+            break
+        depth += 1
+        current_id = task["parent_id"]
+    return depth
 
 
 def find_next_focus_task(
@@ -3245,6 +3356,7 @@ def queue_add(
     conn: sqlite3.Connection,
     task_id: str,
     top: bool = False,
+    worktree_id: str | None = None,
 ) -> int:
     """Add a task to the work queue.
 
@@ -3252,6 +3364,7 @@ def queue_add(
         conn: Database connection
         task_id: Task ID to add
         top: If True, add at position 0 (front of queue)
+        worktree_id: Worktree to scope this item to (None = unscoped)
 
     Returns:
         The position in the queue.
@@ -3296,18 +3409,19 @@ def queue_add(
             conn.execute("UPDATE work_queue SET position = position + 1")
             position = 0
             conn.execute(
-                "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
-                (task_id, position),
+                "INSERT INTO work_queue (task_id, position, worktree_id)"
+                " VALUES (?, ?, ?)",
+                (task_id, position, worktree_id),
             )
         else:
             # Use single-statement INSERT with subquery to atomically get next position
             # This avoids race between SELECT MAX and INSERT
             conn.execute(
                 """
-                INSERT INTO work_queue (task_id, position)
-                SELECT ?, COALESCE(MAX(position), -1) + 1 FROM work_queue
+                INSERT INTO work_queue (task_id, position, worktree_id)
+                SELECT ?, COALESCE(MAX(position), -1) + 1, ? FROM work_queue
                 """,
-                (task_id,),
+                (task_id, worktree_id),
             )
             cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
             position = cursor.fetchone()[0]
@@ -3363,33 +3477,63 @@ def queue_remove(
 
 def queue_list(
     conn: sqlite3.Connection,
+    project: str | None = None,
+    worktree_id: str | None = None,
 ) -> list[dict]:
     """Get all tasks in the work queue, ordered by position.
 
+    Args:
+        conn: Database connection
+        project: Filter to tasks in this project (None = all projects)
+        worktree_id: Filter to this worktree (None = all worktrees)
+
     Returns list of queue entries with task details.
     """
+    conditions = []
+    params: list[str] = []
+
+    if project:
+        conditions.append("t.project = ?")
+        params.append(project)
+    if worktree_id:
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
+        params.append(worktree_id)
+
+    where = ""
+    if conditions:
+        where = "WHERE " + " AND ".join(conditions)
+
     cursor = conn.execute(
-        """
-        SELECT q.task_id, q.position, q.added_at,
+        f"""
+        SELECT q.task_id, q.position, q.added_at, q.worktree_id,
                t.title, t.project, t.status, t.priority, t.parent_id
         FROM work_queue q
         JOIN tasks t ON q.task_id = t.id
+        {where}
         ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
-        """
+        """,
+        params,
     )
     return [dict(row) for row in cursor.fetchall()]
 
 
 def queue_next(
     conn: sqlite3.Connection,
+    project: str | None = None,
+    worktree_id: str | None = None,
 ) -> dict | None:
     """Get the next task to work on from the queue.
+
+    Args:
+        conn: Database connection
+        project: Filter to tasks in this project (None = all projects)
+        worktree_id: Filter to this worktree (None = all worktrees)
 
     Returns the first actionable task. Scans forward if first queue items are closed.
     For umbrella tasks with open subtasks, returns the first ready subtask.
     Returns None if queue is empty or has no actionable tasks.
     """
-    queue = queue_list(conn)
+    queue = queue_list(conn, project=project, worktree_id=worktree_id)
     if not queue:
         return None
 
@@ -3416,16 +3560,76 @@ def queue_next(
 
 def queue_clear(
     conn: sqlite3.Connection,
+    project: str | None = None,
+    worktree_id: str | None = None,
 ) -> int:
-    """Clear the entire work queue.
+    """Clear the work queue.
+
+    Args:
+        conn: Database connection
+        project: Clear only items for this project (None = clear all)
+        worktree_id: Clear only items for this worktree (None = all worktrees)
 
     Returns the number of items removed.
     """
-    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
-    count = cursor.fetchone()[0]
-    conn.execute("DELETE FROM work_queue")
+    conditions = []
+    params: list[str] = []
+
+    if project:
+        conditions.append("t.project = ?")
+        params.append(project)
+    if worktree_id:
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
+        params.append(worktree_id)
+
+    if conditions:
+        where = " AND ".join(conditions)
+        cursor = conn.execute(
+            f"""
+            SELECT COUNT(*) FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            WHERE {where}
+            """,
+            params,
+        )
+        count = cursor.fetchone()[0]
+        conn.execute(
+            f"""
+            DELETE FROM work_queue WHERE task_id IN (
+                SELECT q.task_id FROM work_queue q
+                JOIN tasks t ON q.task_id = t.id
+                WHERE {where}
+            )
+            """,
+            params,
+        )
+    else:
+        cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+        count = cursor.fetchone()[0]
+        conn.execute("DELETE FROM work_queue")
     conn.commit()
+    # Renumber positions to close gaps after scoped deletion
+    if conditions and count > 0:
+        _renumber_queue_positions(conn)
     return count
+
+
+def _renumber_queue_positions(conn: sqlite3.Connection) -> None:
+    """Renumber all queue positions sequentially starting from 0.
+
+    Used after project-scoped deletions to close gaps in position numbering.
+    Preserves relative ordering.
+    """
+    cursor = conn.execute(
+        "SELECT task_id FROM work_queue ORDER BY position ASC, added_at ASC, task_id ASC"
+    )
+    rows = cursor.fetchall()
+    for i, row in enumerate(rows):
+        conn.execute(
+            "UPDATE work_queue SET position = ? WHERE task_id = ?",
+            (i, row[0]),
+        )
+    conn.commit()
 
 
 def queue_reorder(
@@ -3496,39 +3700,139 @@ def queue_reorder(
     return True
 
 
-def queue_count(conn: sqlite3.Connection) -> int:
-    """Get the number of items in the work queue."""
-    cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
+def queue_count(
+    conn: sqlite3.Connection,
+    project: str | None = None,
+    worktree_id: str | None = None,
+) -> int:
+    """Get the number of items in the work queue.
+
+    Args:
+        conn: Database connection
+        project: Count only items for this project (None = count all)
+        worktree_id: Count only items for this worktree (None = all worktrees)
+    """
+    conditions = []
+    params: list[str] = []
+
+    if project:
+        conditions.append("t.project = ?")
+        params.append(project)
+    if worktree_id:
+        conditions.append("(q.worktree_id = ? OR q.worktree_id IS NULL)")
+        params.append(worktree_id)
+
+    if conditions:
+        where = " AND ".join(conditions)
+        cursor = conn.execute(
+            f"""
+            SELECT COUNT(*) FROM work_queue q
+            JOIN tasks t ON q.task_id = t.id
+            WHERE {where}
+            """,
+            params,
+        )
+    else:
+        cursor = conn.execute("SELECT COUNT(*) FROM work_queue")
     return cursor.fetchone()[0]
 
 
 def queue_set(
     conn: sqlite3.Connection,
     task_ids: list[str],
+    project: str | None = None,
+    worktree_id: str | None = None,
 ) -> int:
-    """Replace the entire queue with the given task IDs in order.
+    """Replace the queue with the given task IDs in order.
 
-    Atomically clears the queue and inserts all tasks at sequential positions.
+    When project is set, only replaces items for that project, preserving
+    other projects' queue items in their relative order. When project is
+    None (global), replaces the entire queue.
+
+    When worktree_id is set, only replaces items for that project+worktree,
+    preserving items from other worktrees.
+
+    Atomically clears and inserts tasks at sequential positions.
     Validates all task IDs exist before making changes.
 
     Returns the number of items added.
     """
-    # Validate all tasks exist
+    # Validate all tasks exist and belong to the scoped project
     for tid in task_ids:
         task = get_task(conn, tid)
         if not task:
             raise ValueError(f"Task {tid} not found")
+        if project and task["project"] != project:
+            raise ValueError(
+                f"Task {tid} belongs to project {task['project']}, not {project}"
+            )
 
     # Check for duplicates
     if len(task_ids) != len(set(task_ids)):
         raise ValueError("Duplicate task IDs in queue set")
 
     with conn:
-        conn.execute("DELETE FROM work_queue")
-        for position, tid in enumerate(task_ids):
-            conn.execute(
-                "INSERT INTO work_queue (task_id, position) VALUES (?, ?)",
-                (tid, position),
+        if project or worktree_id:
+            # Scoped replacement: preserve items outside scope
+            # Build conditions for items OUT of scope (to be preserved)
+            out_conditions = []
+            out_params: list[str] = []
+            if project and worktree_id:
+                # When both: preserve items from other projects OR
+                # same project with different worktree.
+                # NULL worktree_id rows are treated as legacy in-scope
+                # (replaced, not preserved).
+                out_where = "(t.project != ? OR q.worktree_id != ?)"
+                out_params = [project, worktree_id]
+            elif project:
+                out_conditions.append("t.project != ?")
+                out_params.append(project)
+                out_where = " OR ".join(out_conditions)
+            else:
+                # worktree_id only. NULL rows are legacy in-scope.
+                out_conditions.append("q.worktree_id != ?")
+                out_params.append(worktree_id)
+                out_where = " OR ".join(out_conditions)
+
+            # 1. Get items outside scope in order (with their worktree_id)
+            cursor = conn.execute(
+                f"""
+                SELECT q.task_id, q.worktree_id FROM work_queue q
+                JOIN tasks t ON q.task_id = t.id
+                WHERE {out_where}
+                ORDER BY q.position ASC, q.added_at ASC, q.task_id ASC
+                """,
+                out_params,
             )
+            other_items = [(row[0], row[1]) for row in cursor.fetchall()]
+
+            # 2. Clear all items
+            conn.execute("DELETE FROM work_queue")
+
+            # 3. Re-insert: new scoped items first, then preserved items
+            position = 0
+            for tid in task_ids:
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position, worktree_id)"
+                    " VALUES (?, ?, ?)",
+                    (tid, position, worktree_id),
+                )
+                position += 1
+            for tid, wt_id in other_items:
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position, worktree_id)"
+                    " VALUES (?, ?, ?)",
+                    (tid, position, wt_id),
+                )
+                position += 1
+        else:
+            # Global: replace everything
+            conn.execute("DELETE FROM work_queue")
+            for position, tid in enumerate(task_ids):
+                conn.execute(
+                    "INSERT INTO work_queue (task_id, position, worktree_id)"
+                    " VALUES (?, ?, ?)",
+                    (tid, position, worktree_id),
+                )
 
     return len(task_ids)

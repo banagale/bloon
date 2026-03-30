@@ -232,6 +232,18 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 **Design spec:** See `docs/design-spec.md` for full specification.
 
+## Multi-Machine Sync
+
+The SQLite database is shared between machines via Dropbox (`~/Dropbox/bloon/bloon.db`). Each machine's `~/.config/bloon/config.yaml` points `database.path` to this shared location. Config files are per-machine and NOT synced.
+
+**Single-writer discipline is critical.** SQLite + Dropbox cannot handle concurrent writes from two machines. Simultaneous writes produce "conflicted copy" files that must be manually reconciled.
+
+**Key docs:**
+- `~/Dropbox/bloon/SYNC-SETUP.md` - Machine setup, Maestral vs official Dropbox client, path config
+- `docs/conflict-reconciliation.md` - How to audit and fix when conflict copies appear
+
+**If you see Dropbox conflict copies** (`bloon (*conflicted copy*).db`), run the reconciliation script from `docs/conflict-reconciliation.md` before deleting them. The canonical `bloon.db` is usually a superset, but status rollbacks (tasks re-opened) and missing session records can occur.
+
 ## Code Style
 
 - Python 3.11+

@@ -1040,7 +1040,7 @@ def test_update_task_id_updates_new_tables():
 
 
 def test_fresh_install_schema_v16():
-    """Test that fresh install creates all v16 tables correctly."""
+    """Test that fresh install creates all current schema tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -1049,7 +1049,7 @@ def test_fresh_install_schema_v16():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 16
+        assert version == 18
 
         # Check all tables exist
         cursor = conn.execute(
