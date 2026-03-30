@@ -7,7 +7,6 @@ files into a dated zip, and removes the originals.
 
 import json
 import logging
-import os
 import sqlite3
 import zipfile
 from datetime import datetime
@@ -28,10 +27,18 @@ TASKS_COLUMNS = [
     "owner", "tags", "blocked_by", "parent_id", "description",
     "done_when", "session_id", "session_source", "state_reason",
     "created_in_session", "expectations", "created_at", "updated_at",
-    "completed_at",
+    "completed_at", "started_at",
 ]
 
 TITLE_SIMILARITY_THRESHOLD = 0.95
+
+
+def _is_conflict_copy_db(name: str, canonical_name: str) -> bool:
+    """Return True only for Dropbox/Maestral conflicted DB copies."""
+    lower_name = name.lower()
+    if name == canonical_name or not lower_name.endswith(".db"):
+        return False
+    return "conflicted" in lower_name and "copy" in lower_name
 
 
 def _find_conflict_files(db_dir: Path, canonical_name: str) -> tuple[list[Path], list[Path]]:
@@ -60,8 +67,8 @@ def _find_conflict_files(db_dir: Path, canonical_name: str) -> tuple[list[Path],
         if name.endswith(".zip"):
             continue
 
-        # Conflict .db files: either "conflicted" in name, or any stray .db
-        if name.endswith(".db"):
+        # Only treat actual Dropbox/Maestral conflicted copies as merge candidates
+        if _is_conflict_copy_db(name, canonical_name):
             conflict_dbs.append(f)
             continue
 
@@ -316,7 +323,7 @@ def merge_conflicts(dry_run, as_json, no_archive, no_cleanup):
     canonical_conn = get_db()
     try:
         _run_merge(
-            canonical_conn, db_dir, db_path, conflict_dbs, conflict_logs,
+            canonical_conn, db_dir, conflict_dbs, conflict_logs,
             all_conflict_files, dry_run, as_json, no_archive, no_cleanup,
         )
     finally:
@@ -324,7 +331,7 @@ def merge_conflicts(dry_run, as_json, no_archive, no_cleanup):
 
 
 def _run_merge(
-    canonical_conn, db_dir, db_path, conflict_dbs, conflict_logs,
+    canonical_conn, db_dir, conflict_dbs, conflict_logs,
     all_conflict_files, dry_run, as_json, no_archive, no_cleanup,
 ):
     """Core merge logic, called with a connection that will be closed by caller."""
@@ -381,8 +388,6 @@ def _run_merge(
         if not as_json:
             console.print(f"\nMerging {len(clean_tasks)} task(s) into canonical...")
         inserted, merge_skipped = _merge_tasks(canonical_conn, clean_tasks)
-        # Touch the DB file so Maestral detects the change
-        os.utime(db_path, None)
         if not as_json:
             console.print(f"  Inserted: {inserted}")
             console.print(f"  Skipped (already exist): {merge_skipped}")

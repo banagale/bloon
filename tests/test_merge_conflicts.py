@@ -73,7 +73,8 @@ def _create_conflict_db(
             expectations TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            completed_at DATETIME
+            completed_at DATETIME,
+            started_at DATETIME
         )
     """)
 
@@ -579,3 +580,71 @@ class TestMultipleConflictDBs:
             assert row is not None
             assert row["title"] == "New version of task"
             conn.close()
+
+
+class TestConflictSelectionAndStatePreservation:
+    """Regression tests for conflict-file selection and task state preservation."""
+
+    def test_backup_db_is_not_treated_as_conflict(self):
+        """Non-conflict .db files (backups, manual copies) should be ignored."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Canonical task"},
+            ])
+
+            # Create a backup DB (should be ignored)
+            backup_path = _create_conflict_db(
+                tmpdir,
+                "bloon_backup_20260330_120000.db",
+                [{"id": "tp-900", "title": "Backup-only task", "project": "test-project"}],
+            )
+
+            # Create an actual conflict copy (should be processed)
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-901", "title": "Conflict-only task", "project": "test-project"}],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main, ["merge-conflicts", "--no-archive", "--no-cleanup"], env=env
+            )
+            assert result.exit_code == 0
+
+            conn = get_connection(db_path)
+            # Conflict task should be merged
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-901'").fetchone() is not None
+            # Backup task should NOT be merged
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-900'").fetchone() is None
+            conn.close()
+            # Backup file should still exist
+            assert backup_path.exists()
+
+    def test_started_at_is_preserved_for_in_progress_tasks(self):
+        """Recovered in_progress tasks should preserve their started_at timestamp."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir)
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{
+                    "id": "tp-910", "title": "Recovered in-progress task",
+                    "project": "test-project", "status": "in_progress",
+                    "started_at": "2026-03-30T09:00:00",
+                }],
+            )
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main, ["merge-conflicts", "--no-archive", "--no-cleanup"], env=env
+            )
+            assert result.exit_code == 0
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT status, started_at FROM tasks WHERE id = 'tp-910'"
+            ).fetchone()
+            conn.close()
+            assert row["status"] == "in_progress"
+            assert row["started_at"] == "2026-03-30T09:00:00"
