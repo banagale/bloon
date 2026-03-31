@@ -27,10 +27,29 @@ Generic "resume" or "pick up where I left off" without an ID triggers /start, no
 
 ### Task completion auto-advance (bloon CLI behavior)
 
-When a task is completed via `bloon done`, the CLI auto-advances focus:
-- If in queue: focus advances to `queue_next()` (queue is authoritative)
-- If leaf subtask (not in queue): advance to next same-parent sibling
-- Otherwise: focus clears, run `bloon suggest` for candidates
+When a task is completed via `bloon done`, the CLI's focus transition behavior depends on the task's
+hierarchy depth:
+
+**Leaf execution steps (depth 2+, e.g., subtask of a subtask):**
+Auto-advance silently. The CLI sets focus to the next queue item or same-parent sibling automatically.
+No user interaction needed. These are mechanical steps within a larger work unit.
+
+**Substantial subissues (depth 1, direct child of a top-level task):**
+The CLI outputs a candidate but does NOT auto-set focus. Present the candidate to the user:
+> "bl-125 (Implement auth flow) is next. Want me to switch focus?"
+
+If the user confirms, run `bloon focus bl-125`. If they want something else, run `bloon suggest`
+and let them pick.
+
+**Top-level tasks (depth 0, no parent):**
+The CLI clears focus entirely. This is a moment of reflection. Do NOT silently move to the next thing.
+Instead:
+1. Run `bloon suggest --json` to get ranked candidates
+2. Present the top candidate with reasoning, plus 2-3 alternatives
+3. Wait for the user to pick, then `bloon focus <selected>`
+
+The reasoning should explain WHY the top pick makes sense: "bl-200 is next in queue and is P1 priority"
+or "bl-180 has a due date approaching" -- not just list tasks.
 
 ### When to use the queue
 
@@ -98,6 +117,71 @@ Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> A
 For complex multi-phase work (3+ done_when items), use the `/execute` skill after the definition gate. It decomposes the task, classifies subtasks, and delegates each to a specialized agent (research, design, implementation, audit). The bloon task tree is the state machine - no separate state files.
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
+
+## Epic Intent Recognition
+
+When a user signals that tasks are growing beyond a single work item, recognize the intent and offer concrete structural options. This is a special case of the lifecycle escort.
+
+### Trigger signals
+
+**Scope overwhelm:**
+- "this is too big", "this got too large", "this is more than one task"
+
+**Grouping:**
+- "group these", "these belong together", "these are related", "these go together"
+
+**Structure declaration:**
+- "umbrella issue", "umbrella task", "make this an epic", "this should be an epic"
+- "parent task for these", "these should all be under X"
+
+**Decomposition:**
+- "break this down", "split this up", "this needs subtasks"
+
+### Structured response
+
+Do not just acknowledge the signal - respond with specific structural options:
+
+**Option A: Create a new parent (tasks exist but lack an organizer)**
+
+> "These look like they belong under an umbrella. I can create a parent and reparent them:
+> - New parent: 'X'
+> - Children: bl-NNN, bl-NNN, bl-NNN
+>
+> Should I set this up?"
+
+```bash
+bloon add "X" -p <project> --priority <inferred>
+bloon edit bl-NNN --parent bl-NEW   # repeat for each child
+```
+
+**Option B: Decompose a single large task into subtasks**
+
+> "bl-NNN sounds like an epic. I can break it into subtasks:
+> - <proposed subtask 1>
+> - <proposed subtask 2>
+>
+> Want me to create these under bl-NNN?"
+
+```bash
+bloon decompose bl-NNN --execute
+bloon queue add --from-subtasks bl-NNN
+```
+
+**Option C: Reparent tasks under an existing task**
+
+> "I can make bl-AAA, bl-BBB, and bl-CCC subtasks of bl-NNN (which already exists).
+> That gives you progress rollup on bl-NNN. Sound right?"
+
+```bash
+bloon edit bl-AAA --parent bl-NNN   # repeat for each
+```
+
+### Rules
+
+- Always offer a concrete structural option - never just say "yes, they could be grouped"
+- Show the proposed outcome (name the parent, list the children) before executing
+- Wait for confirmation before reparenting or creating structure
+- After creating structure, set focus on the parent for progress tracking
 
 ## Workflow Guide
 
@@ -218,17 +302,21 @@ bloon time bl-75             # Total time spent on task
 **Interrupted session recovery:**
 On session start, if an interrupted session is detected, the hooks will output context about the previous session. Follow the recommended actions to resume work.
 
-**Task completion behavior:**
+**Task completion behavior (hierarchy-aware):**
 
-Bloon auto-advances focus when a task is completed, using this priority:
+Bloon's focus transition after `bloon done` depends on the completed task's hierarchy depth:
 
-1. **Queue (authoritative)**: If the completed task is in the work queue, focus advances to `queue_next()`. The queue drives the work sequence.
-2. **Leaf sibling**: If not in queue, and it's a leaf subtask, advance to next same-parent sibling.
-3. **Interactive clear**: Otherwise, focus clears. Follow the interactive flow:
-   1. When you believe a task is done, ask the user: "I think bl-XXX is done, shall I close it?"
+1. **Leaf execution steps (depth 2+)**: Auto-advance silently to next queue item or same-parent sibling. No user interaction needed. These are mechanical steps.
+
+2. **Substantial subissues (depth 1)**: The CLI outputs a candidate but does NOT auto-set focus. Present it to the user:
+   - "bl-125 (Implement auth flow) is next. Want me to switch focus?"
+   - If confirmed, run `bloon focus bl-125`. If they want something else, run `bloon suggest`.
+
+3. **Top-level tasks (depth 0)**: Focus always clears. This is a moment of reflection:
+   1. When you believe the task is done, ask the user: "I think bl-XXX is done, shall I close it?"
    2. On confirmation, run the **completion checklist** (see below), then `bloon done bl-XXX --note "..."`
-   3. If focus clears (no auto-advance), run `bloon suggest --json` to get ranked candidates
-   4. Present the top candidate with reasoning, plus 2-3 runners-up as options
+   3. Run `bloon suggest --json` to get ranked candidates
+   4. Present the top candidate with reasoning (why it makes sense next), plus 2-3 alternatives
    5. Wait for the user to pick one, then `bloon focus <selected>`
 
 **Task completion checklist (run before `bloon done`):**
@@ -283,6 +371,30 @@ bloon ready --all-worktrees         # Include tasks focused in other worktrees
 
 **Focus is per-worktree:**
 Each worktree maintains its own focus. When you run `bloon focus bl-99` in worktree wb2, it only affects wb2's focus.
+
+## IN-PROGRESS DISCIPLINE (required)
+
+When you begin active work on a task -- not just discussing it, but actually
+implementing, researching, or otherwise driving it forward -- you MUST set it
+in_progress:
+
+    bloon edit <task-id> --status in_progress
+
+**When to set in_progress:**
+- Immediately after `bloon focus <id>` when starting a work session
+- After `bloon queue next` when you pick up the returned task
+- Before spawning any agent or tool to work on the task
+
+**Why this matters:**
+- `in_progress` is stored in the shared SQLite DB (synced via Dropbox)
+- Other worktrees and agents can see which tasks are actively claimed
+- Without this, two agents can pick up the same task from the queue
+- `started_at` timestamp is auto-recorded on first transition
+
+**Re-opening a task:**
+If a task goes back to `open` (via `bloon reopen`), the `started_at`
+timestamp is preserved (records first start, not current start).
+Setting it `in_progress` again does NOT update `started_at`.
 
 ## Auto-Focus Rules
 
