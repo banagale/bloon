@@ -239,12 +239,39 @@ def get_default_db_path() -> Path:
     return data_dir / "bloon.db"
 
 
+# Touch-on-commit: ensures file-sync tools detect writes.
+# SQLite may reuse free pages without changing file size or mtime,
+# causing Maestral/Dropbox to miss the write. Touching the file
+# after commit guarantees mtime is updated.
+#
+# Enabled by default. Disable with BLOON_NO_TOUCH_ON_COMMIT=1
+# (e.g., if cloud sync is no longer used or a future SQLite/sync
+# change makes this unnecessary).
+_TOUCH_ON_COMMIT = os.environ.get("BLOON_NO_TOUCH_ON_COMMIT", "") not in ("1", "true")
+
+
+class _TouchOnCommitConnection(sqlite3.Connection):
+    """SQLite connection that touches the DB file after commit."""
+
+    def __init__(self, db_path, *args, **kwargs):
+        super().__init__(db_path, *args, **kwargs)
+        self._db_path = str(db_path)
+
+    def commit(self):
+        super().commit()
+        if _TOUCH_ON_COMMIT:
+            try:
+                os.utime(self._db_path, None)
+            except OSError:
+                pass
+
+
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     """Get database connection with row factory."""
     if db_path is None:
         db_path = get_default_db_path()
 
-    conn = sqlite3.connect(db_path)
+    conn = _TouchOnCommitConnection(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")  # 5 second busy timeout
