@@ -1649,19 +1649,36 @@ def update_project_path(
 
 
 def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
-    """Get next task ID for a project and increment the counter atomically."""
+    """Get next task ID for a project and increment the counter atomically.
+
+    Skips over IDs that already exist (from sync conflicts, manual inserts, etc.)
+    and auto-repairs the counter if it falls behind the actual max ID.
+    """
     project = get_project(conn, project_name)
     if not project:
         raise ValueError(f"Project {project_name} not registered")
 
     prefix = project["prefix"]
     seq = project["next_seq"]
+
+    # Find the actual max sequence number in use
+    cursor = conn.execute(
+        "SELECT MAX(CAST(SUBSTR(id, ?) AS INTEGER)) FROM tasks "
+        "WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
+        (len(prefix) + 2, f"{prefix}-%", len(prefix) + 2),
+    )
+    max_existing = cursor.fetchone()[0] or 0
+
+    # Use whichever is higher: the counter or max_existing + 1
+    if max_existing >= seq:
+        seq = max_existing + 1
+
     task_id = f"{prefix}-{seq}"
 
-    # Increment counter
+    # Set counter to seq + 1
     conn.execute(
-        "UPDATE projects SET next_seq = next_seq + 1 WHERE name = ?",
-        (project_name,),
+        "UPDATE projects SET next_seq = ? WHERE name = ?",
+        (seq + 1, project_name),
     )
     conn.commit()
 
