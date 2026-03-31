@@ -488,9 +488,9 @@ def test_schema_migration_v9():
         )
         assert cursor.fetchone() is not None
 
-        # Verify schema version is 16 (migration continues to latest)
+        # Verify schema version is 17 (migration continues to latest)
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 18
 
 
 def test_fresh_install_schema_v11():
@@ -501,7 +501,7 @@ def test_fresh_install_schema_v11():
         init_db(conn)
 
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 18
 
         # Verify tables exist
         cursor = conn.execute(
@@ -701,6 +701,102 @@ def test_cli_focus_json():
         data = json.loads(result.output)
         assert data["task_id"] == "te-1"
         assert "current-task" in data["file"]
+
+
+def test_cli_focus_clear():
+    """Test bloon focus --clear clears focus."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["add", "Clear test task", "-p", "test", "--prefix", "te"])
+
+        # Set focus first
+        runner.invoke(main, ["focus", "te-1"])
+        task_file = Path(".claude/current-task")
+        assert task_file.exists()
+
+        # Clear with --clear
+        result = runner.invoke(main, ["focus", "--clear"])
+        assert result.exit_code == 0
+        assert "Cleared focus" in result.output
+        assert not task_file.exists()
+
+
+def test_cli_focus_none():
+    """Test bloon focus --none clears focus (alias for --clear)."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["add", "None test task", "-p", "test", "--prefix", "te"])
+
+        # Set focus first
+        runner.invoke(main, ["focus", "te-1"])
+        task_file = Path(".claude/current-task")
+        assert task_file.exists()
+
+        # Clear with --none
+        result = runner.invoke(main, ["focus", "--none"])
+        assert result.exit_code == 0
+        assert "Cleared focus" in result.output
+        assert not task_file.exists()
+
+
+def test_cli_focus_clear_json():
+    """Test bloon focus --clear with --json output."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["add", "JSON clear task", "-p", "test", "--prefix", "te"])
+        runner.invoke(main, ["focus", "te-1"])
+
+        result = runner.invoke(main, ["focus", "--clear", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["cleared"] == "te-1"
+
+
+def test_cli_focus_clear_no_focus():
+    """Test bloon focus --clear when no focus is set."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["focus", "--clear"])
+        assert result.exit_code == 0
+        assert "No focus was set" in result.output
+
+
+def test_cli_focus_clear_with_task_id_errors():
+    """Test bloon focus --clear with task ID gives error."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["add", "Error test task", "-p", "test", "--prefix", "te"])
+
+        result = runner.invoke(main, ["focus", "--clear", "te-1"])
+        assert result.exit_code == 1
+        assert "Cannot specify both" in result.output
+
+
+def test_cli_focus_no_args_errors():
+    """Test bloon focus with no args gives helpful error."""
+    runner = CliRunner()
+    with runner.isolated_filesystem() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        result = runner.invoke(main, ["focus"])
+        assert result.exit_code == 1
+        assert "Missing task ID" in result.output
 
 
 def test_cli_session_update():
@@ -1036,7 +1132,7 @@ def test_schema_migration_v10_to_v11():
 
         # Verify schema version is latest
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 16
+        assert cursor.fetchone()["version"] == 18
 
 
 # =============================================================================

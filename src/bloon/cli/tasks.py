@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime
@@ -18,6 +19,7 @@ from bloon.cli.common import (
     detect_session_info,
     ensure_project_exists,
     fetch_linear_issue,
+    file_reference_callback,
     format_date,
     format_size,
     format_tasks_csv,
@@ -31,6 +33,7 @@ from bloon.cli.common import (
     parse_date,
     parse_due_within,
     parse_ref,
+    resolve_file_reference,
     set_current_task,
     task_to_dict,
     update_session_state,
@@ -68,6 +71,7 @@ from bloon.db import (
     get_task,
     get_task_aliases,
     get_task_attachments,
+    get_task_depth,
     get_tasks_with_children,
     is_blocked_by_task,
     list_tasks,
@@ -91,6 +95,76 @@ from bloon.ids import is_valid_id
 # =============================================================================
 
 
+def _find_advance_candidate(
+    conn: sqlite3.Connection,
+    task: dict,
+    worktree_id: str | None,
+) -> dict | None:
+    """Find the next focus candidate without setting focus.
+
+    Checks queue first (authoritative), then same-parent sibling.
+
+    Returns dict with keys: id, title, source ("queue" or "sibling"), or None.
+    """
+    from bloon.config import get_project_from_cwd, get_worktree_from_cwd
+
+    task_project = task.get("project")
+    detected_project = get_project_from_cwd()
+    wt_id = (
+        get_worktree_from_cwd()
+        if task_project and task_project == detected_project
+        else None
+    )
+    if worktree_id is not None:
+        wt_id = worktree_id
+
+    next_queued = db_queue_next(conn, project=task_project, worktree_id=wt_id)
+    if next_queued:
+        return {
+            "id": next_queued["id"],
+            "title": next_queued["title"],
+            "source": "queue",
+        }
+
+    # Try sibling logic (leaf subtask with same parent)
+    task_id = task["id"]
+    subtasks = get_subtasks(conn, task_id)
+    is_leaf = len(subtasks) == 0
+
+    if is_leaf and task["parent_id"] is not None:
+        next_task_id = find_next_focus_task(conn, task_id)
+        if next_task_id:
+            next_data = get_task(conn, next_task_id)
+            if next_data and next_data["parent_id"] == task["parent_id"]:
+                return {
+                    "id": next_task_id,
+                    "title": next_data["title"],
+                    "source": "sibling",
+                }
+
+    return None
+
+
+def _clear_focus_interactive(
+    completed_task_id: str,
+) -> None:
+    """Clear focus and log the transition as interactive_clear."""
+    try:
+        from bloon.focus_inference import log_focus_transition
+        log_focus_transition(
+            completed_task_id, None, source="interactive_clear",
+        )
+    except ImportError:
+        pass
+
+    clear_current_task()
+    update_session_state(
+        focus=None,
+        alignment="unknown",
+        last_focus_change=datetime.now().isoformat(),
+    )
+
+
 def _note_not_an_option(ctx, param, value):
     """Guide users away from --note on commands that don't support it."""
     if value:
@@ -99,6 +173,29 @@ def _note_not_an_option(ctx, param, value):
             "Use 'bloon comment <task> \"text\"' to add a note, "
             "or --note on 'bloon add' or 'bloon done'."
         )
+
+
+# =============================================================================
+# Positional project resolution
+# =============================================================================
+
+
+def _resolve_positional_project(conn, positional_arg, flag_project):
+    """Resolve an optional positional arg that might be a project name.
+
+    Used by commands that accept `-p PROJECT` but also want to allow
+    `bloon <cmd> PROJECT` as a shorthand. If the positional arg matches
+    a known project, returns it. Otherwise returns None (treat it as
+    something else or error).
+
+    Returns:
+        project name if positional_arg is a known project (and flag_project
+        was not set), else None.
+    """
+    if positional_arg and not flag_project:
+        if get_project(conn, positional_arg):
+            return positional_arg
+    return None
 
 
 # =============================================================================
@@ -174,8 +271,10 @@ def get_task_status_icon(task: dict, conn) -> str:
 
 
 @main.command()
-@click.argument("title")
+@click.argument("title_or_project", required=False, default=None)
+@click.argument("title_extra", required=False, default=None)
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
+@click.option("--title", "title_opt", default=None, help="Task title (alternative to positional)")
 @click.option("--prefix", help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
@@ -187,15 +286,26 @@ def get_task_status_icon(task: dict, conn) -> str:
     help="Reference (type:value or just PROJ-123 for auto-detect)",
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
-@click.option("--description", "--desc", help="Task description")
-@click.option("--note", default=None, help="Add a note/comment to the task after creation")
-@click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option(
+    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    help="Task description (use @path to read from file)",
+)
+@click.option(
+    "--note", default=None, callback=file_reference_callback, is_eager=False,
+    help="Add a note/comment to the task after creation (use @path to read from file)",
+)
+@click.option(
+    "--done-when", callback=file_reference_callback, is_eager=False,
+    help="Completion criteria (use @path to read from file)",
+)
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def add(
     project,
-    title,
+    title_or_project,
+    title_extra,
+    title_opt,
     prefix,
     due,
     defer,
@@ -213,17 +323,66 @@ def add(
 ):
     """Add a new task.
 
-    Project is auto-detected from cwd if not specified via -p/--project.
+    \b
+    Usage:
+      bloon add "Fix the bug"                      # auto-detect project from cwd
+      bloon add -p myproject "Fix the bug"          # explicit project via flag
+      bloon add myproject "Fix the bug"             # project as first positional arg
+      bloon add --title "Fix the bug" -p myproject  # fully explicit
+
+    Project is auto-detected from cwd if not specified.
     """
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
 
+    # Resolve title from --title flag or positional args
+    title = title_opt  # --title takes precedence if provided
+
+    if title is not None:
+        # --title was given; positional arg is project only
+        if title_or_project and not project:
+            if get_project(conn, title_or_project):
+                project = title_or_project
+            else:
+                console.print(
+                    f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+                )
+                console.print(
+                    '[dim]Use: bloon add -p PROJECT --title "TITLE"[/dim]'
+                )
+                sys.exit(1)
+    elif title_extra is not None:
+        # Two positional args: first is project, second is title
+        if get_project(conn, title_or_project):
+            if not project:
+                project = title_or_project
+            title = title_extra
+        else:
+            console.print(
+                f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+            )
+            console.print(
+                '[dim]Use: bloon add -p PROJECT "TITLE" '
+                'or bloon add "TITLE" -p PROJECT[/dim]'
+            )
+            sys.exit(1)
+    elif title_or_project is not None:
+        title = title_or_project
+    else:
+        console.print("[red]Error: No title provided.[/red]")
+        console.print(
+            '[dim]Use: bloon add "TITLE" or bloon add --title "TITLE"[/dim]'
+        )
+        sys.exit(1)
+
     # Auto-detect project from cwd if not provided
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print("[red]Error: No project specified and none detected from cwd.[/red]")
+            console.print(
+                "[red]Error: No project specified and none detected from cwd.[/red]"
+            )
             console.print(
                 "[dim]Use -p/--project to specify, or run from a "
                 "directory with project-config.yaml.[/dim]"
@@ -317,6 +476,11 @@ def add(
         click.echo(json.dumps(task_dict, indent=2))
     else:
         console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+        if parent:
+            console.print(
+                f"[dim]Tip: 'bloon decompose {parent} --execute'"
+                " auto-creates subtasks from done_when criteria.[/dim]"
+            )
 
 
 @main.command("bulk-add")
@@ -462,6 +626,7 @@ def bulk_add(project, prefix, json_output):
 
 
 @main.command("list")
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--status", help="Filter by status")
@@ -513,6 +678,7 @@ def bulk_add(project, prefix, json_output):
     "Default: newest (created:desc). Example: --sort priority or --sort due:asc",
 )
 def list_cmd(
+    project_arg,
     project,
     show_global,
     status,
@@ -566,6 +732,11 @@ def list_cmd(
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -729,6 +900,7 @@ def list_cmd(
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--owner", help="Filter by owner")
@@ -740,7 +912,7 @@ def list_cmd(
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
 def ready(
-    project, show_global, owner, tags, due_within,
+    project_arg, project, show_global, owner, tags, due_within,
     json_output, quiet, count, limit, all_worktrees,
 ):
     """Show tasks ready to work on (unblocked, not deferred).
@@ -752,6 +924,11 @@ def ready(
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -820,11 +997,12 @@ def ready(
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--limit", type=int, default=5, help="Number of candidates to show (default: 5)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def suggest(project, show_global, limit, json_output):
+def suggest(project_arg, project, show_global, limit, json_output):
     """Suggest next tasks to work on, ranked by relevance.
 
     Checks the work queue first, then falls back to ready tasks sorted by priority.
@@ -840,6 +1018,11 @@ def suggest(project, show_global, limit, json_output):
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Validate: --global and -p are mutually exclusive
     if project and show_global:
@@ -875,10 +1058,8 @@ def suggest(project, show_global, limit, json_output):
     candidate_ids = set()
 
     # 1. Check queue first - queue items are highest priority
-    queue_items = queue_list(conn)
+    queue_items = queue_list(conn, project=project)
     for item in queue_items:
-        if project and item.get("project") != project:
-            continue
         if item.get("status") != "open":
             continue
 
@@ -1008,12 +1189,13 @@ def suggest(project, show_global, limit, json_output):
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
-def blocked(project, show_global, json_output, quiet, limit):
+def blocked(project_arg, project, show_global, json_output, quiet, limit):
     """Show blocked tasks.
 
     By default, auto-detects project from cwd.
@@ -1022,6 +1204,11 @@ def blocked(project, show_global, json_output, quiet, limit):
     from bloon.config import get_project_from_cwd
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
 
     # Auto-detect project from cwd unless --global or -p specified
     if not project and not show_global:
@@ -1054,9 +1241,10 @@ def blocked(project, show_global, json_output, quiet, limit):
     table.add_column("Blocked By", style="yellow")
 
     for task in tasks:
-        # Resolve blocker names if they're task IDs
-        blockers = task["blocked_by"].split(",") if task["blocked_by"] else []
         blocker_strs = []
+
+        # Blockers from blocked_by column (freeform strings or legacy task IDs)
+        blockers = task["blocked_by"].split(",") if task["blocked_by"] else []
         for b in blockers:
             b = b.strip()
             if is_valid_id(b):
@@ -1067,6 +1255,20 @@ def blocked(project, show_global, json_output, quiet, limit):
                     blocker_strs.append(b)
             else:
                 blocker_strs.append(b)
+
+        # Blockers from task_links (structured blocks links)
+        links = get_links(conn, task["id"])
+        seen_ids = {b.strip() for b in blockers if is_valid_id(b.strip())}
+        for link in links:
+            if link["link_type"] == "blocks" and link["target_task_id"] == task["id"]:
+                source_id = link["source_task_id"]
+                if source_id in seen_ids:
+                    continue  # already shown from blocked_by column
+                blocker_task = get_task(conn, source_id)
+                if blocker_task and blocker_task["status"] == "open":
+                    blocker_strs.append(
+                        f"{source_id} ({blocker_task['title'][:20]})"
+                    )
 
         table.add_row(
             task["project"],
@@ -1137,6 +1339,8 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    if task.get("started_at"):
+        console.print(f"[bold]Started:[/bold]  {task['started_at'][:10]}")
     phase = infer_phase(task, has_subtasks=len(subtasks) > 0)
     console.print(f"[bold]Phase:[/bold]    {phase}")
     console.print(f"[bold]Priority:[/bold] P{task['priority']}")
@@ -1304,12 +1508,18 @@ def show(task_id, json_output, full):
 @click.option("--tags", "--tag", help="Replace all tags")
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
-@click.option("--description", "--desc", help="Set task description")
+@click.option(
+    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    help="Set task description (use @path to read from file)",
+)
 @click.option(
     "--note", hidden=True, expose_value=False,
     callback=_note_not_an_option, is_eager=True,
 )
-@click.option("--done-when", help="Completion criteria (definition of done)")
+@click.option(
+    "--done-when", callback=file_reference_callback, is_eager=False,
+    help="Completion criteria (use @path to read from file)",
+)
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
 @click.option("--needs-pr", is_flag=True, help="Task expects PR ref")
@@ -1595,91 +1805,143 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         conn.commit()
 
         # Auto-advance focus if this task was the current focus
-        # Priority: queue (authoritative) > leaf sibling > interactive clear
+        # Depth-aware: leaf (2+) auto-advances, subissue (1) presents
+        # candidate, top-level (0) always clears.
         focus_change = None
         current_focus = get_current_task()
         if current_focus == task_id:
             # Remove from queue if present (always clean up)
-            was_in_queue = queue_remove(conn, task_id)
-            advance_target = None
-            advance_source = None
+            queue_remove(conn, task_id)
 
-            if was_in_queue:
-                # Queue is authoritative - advance to queue's next
-                next_queued = db_queue_next(conn)
-                if next_queued:
-                    advance_target = next_queued["id"]
-                    advance_source = "queue"
-            else:
-                # Not in queue - use leaf sibling logic
-                subtasks = get_subtasks(conn, task_id)
-                is_leaf = len(subtasks) == 0
+            depth = get_task_depth(conn, task_id)
 
-                if is_leaf and task["parent_id"] is not None:
-                    next_task_id = find_next_focus_task(conn, task_id)
-                    if next_task_id:
-                        next_data = get_task(conn, next_task_id)
-                        if next_data and next_data["parent_id"] == task["parent_id"]:
-                            advance_target = next_task_id
-                            advance_source = "sibling"
+            if depth >= 2:
+                # LEAF EXECUTION STEP: auto-advance silently (existing behavior)
+                candidate = _find_advance_candidate(conn, task, None)
 
-            if advance_target:
-                advance_task = get_task(conn, advance_target)
-                if advance_task:
-                    set_current_task(advance_target)
+                if candidate:
+                    advance_task = get_task(conn, candidate["id"])
+                    if advance_task:
+                        set_current_task(candidate["id"])
 
-                    try:
-                        from bloon.focus_inference import log_focus_transition
-                        log_focus_transition(
-                            task_id, advance_target,
-                            source=f"auto_advance_{advance_source}",
+                        try:
+                            from bloon.focus_inference import log_focus_transition
+                            log_focus_transition(
+                                task_id,
+                                candidate["id"],
+                                source=f"auto_advance_{candidate['source']}",
+                            )
+                        except ImportError:
+                            pass
+
+                        update_session_state(
+                            focus={
+                                "issue": candidate["id"],
+                                "title": advance_task["title"],
+                                "started_at": datetime.now().isoformat(),
+                            },
+                            alignment="unknown",
+                            last_focus_change=datetime.now().isoformat(),
                         )
-                    except ImportError:
-                        pass
 
+                        focus_change = {
+                            "advanced_to": candidate["id"],
+                            "source": candidate["source"],
+                            "depth_class": "leaf",
+                        }
+                        if not json_output:
+                            src = f" ({candidate['source']})"
+                            console.print(
+                                f"  Focus advanced to {candidate['id']}:"
+                                f" {advance_task['title']}{src}"
+                            )
+
+                if not focus_change:
+                    # No candidate found at depth 2+, clear focus
+                    _clear_focus_interactive(task_id)
+                    focus_change = {
+                        "cleared": True,
+                        "suggest": True,
+                        "depth_class": "leaf",
+                    }
+                    if not json_output:
+                        console.print(
+                            "  Focus cleared (run [bold]bloon suggest[/bold]"
+                            " for next task candidates)"
+                        )
+
+            elif depth == 1:
+                # SUBSTANTIAL SUBISSUE: output candidate, don't auto-set
+                candidate = _find_advance_candidate(conn, task, None)
+
+                if candidate:
+                    # Clear focus on completed task, but don't set new focus
+                    clear_current_task()
                     update_session_state(
-                        focus={
-                            "issue": advance_target,
-                            "title": advance_task["title"],
-                            "started_at": datetime.now().isoformat(),
-                        },
+                        focus=None,
                         alignment="unknown",
                         last_focus_change=datetime.now().isoformat(),
                     )
 
+                    try:
+                        from bloon.focus_inference import log_focus_transition
+                        log_focus_transition(
+                            task_id,
+                            candidate["id"],
+                            source="candidate_presented",
+                        )
+                    except ImportError:
+                        pass
+
                     focus_change = {
-                        "advanced_to": advance_target,
-                        "source": advance_source,
+                        "candidate": candidate["id"],
+                        "candidate_title": candidate["title"],
+                        "candidate_source": candidate["source"],
+                        "depth_class": "subissue",
+                        "action": "confirm_before_advance",
                     }
                     if not json_output:
-                        src = f" ({advance_source})" if was_in_queue else ""
+                        src = f" ({candidate['source']})"
                         console.print(
-                            f"  Focus advanced to {advance_target}:"
-                            f" {advance_task['title']}{src}"
+                            f"  Next candidate: {candidate['id']}"
+                            f" - {candidate['title']}{src}"
+                        )
+                        console.print(
+                            f"  Confirm with: [bold]bloon focus"
+                            f" {candidate['id']}[/bold]"
+                        )
+                else:
+                    # No candidate at depth 1, clear focus
+                    _clear_focus_interactive(task_id)
+                    focus_change = {
+                        "cleared": True,
+                        "suggest": True,
+                        "depth_class": "subissue",
+                    }
+                    if not json_output:
+                        console.print(
+                            "  Subissue completed. Focus cleared."
+                        )
+                        console.print(
+                            "  Run [bold]bloon suggest[/bold]"
+                            " for next task candidates."
                         )
 
-            if not advance_target or not advance_task:
-                # Clear focus - interactive selection via bloon suggest
-                try:
-                    from bloon.focus_inference import log_focus_transition
-                    log_focus_transition(
-                        task_id, None, source="interactive_clear",
-                    )
-                except ImportError:
-                    pass
-
-                clear_current_task()
-                update_session_state(
-                    focus=None,
-                    alignment="unknown",
-                    last_focus_change=datetime.now().isoformat(),
-                )
-
-                focus_change = {"cleared": True, "suggest": True}
+            else:
+                # TOP-LEVEL TASK (depth 0): always clear focus
+                _clear_focus_interactive(task_id)
+                focus_change = {
+                    "cleared": True,
+                    "suggest": True,
+                    "depth_class": "top_level",
+                }
                 if not json_output:
                     console.print(
-                        "  Focus cleared (run [bold]bloon suggest[/bold]"
-                        " for next task candidates)"
+                        "  Top-level task completed. Focus cleared."
+                    )
+                    console.print(
+                        "  Run [bold]bloon suggest[/bold]"
+                        " for next task candidates."
                     )
 
         if json_output:
@@ -1691,10 +1953,22 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
                     output["focus_advanced_to"] = focus_change["advanced_to"]
                     if focus_change.get("source"):
                         output["focus_source"] = focus_change["source"]
+                    if focus_change.get("depth_class"):
+                        output["depth_class"] = focus_change["depth_class"]
+                elif "action" in focus_change:
+                    output["focus_action"] = focus_change["action"]
+                    output["depth_class"] = focus_change["depth_class"]
+                    output["candidate"] = {
+                        "id": focus_change["candidate"],
+                        "title": focus_change["candidate_title"],
+                        "source": focus_change["candidate_source"],
+                    }
                 elif "cleared" in focus_change:
                     output["focus_cleared"] = True
                     if focus_change.get("suggest"):
                         output["suggest_next"] = True
+                    if focus_change.get("depth_class"):
+                        output["depth_class"] = focus_change["depth_class"]
             click.echo(json.dumps(output, indent=2))
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
@@ -1787,7 +2061,12 @@ def delete(task_id, force, dry_run):
 @click.argument("task_id", type=TASK_ID)
 @click.option("--by", required=True, help="Blocker (task ID or string)")
 def block(task_id, by):
-    """Block a task by another task or external dependency."""
+    """Block a task by another task or external dependency.
+
+    If --by resolves to an existing task, creates a task_links 'blocks' entry
+    (auto-resolves when blocker completes). Otherwise stores as a freeform
+    string in blocked_by.
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -1795,13 +2074,51 @@ def block(task_id, by):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    # Add to blocked_by
-    current = task["blocked_by"].split(",") if task["blocked_by"] else []
-    if by not in current:
-        current.append(by)
+    by_norm = by.strip()
+    if not by_norm:
+        raise click.UsageError("--by cannot be empty/whitespace")
 
-    update_task(conn, task_id, blocked_by=",".join(current))
-    console.print(f"[green]{task_id}[/green] blocked by [yellow]{by}[/yellow]")
+    # Check if blocker is an existing task
+    blocker_task = get_task(conn, by_norm)
+    if blocker_task and blocker_task["id"] != by_norm:
+        console.print(f"[yellow]Note:[/yellow] {by_norm} resolved to {blocker_task['id']}")
+        by_norm = blocker_task["id"]
+
+    # Error on task-like IDs that don't exist
+    if is_valid_id(by_norm) and not blocker_task:
+        raise click.UsageError(
+            f"--by {by_norm} looks like a task ID, but no such task exists. "
+            "If this is an external blocker, use a descriptive string."
+        )
+
+    if blocker_task:
+        # Task-to-task blocking via task_links (auto-resolves when blocker completes)
+        try:
+            add_link(conn, by_norm, "blocks", task_id)
+            console.print(f"[green]{task_id}[/green] blocked by [yellow]{by_norm}[/yellow]")
+            console.print(
+                f"[dim]Using task_links (auto-resolves when {by_norm} is completed).[/dim]"
+            )
+        except sqlite3.IntegrityError as e:
+            if "UNIQUE constraint failed" in str(e):
+                console.print(f"[yellow]{task_id} is already blocked by {by_norm}[/yellow]")
+            else:
+                console.print(f"[red]Error: {e}[/red]")
+                sys.exit(1)
+        except Exception as e:
+            console.print(f"[red]Error: {e}[/red]")
+            sys.exit(1)
+    else:
+        # Freeform blocker (external dependency) in blocked_by column
+        if "," in by_norm:
+            raise click.UsageError(
+                "Freeform blockers cannot contain commas (blocked_by is comma-separated)."
+            )
+        current = [b.strip() for b in task["blocked_by"].split(",")] if task["blocked_by"] else []
+        if by_norm not in current:
+            current.append(by_norm)
+        update_task(conn, task_id, blocked_by=",".join(current))
+        console.print(f"[green]{task_id}[/green] blocked by [yellow]{by_norm}[/yellow]")
 
 
 @main.command()
@@ -1816,11 +2133,32 @@ def unblock(task_id, from_blocker):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    current = task["blocked_by"].split(",") if task["blocked_by"] else []
-    current = [b for b in current if b != from_blocker]
+    from_norm = from_blocker.strip()
+    if not from_norm:
+        raise click.UsageError("--from cannot be empty/whitespace")
 
-    update_task(conn, task_id, blocked_by=",".join(current) if current else None)
-    console.print(f"[green]{task_id}[/green] unblocked from [yellow]{from_blocker}[/yellow]")
+    # Resolve aliases for task-to-task unblock
+    blocker_task = get_task(conn, from_norm)
+    blocker_id = blocker_task["id"] if blocker_task else from_norm
+
+    removed_any = False
+
+    # Try task_links first (task-to-task blocking)
+    removed_link = remove_link(conn, blocker_id, "blocks", task_id)
+    if removed_link:
+        removed_any = True
+
+    # Also check blocked_by column (freeform blockers)
+    current = [b.strip() for b in task["blocked_by"].split(",")] if task["blocked_by"] else []
+    if from_norm in current:
+        current = [b for b in current if b != from_norm]
+        update_task(conn, task_id, blocked_by=",".join(current) if current else None)
+        removed_any = True
+
+    if removed_any:
+        console.print(f"[green]{task_id}[/green] unblocked from [yellow]{from_norm}[/yellow]")
+    else:
+        console.print(f"[yellow]{task_id} is not blocked by {from_norm}[/yellow]")
 
 
 @main.command()
@@ -1893,10 +2231,17 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 @click.option("--edit", type=int, default=None, help="Edit comment by number (#1, #2, ...)")
 @click.option("--delete", type=int, default=None, help="Delete comment by number (#1, #2, ...)")
 def comment(task_id, message, list_comments, json_output, edit, delete):
-    """Add, list, edit, or delete comments on a task."""
+    """Add, list, edit, or delete comments on a task.
+
+    MESSAGE supports @path to read from a file (e.g. bloon comment bl-1 @/tmp/note.md).
+    """
     from bloon.db import delete_comment, update_comment
 
     conn = get_db()
+
+    # Resolve @path for the positional message argument
+    if message:
+        message = resolve_file_reference(message)
 
     task = get_task(conn, task_id)
     if not task:
@@ -2490,7 +2835,8 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 )
 @click.option(
     "--define", "define_criteria", default=None, type=str,
-    help="Set done_when criteria then decompose (e.g. '- criterion 1\\n- criterion 2')",
+    callback=file_reference_callback, is_eager=False,
+    help="Set done_when criteria then decompose (use @path to read from file)",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def decompose(task_id, execute, refresh, define_criteria, json_output):
@@ -2738,6 +3084,12 @@ def link(source_id, link_type, target_id):
         console.print(
             f"Linked: [green]{source_id}[/green] {display_type} [green]{target_id}[/green]"
         )
+        if normalized_type == "blocks":
+            console.print(
+                f"[dim]Tip: 'bloon block {target_id} --by"
+                f" {source_id}' also works and supports"
+                " non-task blockers (e.g. --by \"PR review\").[/dim]"
+            )
     except Exception as e:
         if "UNIQUE constraint failed" in str(e):
             console.print("[yellow]Link already exists[/yellow]")
@@ -2871,9 +3223,10 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
 
 @main.command()
-@click.option("-p", "--project", required=True, help="Project to audit")
+@click.argument("project_arg", required=False, default=None)
+@click.option("-p", "--project", help="Project to audit")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON (for CI integration)")
-def audit(project, json_output):
+def audit(project_arg, project, json_output):
     """Audit tasks for quality issues.
 
     Checks for:
@@ -2883,9 +3236,23 @@ def audit(project, json_output):
 
     Exit code 0 if clean, 1 if issues found.
     """
+    from bloon.config import get_project_from_cwd
     from bloon.db import get_comments
 
     conn = get_db()
+
+    # Resolve positional project arg
+    resolved = _resolve_positional_project(conn, project_arg, project)
+    if resolved:
+        project = resolved
+
+    # Auto-detect from cwd if not provided
+    if not project:
+        project = get_project_from_cwd()
+        if not project:
+            console.print("[red]Error: No project specified.[/red]")
+            console.print("[dim]Use: bloon audit PROJECT or bloon audit -p PROJECT[/dim]")
+            sys.exit(1)
 
     # Get all open tasks for project
     tasks = list_tasks(

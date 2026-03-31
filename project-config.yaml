@@ -9,7 +9,7 @@ cross_project_availability:
 
 sync:
   strategy: merge
-  push_landing: true
+  push_landing: false
   push_to_canonical: true
 hooks:
   pre_sync_all: null

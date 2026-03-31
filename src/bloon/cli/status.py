@@ -150,10 +150,15 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
             if total_seconds:
                 data["focus_task"]["time_spent"] = format_duration(total_seconds)
 
-    # Work queue - filtered by project if specified
-    queue_items = queue_list(conn)
-    if project:
-        queue_items = [q for q in queue_items if q.get("project") == project]
+    # Work queue - scope to current worktree only when viewing the cwd project
+    from bloon.config import get_worktree_from_cwd
+    detected_project = get_project_from_cwd()
+    worktree_id = (
+        get_worktree_from_cwd()
+        if project and project == detected_project
+        else None
+    )
+    queue_items = queue_list(conn, project=project, worktree_id=worktree_id)
     data["queue"]["count"] = len(queue_items)
     data["queue"]["items"] = [
         {
@@ -376,11 +381,12 @@ def _render_status(data: dict) -> None:
 
 
 @main.command()
+@click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter to specific project")
 @click.option("-g", "--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--hours", default=24, help="Hours of recent activity to show (default: 24)")
-def status(project, show_global, json_output, hours):
+def status(project_arg, project, show_global, json_output, hours):
     """Show bird's-eye view of work status.
 
     Displays a dashboard with:
@@ -403,9 +409,17 @@ def status(project, show_global, json_output, hours):
         bloon status              # Auto-detect project from cwd
         bloon status --global     # Show all projects
         bloon status -p bloon     # Filter to bloon project
+        bloon status bloon        # Same as above (positional)
         bloon status --hours 48   # Show 48h of activity
     """
+    from bloon.db import get_project
+
     conn = get_db()
+
+    # Resolve positional project arg
+    if project_arg and not project:
+        if get_project(conn, project_arg):
+            project = project_arg
 
     # Determine project filter
     if show_global:

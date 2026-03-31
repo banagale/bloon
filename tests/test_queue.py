@@ -9,19 +9,19 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
-    get_connection,
-    init_db,
     create_project,
     create_task,
-    update_task,
+    get_connection,
+    init_db,
     queue_add,
-    queue_remove,
-    queue_list,
-    queue_next,
     queue_clear,
     queue_count,
+    queue_list,
+    queue_next,
+    queue_remove,
     queue_reorder,
     queue_set,
+    update_task,
 )
 
 
@@ -565,7 +565,7 @@ class TestQueueCLI:
             task_id = _extract_task_id(result.output)
             runner.invoke(main, ["queue", "add", task_id])
 
-            result = runner.invoke(main, ["queue", "clear", "-y"])
+            result = runner.invoke(main, ["queue", "clear", "-p", "test", "-y"])
             assert result.exit_code == 0
             assert "Cleared 1 items" in result.output
 
@@ -584,7 +584,7 @@ class TestQueueCLI:
                 ids.append(_extract_task_id(result.output))
 
             # Set queue
-            result = runner.invoke(main, ["queue", "set", ids[2], ids[0], ids[1]])
+            result = runner.invoke(main, ["queue", "set", ids[2], ids[0], ids[1], "-p", "test"])
             assert result.exit_code == 0
             assert "Queue set with 3 items" in result.output
 
@@ -605,7 +605,7 @@ class TestQueueCLI:
             result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
             tid = _extract_task_id(result.output)
 
-            result = runner.invoke(main, ["queue", "set", tid, "--json"])
+            result = runner.invoke(main, ["queue", "set", tid, "-p", "test", "--json"])
             assert result.exit_code == 0
 
             output = json.loads(result.output)
@@ -629,7 +629,7 @@ class TestQueueCLI:
             runner.invoke(main, ["queue", "add", ids[1]])
 
             # Set to just the third
-            result = runner.invoke(main, ["queue", "set", ids[2]])
+            result = runner.invoke(main, ["queue", "set", ids[2], "-p", "test"])
             assert result.exit_code == 0
 
             result = runner.invoke(main, ["queue", "list", "--json"])
@@ -649,7 +649,7 @@ class TestQueueCLI:
                 result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
                 ids.append(_extract_task_id(result.output))
 
-            runner.invoke(main, ["queue", "set", ids[0], ids[1], ids[2]])
+            runner.invoke(main, ["queue", "set", ids[0], ids[1], ids[2], "-p", "test"])
 
             # Move last to front
             result = runner.invoke(main, ["queue", "move", ids[2], "--to", "0"])
@@ -726,3 +726,410 @@ class TestQueueCLI:
             assert child_ids[0] in task_ids
             assert child_ids[1] not in task_ids  # was closed
             assert child_ids[2] in task_ids
+
+    def test_cli_queue_clear_fails_closed_without_project(self):
+        """Test queue clear errors instead of silently clearing global queue."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "test", "--prefix", "te"])
+            tid = _extract_task_id(result.output)
+            runner.invoke(main, ["queue", "add", tid])
+
+            # Without -p or --global, should fail closed
+            result = runner.invoke(main, ["queue", "clear", "-y"])
+            assert result.exit_code != 0
+            assert "No project specified" in result.output
+
+    def test_cli_queue_set_rejects_cross_project_tasks(self):
+        """Test queue set rejects tasks from wrong project."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+            result = runner.invoke(main, ["add", "Task A", "-p", "alpha", "--prefix", "al"])
+            _extract_task_id(result.output)  # ensure task created
+            result = runner.invoke(main, ["add", "Task B", "-p", "beta", "--prefix", "be"])
+            beta_id = _extract_task_id(result.output)
+
+            result = runner.invoke(main, ["queue", "set", beta_id, "-p", "alpha"])
+            assert result.exit_code != 0
+            assert "belongs to project beta, not alpha" in result.output
+
+
+class TestQueueWorktreeScoping:
+    """Tests for per-worktree queue scoping (bl-333)."""
+
+    def test_queue_add_with_worktree_id(self):
+        """Test that worktree_id is stored when adding to queue."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            position = queue_add(conn, "te-1", worktree_id="wb1")
+            assert position == 0
+
+            items = queue_list(conn)
+            assert len(items) == 1
+            assert items[0]["task_id"] == "te-1"
+            assert items[0]["worktree_id"] == "wb1"
+
+    def test_queue_add_without_worktree_id(self):
+        """Test that worktree_id defaults to None (backward compat)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+
+            queue_add(conn, "te-1")
+
+            items = queue_list(conn)
+            assert len(items) == 1
+            assert items[0]["worktree_id"] is None
+
+    def test_queue_list_filters_by_worktree(self):
+        """Test that queue_list filters by worktree_id."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1", worktree_id="wb1")
+            queue_add(conn, "te-2", worktree_id="wb2")
+            queue_add(conn, "te-3", worktree_id="wb1")
+
+            # Filter to wb1
+            wb1_items = queue_list(conn, worktree_id="wb1")
+            assert len(wb1_items) == 2
+            assert wb1_items[0]["task_id"] == "te-1"
+            assert wb1_items[1]["task_id"] == "te-3"
+
+            # Filter to wb2
+            wb2_items = queue_list(conn, worktree_id="wb2")
+            assert len(wb2_items) == 1
+            assert wb2_items[0]["task_id"] == "te-2"
+
+            # No filter = all items
+            all_items = queue_list(conn)
+            assert len(all_items) == 3
+
+    def test_queue_list_filters_by_project_and_worktree(self):
+        """Test combined project + worktree filtering."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "alpha", "al")
+            create_project(conn, "beta", "be")
+            create_task(conn, "al-1", "Alpha task", "alpha")
+            create_task(conn, "be-1", "Beta task", "beta")
+            create_task(conn, "al-2", "Alpha task 2", "alpha")
+
+            queue_add(conn, "al-1", worktree_id="wb1")
+            queue_add(conn, "be-1", worktree_id="wb1")
+            queue_add(conn, "al-2", worktree_id="wb2")
+
+            # Filter to alpha + wb1
+            items = queue_list(conn, project="alpha", worktree_id="wb1")
+            assert len(items) == 1
+            assert items[0]["task_id"] == "al-1"
+
+    def test_queue_next_filters_by_worktree(self):
+        """Test that queue_next respects worktree filter."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+
+            queue_add(conn, "te-1", worktree_id="wb1")
+            queue_add(conn, "te-2", worktree_id="wb2")
+
+            # Next for wb1
+            task = queue_next(conn, worktree_id="wb1")
+            assert task is not None
+            assert task["id"] == "te-1"
+
+            # Next for wb2
+            task = queue_next(conn, worktree_id="wb2")
+            assert task is not None
+            assert task["id"] == "te-2"
+
+    def test_queue_clear_filters_by_worktree(self):
+        """Test that queue_clear only clears matching worktree items."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1", worktree_id="wb1")
+            queue_add(conn, "te-2", worktree_id="wb2")
+            queue_add(conn, "te-3", worktree_id="wb1")
+
+            # Clear only wb1 items
+            cleared = queue_clear(conn, worktree_id="wb1")
+            assert cleared == 2
+
+            # wb2 items should remain
+            remaining = queue_list(conn)
+            assert len(remaining) == 1
+            assert remaining[0]["task_id"] == "te-2"
+
+    def test_queue_count_filters_by_worktree(self):
+        """Test that queue_count respects worktree filter."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+
+            queue_add(conn, "te-1", worktree_id="wb1")
+            queue_add(conn, "te-2", worktree_id="wb2")
+            queue_add(conn, "te-3", worktree_id="wb1")
+
+            assert queue_count(conn, worktree_id="wb1") == 2
+            assert queue_count(conn, worktree_id="wb2") == 1
+            assert queue_count(conn) == 3
+
+    def test_queue_set_scoped_to_worktree(self):
+        """Test that queue_set replaces only matching worktree items."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+            create_task(conn, "te-3", "Task 3", "test")
+            create_task(conn, "te-4", "Task 4", "test")
+
+            # Add items to different worktrees
+            queue_add(conn, "te-1", worktree_id="wb1")
+            queue_add(conn, "te-2", worktree_id="wb2")
+            queue_add(conn, "te-3", worktree_id="wb1")
+
+            # Replace wb1's queue with te-4 only
+            queue_set(
+                conn, ["te-4"],
+                project="test", worktree_id="wb1",
+            )
+
+            # wb1 should only have te-4
+            wb1_items = queue_list(conn, worktree_id="wb1")
+            assert len(wb1_items) == 1
+            assert wb1_items[0]["task_id"] == "te-4"
+
+            # wb2 should still have te-2
+            wb2_items = queue_list(conn, worktree_id="wb2")
+            assert len(wb2_items) == 1
+            assert wb2_items[0]["task_id"] == "te-2"
+
+    def test_queue_null_worktree_backward_compat(self):
+        """Test that NULL worktree_id items are visible to unfiltered queries."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Task 1", "test")
+            create_task(conn, "te-2", "Task 2", "test")
+
+            # Add without worktree (legacy behavior)
+            queue_add(conn, "te-1")
+            # Add with worktree
+            queue_add(conn, "te-2", worktree_id="wb1")
+
+            # Unfiltered should show both
+            all_items = queue_list(conn)
+            assert len(all_items) == 2
+
+            # Worktree filter should show wb1 item AND legacy NULL item
+            wb1_items = queue_list(conn, worktree_id="wb1")
+            assert len(wb1_items) == 2
+            task_ids = [i["task_id"] for i in wb1_items]
+            assert "te-1" in task_ids  # NULL worktree_id = legacy, included
+            assert "te-2" in task_ids  # explicit wb1
+
+    def test_fresh_db_has_worktree_column(self):
+        """Test that fresh DB includes worktree_id column in work_queue."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            conn = get_connection(db_path)
+            init_db(conn)
+
+            # Verify worktree_id column exists in work_queue
+            cursor = conn.execute("PRAGMA table_info(work_queue)")
+            columns = {row[1] for row in cursor.fetchall()}
+            assert "worktree_id" in columns
+
+            # Verify index exists
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='index' AND name='idx_work_queue_worktree'"
+            )
+            assert cursor.fetchone() is not None
+
+            # Verify schema version
+            cursor = conn.execute(
+                "SELECT version FROM schema_version"
+            )
+            assert cursor.fetchone()["version"] == 18
+
+
+class TestGetWorktreeFromCwd:
+    """Tests for get_worktree_from_cwd()."""
+
+    def test_returns_none_without_config(self):
+        """Test returns None when no project-config.yaml exists."""
+        import os
+
+        from bloon.config import get_worktree_from_cwd
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                result = get_worktree_from_cwd()
+                assert result is None
+            finally:
+                os.chdir(old_cwd)
+
+    def test_returns_none_without_worktrees_section(self):
+        """Test returns None when config has no worktrees section."""
+        import os
+
+        import yaml
+
+        from bloon.config import get_worktree_from_cwd
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "project-config.yaml"
+            config_path.write_text(
+                yaml.dump({"repo": "test", "description": "Test"})
+            )
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                result = get_worktree_from_cwd()
+                assert result is None
+            finally:
+                os.chdir(old_cwd)
+
+    def test_returns_matching_worktree_name(self):
+        """Test returns worktree name when cwd matches a worktree path."""
+        import os
+
+        import yaml
+
+        from bloon.config import get_worktree_from_cwd
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Create a subdirectory to act as worktree path
+            wt_path = Path(tmpdir) / "my-project"
+            wt_path.mkdir()
+
+            config = {
+                "repo": "test",
+                "worktrees": [
+                    {"name": "primary", "path": str(wt_path)},
+                    {"name": "wb1", "path": "/some/other/path"},
+                ],
+            }
+            config_path = wt_path / "project-config.yaml"
+            config_path.write_text(yaml.dump(config))
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(str(wt_path))
+                result = get_worktree_from_cwd()
+                assert result == "primary"
+            finally:
+                os.chdir(old_cwd)
+
+    def test_returns_none_when_no_worktree_matches(self):
+        """Test returns None when cwd doesn't match any worktree path."""
+        import os
+
+        import yaml
+
+        from bloon.config import get_worktree_from_cwd
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = {
+                "repo": "test",
+                "worktrees": [
+                    {"name": "wb1", "path": "/some/other/path"},
+                    {"name": "wb2", "path": "/another/path"},
+                ],
+            }
+            config_path = Path(tmpdir) / "project-config.yaml"
+            config_path.write_text(yaml.dump(config))
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                result = get_worktree_from_cwd()
+                assert result is None
+            finally:
+                os.chdir(old_cwd)
+
+    def test_matches_subdirectory_of_worktree(self):
+        """Test matches when cwd is a subdirectory of a worktree path."""
+        import os
+
+        import yaml
+
+        from bloon.config import get_worktree_from_cwd
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wt_path = Path(tmpdir) / "my-project"
+            sub_dir = wt_path / "src" / "bloon"
+            sub_dir.mkdir(parents=True)
+
+            config = {
+                "repo": "test",
+                "worktrees": [
+                    {"name": "primary", "path": str(wt_path)},
+                ],
+            }
+            config_path = wt_path / "project-config.yaml"
+            config_path.write_text(yaml.dump(config))
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(str(sub_dir))
+                result = get_worktree_from_cwd()
+                assert result == "primary"
+            finally:
+                os.chdir(old_cwd)

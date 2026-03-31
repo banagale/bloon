@@ -976,6 +976,64 @@ def clear_log() -> bool:
 
 
 # =============================================================================
+# File reference utilities (@path support)
+# =============================================================================
+
+
+def resolve_file_reference(value: str | None) -> str | None:
+    """Resolve @path file references in option values.
+
+    If value starts with @, read the file at that path and return its contents.
+    Otherwise return value as-is. Used by CLI options that accept long text
+    (--desc, --done-when, --note) to sidestep shell quoting issues.
+
+    Examples:
+        resolve_file_reference("@/tmp/desc.md")  -> contents of /tmp/desc.md
+        resolve_file_reference("inline text")     -> "inline text"
+        resolve_file_reference(None)              -> None
+    """
+    if value is None or not value.startswith("@"):
+        return value
+
+    path = value[1:]
+    if not path:
+        raise click.BadParameter("@ requires a file path (e.g. @/tmp/desc.md)")
+
+    path_obj = Path(path).expanduser()
+    if not path_obj.exists():
+        raise click.BadParameter(f"File not found: {path}")
+
+    try:
+        return path_obj.read_text().strip()
+    except (PermissionError, OSError) as e:
+        raise click.BadParameter(f"Cannot read {path}: {e}")
+
+
+def _check_shell_quoting(value: str | None, param_name: str) -> None:
+    """Warn if value looks like it was mangled by shell quoting.
+
+    When shell quoting breaks, the value often starts with $(, <<, or `
+    because the shell didn't expand the subshell/heredoc properly.
+    """
+    if value is None:
+        return
+    if value.startswith("$(") or value.startswith("<<") or value.startswith("`"):
+        click.echo(
+            f"Tip: Use @path to pass {param_name} from a file, "
+            f"e.g. --{param_name} @/tmp/content.md",
+            err=True,
+        )
+
+
+def file_reference_callback(ctx, param, value):
+    """Click callback: resolve @path file references and warn on quoting issues."""
+    if value is None:
+        return None
+    _check_shell_quoting(value, param.name.replace("_", "-"))
+    return resolve_file_reference(value)
+
+
+# =============================================================================
 # Exports
 # =============================================================================
 
@@ -1025,4 +1083,7 @@ __all__ = [
     "read_log_entries",
     "clear_log",
     "MAX_LOG_ENTRIES",
+    # File reference utilities
+    "resolve_file_reference",
+    "file_reference_callback",
 ]

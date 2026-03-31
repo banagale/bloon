@@ -9,7 +9,7 @@ from rich.table import Table
 
 from bloon.cli.common import console, get_db
 from bloon.cli.main import main
-from bloon.config import get_project_settings
+from bloon.config import find_project_config, get_project_settings, load_project_config
 from bloon.db import (
     count_tasks_for_project,
     create_project,
@@ -63,7 +63,8 @@ def project():
 @project.command("add")
 @click.argument("name")
 @click.option("--prefix", help="Project prefix for task IDs (default: first 2 chars)")
-def project_add(name, prefix):
+@click.option("--force", is_flag=True, help="Register even if project-config.yaml points elsewhere")
+def project_add(name, prefix, force):
     """Register a new project with a prefix for task IDs.
 
     The prefix is used to generate memorable task IDs like pd-1, bl-2.
@@ -71,6 +72,48 @@ def project_add(name, prefix):
     """
     conn = get_db()
     cwd = str(Path.cwd())
+
+    # Check for task.project override in project-config.yaml (hard block)
+    config_path = find_project_config(Path(cwd))
+    if config_path:
+        project_config = load_project_config(config_path)
+        task_config = project_config.get("task", {})
+        routed_project = task_config.get("project") if isinstance(task_config, dict) else None
+        if routed_project:
+            console.print(
+                f"[yellow]Skipped: project-config.yaml routes tasks to "
+                f"'[cyan]{routed_project}[/cyan][yellow]' (task.project override).[/yellow]"
+            )
+            console.print("No new project registration needed.")
+            console.print()
+            console.print(
+                f"  To add tasks:  [cyan]bloon add \"Task title\"[/cyan]"
+                f"  (auto-routes to {routed_project})"
+            )
+            console.print("  To list tasks: [cyan]bloon list[/cyan]")
+            return
+
+        # Check if repo field matches an existing bloon project (soft warn)
+        repo = project_config.get("repo")
+        if repo and repo != name and not force:
+            existing = get_project(conn, repo)
+            if existing:
+                console.print(
+                    f"[yellow]Warning: project-config.yaml repo '[cyan]{repo}[/cyan][yellow]' "
+                    f"matches existing bloon project.[/yellow]"
+                )
+                console.print(
+                    f"Did you mean to route tasks there instead of creating '{name}'?"
+                )
+                console.print()
+                console.print(
+                    f"  To route to existing project: add [cyan]task.project: {repo}[/cyan] "
+                    f"to project-config.yaml"
+                )
+                console.print(
+                    f"  To register anyway:           [cyan]bloon project add {name} --force[/cyan]"
+                )
+                return
 
     # Check if current directory is already registered as a project
     for p in list_projects(conn):

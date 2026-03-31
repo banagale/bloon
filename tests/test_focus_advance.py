@@ -288,8 +288,8 @@ class TestDoneAutoAdvanceFocus:
             return focus_file.read_text().strip()
         return None
 
-    def test_done_advances_focus(self):
-        """When completing a focused task with siblings, focus should advance."""
+    def test_done_depth1_presents_candidate(self):
+        """When completing a depth-1 task with siblings, candidate is presented but focus not set."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -299,7 +299,7 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            # Create parent with children
+            # Create parent with children (children are depth 1)
             result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
             assert result.exit_code == 0
             parent_id = "te-1"
@@ -316,17 +316,18 @@ class TestDoneAutoAdvanceFocus:
             self._set_focus(runner, child1_id)
             assert self._get_focus(tmpdir) == child1_id
 
-            # Complete child1
+            # Complete child1 - depth 1 should present candidate, NOT auto-advance
             result = runner.invoke(main, ["done", child1_id])
             assert result.exit_code == 0
-            assert "Focus advanced to" in result.output
+            assert "Next candidate" in result.output
             assert child2_id in result.output
+            assert "Confirm with" in result.output
 
-            # Verify focus is now on child2
-            assert self._get_focus(tmpdir) == child2_id
+            # Focus should NOT be set (candidate presented, not auto-advanced)
+            assert self._get_focus(tmpdir) is None
 
     def test_done_clears_focus_when_no_next(self):
-        """When completing a focused task with no siblings, focus should clear."""
+        """When completing a focused depth-0 task, focus should clear."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -344,10 +345,10 @@ class TestDoneAutoAdvanceFocus:
             self._set_focus(runner, task_id)
             assert self._get_focus(tmpdir) == task_id
 
-            # Complete task
+            # Complete task (depth 0)
             result = runner.invoke(main, ["done", task_id])
             assert result.exit_code == 0
-            assert "Focus cleared" in result.output
+            assert "Top-level task completed" in result.output
             assert "suggest" in result.output
 
             # Verify focus is cleared
@@ -374,8 +375,8 @@ class TestDoneAutoAdvanceFocus:
             assert "Focus advanced" not in result.output
             assert "Focus cleared" not in result.output
 
-    def test_done_json_output_includes_focus_advanced(self):
-        """JSON output should include focus_advanced_to field when focus advances."""
+    def test_done_json_output_depth1_candidate(self):
+        """JSON output should include candidate info for depth-1 tasks."""
         import json as json_module
 
         runner = CliRunner()
@@ -405,10 +406,16 @@ class TestDoneAutoAdvanceFocus:
             assert result.exit_code == 0
 
             output = json_module.loads(result.output)
-            assert output.get("focus_advanced_to") == child2_id
+            assert output.get("focus_action") == "confirm_before_advance"
+            assert output.get("depth_class") == "subissue"
+            assert output.get("candidate") == {
+                "id": child2_id,
+                "title": "Child 2",
+                "source": "sibling",
+            }
 
     def test_done_json_output_includes_focus_cleared(self):
-        """JSON output should include focus_cleared field when focus clears."""
+        """JSON output should include focus_cleared and depth_class when focus clears."""
         import json as json_module
 
         runner = CliRunner()
@@ -416,7 +423,7 @@ class TestDoneAutoAdvanceFocus:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and single task
+            # Create project and single task (depth 0)
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
@@ -431,6 +438,7 @@ class TestDoneAutoAdvanceFocus:
 
             output = json_module.loads(result.output)
             assert output.get("focus_cleared") is True
+            assert output.get("depth_class") == "top_level"
 
     def test_done_json_output_no_focus_change_when_not_focused(self):
         """JSON output should not include focus fields when task was not focused."""
@@ -478,15 +486,15 @@ class TestDoneAutoAdvanceFocus:
             self._set_focus(runner, "te-1")
             assert self._get_focus(tmpdir) == "te-1"
 
-            # Complete task A - should NOT advance to task B
+            # Complete task A - should NOT advance to task B (depth 0 always clears)
             result = runner.invoke(main, ["done", "te-1"])
             assert result.exit_code == 0
-            assert "Focus cleared" in result.output
+            assert "Top-level task completed" in result.output
             assert "Focus advanced" not in result.output
             assert self._get_focus(tmpdir) is None
 
-    def test_done_non_leaf_clears_focus(self):
-        """Completing a non-leaf task (has subtasks) should clear focus, not advance."""
+    def test_done_non_leaf_depth1_clears_focus(self):
+        """Completing a non-leaf depth-1 task should clear focus (no candidate found)."""
         import json as json_module
 
         runner = CliRunner()
@@ -511,17 +519,18 @@ class TestDoneAutoAdvanceFocus:
             result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
             assert result.exit_code == 0
 
-            # Focus on Meaty A (non-leaf, has subtask)
+            # Focus on Meaty A (non-leaf depth-1, has subtask)
             self._set_focus(runner, "te-2")
             assert self._get_focus(tmpdir) == "te-2"
 
-            # Complete Meaty A - should NOT advance to Meaty B
+            # Complete Meaty A - depth 1, non-leaf: no sibling candidate found
             result = runner.invoke(main, ["done", "te-2", "--json"])
             assert result.exit_code == 0
 
             output = json_module.loads(result.output)
             assert output.get("focus_cleared") is True
             assert output.get("suggest_next") is True
+            assert output.get("depth_class") == "subissue"
             assert "focus_advanced_to" not in output
             assert self._get_focus(tmpdir) is None
 
@@ -579,8 +588,8 @@ class TestQueueAuthoritativeFocusAdvance:
             return focus_file.read_text().strip()
         return None
 
-    def test_done_queued_task_advances_to_queue_next(self):
-        """When completing a queued focused task, focus advances to queue_next()."""
+    def test_done_queued_depth0_clears_focus(self):
+        """When completing a depth-0 queued task, focus clears (depth 0 always clears)."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -589,7 +598,7 @@ class TestQueueAuthoritativeFocusAdvance:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            # Create 3 independent tasks (no parent)
+            # Create 3 independent tasks (no parent, depth 0)
             for title in ["Task A", "Task B", "Task C"]:
                 result = runner.invoke(main, ["add", title, "-p", "test"])
                 assert result.exit_code == 0
@@ -603,15 +612,15 @@ class TestQueueAuthoritativeFocusAdvance:
             self._set_focus(runner, "te-1")
             assert self._get_focus(tmpdir) == "te-1"
 
-            # Complete te-1 - should advance to te-2 (queue next)
+            # Complete te-1 - depth 0 always clears, even with queue items
             result = runner.invoke(main, ["done", "te-1"])
             assert result.exit_code == 0
-            assert "Focus advanced to te-2" in result.output
-            assert "(queue)" in result.output
-            assert self._get_focus(tmpdir) == "te-2"
+            assert "Top-level task completed" in result.output
+            assert "Focus advanced" not in result.output
+            assert self._get_focus(tmpdir) is None
 
-    def test_done_queued_task_json_includes_source(self):
-        """JSON output should include focus_source: 'queue' for queue advancement."""
+    def test_done_queued_depth0_json_clears(self):
+        """JSON output should show focus_cleared for depth-0 queued task completion."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -633,8 +642,9 @@ class TestQueueAuthoritativeFocusAdvance:
             assert result.exit_code == 0
 
             output = json_module.loads(result.output)
-            assert output.get("focus_advanced_to") == "te-2"
-            assert output.get("focus_source") == "queue"
+            assert output.get("focus_cleared") is True
+            assert output.get("suggest_next") is True
+            assert output.get("depth_class") == "top_level"
 
     def test_done_queued_task_removes_from_queue(self):
         """Completing a queued task should remove it from the queue."""
@@ -667,11 +677,11 @@ class TestQueueAuthoritativeFocusAdvance:
             assert "te-1" not in task_ids
             assert "te-2" in task_ids
 
-    def test_done_queued_task_overrides_sibling_logic(self):
-        """Queue should take priority over sibling advancement.
+    def test_done_queued_depth1_presents_queue_candidate(self):
+        """Depth-1 task with queue items should present queue candidate, not auto-advance.
 
-        When a leaf subtask is both in the queue and has siblings,
-        the queue next should be used, not the next sibling.
+        When a depth-1 subtask is completed and has queue items, the queue
+        candidate should be presented but NOT auto-set.
         """
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
@@ -681,7 +691,7 @@ class TestQueueAuthoritativeFocusAdvance:
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
-            # Create parent with siblings
+            # Create parent with siblings (depth 1 children)
             result = runner.invoke(main, ["add", "Parent", "-p", "test"])
             assert result.exit_code == 0
             result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
@@ -698,15 +708,17 @@ class TestQueueAuthoritativeFocusAdvance:
 
             self._set_focus(runner, "te-2")
 
-            # Complete te-2 - queue says go to te-4, sibling says te-3
+            # Complete te-2 - depth 1, should present candidate not auto-advance
             result = runner.invoke(main, ["done", "te-2"])
             assert result.exit_code == 0
-            # Should advance to te-4 (queue), NOT te-3 (sibling)
-            assert self._get_focus(tmpdir) == "te-4"
+            assert "Next candidate" in result.output
+            assert "te-4" in result.output
             assert "(queue)" in result.output
+            # Focus should NOT be auto-set
+            assert self._get_focus(tmpdir) is None
 
-    def test_done_non_queued_uses_sibling_logic(self):
-        """When task is NOT in queue, normal sibling logic should apply."""
+    def test_done_depth1_non_queued_presents_sibling_candidate(self):
+        """Depth-1 task with sibling should present candidate, not auto-advance."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -727,12 +739,14 @@ class TestQueueAuthoritativeFocusAdvance:
 
             result = runner.invoke(main, ["done", "te-2"])
             assert result.exit_code == 0
-            # Should advance to sibling te-3
-            assert self._get_focus(tmpdir) == "te-3"
-            assert "Focus advanced to te-3" in result.output
+            # Should present candidate, NOT auto-advance
+            assert "Next candidate" in result.output
+            assert "te-3" in result.output
+            assert "Confirm with" in result.output
+            assert self._get_focus(tmpdir) is None
 
-    def test_done_last_queued_task_clears_focus(self):
-        """When completing the last task in the queue, focus should clear."""
+    def test_done_last_queued_depth0_clears_focus(self):
+        """When completing the last depth-0 task in the queue, focus should clear."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -749,11 +763,11 @@ class TestQueueAuthoritativeFocusAdvance:
 
             result = runner.invoke(main, ["done", "te-1"])
             assert result.exit_code == 0
-            assert "Focus cleared" in result.output
+            assert "Top-level task completed" in result.output
             assert self._get_focus(tmpdir) is None
 
-    def test_done_queued_skips_completed_queue_items(self):
-        """Queue advancement should skip already-completed tasks in the queue."""
+    def test_done_depth0_queued_clears_even_with_remaining_items(self):
+        """Completing depth-0 queued task clears focus even when queue has remaining items."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"
@@ -770,13 +784,11 @@ class TestQueueAuthoritativeFocusAdvance:
             runner.invoke(main, ["queue", "add", "te-2"])
             runner.invoke(main, ["queue", "add", "te-3"])
 
-            # Pre-complete te-2 without focus
-            runner.invoke(main, ["done", "te-2"])
-
-            # Now focus and complete te-1
+            # Focus and complete te-1 (depth 0)
             self._set_focus(runner, "te-1")
             result = runner.invoke(main, ["done", "te-1"])
             assert result.exit_code == 0
 
-            # Should skip te-2 (done) and advance to te-3
-            assert self._get_focus(tmpdir) == "te-3"
+            # Depth 0 always clears, even with queue items
+            assert "Top-level task completed" in result.output
+            assert self._get_focus(tmpdir) is None
