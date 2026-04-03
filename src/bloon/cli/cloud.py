@@ -1,14 +1,22 @@
 """Bloon cloud sync commands using the Valt SDK."""
 
 import json
+import os
 import sqlite3
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
 import click
 from rich.table import Table
 
-from bloon.cli.common import console, error_console, get_db, normalize_datetime, task_to_dict
+from bloon.cli.common import (
+    console,
+    error_console,
+    get_db,
+    normalize_datetime,
+    task_to_dict,
+)
 from bloon.cli.main import main
 from bloon.db import get_task, list_tasks
 
@@ -34,9 +42,23 @@ def _load_cloud_config() -> dict | None:
 
 
 def _save_cloud_config(config: dict) -> None:
-    """Save cloud config to ~/.config/bloon/cloud.json."""
+    """Save cloud config atomically with restricted permissions."""
     CLOUD_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CLOUD_CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n")
+    fd, tmp = tempfile.mkstemp(
+        dir=CLOUD_CONFIG_PATH.parent, prefix=".cloud-", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(config, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CLOUD_CONFIG_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _get_valt_client():
@@ -73,12 +95,18 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS cloud_push_queue (
+        CREATE TABLE IF NOT EXISTS cloud_dirty (
             task_id TEXT PRIMARY KEY,
-            retries INTEGER DEFAULT 0,
-            next_retry_at TEXT,
-            queued_at TEXT DEFAULT (datetime('now')),
+            dirtied_at TEXT DEFAULT (datetime('now')),
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS cloud_conflicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            local_snapshot TEXT NOT NULL,
+            remote_snapshot TEXT NOT NULL,
+            resolved_at TEXT DEFAULT (datetime('now')),
+            resolution TEXT DEFAULT 'server_wins'
         );
     """)
 
@@ -102,20 +130,76 @@ def _set_cloud_state(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
+def _is_dirty(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Check if a task has unpushed local changes."""
+    row = conn.execute(
+        "SELECT 1 FROM cloud_dirty WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    return row is not None
+
+
+def _mark_dirty(conn: sqlite3.Connection, task_id: str) -> None:
+    """Mark a task as having unpushed local changes."""
+    conn.execute(
+        "INSERT OR REPLACE INTO cloud_dirty (task_id) VALUES (?)",
+        (task_id,),
+    )
+    conn.commit()
+
+
+def _clear_dirty(conn: sqlite3.Connection, task_ids: list[str]) -> None:
+    """Clear dirty flags for successfully pushed tasks."""
+    if not task_ids:
+        return
+    placeholders = ",".join("?" for _ in task_ids)
+    conn.execute(
+        f"DELETE FROM cloud_dirty WHERE task_id IN ({placeholders})",
+        task_ids,
+    )
+    conn.commit()
+
+
+def _log_conflict(
+    conn: sqlite3.Connection,
+    task_id: str,
+    local_snapshot: dict,
+    remote_snapshot: dict,
+) -> None:
+    """Log a conflict for audit purposes."""
+    conn.execute(
+        "INSERT INTO cloud_conflicts (task_id, local_snapshot, remote_snapshot)"
+        " VALUES (?, ?, ?)",
+        (
+            task_id,
+            json.dumps(local_snapshot, default=str),
+            json.dumps(remote_snapshot, default=str),
+        ),
+    )
+    conn.commit()
+
+
 # ---------------------------------------------------------------------------
 # Task serialization
 # ---------------------------------------------------------------------------
 
 
 def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
-    """Serialize a bloon task to a Valt entry dict."""
+    """Serialize a bloon task to a Valt entry dict.
+
+    Archived tasks are synced as normal entries with status=archived.
+    is_deleted is reserved for true hard deletes only.
+    """
     # Get comments for full content
     comments = conn.execute(
         "SELECT id, body, created_at FROM task_comments WHERE task_id = ? ORDER BY id",
         (task["id"],),
     ).fetchall()
     comments_list = [
-        {"id": c["id"], "body": c["body"], "created_at": normalize_datetime(c["created_at"])}
+        {
+            "id": c["id"],
+            "body": c["body"],
+            "created_at": normalize_datetime(c["created_at"]),
+        }
         for c in comments
     ]
 
@@ -137,7 +221,7 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
         "schema_version": SCHEMA_VERSION,
         "content": content,
         "metadata": metadata,
-        "is_deleted": task["status"] == "archived",
+        "is_deleted": False,
     }
 
 
@@ -169,18 +253,24 @@ def cloud():
 
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
-@click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
+@click.option(
+    "--api-key", prompt="API key", hide_input=True, help="Valt API key"
+)
 def setup(server_url: str, api_key: str):
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
 
-    # Validate connection
     from valt.client import Valt, ValtError
 
     try:
         with Valt(api_key=api_key, base_url=server_url) as client:
-            health = client.health()
-            console.print(f"[green]Connected to Valt {health.version}[/green]")
+            # Validate with an authenticated endpoint, not just health
+            status = client.sync.status()
+            ver = client.health().version
+            console.print(
+                f"[green]Connected to Valt {ver} "
+                f"({status.total_entries} entries)[/green]"
+            )
     except ValtError as e:
         error_console.print(f"[red]Connection failed: {e}[/red]")
         raise SystemExit(1)
@@ -196,61 +286,90 @@ def setup(server_url: str, api_key: str):
 
 @cloud.command()
 @click.option("-p", "--project", default=None, help="Filter by project")
-@click.option("--all", "push_all", is_flag=True, help="Push all tasks including done")
-@click.option("--dry-run", is_flag=True, help="Show what would be pushed without pushing")
+@click.option(
+    "--all", "push_all", is_flag=True, help="Push all tasks including done"
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Show what would be pushed without pushing"
+)
 def push(project: str | None, push_all: bool, dry_run: bool):
     """Push local tasks to Valt."""
     conn = get_db()
     _ensure_cloud_tables(conn)
 
-    # Get tasks to push
-    tasks = list_tasks(conn, project=project, include_done=push_all, include_archived=push_all)
+    has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
+
+    if not has_bootstrapped:
+        # Initial sync: push ALL tasks (including done/archived)
+        tasks = list_tasks(
+            conn, project=project, include_done=True, include_archived=True
+        )
+        if tasks:
+            console.print(
+                f"[dim]Initial sync: pushing all {len(tasks)} tasks[/dim]"
+            )
+    elif push_all:
+        tasks = list_tasks(
+            conn, project=project, include_done=True, include_archived=True
+        )
+    else:
+        # Normal push: open/in-progress tasks + dirty tasks
+        tasks = list_tasks(conn, project=project)
+        # Add done/archived tasks that are in the dirty set
+        dirty_ids = {
+            r["task_id"]
+            for r in conn.execute("SELECT task_id FROM cloud_dirty").fetchall()
+        }
+        if dirty_ids:
+            existing_ids = {t["id"] for t in tasks}
+            for did in dirty_ids:
+                if did not in existing_ids:
+                    t = get_task(conn, did)
+                    if t and (not project or t["project"] == project):
+                        tasks.append(t)
 
     if not tasks:
         console.print("[dim]No tasks to push.[/dim]")
         return
 
-    # Also push done tasks that were recently updated (since last push)
-    if not push_all:
-        last_push = _get_cloud_state(conn, "last_push_at")
-        if last_push:
-            done_tasks = list_tasks(conn, project=project, status="done")
-            for t in done_tasks:
-                if t["updated_at"] and t["updated_at"] > last_push:
-                    tasks.append(t)
-
     entries = [_task_to_entry(dict(t), conn) for t in tasks]
+    pushed_ids = [t["id"] for t in tasks]
 
     if dry_run:
         console.print(f"[dim]Would push {len(entries)} entries[/dim]")
         for e in entries[:10]:
-            console.print(f"  {e['source_id']}: {json.loads(e['content']).get('title', '?')}")
+            console.print(
+                f"  {e['source_id']}: "
+                f"{json.loads(e['content']).get('title', '?')}"
+            )
         if len(entries) > 10:
             console.print(f"  ... and {len(entries) - 10} more")
         return
 
     client = _get_valt_client()
 
-    # Push in batches of 100
     total_created = 0
     total_updated = 0
     total_skipped = 0
     batch_size = 100
 
     try:
+        from valt.client import Entry
+
         with client:
             for i in range(0, len(entries), batch_size):
                 batch = entries[i : i + batch_size]
-                from valt.client import Entry
-
                 entry_objects = [Entry(**e) for e in batch]
                 result = client.sync.push(entries=entry_objects)
                 total_created += result.created
                 total_updated += result.updated
                 total_skipped += result.skipped
 
-        # Record push timestamp and update cursor
+        # Clear dirty flags for pushed tasks
+        _clear_dirty(conn, pushed_ids)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
+        if not has_bootstrapped:
+            _set_cloud_state(conn, "bootstrapped", "true")
 
         console.print(
             f"[green]Pushed {len(entries)} tasks: "
@@ -268,11 +387,22 @@ def push(project: str | None, push_all: bool, dry_run: bool):
 
 
 @cloud.command()
-@click.option("-p", "--project", default=None, help="Filter by project (metadata)")
-@click.option("--full", is_flag=True, help="Full resync from cursor=0")
-@click.option("--dry-run", is_flag=True, help="Show what would be pulled without applying")
-def pull(project: str | None, full: bool, dry_run: bool):
-    """Pull remote changes from Valt."""
+@click.option(
+    "--full",
+    is_flag=True,
+    help="Full resync from cursor=0 (rebuilds local from remote)",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be pulled without applying",
+)
+def pull(full: bool, dry_run: bool):
+    """Pull remote changes from Valt.
+
+    --full rebuilds local state: pulls everything from cursor=0 and removes
+    local tasks that are absent from the remote.
+    """
     conn = get_db()
     _ensure_cloud_tables(conn)
 
@@ -292,12 +422,12 @@ def pull(project: str | None, full: bool, dry_run: bool):
                 kinds=[KIND],
             )
     except Exception as e:
-        # Check for stale cursor
         from valt.client import ValtStaleCursorError
 
         if isinstance(e, ValtStaleCursorError):
             error_console.print(
-                "[yellow]Cursor is stale. Run 'bloon cloud pull --full' to resync.[/yellow]"
+                "[yellow]Cursor is stale. "
+                "Run 'bloon cloud pull --full' to resync.[/yellow]"
             )
             raise SystemExit(1)
         error_console.print(f"[red]Pull failed: {e}[/red]")
@@ -307,14 +437,6 @@ def pull(project: str | None, full: bool, dry_run: bool):
         console.print("[dim]No new changes.[/dim]")
         _set_cloud_state(conn, "sync_cursor", str(final_cursor))
         return
-
-    # Filter by project if requested
-    if project:
-        entries = [
-            e
-            for e in entries
-            if e.metadata and e.metadata.get("project") == project
-        ]
 
     if dry_run:
         console.print(f"[dim]Would apply {len(entries)} entries[/dim]")
@@ -333,12 +455,13 @@ def pull(project: str | None, full: bool, dry_run: bool):
     deleted = 0
     skipped = 0
     conflicts = 0
+    remote_ids: set[str] = set()
 
     for entry in entries:
         task_id = entry.source_id
+        remote_ids.add(task_id)
 
         if entry.is_deleted:
-            # Apply tombstone: delete locally
             existing = get_task(conn, task_id)
             if existing:
                 conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
@@ -354,21 +477,42 @@ def pull(project: str | None, full: bool, dry_run: bool):
         existing = get_task(conn, task_id)
 
         if existing:
-            # Check for local conflict (LWW: server wins)
-            last_push = _get_cloud_state(conn, "last_push_at")
-            if last_push and existing["updated_at"] and existing["updated_at"] > last_push:
+            # Conflict: task is dirty locally AND changed remotely
+            if _is_dirty(conn, task_id):
                 conflicts += 1
+                # Log the conflict before overwriting
+                _log_conflict(conn, task_id, dict(existing), task_dict)
                 error_console.print(
-                    f"[yellow]Conflict on {task_id}: server version wins[/yellow]"
+                    f"[yellow]Conflict on {task_id}: "
+                    f"server version wins (local saved to conflicts)[/yellow]"
                 )
 
-            # Update existing task
             _apply_remote_task(conn, task_id, task_dict)
+            # Clear dirty flag since we accepted the remote version
+            _clear_dirty(conn, [task_id])
             applied += 1
         else:
-            # Insert new task
             _insert_remote_task(conn, task_dict)
             applied += 1
+
+    # Full rebuild: remove local tasks absent from remote
+    if full and remote_ids:
+        local_ids = {
+            r["id"]
+            for r in conn.execute("SELECT id FROM tasks").fetchall()
+        }
+        orphans = local_ids - remote_ids
+        if orphans:
+            placeholders = ",".join("?" for _ in orphans)
+            conn.execute(
+                f"DELETE FROM tasks WHERE id IN ({placeholders})",
+                list(orphans),
+            )
+            conn.commit()
+            console.print(
+                f"[dim]Removed {len(orphans)} local-only tasks "
+                f"(not on remote)[/dim]"
+            )
 
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
     _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
@@ -381,24 +525,37 @@ def pull(project: str | None, full: bool, dry_run: bool):
     if conflicts:
         parts.append(f"{conflicts} conflicts (server wins)")
 
-    console.print(f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]")
+    console.print(
+        f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]"
+    )
 
 
-def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) -> None:
+def _apply_remote_task(
+    conn: sqlite3.Connection, task_id: str, task_dict: dict
+) -> None:
     """Update a local task with remote data."""
     fields = {
         "title": task_dict.get("title"),
+        "project": task_dict.get("project"),
         "status": task_dict.get("status", "open"),
         "priority": task_dict.get("priority", 2),
         "due": task_dict.get("due"),
         "defer": task_dict.get("defer"),
         "owner": task_dict.get("owner"),
-        "tags": ",".join(task_dict["tags"]) if task_dict.get("tags") else None,
-        "blocked_by": ",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None,
+        "tags": (
+            ",".join(task_dict["tags"]) if task_dict.get("tags") else None
+        ),
+        "blocked_by": (
+            ",".join(task_dict["blocked_by"])
+            if task_dict.get("blocked_by")
+            else None
+        ),
         "parent_id": task_dict.get("parent_id"),
         "description": task_dict.get("description"),
         "done_when": task_dict.get("done_when"),
-        "updated_at": task_dict.get("updated_at", datetime.now().isoformat()),
+        "updated_at": task_dict.get(
+            "updated_at", datetime.now().isoformat()
+        ),
         "completed_at": task_dict.get("completed_at"),
     }
 
@@ -407,7 +564,6 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
     conn.commit()
 
-    # Sync comments
     _sync_comments(conn, task_id, task_dict.get("comments", []))
 
 
@@ -428,8 +584,16 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
             task_dict.get("due"),
             task_dict.get("defer"),
             task_dict.get("owner"),
-            ",".join(task_dict["tags"]) if task_dict.get("tags") else None,
-            ",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None,
+            (
+                ",".join(task_dict["tags"])
+                if task_dict.get("tags")
+                else None
+            ),
+            (
+                ",".join(task_dict["blocked_by"])
+                if task_dict.get("blocked_by")
+                else None
+            ),
             task_dict.get("parent_id"),
             task_dict.get("description"),
             task_dict.get("done_when"),
@@ -441,7 +605,6 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
     )
     conn.commit()
 
-    # Sync comments
     _sync_comments(conn, task_dict["id"], task_dict.get("comments", []))
 
 
@@ -489,19 +652,20 @@ def status():
         )
         raise SystemExit(1)
 
-    # Local state
     sync_cursor = _get_cloud_state(conn, "sync_cursor") or "0"
     last_push = _get_cloud_state(conn, "last_push_at") or "never"
     last_pull = _get_cloud_state(conn, "last_pull_at") or "never"
 
-    # Count local tasks
     local_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
     ).fetchone()["cnt"]
 
-    # Get queued pushes
-    queue_count = conn.execute(
-        "SELECT COUNT(*) as cnt FROM cloud_push_queue"
+    dirty_count = conn.execute(
+        "SELECT COUNT(*) as cnt FROM cloud_dirty"
+    ).fetchone()["cnt"]
+
+    conflict_count = conn.execute(
+        "SELECT COUNT(*) as cnt FROM cloud_conflicts"
     ).fetchone()["cnt"]
 
     table = Table(title="Cloud Sync Status")
@@ -513,11 +677,12 @@ def status():
     table.add_row("Last Push", last_push)
     table.add_row("Last Pull", last_pull)
     table.add_row("Local Tasks", str(local_count))
-    table.add_row("Queued Pushes", str(queue_count))
+    table.add_row("Dirty (unpushed)", str(dirty_count))
+    table.add_row("Conflicts Logged", str(conflict_count))
 
     console.print(table)
 
-    # Try to get remote status
+    # Remote status
     try:
         client = _get_valt_client()
         with client:
@@ -527,14 +692,12 @@ def status():
         remote_table.add_column("Property", style="bold")
         remote_table.add_column("Value")
 
+        bloon_entries = remote_status.entries_by_producer.get("bloon", 0)
+        remote_table.add_row("Bloon Entries", str(bloon_entries))
         remote_table.add_row("Total Entries", str(remote_status.total_entries))
-        remote_table.add_row("Highest Seq", str(remote_status.highest_change_seq))
-
-        if remote_status.entries_by_producer:
-            producers = ", ".join(
-                f"{k}: {v}" for k, v in remote_status.entries_by_producer.items()
-            )
-            remote_table.add_row("By Producer", producers)
+        remote_table.add_row(
+            "Highest Seq", str(remote_status.highest_change_seq)
+        )
 
         if remote_status.devices:
             devices = ", ".join(d.name for d in remote_status.devices)
@@ -543,12 +706,16 @@ def status():
         console.print()
         console.print(remote_table)
 
-        # Sync gap check
         behind = remote_status.highest_change_seq - int(sync_cursor)
         if behind > 0:
             console.print(
                 f"\n[yellow]Behind by {behind} change(s). "
                 f"Run 'bloon cloud pull' to sync.[/yellow]"
+            )
+        elif dirty_count > 0:
+            console.print(
+                f"\n[yellow]{dirty_count} unpushed change(s). "
+                f"Run 'bloon cloud push' to sync.[/yellow]"
             )
         else:
             console.print("\n[green]Up to date.[/green]")
