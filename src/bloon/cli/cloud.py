@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -14,7 +15,6 @@ from bloon.cli.common import (
     console,
     error_console,
     get_db,
-    normalize_datetime,
     task_to_dict,
 )
 from bloon.cli.main import main
@@ -108,6 +108,11 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             resolved_at TEXT DEFAULT (datetime('now')),
             resolution TEXT DEFAULT 'server_wins'
         );
+        CREATE TABLE IF NOT EXISTS cloud_deletes (
+            task_id TEXT PRIMARY KEY,
+            deleted_at TEXT DEFAULT (datetime('now')),
+            snapshot TEXT
+        );
     """)
 
 
@@ -178,6 +183,40 @@ def _log_conflict(
     conn.commit()
 
 
+def _journal_delete(
+    conn: sqlite3.Connection, task_id: str, snapshot: dict | None = None
+) -> None:
+    """Record a task deletion in the delete journal for sync."""
+    conn.execute(
+        "INSERT OR REPLACE INTO cloud_deletes (task_id, snapshot) VALUES (?, ?)",
+        (task_id, json.dumps(snapshot, default=str) if snapshot else None),
+    )
+    conn.commit()
+
+
+def _get_pending_deletes(conn: sqlite3.Connection) -> list[str]:
+    """Get task IDs pending deletion sync."""
+    rows = conn.execute("SELECT task_id FROM cloud_deletes").fetchall()
+    return [r["task_id"] for r in rows]
+
+
+def _clear_deletes(conn: sqlite3.Connection, task_ids: list[str]) -> None:
+    """Clear delete journal entries after successful push."""
+    if not task_ids:
+        return
+    placeholders = ",".join("?" for _ in task_ids)
+    conn.execute(
+        f"DELETE FROM cloud_deletes WHERE task_id IN ({placeholders})",
+        task_ids,
+    )
+    conn.commit()
+
+
+def _gen_comment_sync_id() -> str:
+    """Generate a globally unique sync ID for a comment."""
+    return str(uuid.uuid4())
+
+
 # ---------------------------------------------------------------------------
 # Task serialization
 # ---------------------------------------------------------------------------
@@ -188,22 +227,10 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
 
     Archived tasks are synced as normal entries with status=archived.
     is_deleted is reserved for true hard deletes only.
+    Comments are excluded from sync content for v1 because comment IDs
+    are local autoincrement integers that collide across devices.
     """
-    # Get comments for full content
-    comments = conn.execute(
-        "SELECT id, body, created_at FROM task_comments WHERE task_id = ? ORDER BY id",
-        (task["id"],),
-    ).fetchall()
-    comments_list = [
-        {
-            "id": c["id"],
-            "body": c["body"],
-            "created_at": normalize_datetime(c["created_at"]),
-        }
-        for c in comments
-    ]
-
-    task_dict = task_to_dict(task, comments=comments_list)
+    task_dict = task_to_dict(task)
     content = json.dumps(task_dict, default=str)
 
     metadata = {
@@ -300,6 +327,27 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
 
     if not has_bootstrapped:
+        # Safe bootstrap: if remote already has bloon data, pull first
+        try:
+            client = _get_valt_client()
+            with client:
+                remote_status = client.sync.status()
+            bloon_count = remote_status.entries_by_producer.get("bloon", 0)
+            if bloon_count > 0:
+                error_console.print(
+                    f"[yellow]Remote already has {bloon_count} bloon entries. "
+                    f"Run 'bloon cloud pull --full' first to avoid "
+                    f"overwriting newer remote data.[/yellow]"
+                )
+                raise SystemExit(1)
+        except SystemExit:
+            raise
+        except Exception as e:
+            error_console.print(
+                f"[red]Cannot verify remote state: {e}[/red]"
+            )
+            raise SystemExit(1)
+
         # Initial sync: push ALL tasks (including done/archived)
         tasks = list_tasks(
             conn, project=project, include_done=True, include_archived=True
@@ -335,15 +383,34 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     entries = [_task_to_entry(dict(t), conn) for t in tasks]
     pushed_ids = [t["id"] for t in tasks]
 
+    # Collect pending delete tombstones
+    pending_deletes = _get_pending_deletes(conn)
+    delete_entries = [
+        {
+            "producer": PRODUCER,
+            "kind": KIND,
+            "source_id": tid,
+            "schema_version": SCHEMA_VERSION,
+            "content": "{}",
+            "metadata": None,
+            "is_deleted": True,
+        }
+        for tid in pending_deletes
+    ]
+
     if dry_run:
-        console.print(f"[dim]Would push {len(entries)} entries[/dim]")
+        total = len(entries) + len(delete_entries)
+        console.print(f"[dim]Would push {total} entries[/dim]")
         for e in entries[:10]:
             console.print(
                 f"  {e['source_id']}: "
                 f"{json.loads(e['content']).get('title', '?')}"
             )
-        if len(entries) > 10:
-            console.print(f"  ... and {len(entries) - 10} more")
+        for de in delete_entries[:5]:
+            console.print(f"  [DELETE] {de['source_id']}")
+        remaining = total - min(len(entries), 10) - min(len(delete_entries), 5)
+        if remaining > 0:
+            console.print(f"  ... and {remaining} more")
         return
 
     client = _get_valt_client()
@@ -351,30 +418,36 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     total_created = 0
     total_updated = 0
     total_skipped = 0
+    total_deleted = 0
     batch_size = 100
 
     try:
         from valt.client import Entry
 
+        all_entries = entries + delete_entries
         with client:
-            for i in range(0, len(entries), batch_size):
-                batch = entries[i : i + batch_size]
+            for i in range(0, len(all_entries), batch_size):
+                batch = all_entries[i : i + batch_size]
                 entry_objects = [Entry(**e) for e in batch]
                 result = client.sync.push(entries=entry_objects)
                 total_created += result.created
                 total_updated += result.updated
                 total_skipped += result.skipped
+                total_deleted += result.deleted
 
-        # Clear dirty flags for pushed tasks
         _clear_dirty(conn, pushed_ids)
+        _clear_deletes(conn, pending_deletes)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         if not has_bootstrapped:
             _set_cloud_state(conn, "bootstrapped", "true")
 
+        parts = [f"{total_created} created", f"{total_updated} updated"]
+        parts.append(f"{total_skipped} unchanged")
+        if total_deleted:
+            parts.append(f"{total_deleted} deleted")
         console.print(
-            f"[green]Pushed {len(entries)} tasks: "
-            f"{total_created} created, {total_updated} updated, "
-            f"{total_skipped} unchanged[/green]"
+            f"[green]Pushed {len(all_entries)} entries: "
+            f"{', '.join(parts)}[/green]"
         )
     except Exception as e:
         error_console.print(f"[red]Push failed: {e}[/red]")
@@ -496,22 +569,47 @@ def pull(full: bool, dry_run: bool):
             applied += 1
 
     # Full rebuild: remove local tasks absent from remote
+    # Dirty local-only tasks are preserved to conflict storage first
     if full and remote_ids:
-        local_ids = {
-            r["id"]
-            for r in conn.execute("SELECT id FROM tasks").fetchall()
-        }
+        local_rows = conn.execute(
+            "SELECT * FROM tasks"
+        ).fetchall()
+        local_ids = {r["id"] for r in local_rows}
         orphans = local_ids - remote_ids
         if orphans:
+            # Preserve dirty orphans to conflict log before deletion
+            dirty_orphans = [
+                oid for oid in orphans if _is_dirty(conn, oid)
+            ]
+            for oid in dirty_orphans:
+                task = get_task(conn, oid)
+                if task:
+                    _log_conflict(
+                        conn, oid, dict(task),
+                        {"_reason": "local-only task removed by --full"},
+                    )
+                    error_console.print(
+                        f"[yellow]Preserving dirty local task "
+                        f"{oid} to conflict log[/yellow]"
+                    )
+
             placeholders = ",".join("?" for _ in orphans)
             conn.execute(
                 f"DELETE FROM tasks WHERE id IN ({placeholders})",
                 list(orphans),
             )
             conn.commit()
+            safe = len(orphans) - len(dirty_orphans)
+            msg_parts = []
+            if safe:
+                msg_parts.append(f"{safe} clean")
+            if dirty_orphans:
+                msg_parts.append(
+                    f"{len(dirty_orphans)} dirty (saved to conflicts)"
+                )
             console.print(
-                f"[dim]Removed {len(orphans)} local-only tasks "
-                f"(not on remote)[/dim]"
+                f"[dim]Removed {len(orphans)} local-only tasks: "
+                f"{', '.join(msg_parts)}[/dim]"
             )
 
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
@@ -564,8 +662,6 @@ def _apply_remote_task(
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
     conn.commit()
 
-    _sync_comments(conn, task_id, task_dict.get("comments", []))
-
 
 def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
     """Insert a new task from remote data."""
@@ -603,34 +699,6 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
             task_dict.get("completed_at"),
         ),
     )
-    conn.commit()
-
-    _sync_comments(conn, task_dict["id"], task_dict.get("comments", []))
-
-
-def _sync_comments(
-    conn: sqlite3.Connection, task_id: str, remote_comments: list[dict]
-) -> None:
-    """Sync comments from remote, adding any that don't exist locally."""
-    if not remote_comments:
-        return
-
-    existing_ids = {
-        row["id"]
-        for row in conn.execute(
-            "SELECT id FROM task_comments WHERE task_id = ?", (task_id,)
-        ).fetchall()
-    }
-
-    for comment in remote_comments:
-        cid = comment.get("id")
-        if cid and cid not in existing_ids:
-            conn.execute(
-                "INSERT OR IGNORE INTO task_comments"
-                " (id, task_id, body, created_at) VALUES (?, ?, ?, ?)",
-                (cid, task_id, comment["body"], comment.get("created_at")),
-            )
-
     conn.commit()
 
 
