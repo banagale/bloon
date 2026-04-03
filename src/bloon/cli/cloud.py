@@ -327,17 +327,20 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
 
     if not has_bootstrapped:
-        # Safe bootstrap: if remote already has bloon data, pull first
+        # Safe bootstrap: probe with pull(limit=1) to detect ANY remote
+        # bloon data including tombstones (status() only counts live entries)
         try:
             client = _get_valt_client()
             with client:
-                remote_status = client.sync.status()
-            bloon_count = remote_status.entries_by_producer.get("bloon", 0)
-            if bloon_count > 0:
+                probe = client.sync.pull(
+                    cursor=0, limit=1,
+                    producers=[PRODUCER], kinds=[KIND],
+                )
+            if probe.entries:
                 error_console.print(
-                    f"[yellow]Remote already has {bloon_count} bloon entries. "
-                    f"Run 'bloon cloud pull --full' first to avoid "
-                    f"overwriting newer remote data.[/yellow]"
+                    "[yellow]Remote already has bloon data. "
+                    "Run 'bloon cloud pull --full' first to avoid "
+                    "overwriting newer remote data.[/yellow]"
                 )
                 raise SystemExit(1)
         except SystemExit:
@@ -380,11 +383,15 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         console.print("[dim]No tasks to push.[/dim]")
         return
 
+    # Collect pending delete tombstones first to enforce exclusivity:
+    # a task must not appear as both a regular entry and a tombstone
+    pending_deletes = _get_pending_deletes(conn)
+    delete_set = set(pending_deletes)
+
+    # Exclude deleted tasks from regular entries
+    tasks = [t for t in tasks if t["id"] not in delete_set]
     entries = [_task_to_entry(dict(t), conn) for t in tasks]
     pushed_ids = [t["id"] for t in tasks]
-
-    # Collect pending delete tombstones
-    pending_deletes = _get_pending_deletes(conn)
     delete_entries = [
         {
             "producer": PRODUCER,
