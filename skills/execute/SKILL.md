@@ -50,7 +50,7 @@ Start at the DECOMPOSE step below. This is the most common entry point.
 Skip decompose. Load existing subtasks, classify them, queue them, and begin the EXECUTION LOOP.
 
 **in_progress** (some subtasks done, some open):
-This is a resume. Read completed subtask notes to recover artifact paths. Find the next incomplete subtask and continue the EXECUTION LOOP from there.
+This is a resume. Read completed subtask notes to recover artifact paths. **Check first:** if all subtasks (including audit) are done but the parent is still open, this means a previous session completed the audit but did not merge. Skip directly to **4c. Merge gate**. Otherwise, find the next incomplete subtask and continue the EXECUTION LOOP from there.
 
 **done**:
 > "Task is already complete."
@@ -230,14 +230,61 @@ Allowed inputs for audit-agent (exhaustive list):
 If PASS:
 - Run pre-push checks if the project has them (check project-config.yaml or AGENTS.md for lint/test commands)
 - Mark audit subtask done
-- Mark parent task done: `bloon done <parent-id> --note "All criteria met. Audit passed."`
-- Notify: `say "Task complete. Audit passed."`
+- Proceed to **4c. Merge gate** (do NOT mark parent done yet)
 
 If FAIL:
 - Present audit findings to user
 - Ask: "The audit found N issues. Fix them and re-audit, or mark complete anyway?"
 - If fix: create new subtasks for each critical issue, add to queue, return to EXECUTION LOOP
-- If proceed: mark audit done with note, mark parent done with caveat
+- If proceed: mark audit done with note, proceed to **4c** with caveat
+
+**4c. Merge gate**
+
+The task is not done until the code is in main. This step is biased toward merging: merge is the default, review is the opt-in.
+
+1. **Show merge state:**
+   ```bash
+   git log --oneline "$(git merge-base origin/main HEAD)"..HEAD
+   git diff --stat "$(git merge-base origin/main HEAD)"..HEAD
+   ```
+   Present: branch name, commit count, diff stat summary.
+
+2. **Dry-run merge check:**
+   ```bash
+   git merge-tree "$(git merge-base origin/main HEAD)" origin/main HEAD
+   ```
+   If conflicts detected, warn the user and ask for guidance before proceeding.
+
+3. **Prompt (merge-biased):**
+   > "Audit passed. Merging `<branch>` to main (N commits, +X/-Y lines). Or run another round of /review-prep /review-loop first?"
+
+   Default is merge. The user must actively choose review.
+
+4. **If merge (default):**
+   ```bash
+   git checkout <landing-branch>
+   git pull origin main --no-rebase --no-edit
+   git merge --no-ff <feature-branch> -m "Merge <branch>: <parent task title>"
+   git push origin <landing-branch>:main
+   git branch -d <feature-branch>
+   ```
+
+   **Paired repos:** Check `project-config.yaml` for a `paired_repo` field. If present, repeat the merge sequence in the paired repo's matching worktree. Always use the same worktree number (e.g., if in `contextify-wb3`, use `contextify-cloud-wb3`).
+
+   After merge:
+   - `bloon done <parent-id> --note "All criteria met. Audit passed. Merged to main (<commit-hash>)."`
+   - `bloon comment <parent-id> "Branch <branch> merged to main and pushed. Branch deleted."`
+   - Notify: `say "Task complete. Merged to main."`
+
+5. **If review:**
+   - Run `/review-prep --loop-mode` then `/review-loop branch`
+   - After review completes, loop back to step 3 of this gate (re-prompt for merge)
+
+6. **Context exhaustion guard:** If context is low when this step is reached, do NOT skip silently. Record the merge-ready state:
+   ```bash
+   bloon comment <parent-id> "Audit passed but merge not completed (context exhaustion). Branch: <branch>, landing: <landing-branch>. Next session: merge to main and mark done."
+   ```
+   Leave the parent task open. The next session will see the audit subtask is done and the parent is still open, and can complete the merge.
 
 ## Artifact Naming Convention
 
@@ -283,7 +330,9 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 - Spawns NEW agent for the current subtask with accumulated artifacts
 - Continues from where it left off
 
-**Review subtask is the most at-risk step.** It is always last and most likely to be dropped by context exhaustion. When resuming, check specifically whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If it is, prioritize it - do not re-run completed implementation subtasks.
+**Review and merge are the most at-risk steps.** They come last and are most likely to be dropped by context exhaustion. When resuming, check specifically:
+1. Whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If so, prioritize it.
+2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
 
 ### Agent Failure
 
@@ -321,7 +370,8 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 - After research subtask completes: `say "Research complete for <task title>"`
 - After design subtask completes: `say "Design spec ready"`
 - After all implementation subtasks: `say "Implementation complete. Running audit."`
-- After audit passes: `say "Audit passed. Task complete."`
+- After audit passes: `say "Audit passed. Ready to merge."`
+- After merge: `say "Task complete. Merged to main."`
 - After audit fails: `say "Audit found issues. Review needed."`
 
 ## Critical Invariants
@@ -334,6 +384,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
 8. **Never skip the review subtask.** The /review-prep + /review-loop closing subtask must be executed or explicitly failed (non-blocking), never silently dropped. If context is low, leave it open for the next session rather than marking it done without running it.
+9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If context is exhausted before merge, leave the parent open and record merge-ready state in a comment.
 
 ## Integration with /mission
 
@@ -404,6 +455,15 @@ Given task bl-100 with done_when:
    Spawn audit-agent (input: design-spec.md + git diff + test output)
    -> /tmp/bl-100-audit.md: PASS
 
-   bloon done bl-100 --note "All criteria met. Audit passed."
-   say "Task complete. Audit passed."
+   "Audit passed. Merging bl-100-fts5-tags to main (5 commits, +380/-12). 
+    Or run another round of /review-prep /review-loop first?"
+   -> User: [enter] (default = merge)
+
+   git checkout main-wb1
+   git merge --no-ff bl-100-fts5-tags -m "Merge bl-100-fts5-tags: FTS5 index on tags"
+   git push origin main-wb1:main
+   git branch -d bl-100-fts5-tags
+
+   bloon done bl-100 --note "All criteria met. Audit passed. Merged to main (a1b2c3d)."
+   say "Task complete. Merged to main."
 ```
