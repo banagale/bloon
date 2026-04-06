@@ -71,7 +71,7 @@ If starting from "defined" phase (no subtasks yet):
 
 1. Run `bloon decompose <parent-id> --execute --json`
 2. Parse the JSON output to get created subtask IDs and their titles
-3. **MANDATORY: Verify closing subtasks exist.** After decomposition, check the subtask list for a review subtask and a documentation subtask. These are NOT optional. Run `bloon subtasks <parent-id> --json` and check titles.
+3. **MANDATORY: Verify closing subtasks exist.** `bloon decompose --execute` auto-creates Review and Documentation closing subtasks, but verify they exist as a safety net. Run `bloon subtasks <parent-id> --json` and check titles.
 
    **a. Review subtask** - Look for any subtask containing "Review:" AND "/review-prep" or "/review-loop" in the title. If missing, create it:
    ```
@@ -255,7 +255,19 @@ The task is not done until the code is in main. This step is biased toward mergi
    ```
    If conflicts detected, warn the user and ask for guidance before proceeding.
 
-3. **Prompt (merge-biased):**
+3. **Measure changeset and prompt:**
+
+   ```bash
+   # Count insertion lines for size assessment
+   INSERTIONS=$(git diff --stat "$(git merge-base origin/main HEAD)"..HEAD | tail -1 | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
+   ```
+
+   **If insertions > 550 AND this is the first review round:** Strongly recommend a second `/review-prep` + `/review-loop` sequence before merging. Large changesets benefit from fresh-eyes review - the first round catches structural issues, the second catches edge cases that only emerge after the first round's fixes.
+
+   > "Audit passed. **This is a large changeset (+X insertions).** Strongly recommend running a second /review-prep /review-loop before merging. Merge `<branch>` to main (N commits, +X/-Y lines), or run another review round first?"
+
+   **If insertions <= 550 OR this is already the second+ review round:**
+
    > "Audit passed. Merging `<branch>` to main (N commits, +X/-Y lines). Or run another round of /review-prep /review-loop first?"
 
    Default is merge. The user must actively choose review.
