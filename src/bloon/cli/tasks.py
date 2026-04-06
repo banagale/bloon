@@ -2979,6 +2979,34 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             )
             created_ids.append(new_id)
 
+        # Auto-create closing subtasks (review + documentation)
+        # These ensure every executed task goes through external review and doc updates
+        closing_titles = [
+            "Review: /review-prep and /review-loop with no remaining P0/P1 issues",
+            "Documentation: check and update affected docs (ops guides, env vars, API docs, architecture)",
+        ]
+        # Only check completed subtasks for dedup (pending were deleted during refresh)
+        surviving = completed if refresh else (completed + pending)
+        existing_titles = {s["title"] for s in surviving} | {
+            item["title"] for item in items
+        }
+        for title in closing_titles:
+            # Skip if a subtask with matching prefix already exists
+            prefix = title.split(":")[0] + ":"
+            if any(t.startswith(prefix) for t in existing_titles):
+                continue
+            closing_id = get_next_task_id(conn, project)
+            create_task(
+                conn,
+                id=closing_id,
+                title=title,
+                project=project,
+                priority=task.get("priority", 2),
+                parent_id=task_id,
+                created_in_session=session_id,
+            )
+            created_ids.append(closing_id)
+
         output["created"] = created_ids
         output["mode"] = "execute"
     else:
