@@ -2983,7 +2983,8 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         # These ensure every executed task goes through external review and doc updates
         closing_titles = [
             "Review: /review-prep and /review-loop with no remaining P0/P1 issues",
-            "Documentation: check and update affected docs (ops guides, env vars, API docs, architecture)",
+            "Documentation: check and update affected docs"
+            " (ops guides, env vars, API docs, architecture)",
         ]
         # Only check completed subtasks for dedup (pending were deleted during refresh)
         surviving = completed if refresh else (completed + pending)
