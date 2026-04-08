@@ -5411,7 +5411,8 @@ def test_decompose_prose_execute_creates_subtasks():
         data = json.loads(result.output)
 
         assert data["item_count"] == 3
-        assert len(data["created"]) == 3
+        # 3 from prose + 2 auto-created closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 5
         assert data["mode"] == "execute"
 
 
