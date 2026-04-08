@@ -1,4 +1,7 @@
-"""Bloon cloud sync commands using the Valt SDK."""
+"""Bloon cloud sync commands using the Valt SDK.
+
+Requires the 'cloud' extra: pip install bloon[cloud]
+"""
 
 import json
 import os
@@ -19,6 +22,18 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.db import get_task, list_tasks
+
+
+def _require_valt(symbol: str = "Valt"):
+    """Import and return a symbol from valt.client, or exit with install hint."""
+    try:
+        from valt import client
+        return getattr(client, symbol)
+    except ImportError:
+        raise SystemExit(
+            "The 'valt' package is required for cloud commands.\n"
+            "Install it with: uv pip install bloon[cloud]"
+        )
 
 # ---------------------------------------------------------------------------
 # Cloud config helpers
@@ -78,8 +93,7 @@ def _get_valt_client():
         )
         raise SystemExit(1)
 
-    from valt.client import Valt
-
+    Valt = _require_valt("Valt")
     return Valt(api_key=api_key, base_url=server_url)
 
 
@@ -287,7 +301,8 @@ def setup(server_url: str, api_key: str):
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
 
-    from valt.client import Valt, ValtError
+    Valt = _require_valt("Valt")
+    ValtError = _require_valt("ValtError")
 
     try:
         with Valt(api_key=api_key, base_url=server_url) as client:
@@ -429,8 +444,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     batch_size = 100
 
     try:
-        from valt.client import Entry
-
+        Entry = _require_valt("Entry")
         all_entries = entries + delete_entries
         with client:
             for i in range(0, len(all_entries), batch_size):
@@ -502,8 +516,7 @@ def pull(full: bool, dry_run: bool):
                 kinds=[KIND],
             )
     except Exception as e:
-        from valt.client import ValtStaleCursorError
-
+        ValtStaleCursorError = _require_valt("ValtStaleCursorError")
         if isinstance(e, ValtStaleCursorError):
             error_console.print(
                 "[yellow]Cursor is stale. "
