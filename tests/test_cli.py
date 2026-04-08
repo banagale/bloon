@@ -5076,15 +5076,19 @@ def test_decompose_execute():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
-        assert len(data["created"]) == 2
+        # 2 done_when items + 2 auto-created closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 4
         assert data["created"][0] == "pr-2"
         assert data["created"][1] == "pr-3"
 
-        # Verify subtasks exist under parent
+        # Verify subtasks exist under parent (2 from done_when + 2 closing)
         result2 = runner.invoke(main, ["list", "-p", "proj", "--parent", "pr-1", "--json"])
         assert result2.exit_code == 0
         children = json.loads(result2.output)
-        assert len(children) == 2
+        assert len(children) == 4
+        titles = [c["title"] for c in children]
+        assert any("Review:" in t for t in titles)
+        assert any("Documentation:" in t for t in titles)
 
 
 def test_decompose_refresh():
@@ -5111,7 +5115,8 @@ def test_decompose_refresh():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["existing_completed"] == 1
-        assert len(data["created"]) == 2
+        # 2 done_when items recreated + 2 closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 4
 
 
 def test_decompose_no_done_when_guidance():
@@ -5230,7 +5235,8 @@ def test_decompose_define_and_execute():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
-        assert len(data["created"]) == 2
+        # 2 done_when items + 2 closing subtasks
+        assert len(data["created"]) == 4
 
 
 def test_decompose_single_line_format():
