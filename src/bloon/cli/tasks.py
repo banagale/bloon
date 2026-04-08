@@ -2630,6 +2630,21 @@ def parse_done_when(text: str) -> list[dict]:
             # Strip leading "- " from first part if present
             cleaned = [re.sub(r"^[-*]\s+", "", p) for p in parts]
             text = "\n".join(f"- {p}" for p in cleaned)
+        else:
+            # Try sentence-boundary splitting for prose-style done_when.
+            # Split on ". " followed by an uppercase letter, avoiding
+            # common abbreviations (e.g., i.e., vs., etc., Dr., Mr., etc.)
+            _abbrev = (
+                r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)"
+                r"(?<!\betc)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
+            )
+            sentences = re.split(
+                _abbrev + r"\.\s+(?=[A-Z])", text.strip()
+            )
+            if len(sentences) > 1:
+                # Strip trailing period from each sentence
+                cleaned = [s.rstrip(".").strip() for s in sentences if s.strip()]
+                text = "\n".join(f"- {s}" for s in cleaned)
 
     items: list[dict] = []
     current_title = ""
