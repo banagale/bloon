@@ -12,8 +12,10 @@ dependencies = [
     "click>=8.1.0",
     "rich>=13.0.0",
     "pyyaml>=6.0",
-    "valt>=0.1.0",
 ]
+
+[project.optional-dependencies]
+cloud = ["valt>=0.1.0"]
 
 [tool.uv.sources]
 valt = { path = "../valt", editable = true }
