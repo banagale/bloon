@@ -291,9 +291,16 @@ Procedure:
 
 When the agent returns (for 3c-agent) or the review completes (for 3c-review):
 1. Read the artifact it produced (path returned in agent output)
-2. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>"`
-3. Notify: `say "<type> complete for <subtask title>"`
-4. Loop back to 3a for next subtask
+2. **MANDATORY: inspect git state in the affected repo before closing the subtask.**
+   - Run `git status --short` in the repo that contains the changed files
+   - If the subtask produced tracked file changes, create an atomic commit for that subtask before marking it done
+   - If the work spans more than one logical slice, split it into multiple atomic commits before marking it done
+   - Follow the active repo's branching policy automatically:
+     - parent/tooling repo work: commit on the current worktree branch
+     - nested product repo work: use a proper feature branch from the repo's landing branch
+3. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`
+4. Notify: `say "<type> complete for <subtask title>"`
+5. Loop back to 3a for next subtask
 
 **3e. Handle agent failure**
 
@@ -441,6 +448,12 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 **Review and merge are the most at-risk steps.** They come last and are most likely to be dropped by context exhaustion. When resuming, check specifically:
 1. Whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If so, prioritize it.
 2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
+
+If a user interrupts `/execute`, record the current repo state before stopping:
+- affected repo path(s)
+- active branch name(s)
+- committed vs uncommitted status from `git status --short`
+- whether parent repo `/sync-parent`, nested-repo push, review, or merge is still pending
 
 ### Agent Failure
 
