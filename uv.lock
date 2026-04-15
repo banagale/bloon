@@ -31,6 +31,10 @@ dependencies = [
     { name = "click" },
     { name = "pyyaml" },
     { name = "rich" },
+]
+
+[package.optional-dependencies]
+cloud = [
     { name = "valt" },
 ]
 
@@ -45,8 +49,9 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.0.0" },
-    { name = "valt", editable = "../valt" },
+    { name = "valt", marker = "extra == 'cloud'", editable = "../valt" },
 ]
+provides-extras = ["cloud"]
 
 [package.metadata.requires-dev]
 dev = [
