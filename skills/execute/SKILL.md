@@ -5,7 +5,7 @@ description: Drive a defined bloon task to completion through agent delegation. 
 
 # Execute Skill
 
-Drive a defined bloon task to completion through specialized agent delegation. This skill replaces `/autopilot` by using the bloon task tree as the state machine instead of a separate state.json.
+Drive a defined bloon task to completion through specialized agent delegation. The bloon task tree serves as the state machine.
 
 ## When to Use
 
@@ -30,7 +30,7 @@ Before starting, verify:
 4. Task is not already done
 5. Task is not blocked
 
-**Agent types:** This skill uses built-in agent types (`research-agent`, `design-agent`, `impl-agent`, `audit-agent`) available via the Task tool's `subagent_type` parameter. The reference files in `skills/execute/agents/` document each agent's expected behavior and output format. To customize agent behavior for a project, install them to `.claude/agents/`.
+**Agent types:** This skill delegates to four subagents — `research-agent`, `design-agent`, `impl-agent`, `audit-agent` — via the `Agent` tool's `subagent_type` parameter. Definitions are bundled in `skills/execute/agents/`.
 
 ## Entry Point Algorithm
 
@@ -174,9 +174,9 @@ Procedure:
    ```
    The review loop runs autonomously for up to 4 iterations: submit -> read feedback -> implement fixes -> re-submit. It terminates when the reviewer approves or max iterations are reached.
 
-3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), do NOT block the entire /execute run. Instead:
-   - Log the failure: `bloon comment <subtask-id> "Review loop failed: <reason>. Skipped non-blockingly."`
-   - Mark the subtask done with a warning note: `bloon done <subtask-id> --note "SKIPPED: review-loop failed (<reason>). Manual review recommended."`
+3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), retry up to 3 times. If it still fails:
+   - Log: `bloon comment <subtask-id> "SKIPPED: review-loop failed after 3 retries (<reason>). Manual review recommended."`
+   - Leave the subtask open so a future resume can retry
    - Notify: `say "Review loop failed. Proceeding with warning."`
    - Continue to the next subtask
 
