@@ -5,7 +5,7 @@ description: Drive a defined bloon task to completion through agent delegation. 
 
 # Execute Skill
 
-Drive a defined bloon task to completion through specialized agent delegation. This skill replaces `/autopilot` by using the bloon task tree as the state machine instead of a separate state.json.
+Drive a defined bloon task to completion through specialized agent delegation. The bloon task tree serves as the state machine.
 
 ## When to Use
 
@@ -30,7 +30,9 @@ Before starting, verify:
 4. Task is not already done
 5. Task is not blocked
 
-**Agent types:** This skill uses built-in agent types (`research-agent`, `design-agent`, `impl-agent`, `audit-agent`) available via the Task tool's `subagent_type` parameter. The reference files in `skills/execute/agents/` document each agent's expected behavior and output format. To customize agent behavior for a project, install them to `.claude/agents/`.
+**Agent types:** This skill delegates to four subagents — `research-agent`, `design-agent`, `impl-agent`, `audit-agent` — via the `Agent` tool's `subagent_type` parameter. Definitions are bundled in `skills/execute/agents/`.
+
+**Note on agent `skills:` field:** Agent definitions support a `skills:` frontmatter field for preloading skills at startup, but it is static (same skills every invocation). Since /execute needs per-task dynamic context, Step 2b uses prompt injection instead. This was evaluated and the static `skills:` approach was deliberately skipped.
 
 ## Entry Point Algorithm
 
@@ -105,6 +107,99 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 **Important:** The audit-agent is NEVER assigned via classification. It is only used as a synthetic step in POST-EXECUTION. Subtasks with words like "verify" or "review" go to impl-agent.
 
+### Step 2b: LOAD PROJECT CONTEXT
+
+Before starting the execution loop, gather project-specific rules and skills so subagents operate with the same constraints and conventions as the parent session. This step scans the project's `.claude/` directory (relative to CWD, not `~/.claude/`) and loads relevant content for injection into all subagent prompts.
+
+**2b-1. Extract task keywords**
+
+Collect all text from the parent task's `title`, `description`, and `done_when` fields. Lowercase the combined text and split into individual words. These are the task keywords used for domain matching.
+
+**2b-2. Match keywords against domain map**
+
+Compare task keywords against the following domain keyword map. A domain is "matched" if ANY of its keywords appear as a substring in any task keyword (e.g., domain keyword "build" matches task word "builds" or "rebuild").
+
+| Domain | Keywords |
+|--------|----------|
+| testing | test, spec, coverage, assertion, vitest, jest, mock, fixture, unit |
+| e2e | e2e, playwright, smoke, browser, end-to-end, cypress |
+| frontend | component, ui, layout, style, css, tailwind, react, vue, page, render |
+| backend | api, router, endpoint, trpc, procedure, middleware, server, handler |
+| database | migration, schema, prisma, model, seed, drizzle, sql, postgres |
+| infra | ci, docker, deploy, build, config, workflow, pipeline, github-actions |
+| cli | cli, command, flag, argument, parser, click, argparse |
+| docs | docs, documentation, readme, guide, manual, wiki, changelog, sync, library |
+| scripting | script, bash, shell, zsh, utility, utils, automation, cron, setup |
+| platform | sandbox, linux, macos, windows, entitlement, codesign, notarize, platform, arch, arm64 |
+
+Multiple domains can match simultaneously. A task about "test the API endpoint" matches both `testing` and `backend`.
+
+**2b-3. Scan project directories**
+
+List files in the project's `.claude/rules/` and `.claude/skills/` directories (relative to CWD):
+
+- Rules: list all `.md` files in `.claude/rules/`
+- Skills: list all `.md` files directly in `.claude/skills/` (flat skill files like `my-skill.md`) AND all `SKILL.md` files in `.claude/skills/*/` (subdirectory skills like `my-skill/SKILL.md`)
+
+If neither directory exists, skip the rest of Step 2b (no project context to load).
+
+**2b-4. Match files to domains**
+
+For each file found in 2b-3, check whether any keyword from the matched domains appears in the **match name** (case-insensitive):
+
+- For rule files (`.claude/rules/*.md`): the match name is the **filename** (e.g., `test-quality.md`)
+- For flat skill files (`.claude/skills/my-skill.md`): the match name is the **filename** (e.g., `appstore-sandbox-constraints.md`)
+- For subdirectory skill files (`.claude/skills/*/SKILL.md`): the match name is the **skill directory name** (the `*` part, e.g., `docs-library-management`), NOT the literal filename `SKILL.md`
+
+Examples:
+
+- If `testing` domain matched, a rule named `test-quality.md` matches because "test" appears in the filename
+- If `frontend` domain matched, a skill directory named `react-conventions` matches because "react" appears in the directory name
+- A rule named `architecture.md` does not match the `testing` domain because none of the testing keywords appear in that filename
+
+Additionally, always-load rules: read the first 5 lines of each rule file. If the YAML frontmatter contains `alwaysApply: true`, load that file regardless of domain match.
+
+**2b-4b. Direct keyword fallback**
+
+After domain-based matching, also perform a direct substring match: for each task keyword that is 4+ characters long, check if it appears as a substring in any rule filename or skill directory name (case-insensitive). Load any files that match. This catches cases where task keywords directly name relevant files but the domain keyword map has no matching domain.
+
+For example, a task with keyword "docs-library" directly matches a skill directory named "docs-library-management" even if no domain matched.
+
+No hardcoded filenames. Matching is purely keyword-based: domain keywords against match names, plus direct task keywords against match names as fallback.
+
+**2b-5. Read matched files and build project context**
+
+Read the content of each matched file. Assemble into a single `project_context` string formatted as:
+
+```
+## Project Context (auto-loaded by /execute)
+
+### Rules
+<filename>:
+<content>
+---
+<filename>:
+<content>
+
+### Skills
+<skill-name>:
+<content>
+```
+
+If no files matched, set `project_context` to empty (do not inject an empty section).
+
+**2b-6. Token budget check**
+
+If the combined project context exceeds approximately 4000 tokens (~16KB of text), truncate to the most relevant matches using this priority order:
+
+1. Always-load rules (highest priority)
+2. Domain-matched rules
+3. Domain-matched skills (lowest priority)
+
+Within each tier, prefer files whose filenames contain keywords from more matched domains.
+
+Store the final `project_context` string for use in Step 3.
+
 ### Step 3: EXECUTION LOOP
 
 For each subtask, in queue order:
@@ -137,7 +232,8 @@ Check the classification from Step 2. If the subtask is classified as **main thr
 
 **3c-agent. Spawn agent**
 
-Use the Task tool to spawn the appropriate agent. The prompt should include:
+Use the Task tool to spawn the appropriate agent. The prompt should include (in this order):
+- Project context (rules and skills): if `project_context` from Step 2b is non-empty, include it BEFORE the task-specific content. This ensures the agent treats project rules as constraints that govern its work. Place the full `project_context` string as-is at the top of the prompt.
 - The subtask description and success criteria
 - The parent task's done_when for overall context
 - Paths to predecessor artifacts (research.json, design-spec.md, etc.)
@@ -174,9 +270,9 @@ Procedure:
    ```
    The review loop runs autonomously for up to 4 iterations: submit -> read feedback -> implement fixes -> re-submit. It terminates when the reviewer approves or max iterations are reached.
 
-3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), do NOT block the entire /execute run. Instead:
-   - Log the failure: `bloon comment <subtask-id> "Review loop failed: <reason>. Skipped non-blockingly."`
-   - Mark the subtask done with a warning note: `bloon done <subtask-id> --note "SKIPPED: review-loop failed (<reason>). Manual review recommended."`
+3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), retry up to 3 times. If it still fails:
+   - Log: `bloon comment <subtask-id> "SKIPPED: review-loop failed after 3 retries (<reason>). Manual review recommended."`
+   - Leave the subtask open so a future resume can retry
    - Notify: `say "Review loop failed. Proceeding with warning."`
    - Continue to the next subtask
 
@@ -195,9 +291,16 @@ Procedure:
 
 When the agent returns (for 3c-agent) or the review completes (for 3c-review):
 1. Read the artifact it produced (path returned in agent output)
-2. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>"`
-3. Notify: `say "<type> complete for <subtask title>"`
-4. Loop back to 3a for next subtask
+2. **MANDATORY: inspect git state in the affected repo before closing the subtask.**
+   - Run `git status --short` in the repo that contains the changed files
+   - If the subtask produced tracked file changes, create an atomic commit for that subtask before marking it done
+   - If the work spans more than one logical slice, split it into multiple atomic commits before marking it done
+   - Follow the active repo's branching policy automatically:
+     - parent/tooling repo work: commit on the current worktree branch
+     - nested product repo work: use a proper feature branch from the repo's landing branch
+3. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`
+4. Notify: `say "<type> complete for <subtask title>"`
+5. Loop back to 3a for next subtask
 
 **3e. Handle agent failure**
 
@@ -223,7 +326,7 @@ Allowed inputs for audit-agent (exhaustive list):
 - The git diff of all changes: `git diff "$(git merge-base origin/main HEAD)"..HEAD` (requires clean working tree; if `origin/main` doesn't exist, use `main` as fallback)
 - Test results: run the project's test command and capture output
 
-**Never pass to audit-agent:** impl-report.json files, bloon checkpoints, bloon comments, completion notes, or any implementation agent reasoning. This enforces blind review.
+**Never pass to audit-agent:** impl-report.json files, bloon checkpoints, bloon comments, completion notes, project_context from Step 2b, or any implementation agent reasoning. This enforces blind review. (Project context is intentionally omitted from audit-agent prompts to preserve blind review.)
 
 **4b. Handle audit result**
 
@@ -346,6 +449,12 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 1. Whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If so, prioritize it.
 2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
 
+If a user interrupts `/execute`, record the current repo state before stopping:
+- affected repo path(s)
+- active branch name(s)
+- committed vs uncommitted status from `git status --short`
+- whether parent repo `/sync-parent`, nested-repo push, review, or merge is still pending
+
 ### Agent Failure
 
 **Never resume agents. Always spawn new ones.**
@@ -435,6 +544,13 @@ Given task bl-100 with done_when:
    bl-105 "Tests pass..." -> impl-agent
    bl-106 "Review: /review-prep..." -> main thread (review-loop)
    bl-107 "Documentation: check..." -> impl-agent
+
+2b. LOAD PROJECT CONTEXT
+   Task keywords: "research", "fts5", "index", "schema", "migration", "test", ...
+   Matched domains: testing (keyword "test"), database (keywords "schema", "migration")
+   Scanned .claude/rules/: test-quality.md (matches "test"), database.md (matches "database")
+   Scanned .claude/skills/: (none found)
+   -> project_context loaded with 2 rules for injection into all agent prompts
 
 3. EXECUTION LOOP
    bl-101: Spawn research-agent -> /tmp/bl-101-research.json
