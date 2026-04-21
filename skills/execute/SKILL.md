@@ -168,6 +168,26 @@ For example, a task with keyword "docs-library" directly matches a skill directo
 
 No hardcoded filenames. Matching is purely keyword-based: domain keywords against match names, plus direct task keywords against match names as fallback.
 
+**2b-5b. Load bloon task context**
+
+Before reading matched rules/skills, load the parent bloon task's description, substantive comments, and text-like attachments. This is the one skill-level place where bloon task enrichment surfaces into every subagent prompt — it eliminates the starter-prompt workaround of telling the next agent to "read the attachments before starting."
+
+Invoke the helper CLI:
+
+```
+bloon attachment dump <parent-task-id> --budget <bytes>
+```
+
+`<parent-task-id>` is the active parent task being executed (the task passed to `/execute`). `<bytes>` defaults to **12288** (12KB) and is overridable via `project-config.yaml`'s `task.execute.context_budget`.
+
+The helper's stdout is a self-contained markdown document with these sections in order: Description, Comments (newest-first, body ≥100 chars, max 5), Attachments (text-like extensions only; primary-labeled attachment first when exactly one exists, otherwise newest-first by `added_at`), and a terminating `### Bloon context manifest` listing every loaded/skipped/truncated item with byte counts. Binary attachments (PDF, images, archives) are excluded from the text sections but listed in the manifest so the subagent can request them via Read if needed.
+
+Prepend the helper's stdout to `project_context` under a top-level `## Bloon task context (auto-loaded)` header. Do NOT strip or summarize the manifest — it is the deterministic surface the subagent uses to judge whether to request skipped content.
+
+If the helper exits non-zero, emit a stub `## Bloon task context (auto-loaded)\n\n### Bloon context manifest\n- error: <stderr>` block and continue to matched rules/skills; do not abort dispatch.
+
+**Integration with Step 0 ESCORT (landed separately via bl-375 Tier 2).** Escort-mode drafting for captured/research-phase tasks MUST also consume 2b-5b output so enriching context is available to all task phases, not just defined-phase execution.
+
 **2b-5. Read matched files and build project context**
 
 Read the content of each matched file. Assemble into a single `project_context` string formatted as:
@@ -221,6 +241,7 @@ Gather inputs for the agent:
 - Predecessor artifacts: read completion notes from done subtasks to find `/tmp/<id>-*.ext` paths. Verify the files still exist before passing to agents.
 - For impl subtasks after a design subtask: pass the design-spec artifact path
 - For impl subtasks after a research subtask: pass the research artifact path
+- Bloon-loaded parent task context (description, substantive comments, text-like attachments) is already injected into `project_context` via Step 2b-5b; no additional action is needed here. Step 3b still matters for artifact paths and predecessor outputs that live on disk.
 
 **3c. Execute subtask**
 
@@ -507,6 +528,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
 8. **Never skip the review subtask.** The /review-prep + /review-loop closing subtask must be executed or explicitly failed (non-blocking), never silently dropped. If context is low, leave it open for the next session rather than marking it done without running it.
 9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If context is exhausted before merge, leave the parent open and record merge-ready state in a comment.
+10. **Parent-task context is mandatory.** Any dispatched subagent that relies on parent-task context MUST receive the parent task's description, substantive comments, and text-like attachments (up to the bloon-context budget), along with a deterministic manifest of what was loaded, skipped, or truncated. It is a failure mode to dispatch a research, design, or impl agent against only the done_when bullets when enriching context exists on the parent. Step 2b-5b enforces this; audit-agent is the sole exception (blind-review requirement, invariant 3).
 
 ## Integration with /mission
 
