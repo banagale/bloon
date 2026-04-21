@@ -64,6 +64,7 @@ After phase routing, before execution:
 2. Mark the parent task in progress: `bloon edit <task-id> --status in_progress` (only if the parent itself is the active work item and has no active subtasks yet)
 3. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
 4. Load parent context if this task has a `parent_id` (for broader context).
+5. **Project-level preflight hook.** If the repo-root `project-config.yaml` defines `hooks.pre_execute`, invoke it with the task id as the sole argument. The hook's exit code governs flow: exit 1 means BLOCKED — print the hook's stderr output and stop (do NOT decompose or dispatch subagents). Exit 0 means proceed; any stdout the hook emits is structured data (e.g., a Linear reconciliation report) that the orchestrator should interpret per the project's `.claude/rules/*.md`. If `hooks.pre_execute` is unset or the file is missing, treat as a no-op. This lets projects enforce their own issue-governance rules (e.g. Linear Epic→Feature→Capability decomposition) without this skill knowing the details.
 
 ## Execution Flow
 
