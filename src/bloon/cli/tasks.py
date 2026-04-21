@@ -41,6 +41,7 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.config import (
+    get_closing_subtasks,
     get_db_path,
     get_default_owner,
     get_default_priority,
@@ -3167,20 +3168,22 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             )
             created_ids.append(new_id)
 
-        # Auto-create closing subtasks (review + documentation)
-        # These ensure every executed task goes through external review and doc updates
-        closing_titles = [
-            "Review: /review-prep and /review-loop with no remaining P0/P1 issues",
-            "Documentation: check and update affected docs"
-            " (ops guides, env vars, API docs, architecture)",
-        ]
+        # Auto-create closing subtasks. Source of truth is
+        # `task.decompose.closing_subtasks` in project-config.yaml; if
+        # unset or malformed, falls back to the hardcoded defaults
+        # (review + documentation) for backcompat. Empty list = opt-out.
+        closing_subtasks = get_closing_subtasks()
         # Only check completed subtasks for dedup (pending were deleted during refresh)
         surviving = completed if refresh else (completed + pending)
         existing_titles = {s["title"] for s in surviving} | {
             item["title"] for item in items
         }
-        for title in closing_titles:
-            # Skip if a subtask with matching prefix already exists
+        for closing in closing_subtasks:
+            title = closing["title"]
+            # Skip if a subtask with matching prefix already exists.
+            # Prefix dedup mirrors the legacy behavior (first word +
+            # colon), so "Review: ..." matches any pre-existing "Review:"
+            # subtask regardless of trailing text.
             prefix = title.split(":")[0] + ":"
             if any(t.startswith(prefix) for t in existing_titles):
                 continue
@@ -3195,6 +3198,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 created_in_session=session_id,
             )
             created_ids.append(closing_id)
+            existing_titles.add(title)
 
         output["created"] = created_ids
         output["mode"] = "execute"
