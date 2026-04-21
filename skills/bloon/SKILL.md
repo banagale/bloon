@@ -561,7 +561,13 @@ This enables:
 ### Complete a task
 
 ```bash
+# Single task
 bloon done bl-xxxx --note "Merged in PR #123"
+
+# Multiple tasks in one call — the shared --note applies to all of them.
+# Use this when one atomic commit or one batched impl-agent call closes
+# a contiguous run of acceptance-criterion subtasks.
+bloon done bl-a bl-b bl-c --note "Batch: Artifact: /tmp/bl-a-impl-report.json. Commit: abc123"
 ```
 
 ### Search tasks
@@ -936,12 +942,15 @@ echo '[
 - Breaking down epics into multiple tasks
 - Migrating from other systems
 
-**Fallback to loops** only for operations bulk-add doesn't support:
+**Fallback to loops** only for operations that need per-task notes. Most bulk closures should just use multi-ID `bloon done`:
 
 ```bash
-# Mark multiple done (no bulk-done yet)
+# Preferred: multi-ID close with a shared note
+bloon done bl-a1b2 bl-c3d4 bl-e5f6 --note "Artifact: /tmp/bl-a1b2-impl-report.json. Commit: abc123"
+
+# Loop only when each subtask needs a distinct note
 for id in bl-a1b2 bl-c3d4; do
-  bloon done $id --note "Batch completion"
+  bloon done $id --note "Specific note for $id"
 done
 ```
 
