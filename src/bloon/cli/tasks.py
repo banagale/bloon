@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1571,7 +1572,28 @@ def edit(
     if description:
         updates["description"] = description
     if done_when:
-        updates["done_when"] = done_when
+        normalized_done_when = normalize_done_when(done_when)
+        if not normalized_done_when.strip():
+            # Input normalized to empty (e.g. was pure hook frontmatter).
+            # Preserve the existing ``if done_when:`` skip behavior by
+            # not updating the field rather than silently clearing it.
+            pass
+        elif not _has_accepted_done_when_lines(normalized_done_when):
+            console.print(
+                "[red]Error: done_when must be bullet-formatted.[/red]\n"
+                "Accepted line prefixes:\n"
+                "  - <criterion>       (dash bullet)\n"
+                "  * <criterion>       (asterisk bullet)\n"
+                "  1. <criterion>      (numbered)\n"
+                "  1) <criterion>      (numbered, paren style)\n"
+                "  - [ ] <criterion>   (checkbox bullet)\n"
+                "  - [x] <criterion>   (checkbox bullet, checked)\n"
+                "Prose or single-line input won't decompose correctly; "
+                "rewrite as a bullet list.",
+            )
+            sys.exit(1)
+        else:
+            updates["done_when"] = normalized_done_when
 
     # Handle parent (reparenting)
     if parent is not None:
@@ -2606,6 +2628,148 @@ def subtasks(task_id, phases_only, json_output):
 # =============================================================================
 
 
+# Maximum size of a leading YAML block we'll consider for stripping.
+# Anything larger is treated as intentional content, not hook output.
+_NORMALIZE_YAML_MAX_BYTES = 4096
+
+# Keys emitted by bloon-frontmatter-inject.sh. If the leading YAML block
+# parses to a mapping containing at least one of these keys, it's the
+# hook's output and safe to strip (strict mode).
+_HOOK_FRONTMATTER_KEYS = frozenset({
+    "session_id", "agent_id", "date", "task_id",
+})
+
+
+def normalize_done_when(text: str, *, broad: bool = False) -> str:
+    """Strip bloon's own YAML frontmatter from done_when input.
+
+    Protects against contamination from the bloon-frontmatter-inject.sh
+    PostToolUse hook, which prepends YAML frontmatter to files written
+    under /tmp. When that frontmatter flows into ``bloon edit --done-when``
+    via ``@path`` references, the ``---`` and ``session_id:`` lines become
+    garbage subtasks at decompose time.
+
+    Behavior contract (see docs/specs/done-when-normalization.md for the
+    source of truth):
+
+    1. LF-normalize first (``\\r\\n`` and ``\\r`` become ``\\n``) so the
+       leading-block regex is deterministic.
+    2. Inspect only the first leading ``---\\n...---\\n`` block. Body-
+       internal ``---`` horizontal rules are never touched.
+    3. Parse the block body as YAML, with a ~4KB size cap. If parsing
+       fails or the block exceeds the cap, return the text unchanged --
+       it's not our hook's output, so leave it alone.
+    4. Strict-by-default (the default shape bloon's hook emits):
+       strip only if the parsed YAML is a mapping AND contains at
+       least one key from ``{session_id, agent_id, date, task_id}``.
+       Other keys may be present; they don't block stripping.
+    5. ``broad=True`` opt-in: strip any leading YAML block that parses
+       as valid YAML within the size cap. Use only when a future hook
+       version adds keys outside the strict set and strict matching
+       fails. Not safe as the general-purpose default.
+
+    Idempotent on already-normalized input.
+
+    Args:
+        text: Raw done_when input (may include hook frontmatter).
+        broad: Opt-in wider stripping (see rule 5 above).
+
+    Returns:
+        The input text with any leading hook-shaped YAML block removed.
+        Body trailing content is preserved verbatim except for leading
+        blank lines which are trimmed once the block is stripped.
+    """
+    if not text:
+        return text
+
+    # Rule 1: LF-normalize.
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Rule 2: must start with a fenced leading block.
+    if not normalized.startswith("---"):
+        return normalized
+
+    # Find the closing '---' line. Look only at lines starting at index 0.
+    # We need the first closing '---\n' that is on its own line after the
+    # opening one. A literal '---' inside a subsequent line (e.g. 'a---b')
+    # must not count.
+    lines = normalized.split("\n")
+    if len(lines) < 2 or lines[0].strip() != "---":
+        return normalized
+
+    close_idx: int | None = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            close_idx = i
+            break
+    if close_idx is None:
+        # No closing delimiter; not a complete frontmatter block.
+        return normalized
+
+    # Reject an empty block (``---\n---``): no content between the
+    # delimiters is not a valid frontmatter payload.
+    if close_idx == 1:
+        return normalized
+
+    block_body = "\n".join(lines[1:close_idx])
+
+    # Rule 3a: size cap. Treat oversized blocks as intentional content.
+    if len(block_body.encode("utf-8", errors="ignore")) > _NORMALIZE_YAML_MAX_BYTES:
+        return normalized
+
+    # Rule 3b: must parse as valid YAML. On failure, leave unchanged.
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(block_body)
+    except yaml.YAMLError:
+        return normalized
+
+    # Rule 4 / Rule 5: decide whether to strip.
+    if broad:
+        # Any valid YAML inside the size cap is strippable.
+        should_strip = parsed is not None
+    else:
+        should_strip = (
+            isinstance(parsed, dict)
+            and bool(parsed)
+            and any(key in _HOOK_FRONTMATTER_KEYS for key in parsed)
+        )
+
+    if not should_strip:
+        return normalized
+
+    # Everything after the closing '---' line is the body. Preserve
+    # trailing newlines and internal structure; only trim leading blank
+    # lines directly after the frontmatter so the body starts cleanly.
+    body_lines = lines[close_idx + 1:]
+    while body_lines and body_lines[0].strip() == "":
+        body_lines.pop(0)
+    return "\n".join(body_lines)
+
+
+# Regex describing accepted done_when line prefixes. Checkbox bullets
+# (``- [ ]``, ``- [x]``) are a bullet variant and match the general
+# bullet prefix; ``parse_done_when`` handles the checkbox body.
+_DONE_WHEN_ITEM_PREFIX = re.compile(
+    r"^\s*(?:[-*]\s+|\d+[.)]\s+)"
+)
+
+
+def _has_accepted_done_when_lines(text: str) -> bool:
+    """Return True iff ``text`` has at least one bullet/numbered line.
+
+    Empty input returns False; callers decide whether empty is allowed
+    (it's allowed when clearing the field, rejected when setting it).
+    """
+    if not text or not text.strip():
+        return False
+    for line in text.split("\n"):
+        if _DONE_WHEN_ITEM_PREFIX.match(line):
+            return True
+    return False
+
+
 def parse_done_when(text: str) -> list[dict]:
     """Parse done_when text into structured items.
 
@@ -2895,6 +3059,15 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
 
     done_when = task.get("done_when")
     if not done_when:
+        _decompose_guidance(conn, task, task_id, json_output)
+        return
+
+    # Defensive pre-parse: strip any leading hook-shaped YAML block that
+    # leaked into the stored value (e.g. historical rows written before
+    # ``bloon edit --done-when`` started normalizing at save time). A no-op
+    # on clean input.
+    done_when = normalize_done_when(done_when)
+    if not done_when.strip():
         _decompose_guidance(conn, task, task_id, json_output)
         return
 
