@@ -1,17 +1,17 @@
 ---
 name: execute
-description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria.
+description: Drive a bloon task from definition through completion via specialized agent delegation. If the task lacks done_when, enters escort mode to draft criteria (one approval round-trip) before decomposing. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through".
 ---
 
 # Execute Skill
 
-Drive a defined bloon task to completion through specialized agent delegation. The bloon task tree serves as the state machine.
+Drive a bloon task from definition through completion via specialized agent delegation. The bloon task tree serves as the state machine.
 
 ## When to Use
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
-Given a task with done_when criteria, this skill decomposes it, queues subtasks, and executes each through the appropriate agent. The escort pattern (in `/bloon` SKILL.md) can be used beforehand to draft done_when for vague tasks.
+If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria and get user approval in a single round-trip before decomposing. This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) — users can now invoke `/execute` on a captured task directly.
 
 ## Trigger Phrases
 
@@ -26,7 +26,7 @@ Given a task with done_when criteria, this skill decomposes it, queues subtasks,
 Before starting, verify:
 1. `bloon` CLI is available
 2. Task ID is resolved (from argument or `bloon focus`)
-3. Task has `done_when` criteria (phase must be "defined" or later)
+3. Either (a) task has `done_when` criteria (phase ≥ defined) OR (b) task is in `captured`/`research` phase with **sufficient context to draft done_when**. Sufficient context heuristic: any one of — non-empty Linear ref, description ≥ 40 chars, OR a parent task with its own done_when. If none of these hold, stop and ask the user to enrich the task.
 4. Task is not already done
 5. Task is not blocked
 
@@ -41,9 +41,8 @@ Load the task state using `bloon show <id> --json`. The JSON includes a `phase` 
 ### Phase Routing
 
 **captured or research** (no done_when):
-> "This task has no done_when criteria. Add criteria (directly or via the escort pattern in `/bloon` SKILL.md), then re-run `/execute`."
-
-Do NOT proceed without done_when.
+Check the sufficient-context heuristic from Preconditions item 3. If the task passes, branch to **Step 0: ESCORT** (below) to draft and approve done_when, then fall through to DECOMPOSE. If the task fails (no Linear ref, short description, no parent done_when), STOP with:
+> "This task has no done_when criteria and not enough context to propose them. Add a Linear ref, a longer description, or enrich via the escort pattern in `/bloon` SKILL.md, then re-run `/execute`."
 
 **defined** (has done_when, no subtasks):
 Start at the DECOMPOSE step below. This is the most common entry point.
@@ -68,30 +67,28 @@ After phase routing, before execution:
 
 ## Execution Flow
 
+### Step 0: ESCORT (captured/research phase only)
+
+Skip this step if the task is already `defined` or later. Runs ONLY when Phase Routing directed here from `captured`/`research`.
+
+Goal: one round-trip with the user to produce an approved done_when, then fall through to DECOMPOSE.
+
+1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
+2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
+3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
+4. Present the draft to the user in the conversation for approval. The user may approve, edit, or reject.
+5. **On approval** (including edit-then-approve): write the approved bullets to the task via `bloon edit <task-id> --done-when "<approved bullets>"`. Bloon normalizes the input at save time (frontmatter stripping, non-bullet rejection). Then fall through to Step 1 DECOMPOSE.
+6. **On rejection or abort** (user cancels before approving): do NOT write anything to the task. Record a bloon comment: `bloon comment <task-id> "Escort draft presented but not approved (session <session-id>, <timestamp>). Re-running /execute will regenerate a draft."` Then STOP. Do NOT persist a half-approved done_when — that creates phase-ambiguity bugs on the next run.
+7. **On session interruption** (context exhaustion, user hits Ctrl-C mid-draft): same behavior as rejection — leave the task in `captured` phase with a comment. The draft is cheap to regenerate on the next session.
+
 ### Step 1: DECOMPOSE
 
 If starting from "defined" phase (no subtasks yet):
 
 1. Run `bloon decompose <parent-id> --execute --json`
-2. Parse the JSON output to get created subtask IDs and their titles
-3. **MANDATORY: Verify closing subtasks exist.** `bloon decompose --execute` auto-creates Review and Documentation closing subtasks, but verify they exist as a safety net. Run `bloon subtasks <parent-id> --json` and check titles.
-
-   **a. Review subtask** - Look for any subtask containing "Review:" AND "/review-prep" or "/review-loop" in the title. If missing, create it:
-   ```
-   bloon add "Review: /review-prep and /review-loop with no remaining P0/P1 issues" -p <project> --parent <parent-id> --priority 1
-   ```
-
-   **b. Documentation subtask** - Look for any subtask containing "Documentation:" in the title. If missing, create it:
-   ```
-   bloon add "Documentation: check and update affected docs (ops guides, env vars, API docs, architecture)" -p <project> --parent <parent-id> --priority 1
-   ```
-
-   **Verification**: After adding, run `bloon subtasks <parent-id> --json` again and confirm both exist. Log confirmation: `bloon comment <parent-id> "Closing subtasks verified: review=<id>, docs=<id>"`
-
-4. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
-5. Proceed to classification
-
-**Resuming from "decomposed" or "in_progress":** Do NOT skip closing subtask verification. Run the same check from step 3 above. Previous sessions may have decomposed without adding them. If they're missing, add them now before continuing execution.
+2. Parse the JSON output to get created subtask IDs and their titles. **Trust bloon's output.** `bloon decompose --execute` is the single source of truth for closing-subtask policy — it reads `task.decompose.closing_subtasks[]` from `project-config.yaml` if present, or emits its hardcoded defaults. The skill no longer re-verifies or re-creates closing subtasks; that divergence path was removed.
+3. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
+4. Proceed to classification
 
 ### Step 2: CLASSIFY SUBTASKS
 
@@ -107,6 +104,10 @@ Examine each subtask title to determine which agent should handle it. This is a 
 The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
 
 **Important:** The audit-agent is NEVER assigned via classification. It is only used as a synthetic step in POST-EXECUTION. Subtasks with words like "verify" or "review" go to impl-agent.
+
+**Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch rather than one per subtask. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
+
+Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree at decompose time) is deferred per the technical briefing — batching is documentation-only for now.
 
 ### Step 2b: LOAD PROJECT CONTEXT
 
@@ -320,7 +321,7 @@ When the agent returns (for 3c-agent) or the review completes (for 3c-review):
    - Follow the active repo's branching policy automatically:
      - parent/tooling repo work: commit on the current worktree branch
      - nested product repo work: use a proper feature branch from the repo's landing branch
-3. Mark the subtask done: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`
+3. Mark the subtask(s) done. For a single-subtask spawn: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`. For a **batched impl-agent** that closed multiple contiguous acceptance-criterion subtasks in one atomic commit (Step 2's batched pattern), close them all in a single multi-ID call: `bloon done bl-a bl-b bl-c --note "Artifact: /tmp/bl-a-impl-report.json. Summary: <brief>. Commits: <hashes>"`. This is the canonical close shape for batched work — do NOT loop one `bloon done` per subtask.
 4. Notify: `say "<type> complete for <subtask title>"`
 5. Loop back to 3a for next subtask
 
@@ -522,7 +523,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 1. **Never resume subagents.** If a subagent fails, spawn a new one with filesystem artifacts.
 2. **Never accumulate implementation context.** Pass artifacts via `/tmp/` files, not conversation history.
 3. **Blind audit.** The audit agent never sees implementation reasoning or progress notes.
-4. **Do not re-validate done_when.** Treat the criteria as given and proceed to decomposition.
+4. **Definition gate is either pre-existing (phase ≥ defined) OR runs as Step 0 (escort mode).** After approval within a run, do NOT re-validate the done_when. Escort-mode drafts that are rejected or aborted do NOT persist: the task stays in `captured` phase and the next `/execute` invocation re-drafts from scratch. This prevents phase-ambiguity bugs from half-written done_when.
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
