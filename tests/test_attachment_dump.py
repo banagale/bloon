@@ -289,6 +289,85 @@ def test_dump_attachment_list_failure():
         assert "Attachments: list failed: RuntimeError: boom" in out
 
 
+def test_dump_attachment_content_read_failure():
+    """If one attachment's content read raises, dump still finishes and the
+    manifest reports the failure per-attachment instead of aborting the whole
+    command. This is what makes ``/execute`` context loading best-effort."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Content read failure test")
+
+        text_file = Path(tmpdir) / "brief.md"
+        text_file.write_text("briefing body")
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(text_file)])
+        assert result.exit_code == 0, result.output
+
+        with patch(
+            "bloon.cli.attachments.get_attachment_content",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = runner.invoke(main, ["attachment", "dump", task_id])
+
+        assert result.exit_code == 0, result.output
+        out = result.output
+        assert "### Bloon context manifest" in out
+        assert "brief.md" in out
+        assert "skipped: content read failed: RuntimeError: boom" in out
+
+
+def test_dump_attachment_same_timestamp_deterministic():
+    """Attachments sharing an ``added_at`` timestamp must render in a stable
+    order. The secondary sort key (``hash``) guarantees determinism regardless
+    of DB iteration order."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Deterministic ordering test")
+
+        # Two attachments with identical timestamps. Hashes chosen so the
+        # hash-descending tiebreaker orders "bravo" before "alpha".
+        same_ts = "2026-01-01T00:00:00Z"
+        attachments = [
+            {
+                "hash": "a" * 64,
+                "filename": "alpha.md",
+                "label": None,
+                "size": 5,
+                "mime_type": "text/markdown",
+                "added_at": same_ts,
+            },
+            {
+                "hash": "b" * 64,
+                "filename": "bravo.md",
+                "label": None,
+                "size": 5,
+                "mime_type": "text/markdown",
+                "added_at": same_ts,
+            },
+        ]
+
+        with patch(
+            "bloon.cli.attachments.get_task_attachments",
+            return_value=attachments,
+        ), patch(
+            "bloon.cli.attachments.get_attachment_content",
+            side_effect=lambda _conn, h, _db: b"bravo" if h.startswith("b") else b"alpha",
+        ):
+            result = runner.invoke(main, ["attachment", "dump", task_id])
+
+        assert result.exit_code == 0, result.output
+        out = result.output
+        atts_section = out[out.index("### Attachments"):out.index("### Bloon context manifest")]
+        # Hash-desc tiebreaker -> "b..." beats "a..." within the same timestamp.
+        assert atts_section.index("bravo.md") < atts_section.index("alpha.md")
+
+
 def test_dump_comment_substantive_filter():
     """Comments below the substantive threshold are excluded from the dump."""
     runner = CliRunner()

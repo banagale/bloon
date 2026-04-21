@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import click
 from rich.table import Table
@@ -45,6 +46,27 @@ DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS = 100
 
 # Maximum number of substantive comments to include.
 DUMP_MAX_COMMENTS = 5
+
+
+class DumpAttachmentEntry(TypedDict):
+    """State for a single attachment as it moves through the dump pipeline.
+
+    ``status`` is one of: ``"pending"`` (initial), ``"loaded"`` (body fully
+    included), ``"truncated"`` (body cut at remaining budget), or ``"skipped"``
+    (body not injected; ``reason`` populated).
+    """
+
+    hash: str
+    filename: str
+    label: str | None
+    size: int
+    mime_type: str | None
+    is_text: bool
+    status: str
+    reason: str | None
+    body: str | None
+    included_bytes: int
+
 
 # Extensions considered "text-like" for inclusion in dump body output.
 # Binary attachments (anything else, or files whose mime_type starts with
@@ -89,7 +111,16 @@ def attachment():
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json_output):
+def attachment_add(
+    task_id: str,
+    file: str | None,
+    label: str | None,
+    move: bool,
+    from_stdin: bool,
+    name: str | None,
+    mime_type: str | None,
+    json_output: bool,
+) -> None:
     """Attach a file to a task.
 
     The file is stored in the database (for small files < 512KB) or in a
@@ -523,17 +554,20 @@ def _order_attachments_for_dump(attachments: list[dict]) -> list[dict]:
     """
     primary = [a for a in attachments if (a.get("label") or "") == "primary"]
 
-    def added_at_key(att: dict) -> str:
-        # Missing/None timestamps sort to the end.
-        return att.get("added_at") or ""
+    def dump_sort_key(att: dict) -> tuple[str, str]:
+        # ``added_at`` has second-level precision, so two attachments can share a
+        # timestamp. Include ``hash`` as a stable secondary key so dump output
+        # is deterministic across runs (hashes are content-addressed and thus
+        # uniquely identify the attachment).
+        return (att.get("added_at") or "", att.get("hash") or "")
 
     if len(primary) == 1:
         rest = [a for a in attachments if a is not primary[0]]
-        rest.sort(key=added_at_key, reverse=True)
+        rest.sort(key=dump_sort_key, reverse=True)
         return [primary[0], *rest]
 
     ordered = list(attachments)
-    ordered.sort(key=added_at_key, reverse=True)
+    ordered.sort(key=dump_sort_key, reverse=True)
     return ordered
 
 
@@ -603,12 +637,12 @@ def attachment_dump(task_id: str, budget: int) -> None:
     ordered_atts = _order_attachments_for_dump(atts)
 
     # Partition into text-like (candidates for body injection) and binary.
-    attachment_entries: list[dict] = []
+    attachment_entries: list[DumpAttachmentEntry] = []
     for att in ordered_atts:
         filename = att.get("filename") or att.get("original_name") or ""
         mime_type = att.get("mime_type")
         is_text = _is_text_like(filename, mime_type)
-        entry = {
+        entry: DumpAttachmentEntry = {
             "hash": att["hash"],
             "filename": filename,
             "label": att.get("label"),
@@ -663,7 +697,12 @@ def attachment_dump(task_id: str, budget: int) -> None:
             entry["reason"] = reason
             continue
 
-        content = get_attachment_content(conn, entry["hash"], db_path)
+        try:
+            content = get_attachment_content(conn, entry["hash"], db_path)
+        except Exception as e:  # noqa: BLE001 - surface in manifest, keep dumping
+            entry["status"] = "skipped"
+            entry["reason"] = f"content read failed: {type(e).__name__}: {e}"
+            continue
         if content is None:
             entry["status"] = "skipped"
             entry["reason"] = "content missing on disk"
