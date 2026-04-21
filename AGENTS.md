@@ -78,6 +78,11 @@ bloon attachment list --all           # List all attachments
 bloon attachment remove <task> <hash> # Unlink attachment from task
 bloon attachment export <hash> <dest> # Export attachment to file
 bloon attachment show <hash>          # Output attachment to stdout
+bloon attachment dump <task>          # Assemble description + comments +
+                                      # text attachments + manifest (used by
+                                      # /execute Step 2b-5b to inject task
+                                      # context into every subagent prompt;
+                                      # --budget N overrides 12KB default)
 
 # Session tracking (for Claude Code integration)
 bloon session start [task] --session-id <id>  # Start tracking a session

@@ -118,6 +118,38 @@ For complex multi-phase work (3+ done_when items), use the `/execute` skill afte
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
 
+## Enrichment for /execute consumption
+
+Bloon task description, substantive comments, and text-like attachments are automatically loaded into every subagent's context when `/execute` dispatches work (see `/execute` SKILL.md Step 2b-5b). You do NOT need to write starter prompts that tell the next agent to "read the attachments before starting" — that workaround is obsolete.
+
+### Enrichment priority (strongest to weakest)
+
+1. **Description** — the single most durable spec surface. Survives compaction, always loaded, always first. Use for intent, constraints, non-obvious assumptions.
+2. **Comments ≥100 chars** — supplemental design context. Loaded newest-first, capped at 5. Good for decisions made after filing, review findings carried forward, rationale notes.
+3. **Text attachments** — longer-form spec/briefing documents. Loaded last within the 12KB aggregate budget. Use `--label primary` on the canonical attachment if the task has more than one (primary sorts first; otherwise attachments sort newest-first by `added_at`).
+
+### What gets loaded
+
+- Task description (always, if non-empty)
+- Comments with body ≥100 chars, newest 5
+- Text attachments (`.md`, `.txt`, `.json`, `.yaml`, `.toml`, `.py`, `.ts`, `.tsx`, `.sh`, etc.)
+- Total budget 12KB default, overridable via `project-config.yaml`'s `task.execute.context_budget`
+
+### What does NOT get loaded
+
+- Binary attachments (PDFs, images, archives) — surfaced in the manifest, not read as text
+- Attachments over the aggregate budget — surfaced in the manifest with a `(truncated at budget)` marker and byte count
+- Comments <100 chars — treated as progress notes, not spec
+- Refs — still pointers only; the target file is not auto-fetched. Promote to an attachment if the content matters.
+
+### Best practices for enrichment
+
+- Put durable intent/constraints in the DESCRIPTION, not the bullet list
+- Put supplemental design context in COMMENTS (≥100 chars each)
+- Use ATTACHMENTS for spec/briefing documents that don't fit inline
+- Label the canonical attachment with `bloon attachment add --label primary` if you have more than one
+- The `bloon attachment dump <task-id>` CLI produces the exact document `/execute` injects; run it to preview what the next subagent will see
+
 ## Epic Intent Recognition
 
 When a user signals that tasks are growing beyond a single work item, recognize the intent and offer concrete structural options. This is a special case of the lifecycle escort.
