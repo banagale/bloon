@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria (post-definition-gate).
+description: Drive a defined bloon task to completion through agent delegation. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through". Requires a task with done_when criteria.
 ---
 
 # Execute Skill
@@ -11,7 +11,7 @@ Drive a defined bloon task to completion through specialized agent delegation. T
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
-The escort pattern (in `/bloon` SKILL.md) handles idea-to-definition-gate. This skill picks up AFTER the definition gate: given a task with approved done_when, decompose it, queue subtasks, and execute each through the appropriate agent.
+Given a task with done_when criteria, this skill decomposes it, queues subtasks, and executes each through the appropriate agent. The escort pattern (in `/bloon` SKILL.md) can be used beforehand to draft done_when for vague tasks.
 
 ## Trigger Phrases
 
@@ -41,9 +41,9 @@ Load the task state using `bloon show <id> --json`. The JSON includes a `phase` 
 ### Phase Routing
 
 **captured or research** (no done_when):
-> "This task needs success criteria before execution. Use the escort pattern to research and propose done_when, then run `/execute` after approval."
+> "This task has no done_when criteria. Add criteria (directly or via the escort pattern in `/bloon` SKILL.md), then re-run `/execute`."
 
-Do NOT proceed. The escort pattern in `/bloon` SKILL.md handles this.
+Do NOT proceed without done_when.
 
 **defined** (has done_when, no subtasks):
 Start at the DECOMPOSE step below. This is the most common entry point.
@@ -501,7 +501,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 1. **Never resume subagents.** If a subagent fails, spawn a new one with filesystem artifacts.
 2. **Never accumulate implementation context.** Pass artifacts via `/tmp/` files, not conversation history.
 3. **Blind audit.** The audit agent never sees implementation reasoning or progress notes.
-4. **Definition gate already passed.** `/execute` assumes done_when is approved. Do not re-validate criteria.
+4. **Do not re-validate done_when.** Treat the criteria as given and proceed to decomposition.
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
