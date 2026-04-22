@@ -1,9 +1,52 @@
 """Configuration loader for bloon."""
 
 import os
+import sys
 from pathlib import Path
+from typing import TypedDict
 
 import yaml
+
+# ─────────────────────────────────────────────────────────────────
+# Decompose closing-subtask defaults
+# ─────────────────────────────────────────────────────────────────
+#
+# Hardcoded fallback used by `bloon decompose --execute` when the repo
+# either has no project-config.yaml or the config does not define
+# `task.decompose.closing_subtasks`. Kept verbatim from the pre-config
+# hardcoded behavior so existing projects see no change without opt-in.
+
+DEFAULT_CLOSING_SUBTASKS: list[dict] = [
+    {
+        "id": "review",
+        "title": (
+            "Review: /review-prep and /review-loop with no remaining "
+            "P0/P1 issues"
+        ),
+        "enabled": True,
+    },
+    {
+        "id": "documentation",
+        "title": (
+            "Documentation: check and update affected docs"
+            " (ops guides, env vars, API docs, architecture)"
+        ),
+        "enabled": True,
+    },
+]
+
+
+class ClosingSubtask(TypedDict):
+    """Schema for a single closing subtask entry.
+
+    Attributes:
+        id: Freeform identifier (used for diagnostics/logging only;
+            never persisted as task metadata).
+        title: The subtask title to create during `bloon decompose --execute`.
+    """
+
+    id: str
+    title: str
 
 
 def get_config_path() -> Path:
@@ -175,6 +218,147 @@ def load_project_config(config_path: Path) -> dict:
         return data
     except Exception:
         return {}
+
+
+def get_closing_subtasks(
+    start_path: Path | None = None,
+) -> list[ClosingSubtask]:
+    """Resolve the closing-subtask list for `bloon decompose --execute`.
+
+    Looks for `project-config.yaml` (walking up from start_path, or cwd if
+    None) and reads `task.decompose.closing_subtasks`. Only entries whose
+    `enabled` field is truthy (or absent — treated as True) are returned.
+    If the config file is missing, unparseable, or the key is absent, falls
+    back to DEFAULT_CLOSING_SUBTASKS so existing projects see unchanged
+    behavior without opt-in.
+
+    Invalid individual entries (missing title, non-string title, non-dict
+    entry) are skipped with a warning to stderr; surviving valid entries
+    are still returned. Config-wide problems (YAML parse failure, non-list
+    value at the key) fall back to defaults with a warning.
+
+    Args:
+        start_path: Directory to begin the walk from. Defaults to cwd.
+
+    Returns:
+        List of `{id, title}` dicts in config order, filtered to enabled
+        entries only. Empty list is a valid result (opt-out of closing
+        subtasks entirely). A missing / malformed config returns the
+        defaults list.
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return _default_closing_subtasks()
+
+    try:
+        with open(config_path) as f:
+            data = yaml.safe_load(f) or {}
+    except (yaml.YAMLError, OSError) as exc:
+        _warn_closing_config(
+            config_path,
+            f"could not parse project-config.yaml ({exc}); "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    if not isinstance(data, dict):
+        _warn_closing_config(
+            config_path,
+            "top-level project-config.yaml is not a mapping; "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return _default_closing_subtasks()
+
+    decompose_section = task_section.get("decompose")
+    if not isinstance(decompose_section, dict):
+        return _default_closing_subtasks()
+
+    if "closing_subtasks" not in decompose_section:
+        return _default_closing_subtasks()
+
+    raw_entries = decompose_section.get("closing_subtasks")
+    if not isinstance(raw_entries, list):
+        _warn_closing_config(
+            config_path,
+            "task.decompose.closing_subtasks is not a list; "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    # Empty list is a valid opt-out; return empty (not defaults).
+    resolved: list[ClosingSubtask] = []
+    skipped_disabled: list[str] = []
+
+    for idx, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict):
+            _warn_closing_config(
+                config_path,
+                f"closing_subtasks[{idx}] is not a mapping; skipping",
+            )
+            continue
+
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            entry_id = entry.get("id", f"index {idx}")
+            _warn_closing_config(
+                config_path,
+                f"closing_subtasks entry {entry_id!r} has missing or "
+                "non-string title; skipping",
+            )
+            continue
+
+        # `enabled` defaults to True if omitted (forward-compat).
+        enabled = entry.get("enabled", True)
+        entry_id = str(entry.get("id", f"index-{idx}"))
+
+        if not enabled:
+            skipped_disabled.append(entry_id)
+            continue
+
+        resolved.append({"id": entry_id, "title": title})
+
+    if skipped_disabled:
+        # Info-level note to stderr (not a warning) so operators can see
+        # which intentionally-disabled entries were skipped.
+        _info_closing_config(
+            config_path,
+            "closing_subtasks disabled and skipped: "
+            + ", ".join(skipped_disabled),
+        )
+
+    return resolved
+
+
+def _default_closing_subtasks() -> list[ClosingSubtask]:
+    """Return a copy of the hardcoded default closing subtasks (enabled only)."""
+    return [
+        {"id": entry["id"], "title": entry["title"]}
+        for entry in DEFAULT_CLOSING_SUBTASKS
+        if entry.get("enabled", True)
+    ]
+
+
+def _warn_closing_config(config_path: Path, message: str) -> None:
+    """Emit a warning about closing-subtask config to stderr."""
+    print(
+        f"warning: {config_path}: {message}",
+        file=sys.stderr,
+    )
+
+
+def _info_closing_config(config_path: Path, message: str) -> None:
+    """Emit an info note about closing-subtask config to stderr."""
+    print(
+        f"info: {config_path}: {message}",
+        file=sys.stderr,
+    )
 
 
 def get_project_settings(project_name: str) -> dict:

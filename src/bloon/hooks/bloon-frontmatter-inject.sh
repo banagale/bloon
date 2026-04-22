@@ -48,6 +48,30 @@ EXT="${FILE_PATH##*.}"
 EXT=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
 [[ "$EXT" == "md" ]] || [[ "$EXT" == "txt" ]] || exit 0
 
+# Skip files whose basename matches a configured exclusion glob.
+#
+# BLOON_FRONTMATTER_EXCLUDE takes a colon- or newline-separated list of
+# shell globs. Defaults cover the common done_when staging filenames so
+# bloon's own hook can't contaminate ``bloon edit --done-when`` input
+# (see docs/specs/done-when-normalization.md).
+BASENAME="${FILE_PATH##*/}"
+DEFAULT_EXCLUDE='*-done-when.md:*-done_when.md'
+EXCLUDE_PATTERNS="${BLOON_FRONTMATTER_EXCLUDE:-$DEFAULT_EXCLUDE}"
+# Split on both ':' and newlines so either separator works.
+OLD_IFS="$IFS"
+IFS=$':\n'
+for pattern in $EXCLUDE_PATTERNS; do
+    [ -z "$pattern" ] && continue
+    # shellcheck disable=SC2254
+    case "$BASENAME" in
+        $pattern)
+            IFS="$OLD_IFS"
+            exit 0
+            ;;
+    esac
+done
+IFS="$OLD_IFS"
+
 # Skip if file doesn't exist or is empty
 [ -f "$FILE_PATH" ] && [ -s "$FILE_PATH" ] || exit 0
 

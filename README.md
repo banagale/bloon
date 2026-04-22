@@ -292,6 +292,19 @@ description: My project description
 
 task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
+
+  # Optional: customize the closing subtasks that `bloon decompose --execute`
+  # auto-appends. If omitted, the hardcoded defaults (Review + Documentation)
+  # are used. Set `enabled: false` on an entry to skip it; omit the entire
+  # list or set `closing_subtasks: []` to opt out entirely.
+  decompose:
+    closing_subtasks:
+      - id: review
+        title: "Review: /review-prep and /review-loop with no remaining P0/P1 issues"
+        enabled: true
+      - id: documentation
+        title: "Documentation: check and update affected docs"
+        enabled: true
 ```
 
 ## AI Integration
