@@ -180,6 +180,10 @@ bloon attachment list TASK              # List attachments
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
 bloon attachment export HASH ~/out      # Export to file
 bloon attachment show HASH              # Output content to stdout
+bloon attachment dump TASK              # Assemble description + comments +
+                                        # text attachments + manifest for
+                                        # /execute subagent context loading
+bloon attachment dump TASK --budget 8192  # Override 12KB default aggregate budget
 bloon gc --attachments                  # Clean orphaned attachments
 bloon verify --attachments              # Check integrity
 ```
@@ -288,6 +292,19 @@ description: My project description
 
 task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
+
+  # Optional: customize the closing subtasks that `bloon decompose --execute`
+  # auto-appends. If omitted, the hardcoded defaults (Review + Documentation)
+  # are used. Set `enabled: false` on an entry to skip it; omit the entire
+  # list or set `closing_subtasks: []` to opt out entirely.
+  decompose:
+    closing_subtasks:
+      - id: review
+        title: "Review: /review-prep and /review-loop with no remaining P0/P1 issues"
+        enabled: true
+      - id: documentation
+        title: "Documentation: check and update affected docs"
+        enabled: true
 ```
 
 ## AI Integration

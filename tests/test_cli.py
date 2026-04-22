@@ -5076,15 +5076,19 @@ def test_decompose_execute():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
-        assert len(data["created"]) == 2
+        # 2 done_when items + 2 auto-created closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 4
         assert data["created"][0] == "pr-2"
         assert data["created"][1] == "pr-3"
 
-        # Verify subtasks exist under parent
+        # Verify subtasks exist under parent (2 from done_when + 2 closing)
         result2 = runner.invoke(main, ["list", "-p", "proj", "--parent", "pr-1", "--json"])
         assert result2.exit_code == 0
         children = json.loads(result2.output)
-        assert len(children) == 2
+        assert len(children) == 4
+        titles = [c["title"] for c in children]
+        assert any("Review:" in t for t in titles)
+        assert any("Documentation:" in t for t in titles)
 
 
 def test_decompose_refresh():
@@ -5111,7 +5115,8 @@ def test_decompose_refresh():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["existing_completed"] == 1
-        assert len(data["created"]) == 2
+        # 2 done_when items recreated + 2 closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 4
 
 
 def test_decompose_no_done_when_guidance():
@@ -5230,7 +5235,8 @@ def test_decompose_define_and_execute():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
-        assert len(data["created"]) == 2
+        # 2 done_when items + 2 closing subtasks
+        assert len(data["created"]) == 4
 
 
 def test_decompose_single_line_format():
@@ -5312,6 +5318,102 @@ def test_decompose_json_output_format():
         # Sub-detail should be in description (retains bullet prefix)
         assert "Sub detail" in data["items"][0]["description"]
         assert data["items"][0]["title"] == "Step 1"
+
+
+def test_decompose_prose_sentence_splitting():
+    """Test decompose splits period-separated prose into individual items."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        done_when = (
+            "All 69 tests classified (VALID/WORKAROUND/BUG-PROTECTOR/THIN). "
+            "Adapter void serialization bug fixed. "
+            "All BUG-PROTECTOR tests converted to proper xfail or fixed. "
+            "All THIN tests strengthened with body/behavioral assertions. "
+            "External review completed on fixes."
+        )
+        assert runner.invoke(main, [
+            "add", "Task", "-p", "proj", "--done-when", done_when,
+        ]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        assert data["item_count"] == 5
+        titles = [item["title"] for item in data["items"]]
+        assert "All 69 tests classified (VALID/WORKAROUND/BUG-PROTECTOR/THIN)" in titles
+        assert "Adapter void serialization bug fixed" in titles
+        assert "External review completed on fixes" in titles
+
+
+def test_decompose_single_sentence_no_split():
+    """Test that a single sentence stays as one item."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        assert runner.invoke(main, [
+            "add", "Task", "-p", "proj",
+            "--done-when", "Fix the authentication bug in the login flow",
+        ]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        assert data["item_count"] == 1
+        assert data["items"][0]["title"] == "Fix the authentication bug in the login flow"
+
+
+def test_decompose_prose_with_abbreviations():
+    """Test that abbreviations like e.g. and i.e. don't cause false splits."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        done_when = "Fix the bug e.g. the auth issue. Update the docs."
+        assert runner.invoke(main, [
+            "add", "Task", "-p", "proj", "--done-when", done_when,
+        ]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        assert data["item_count"] == 2
+        assert "e.g." in data["items"][0]["title"]
+        assert "Update the docs" in data["items"][1]["title"]
+
+
+def test_decompose_prose_execute_creates_subtasks():
+    """Test that prose splitting works end-to-end with --execute."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
+        done_when = "Auth module fixed. Tests pass. Docs updated."
+        assert runner.invoke(main, [
+            "add", "Task", "-p", "proj", "--done-when", done_when,
+        ]).exit_code == 0
+
+        result = runner.invoke(main, ["decompose", "pr-1", "--execute", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+
+        assert data["item_count"] == 3
+        # 3 from prose + 2 auto-created closing subtasks (Review + Documentation)
+        assert len(data["created"]) == 5
+        assert data["mode"] == "execute"
 
 
 # =============================================================================
