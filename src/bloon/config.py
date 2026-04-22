@@ -361,6 +361,77 @@ def _info_closing_config(config_path: Path, message: str) -> None:
     )
 
 
+# ─────────────────────────────────────────────────────────────────
+# Large-changeset review threshold (task.review)
+# ─────────────────────────────────────────────────────────────────
+
+DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES = 1500
+
+
+def get_large_changeset_threshold(
+    start_path: Path | None = None,
+) -> int:
+    """Resolve the large-changeset review threshold for `/execute`'s Review subtask.
+
+    Looks for `project-config.yaml` walking up from start_path (or cwd) and
+    reads `task.review.large_changeset_threshold_lines`. The value is the
+    added+deleted-line count above which `/execute` runs a second
+    fresh-conversation review pass after round 1 ships.
+
+    Contract:
+        - Unset, missing file, malformed YAML → DEFAULT (1500).
+        - Explicit non-negative int → that value (0 is a valid opt-out).
+        - Negative int, non-int, bool (yaml loads "yes" as True), or any
+          other invalid shape → DEFAULT (1500).
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    data = load_project_config(config_path)
+    if not isinstance(data, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    review_section = task_section.get("review")
+    if not isinstance(review_section, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    raw = review_section.get("large_changeset_threshold_lines")
+    # yaml.safe_load turns "yes"/"true" into bool, which is an int subclass.
+    # Reject bools explicitly so a misconfigured boolean doesn't silently
+    # become 0 (opt-out) or 1 (always-fire).
+    if isinstance(raw, bool):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+    if not isinstance(raw, int) or raw < 0:
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    return raw
+
+
+def should_run_second_review_pass(
+    threshold: int,
+    changeset_lines: int,
+) -> bool:
+    """Decide whether `/execute`'s Review subtask should run round 2.
+
+    Round 2 fires when threshold is positive AND the measured changeset size
+    strictly exceeds it. A threshold of 0 is the opt-out and always returns
+    False regardless of changeset size. The strict `>` (not `>=`) matches
+    the plan's 1499/1500/1501 boundary semantics: exactly-at-threshold does
+    not trigger round 2; one line over does.
+    """
+    if threshold <= 0:
+        return False
+    return changeset_lines > threshold
+
+
 def get_project_settings(project_name: str) -> dict:
     """Get settings for a project, merging config.yaml and project-config.yaml.
 

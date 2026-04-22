@@ -277,36 +277,95 @@ Agent file references are in `skills/execute/agents/`. Each agent has specific o
 
 This step runs `/review-prep` + `/review-loop` directly in the main conversation. It MUST NOT be delegated to a subagent because `/review-loop` requires browser automation (Playwright) and iterative feedback implementation.
 
-**WARNING: This step is the most commonly skipped step in /execute runs.** It has historically been dropped due to context exhaustion or the AI rationalizing it away. Do NOT skip it. Do NOT mark it done without actually running both commands. If context is low, record state and let the next session pick it up (see 3c-review step 5).
+Large changesets (default: > 1500 added + deleted lines vs the base branch) run the review twice — first in the current flow, then a second fresh-conversation pass with a carry-forward exclusion list from round 1. This catches correctness bugs that a single reviewer anchored to their own prior framing tends to miss. Round 2 is an additive quality signal, not a gate — round 1's ship status governs merge eligibility.
+
+**WARNING: This step is the most commonly skipped step in /execute runs.** It has historically been dropped due to context exhaustion or the AI rationalizing it away. Do NOT skip it. Do NOT mark it done without actually running both commands. If context is low, record state and let the next session pick it up (see 3c-review step 7).
 
 Procedure:
 
-1. **Run /review-prep**: Invoke the `/review-prep` skill in `--loop-mode` to generate the review package. This is a shell script that assembles the package without reading source files into LLM context.
+1. **Capture changeset size (before round 1).** Measure the incoming branch size vs the base branch. Do this ONCE, before `/review-prep` runs, so round 1's fixes don't move the goalpost.
+   ```bash
+   BASE="$(git config --get init.defaultBranch 2>/dev/null || echo main)"
+   # Prefer the project's canonical landing branch if project-config.yaml defines one.
+   if command -v bloon >/dev/null 2>&1; then
+     CANONICAL=$(bloon project show --json 2>/dev/null \
+       | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('worktrees') or {}).get('canonical_branch') or '')" 2>/dev/null)
+     [ -n "$CANONICAL" ] && BASE="$CANONICAL"
+   fi
+   # Fetch is optional — stale counts are still indicative.
+   git fetch origin "$BASE" --quiet 2>/dev/null || true
+   if git rev-parse --verify "origin/$BASE" >/dev/null 2>&1; then
+     CHANGESET_LINES=$(git diff --numstat "origin/${BASE}..HEAD" 2>/dev/null \
+       | awk '{added+=$1; removed+=$2} END {print (added+removed)+0}')
+   else
+     # Fallback: treat as below threshold; round 2 will not fire.
+     CHANGESET_LINES=0
+   fi
+   ```
+   Store `CHANGESET_LINES` for use in step 4.
+
+2. **Read the large-changeset threshold.** From the repo-root `project-config.yaml`, read `task.review.large_changeset_threshold_lines`. Default when unset: **1500**. A value of **0** disables the second-pass branch entirely (opt-out). Negative or non-integer values fall back to the default.
+   ```bash
+   THRESHOLD=$(python3 -c "
+   import yaml, sys
+   from pathlib import Path
+   for p in [Path.cwd(), *Path.cwd().parents]:
+       f = p / 'project-config.yaml'
+       if f.exists():
+           data = yaml.safe_load(f.read_text()) or {}
+           v = ((data.get('task') or {}).get('review') or {}).get('large_changeset_threshold_lines')
+           if isinstance(v, int) and v >= 0:
+               print(v); sys.exit()
+           break
+   print(1500)
+   " 2>/dev/null || echo 1500)
+   ```
+   Bloon's typed accessor `config.get_large_changeset_threshold()` returns the same value for scripts that prefer a library call over inline YAML.
+
+3. **Run round 1 — `/review-prep` + `/review-loop`.**
    ```
    /review-prep --loop-mode
-   ```
-   This produces a file at `/tmp/review-loop-<slug>/iter-01-request.md`.
-
-2. **Run /review-loop**: Invoke the `/review-loop` skill to submit the package to ChatGPT for external review.
-   ```
    /review-loop branch
    ```
-   The review loop runs autonomously for up to 4 iterations: submit -> read feedback -> implement fixes -> re-submit. It terminates when the reviewer approves or max iterations are reached.
+   `/review-prep --loop-mode` produces `/tmp/review-loop-<slug>/iter-01-request.md`. `/review-loop branch` submits to ChatGPT and iterates up to 4 rounds.
 
-3. **Handle failures non-blockingly**: If `/review-loop` fails (browser unavailable, ChatGPT auth expired, timeout, Playwright not installed), retry up to 3 times. If it still fails:
-   - Log: `bloon comment <subtask-id> "SKIPPED: review-loop failed after 3 retries (<reason>). Manual review recommended."`
-   - Leave the subtask open so a future resume can retry
-   - Notify: `say "Review loop failed. Proceeding with warning."`
-   - Continue to the next subtask
+4. **If round 1 ships, decide whether to run round 2.** Round 2 fires when all of these are true:
+   - Round 1 reported a ship signal (reviewer approved)
+   - `THRESHOLD > 0`
+   - `CHANGESET_LINES > THRESHOLD`
 
-4. **On success**: Mark done with results:
-   ```
-   bloon done <subtask-id> --note "Review loop: N iterations, approved. Artifacts: /tmp/review-loop-<slug>/"
-   ```
-   Notify: `say "Review loop complete"`
+   If any condition is false, skip to step 6.
 
-5. **Context exhaustion guard**: If context is running low when this subtask is reached, do NOT skip it silently. Instead:
-   - Record the review subtask ID and branch state: `bloon comment <subtask-id> "Ready for review but session context exhausted. Branch: <branch>, commits: <range>. Next session: run /review-prep --loop-mode then /review-loop branch."`
+5. **Run round 2 — fresh conversation, carry-forward exclusion list.**
+   1. Read `/tmp/review-loop-<slug>/iter-NN-decisions.md` (the latest decisions file from round 1). Extract rows whose "Address Now?" column contains "No - defer" or "defer".
+   2. Regenerate the round-2 request via `/review-prep --loop-mode`, then rewrite its intent section to append an "Out-of-scope reminder (from round 1)" section listing each deferred row as `<issue title>: <rationale>`. If round 1 deferred nothing, the section is omitted (empty carry-forward is a valid state).
+   3. Invoke round 2 with a distinct artifact directory:
+      ```
+      /review-loop branch --slug-suffix round2
+      ```
+      The `--slug-suffix` argument causes `/review-loop` to write into `/tmp/review-loop-<slug>-round2/` instead of clobbering round 1's directory. Round 2's iter-01 submission omits `--conversation-url` (the `/review-loop` default for first iterations), which makes it genuinely a fresh ChatGPT conversation.
+
+6. **Handle failures.**
+   - **Round 1 failure** (3 retries exhausted): leave the subtask open, log `bloon comment <subtask-id> "SKIPPED: round 1 review-loop failed after 3 retries (<reason>). Manual review recommended."`, `say "Review loop failed. Proceeding with warning."`, and continue. Round 1 failure is the gate — do not attempt round 2.
+   - **Round 2 failure** (3 retries exhausted): do NOT leave the subtask open. Round 2 is non-blocking. Close the subtask with a failure-note that records the round-1 success:
+     ```
+     bloon done <subtask-id> --note "Round 1: N iterations, approved. Round 2 (large changeset, <CHANGESET_LINES> lines > <THRESHOLD>): failed after 3 retries (<reason>). Manual round 2 recommended. Artifacts: /tmp/review-loop-<slug>/"
+     ```
+     Notify: `say "Round 2 review failed. Round 1 approved; proceeding."`
+
+7. **On success, record close-note.**
+   - **Round 2 ran and shipped:**
+     ```
+     bloon done <subtask-id> --note "Round 1: N iterations, approved. Round 2 (large changeset, <CHANGESET_LINES> lines > <THRESHOLD>): M iterations, approved. Artifacts: /tmp/review-loop-<slug>/, /tmp/review-loop-<slug>-round2/"
+     ```
+   - **Round 2 did NOT run** (threshold not crossed, threshold=0, or `CHANGESET_LINES` measurement failed):
+     ```
+     bloon done <subtask-id> --note "Review loop: N iterations, approved. Artifacts: /tmp/review-loop-<slug>/"
+     ```
+   Notify: `say "Review loop complete"`.
+
+8. **Context exhaustion guard.** If context is running low when this subtask is reached, do NOT skip it silently. Instead:
+   - Record the review subtask ID and branch state: `bloon comment <subtask-id> "Ready for review but session context exhausted. Branch: <branch>, commits: <range>. Next session: run /review-prep --loop-mode then /review-loop branch (and /review-loop branch --slug-suffix round2 if changeset > threshold)."`
    - Leave the subtask open (do NOT mark it done)
    - The next `/execute` session will pick it up via the "in_progress" phase routing
 
