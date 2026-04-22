@@ -118,6 +118,38 @@ For complex multi-phase work (3+ done_when items), use the `/execute` skill afte
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
 
+## Enrichment for /execute consumption
+
+Bloon task description, substantive comments, and text-like attachments are automatically loaded into every subagent's context when `/execute` dispatches work (see `/execute` SKILL.md Step 2b-5b). You do NOT need to write starter prompts that tell the next agent to "read the attachments before starting" — that workaround is obsolete.
+
+### Enrichment priority (strongest to weakest)
+
+1. **Description** — the single most durable spec surface. Survives compaction, always loaded, always first. Use for intent, constraints, non-obvious assumptions.
+2. **Comments ≥100 chars** — supplemental design context. Loaded newest-first, capped at 5. Good for decisions made after filing, review findings carried forward, rationale notes.
+3. **Text attachments** — longer-form spec/briefing documents. Loaded last within the 12KB aggregate budget. Use `--label primary` on the canonical attachment if the task has more than one (primary sorts first; otherwise attachments sort newest-first by `added_at`).
+
+### What gets loaded
+
+- Task description (always, if non-empty)
+- Comments with body ≥100 chars, newest 5
+- Text attachments (`.md`, `.txt`, `.json`, `.yaml`, `.toml`, `.py`, `.ts`, `.tsx`, `.sh`, etc.)
+- Total budget 12KB default, overridable via `project-config.yaml`'s `task.execute.context_budget`
+
+### What does NOT get loaded
+
+- Binary attachments (PDFs, images, archives) — surfaced in the manifest, not read as text
+- Attachments over the aggregate budget — surfaced in the manifest with a `(truncated at budget)` marker and byte count
+- Comments <100 chars — treated as progress notes, not spec
+- Refs — still pointers only; the target file is not auto-fetched. Promote to an attachment if the content matters.
+
+### Best practices for enrichment
+
+- Put durable intent/constraints in the DESCRIPTION, not the bullet list
+- Put supplemental design context in COMMENTS (≥100 chars each)
+- Use ATTACHMENTS for spec/briefing documents that don't fit inline
+- Label the canonical attachment with `bloon attachment add --label primary` if you have more than one
+- The `bloon attachment dump <task-id>` CLI produces the exact document `/execute` injects; run it to preview what the next subagent will see
+
 ## Epic Intent Recognition
 
 When a user signals that tasks are growing beyond a single work item, recognize the intent and offer concrete structural options. This is a special case of the lifecycle escort.
@@ -529,7 +561,13 @@ This enables:
 ### Complete a task
 
 ```bash
+# Single task
 bloon done bl-xxxx --note "Merged in PR #123"
+
+# Multiple tasks in one call — the shared --note applies to all of them.
+# Use this when one atomic commit or one batched impl-agent call closes
+# a contiguous run of acceptance-criterion subtasks.
+bloon done bl-a bl-b bl-c --note "Batch: Artifact: /tmp/bl-a-impl-report.json. Commit: abc123"
 ```
 
 ### Search tasks
@@ -904,12 +942,15 @@ echo '[
 - Breaking down epics into multiple tasks
 - Migrating from other systems
 
-**Fallback to loops** only for operations bulk-add doesn't support:
+**Fallback to loops** only for operations that need per-task notes. Most bulk closures should just use multi-ID `bloon done`:
 
 ```bash
-# Mark multiple done (no bulk-done yet)
+# Preferred: multi-ID close with a shared note
+bloon done bl-a1b2 bl-c3d4 bl-e5f6 --note "Artifact: /tmp/bl-a1b2-impl-report.json. Commit: abc123"
+
+# Loop only when each subtask needs a distinct note
 for id in bl-a1b2 bl-c3d4; do
-  bloon done $id --note "Batch completion"
+  bloon done $id --note "Specific note for $id"
 done
 ```
 
