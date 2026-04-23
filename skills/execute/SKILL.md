@@ -64,6 +64,19 @@ After phase routing, before execution:
 3. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
 4. Load parent context if this task has a `parent_id` (for broader context).
 5. **Project-level preflight hook.** If the repo-root `project-config.yaml` defines `hooks.pre_execute`, invoke it with the task id as the sole argument. The hook's exit code governs flow: exit 1 means BLOCKED — print the hook's stderr output and stop (do NOT decompose or dispatch subagents). Exit 0 means proceed; any stdout the hook emits is structured data (e.g., a Linear reconciliation report) that the orchestrator should interpret per the project's `.claude/rules/*.md`. If `hooks.pre_execute` is unset or the file is missing, treat as a no-op. This lets projects enforce their own issue-governance rules (e.g. Linear Epic→Feature→Capability decomposition) without this skill knowing the details.
+6. **Stacked-branch upstream guard.** When executing in a nested product repo on a local work branch (`fix/`, `feature/`, `hotfix/`, or `release/`), verify that the branch is not still tracking a different remote work branch from an earlier stacked-PR setup. This guard is intentionally narrow: it must NOT delete, reset, rebase, or push anything; it only clears stale tracking metadata when the upstream is another work branch with a different name. Run this before implementation and again before the first commit if the active repo changed:
+   ```bash
+   branch="$(git branch --show-current)"
+   upstream="$(git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || true)"
+   case "$branch:$upstream" in
+     fix/*:origin/fix/*|feature/*:origin/feature/*|hotfix/*:origin/hotfix/*|release/*:origin/release/*)
+       if [ "$upstream" != "origin/$branch" ]; then
+         git branch --unset-upstream
+       fi
+       ;;
+   esac
+   ```
+   This catches the edge case where a branch was created from an unlanded dependency branch (for example `feature/A` tracking `origin/feature/B`), then later reoriented to `origin/dev` after the dependency landed. Correctly tracked feature branches, branches with no upstream, and branches tracking `origin/dev` are left alone.
 
 ## Execution Flow
 
@@ -79,7 +92,7 @@ Goal: one round-trip with the user to produce an approved done_when, then fall t
 4. Present the draft to the user in the conversation for approval. The user may approve, edit, or reject.
 5. **On approval** (including edit-then-approve): write the approved bullets to the task via `bloon edit <task-id> --done-when "<approved bullets>"`. Bloon normalizes the input at save time (frontmatter stripping, non-bullet rejection). Then fall through to Step 1 DECOMPOSE.
 6. **On rejection or abort** (user cancels before approving): do NOT write anything to the task. Record a bloon comment: `bloon comment <task-id> "Escort draft presented but not approved (session <session-id>, <timestamp>). Re-running /execute will regenerate a draft."` Then STOP. Do NOT persist a half-approved done_when — that creates phase-ambiguity bugs on the next run.
-7. **On session interruption** (context exhaustion, user hits Ctrl-C mid-draft): same behavior as rejection — leave the task in `captured` phase with a comment. The draft is cheap to regenerate on the next session.
+7. **On user interruption** (Ctrl-C mid-draft): same behavior as rejection — leave the task in `captured` phase with a comment. The draft is cheap to regenerate on the next session.
 
 ### Step 1: DECOMPOSE
 
@@ -279,7 +292,8 @@ This step runs `/review-prep` + `/review-loop` directly in the main conversation
 
 Large changesets (default: > 1500 added + deleted lines vs the base branch) run the review twice — first in the current flow, then a second fresh-conversation pass with a carry-forward exclusion list from round 1. This catches correctness bugs that a single reviewer anchored to their own prior framing tends to miss. Round 2 is an additive quality signal, not a gate — round 1's ship status governs merge eligibility.
 
-**WARNING: This step is the most commonly skipped step in /execute runs.** It has historically been dropped due to context exhaustion or the AI rationalizing it away. Do NOT skip it. Do NOT mark it done without actually running both commands. If context is low, record state and let the next session pick it up (see 3c-review step 7).
+> [!IMPORTANT]
+> Run both `/review-prep` and `/review-loop` to their own termination. Mark the subtask done only after the loop terminates on an approval signal. A `block` or `request-changes` verdict on iter-01 requires iter-02: implement the blockers, submit iter-02 to the same conversation, and terminate on iter-02's approval.
 
 Procedure:
 
@@ -363,11 +377,6 @@ Procedure:
      bloon done <subtask-id> --note "Review loop: N iterations, approved. Artifacts: /tmp/review-loop-<slug>/"
      ```
    Notify: `say "Review loop complete"`.
-
-8. **Context exhaustion guard.** If context is running low when this subtask is reached, do NOT skip it silently. Instead:
-   - Record the review subtask ID and branch state: `bloon comment <subtask-id> "Ready for review but session context exhausted. Branch: <branch>, commits: <range>. Next session: run /review-prep --loop-mode then /review-loop branch (and /review-loop branch --slug-suffix round2 if changeset > threshold)."`
-   - Leave the subtask open (do NOT mark it done)
-   - The next `/execute` session will pick it up via the "in_progress" phase routing
 
 **3d. Process result**
 
@@ -477,11 +486,7 @@ The task is not done until the code is in main. This step is biased toward mergi
    - Run `/review-prep --loop-mode` then `/review-loop branch`
    - After review completes, loop back to step 3 of this gate (re-prompt for merge)
 
-6. **Context exhaustion guard:** If context is low when this step is reached, do NOT skip silently. Record the merge-ready state:
-   ```bash
-   bloon comment <parent-id> "Audit passed but merge not completed (context exhaustion). Branch: <branch>, landing: <landing-branch>. Next session: merge to main and mark done."
-   ```
-   Leave the parent task open. The next session will see the audit subtask is done and the parent is still open, and can complete the merge.
+6. **If merge is blocked** (conflicts, CODEOWNERS team review pending, CI red on a required check), leave the parent task open and record the blocker in a comment. The next `/execute` run on this parent will resume at step 4c when the gate clears.
 
 ## Artifact Naming Convention
 
@@ -505,13 +510,13 @@ Note: the audit artifact attaches to the **parent task** (not the audit subtask)
 
 Duplicate attachment is safe (bloon deduplicates by content hash). This ensures the artifact survives `/tmp/` cleanup even if the daemon hasn't swept yet.
 
-**Artifact discovery on resume:** When resuming after context exhaustion, read the `--note` on each completed subtask. The note contains the artifact path. Verify the file exists before passing to subsequent agents. If the file is missing, recover via `bloon attachment list <subtask-id> --json` and `bloon attachment export <hash> /tmp/<filename>` to restore it.
+**Artifact discovery on resume:** When resuming an in-progress task, read the `--note` on each completed subtask. The note contains the artifact path. Verify the file exists before passing to subsequent agents. If the file is missing, recover via `bloon attachment list <subtask-id> --json` and `bloon attachment export <hash> /tmp/<filename>` to restore it.
 
 ## Error Recovery
 
-### Context Exhaustion
+### Resume
 
-Context exhaustion is the primary failure mode. Recovery is natural because the bloon task tree IS the state:
+The bloon task tree IS the state. An interrupted `/execute` resumes cleanly because:
 
 1. Parent task still has subtasks with accurate status
 2. Completed subtasks have notes with artifact paths
@@ -519,7 +524,7 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 4. Git commits persist on the branch
 5. Artifacts persist in `/tmp/` (until system restart)
 
-**Recovery flow:**
+**Resume flow:**
 - `/start` detects the focused task or queue position
 - User says `/execute` (or AI recognizes the task needs it)
 - Entry algorithm routes to "in_progress" (some done, some open)
@@ -527,8 +532,8 @@ Context exhaustion is the primary failure mode. Recovery is natural because the 
 - Spawns NEW agent for the current subtask with accumulated artifacts
 - Continues from where it left off
 
-**Review and merge are the most at-risk steps.** They come last and are most likely to be dropped by context exhaustion. When resuming, check specifically:
-1. Whether the review subtask (title contains "Review:" + "/review-prep" or "/review-loop") is still open. If so, prioritize it.
+**Review and merge are the last gates.** When resuming, check:
+1. The review subtask (title contains "Review:" + "/review-prep" or "/review-loop"). If open, prioritize it.
 2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
 
 If a user interrupts `/execute`, record the current repo state before stopping:
@@ -586,8 +591,8 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
-8. **Never skip the review subtask.** The /review-prep + /review-loop closing subtask must be executed or explicitly failed (non-blocking), never silently dropped. If context is low, leave it open for the next session rather than marking it done without running it.
-9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If context is exhausted before merge, leave the parent open and record merge-ready state in a comment.
+8. **Run the review subtask.** The /review-prep + /review-loop closing subtask must execute to its termination on an approval signal, or explicitly fail (non-blocking). Marking it done without running both commands is a skill violation. A `block` or `request-changes` iter-01 verdict requires iter-02 — see review-loop SKILL.md for the canonical block→fix→iter-02→approve path.
+9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If merge is blocked (conflicts, CODEOWNERS, CI red), leave the parent open and record the blocker in a comment.
 10. **Parent-task context is mandatory.** Any dispatched subagent that relies on parent-task context MUST receive the parent task's description, substantive comments, and text-like attachments (up to the bloon-context budget), along with a deterministic manifest of what was loaded, skipped, or truncated. It is a failure mode to dispatch a research, design, or impl agent against only the done_when bullets when enriching context exists on the parent. Step 2b-5b enforces this; audit-agent is the sole exception (blind-review requirement, invariant 3).
 
 ## Integration with /mission
