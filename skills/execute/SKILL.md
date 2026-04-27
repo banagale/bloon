@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Drive a bloon task from definition through completion via specialized agent delegation. If the task lacks done_when, enters escort mode to draft criteria (one approval round-trip) before decomposing. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through".
+description: Drive a bloon task from definition through completion via specialized agent delegation. If the task lacks done_when, enters escort mode to draft criteria — silent-commit when confidence is high, one approval round-trip only when confidence is low. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through".
 ---
 
 # Execute Skill
@@ -11,7 +11,7 @@ Drive a bloon task from definition through completion via specialized agent dele
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
-If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria and get user approval in a single round-trip before decomposing. This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) — users can now invoke `/execute` on a captured task directly.
+If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria. Default behavior is silent commit when the AI is confident in the draft — no round-trip. Approval is requested only when confidence is genuinely low (thin description with no parent shape, conflicting source signals, or scope ambiguity). This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) and removes the always-confirm round-trip when the user has done decent up-front research.
 
 ## Trigger Phrases
 
@@ -84,15 +84,27 @@ After phase routing, before execution:
 
 Skip this step if the task is already `defined` or later. Runs ONLY when Phase Routing directed here from `captured`/`research`.
 
-Goal: one round-trip with the user to produce an approved done_when, then fall through to DECOMPOSE.
+Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has enough up-front research to draft criteria with high confidence and should NOT stop to ask — silent commit is the default. Only stop for explicit approval when confidence is genuinely low.
 
 1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
 2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
-4. Present the draft to the user in the conversation for approval. The user may approve, edit, or reject.
-5. **On approval** (including edit-then-approve): write the approved bullets to the task via `bloon edit <task-id> --done-when "<approved bullets>"`. Bloon normalizes the input at save time (frontmatter stripping, non-bullet rejection). Then fall through to Step 1 DECOMPOSE.
-6. **On rejection or abort** (user cancels before approving): do NOT write anything to the task. Record a bloon comment: `bloon comment <task-id> "Escort draft presented but not approved (session <session-id>, <timestamp>). Re-running /execute will regenerate a draft."` Then STOP. Do NOT persist a half-approved done_when — that creates phase-ambiguity bugs on the next run.
-7. **On user interruption** (Ctrl-C mid-draft): same behavior as rejection — leave the task in `captured` phase with a comment. The draft is cheap to regenerate on the next session.
+4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
+   - **HIGH** (default — proceed without asking): any of —
+     - The Linear ref (or task description) is detailed enough that the bullets are direct paraphrases of behavior already described, with no scope ambiguity.
+     - A parent task with its own done_when supplies the shape and scope; the draft is a sibling-style refinement.
+     - Recon artifacts on the task (attached briefs, recon manifests, screenshots) make the behavior unambiguous.
+   - **LOW** (stop and ask): any of —
+     - Description is thin (≤120 chars) AND there is no parent done_when AND no recon artifact.
+     - The draft introduces scope the source material doesn't clearly justify (new pages, new APIs, new integrations not mentioned).
+     - Source signals conflict (e.g., Linear says X, attached brief says Y) and the draft picks one.
+     - The task spans multiple distinct surfaces and the boundary between in-scope and out-of-scope is judgment-dependent.
+   When in doubt between HIGH and LOW, prefer HIGH. The user is on the loop and can interrupt; round-trips are more expensive than a wrong-but-recoverable draft, since done_when can be edited anytime.
+5. **On HIGH confidence (silent commit, default path):** write the bullets directly via `bloon edit <task-id> --done-when "<bullets>"`, log a comment summarizing the source signals (e.g., `bloon comment <task-id> "Escort: drafted from Linear PROJ-XXXX description (high confidence, no approval round-trip)."`), then fall through to Step 1 DECOMPOSE. Print a one-line update to the user so the silent commit is visible in the transcript: `Escort committed done_when (HIGH confidence, source: <signal>). Proceeding to DECOMPOSE.`
+6. **On LOW confidence (ask):** present the draft to the user with the specific reason confidence is low (e.g., "Description is short and no parent shape — please confirm or edit before I proceed."). Wait for approval, edit, or rejection.
+   - **On approval (including edit-then-approve):** write via `bloon edit <task-id> --done-when "<approved bullets>"`, then fall through to Step 1 DECOMPOSE.
+   - **On rejection or abort (user cancels before approving):** do NOT write anything. Record `bloon comment <task-id> "Escort draft presented but not approved (session <session-id>, <timestamp>). Re-running /execute will regenerate a draft."` Then STOP.
+7. **On user interruption (Ctrl-C mid-draft):** same behavior as rejection — leave the task in `captured` phase with a comment. The draft is cheap to regenerate on the next session.
 
 ### Step 1: DECOMPOSE
 
@@ -587,7 +599,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 1. **Never resume subagents.** If a subagent fails, spawn a new one with filesystem artifacts.
 2. **Never accumulate implementation context.** Pass artifacts via `/tmp/` files, not conversation history.
 3. **Blind audit.** The audit agent never sees implementation reasoning or progress notes.
-4. **Definition gate is either pre-existing (phase ≥ defined) OR runs as Step 0 (escort mode).** After approval within a run, do NOT re-validate the done_when. Escort-mode drafts that are rejected or aborted do NOT persist: the task stays in `captured` phase and the next `/execute` invocation re-drafts from scratch. This prevents phase-ambiguity bugs from half-written done_when.
+4. **Definition gate is either pre-existing (phase ≥ defined) OR runs as Step 0 (escort mode).** Once a done_when exists for this run (pre-existing, silent-committed under HIGH confidence, or user-approved under LOW confidence), do NOT re-validate it. Escort-mode drafts that are rejected or aborted in the LOW-confidence branch do NOT persist: the task stays in `captured` phase and the next `/execute` invocation re-drafts from scratch. This prevents phase-ambiguity bugs from half-written done_when. Silent-commit drafts under HIGH confidence DO persist (that is the whole point of the silent path) and are normal, editable done_when content from that point on.
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
