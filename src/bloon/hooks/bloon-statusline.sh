@@ -59,16 +59,29 @@ detect_worktree_info() {
         return
     fi
 
-    # Get worktree name from directory pattern
-    local dir_name=$(basename "$cwd")
-    if [[ "$dir_name" =~ -wb([0-9]+)$ ]]; then
-        name="WB${BASH_REMATCH[1]}"
-    else
+    # Walk up from cwd looking for a directory basename matching `-wb<N>$`
+    # so nested work (e.g. a product repo checked out under
+    # `<worktree-root>/repos/<product>`) still resolves to the worktree name.
+    # Falls back to "Primary" when no match is found anywhere up the tree.
+    local probe="$cwd"
+    local root="$cwd"
+    while [ -n "$probe" ] && [ "$probe" != "/" ]; do
+        local b
+        b=$(basename "$probe")
+        if [[ "$b" =~ -wb([0-9]+)$ ]]; then
+            name="WB${BASH_REMATCH[1]}"
+            root="$probe"
+            break
+        fi
+        probe=$(dirname "$probe")
+    done
+    if [ -z "$name" ]; then
         name="Primary"
     fi
 
-    # Get color from project-config.yaml using Python
-    local config_file="$cwd/project-config.yaml"
+    # Get color from project-config.yaml at the resolved worktree root,
+    # which may be an ancestor of cwd when we're inside a nested repo.
+    local config_file="$root/project-config.yaml"
     if [ -f "$config_file" ]; then
         local wt_name=$(echo "$name" | tr '[:upper:]' '[:lower:]')
         color=$(python3 -c "
