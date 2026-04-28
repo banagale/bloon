@@ -104,13 +104,10 @@ git clone https://github.com/banagale/bloon.git ~/code/bloon
 cd ~/code/bloon
 uv tool install -e .
 
-# 2. Symlink bloon's skills into Claude Code and/or Codex
+# 2. Install bloon's skills into the user-home skill paths
 #    (required for /bloon, /start, /execute, /triage, /bloon-resume, /work-alignment)
-mkdir -p ~/.claude/skills ~/.codex/skills
-for s in bloon bloon-resume start execute triage work-alignment; do
-  ln -sfn ~/code/bloon/skills/$s ~/.claude/skills/$s
-  ln -sfn ~/code/bloon/skills/$s ~/.codex/skills/$s
-done
+bloon skills install                # Symlinks each skill into ~/.claude/skills/
+                                    # and creates ~/.agents/skills (Codex umbrella)
 
 # 3. (Optional) Install Claude Code hooks for session tracking + status line
 bloon hooks install                 # Global, recommended
@@ -266,6 +263,28 @@ bloon session check             # Check for interrupted sessions
 
 For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
 
+### Skills
+
+Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+
+```bash
+bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
+bloon skills install --codex-legacy   # Also create ~/.codex/skills (older Codex builds)
+bloon skills install --claude-only    # Skip the ~/.agents umbrella
+bloon skills install --force          # Replace existing non-symlink files (real dirs are never deleted)
+bloon skills status             # Show installed state, dangling links, umbrella status
+bloon skills list               # List available skills with descriptions
+```
+
+The canonical install layout is:
+
+```
+~/.claude/skills/<name>  -> <bloon-source>/skills/<name>
+~/.agents/skills         -> ~/.claude/skills          (Codex / Cursor)
+```
+
+Idempotent: re-run after `git pull` to pick up new skills.
+
 ### Hooks
 
 Install Claude Code hooks for automatic session tracking:
@@ -359,17 +378,13 @@ Bloon is designed for AI-operated workflows. It auto-detects sessions from envir
 | `CODEX_SESSION_ID` | Codex |
 | `GEMINI_SESSION_ID` | Gemini |
 
-### Claude Code Integration
+### Claude Code / Codex Integration
 
-For full integration with Claude Code, install hooks and the skill:
+For full integration, install bloon's skills and (optionally) the hooks:
 
 ```bash
-# Install hooks for session tracking (global by default)
-bloon hooks install
-
-# Link the skill for natural language
-mkdir -p ~/.claude/skills
-ln -s /path/to/bloon/skills/bloon ~/.claude/skills/bloon
+bloon skills install            # Symlinks skills into ~/.claude/skills + ~/.agents/skills umbrella
+bloon hooks install             # (Optional) session tracking, status line, focus detection
 ```
 
 **Hooks provide:**
