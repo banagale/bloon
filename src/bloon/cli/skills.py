@@ -292,6 +292,118 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
         raise SystemExit(1)
 
 
+@skills.command("uninstall")
+@click.option(
+    "--keep-umbrella",
+    is_flag=True,
+    help="Leave ~/.agents/skills and ~/.codex/skills in place even if they "
+    "point at ~/.claude/skills.",
+)
+@click.option("--dry-run", is_flag=True, help="Show what would change without making changes.")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
+def skills_uninstall(keep_umbrella, dry_run, json_output):
+    """Remove bloon-installed skill symlinks from the user-home skill paths.
+
+    Only deletes symlinks whose target resolves into bloon's bundled skills
+    directory (or, for the umbrellas, into ~/.claude/skills). Real files and
+    directories are left untouched.
+    """
+    source_dir = get_skills_source_dir()
+    discovered = discover_skills(source_dir)
+    source_paths = {Path(s["path"]).resolve() for s in discovered}
+
+    claude_skills = Path.home() / ".claude" / "skills"
+    actions: list[LinkAction] = []
+
+    def _record_removal(path: Path, source_str: str, expected_target: Path | None):
+        if not path.is_symlink() and not path.exists():
+            actions.append(
+                LinkAction(str(path), source_str, "missing")
+            )
+            return
+        if not path.is_symlink():
+            actions.append(
+                LinkAction(
+                    str(path),
+                    source_str,
+                    "skipped",
+                    note="not a symlink (left untouched)",
+                )
+            )
+            return
+        try:
+            current = (path.parent / path.readlink()).resolve()
+        except OSError:
+            current = None
+
+        owns = False
+        if expected_target is None:
+            # Per-skill: only own it if the link target is inside bloon's source.
+            owns = current is not None and current in source_paths
+        else:
+            owns = current == expected_target.resolve()
+
+        if not owns:
+            actions.append(
+                LinkAction(
+                    str(path),
+                    source_str,
+                    "skipped",
+                    note=f"not bloon-owned (-> {current})",
+                )
+            )
+            return
+
+        if dry_run:
+            actions.append(LinkAction(str(path), source_str, "would-remove"))
+            return
+        try:
+            path.unlink()
+            actions.append(LinkAction(str(path), source_str, "removed"))
+        except OSError as exc:
+            actions.append(
+                LinkAction(str(path), source_str, "error", note=str(exc))
+            )
+
+    for skill in discovered:
+        target = claude_skills / skill["name"]
+        _record_removal(target, skill["path"], expected_target=None)
+
+    if not keep_umbrella:
+        for umbrella in (
+            Path.home() / ".agents" / "skills",
+            Path.home() / ".codex" / "skills",
+        ):
+            _record_removal(umbrella, str(claude_skills), expected_target=claude_skills)
+
+    if json_output:
+        click.echo(
+            json.dumps(
+                {
+                    "source_dir": str(source_dir),
+                    "actions": [asdict(a) for a in actions],
+                },
+                indent=2,
+            )
+        )
+        return
+
+    console.print(f"[bold]Source:[/bold] {source_dir}")
+    console.print()
+    for a in actions:
+        symbol = {
+            "removed": "[green]-[/green]",
+            "would-remove": "[cyan]?[/cyan]",
+            "skipped": "[yellow]o[/yellow]",
+            "missing": "[dim].[/dim]",
+            "error": "[red]x[/red]",
+        }.get(a.status, "?")
+        line = f"  {symbol} {a.target}"
+        if a.note:
+            line += f"  [dim]({a.note})[/dim]"
+        console.print(line)
+
+
 @skills.command("status")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
 def skills_status(json_output):

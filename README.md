@@ -272,6 +272,8 @@ bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.ag
 bloon skills install --codex-legacy   # Also create ~/.codex/skills (older Codex builds)
 bloon skills install --claude-only    # Skip the ~/.agents umbrella
 bloon skills install --force          # Replace existing non-symlink files (real dirs are never deleted)
+bloon skills uninstall          # Remove bloon-owned symlinks (skips non-bloon symlinks and real dirs)
+bloon skills uninstall --keep-umbrella   # Remove per-skill links but leave ~/.agents/skills in place
 bloon skills status             # Show installed state, dangling links, umbrella status
 bloon skills list               # List available skills with descriptions
 ```
