@@ -125,6 +125,11 @@ bloon hooks install --global         # Install to ~/.claude/ for all projects
 bloon hooks status                   # Check installation status
 bloon hooks list                     # List available hooks
 bloon hooks check                    # Validate hook configuration
+
+# Diagnostics
+bloon doctor                         # Health check: Python, source, skills, AI tools, project
+bloon doctor --json                  # Machine-readable; stable checks[].name keys for AI agents
+bloon doctor --strict                # Treat warnings as failures (exit 1 on any warning)
 ```
 
 ## Execution Skill (/execute)
