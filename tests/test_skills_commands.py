@@ -261,6 +261,89 @@ def test_skills_status_reports_state_after_install():
         assert agents["ok"] is True
 
 
+def test_skills_uninstall_removes_links_and_umbrella():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        runner = _runner_in_home(home)
+        runner.invoke(main, ["skills", "install", "--codex-legacy"])
+
+        assert (home / ".claude" / "skills" / "bloon").is_symlink()
+        assert (home / ".agents" / "skills").is_symlink()
+
+        result = runner.invoke(main, ["skills", "uninstall", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        statuses = {a["status"] for a in data["actions"]}
+        assert "removed" in statuses
+
+        assert not (home / ".claude" / "skills" / "bloon").exists()
+        assert not (home / ".agents" / "skills").exists()
+        assert not (home / ".codex" / "skills").exists()
+
+
+def test_skills_uninstall_keep_umbrella_preserves_umbrella():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        runner = _runner_in_home(home)
+        runner.invoke(main, ["skills", "install"])
+
+        result = runner.invoke(main, ["skills", "uninstall", "--keep-umbrella", "--json"])
+        assert result.exit_code == 0
+        assert not (home / ".claude" / "skills" / "bloon").exists()
+        assert (home / ".agents" / "skills").is_symlink()
+
+
+def test_skills_uninstall_skips_non_bloon_symlinks():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        elsewhere = Path(tmp) / "elsewhere"
+        elsewhere.mkdir()
+        skills_dir = home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        (skills_dir / "bloon").symlink_to(elsewhere)  # not bloon-owned
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "uninstall", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        bloon_action = next(a for a in data["actions"] if a["target"].endswith("/bloon"))
+        assert bloon_action["status"] == "skipped"
+        assert (skills_dir / "bloon").is_symlink()  # untouched
+
+
+def test_skills_uninstall_skips_real_directory():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        skills_dir = home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        real = skills_dir / "bloon"
+        real.mkdir()
+        (real / "important.txt").write_text("user content")
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "uninstall", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        bloon_action = next(a for a in data["actions"] if a["target"].endswith("/bloon"))
+        assert bloon_action["status"] == "skipped"
+        assert (real / "important.txt").exists()
+
+
+def test_skills_uninstall_dry_run():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        runner = _runner_in_home(home)
+        runner.invoke(main, ["skills", "install"])
+
+        result = runner.invoke(main, ["skills", "uninstall", "--dry-run", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        statuses = {a["status"] for a in data["actions"]}
+        assert "would-remove" in statuses
+        # Nothing actually removed.
+        assert (home / ".claude" / "skills" / "bloon").is_symlink()
+
+
 def test_skills_status_reports_dangling_link():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
