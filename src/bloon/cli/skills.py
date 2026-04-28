@@ -108,19 +108,25 @@ class LinkAction:
     note: str = ""
 
 
-def _ensure_symlink(target: Path, source: Path, force: bool) -> LinkAction:
+def _ensure_symlink(
+    target: Path, source: Path, force: bool, dry_run: bool = False
+) -> LinkAction:
     """Create or update a symlink at ``target`` pointing to ``source``.
 
     Idempotent: if the symlink already resolves to ``source``, returns "ok".
     If a different symlink exists, retargets it. If a regular file/dir exists,
     refuses unless ``force`` is set (in which case it's replaced).
+
+    With ``dry_run=True``, computes the action that would be taken and returns
+    the same status values without modifying the filesystem.
     """
     target = target.expanduser()
     source = source.expanduser().resolve()
     target_str = str(target)
     source_str = str(source)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        target.parent.mkdir(parents=True, exist_ok=True)
 
     if target.is_symlink():
         try:
@@ -129,8 +135,9 @@ def _ensure_symlink(target: Path, source: Path, force: bool) -> LinkAction:
             current = None
         if current == source:
             return LinkAction(target_str, source_str, "ok")
-        target.unlink()
-        target.symlink_to(source)
+        if not dry_run:
+            target.unlink()
+            target.symlink_to(source)
         return LinkAction(
             target_str, source_str, "updated", note=f"was -> {current}"
         )
@@ -152,9 +159,11 @@ def _ensure_symlink(target: Path, source: Path, force: bool) -> LinkAction:
                 "blocked",
                 note="real directory present; remove manually before reinstalling",
             )
-        target.unlink()
+        if not dry_run:
+            target.unlink()
 
-    target.symlink_to(source)
+    if not dry_run:
+        target.symlink_to(source)
     return LinkAction(target_str, source_str, "created")
 
 
@@ -206,46 +215,31 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
     claude_skills = Path.home() / ".claude" / "skills"
     actions: list[LinkAction] = []
 
-    if dry_run:
-        for skill in discovered:
-            target = claude_skills / skill["name"]
-            actions.append(
-                LinkAction(str(target), skill["path"], "would-link")
+    for skill in discovered:
+        target = claude_skills / skill["name"]
+        actions.append(
+            _ensure_symlink(
+                target, Path(skill["path"]), force=force, dry_run=dry_run
             )
-        if not claude_only:
-            actions.append(
-                LinkAction(
-                    str(Path.home() / ".agents" / "skills"),
-                    str(claude_skills),
-                    "would-link",
-                )
+        )
+    if not claude_only:
+        actions.append(
+            _ensure_symlink(
+                Path.home() / ".agents" / "skills",
+                claude_skills,
+                force=force,
+                dry_run=dry_run,
             )
-        if codex_legacy:
-            actions.append(
-                LinkAction(
-                    str(Path.home() / ".codex" / "skills"),
-                    str(claude_skills),
-                    "would-link",
-                )
+        )
+    if codex_legacy:
+        actions.append(
+            _ensure_symlink(
+                Path.home() / ".codex" / "skills",
+                claude_skills,
+                force=force,
+                dry_run=dry_run,
             )
-    else:
-        for skill in discovered:
-            target = claude_skills / skill["name"]
-            actions.append(
-                _ensure_symlink(target, Path(skill["path"]), force=force)
-            )
-        if not claude_only:
-            actions.append(
-                _ensure_symlink(
-                    Path.home() / ".agents" / "skills", claude_skills, force=force
-                )
-            )
-        if codex_legacy:
-            actions.append(
-                _ensure_symlink(
-                    Path.home() / ".codex" / "skills", claude_skills, force=force
-                )
-            )
+        )
 
     blocked = [a for a in actions if a.status == "blocked"]
     exit_code = 1 if blocked and not dry_run else 0
@@ -275,7 +269,6 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
             "created": "[green]+[/green]",
             "updated": "[yellow]~[/yellow]",
             "blocked": "[red]![/red]",
-            "would-link": "[cyan]?[/cyan]",
             "error": "[red]x[/red]",
         }.get(a.status, "?")
         line = f"  {symbol} {a.target} -> {a.source}"
