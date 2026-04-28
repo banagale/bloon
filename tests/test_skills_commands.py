@@ -376,6 +376,119 @@ def test_skills_uninstall_dry_run():
         assert (home / ".claude" / "skills" / "bloon").is_symlink()
 
 
+def test_ensure_symlink_returns_error_on_oserror(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    src.mkdir()
+    target = tmp_path / "target"
+
+    def boom(self, *args, **kwargs):
+        raise OSError("filesystem does not support symlinks")
+
+    monkeypatch.setattr(Path, "symlink_to", boom)
+    action = _ensure_symlink(target, src, force=False)
+    assert action.status == "error"
+    assert "filesystem does not support symlinks" in action.note
+
+
+def test_skills_install_exits_nonzero_on_oserror(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        runner = _runner_in_home(home)
+
+        original = Path.symlink_to
+        calls = {"n": 0}
+
+        def fail_first_call(self, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("simulated FS without symlink support")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "symlink_to", fail_first_call)
+        result = runner.invoke(main, ["skills", "install", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.output)
+        statuses = [a["status"] for a in data["actions"]]
+        assert "error" in statuses
+
+
+def test_discover_skills_handles_malformed_frontmatter(tmp_path):
+    bad = tmp_path / "broken"
+    bad.mkdir()
+    (bad / "SKILL.md").write_text("---\nname: broken\ndescription: : : :\n---\n")
+    good = tmp_path / "good"
+    good.mkdir()
+    (good / "SKILL.md").write_text(
+        "---\nname: good\ndescription: A working skill.\n---\n"
+    )
+    skills = discover_skills(tmp_path)
+    names = {s["name"] for s in skills}
+    assert names == {"broken", "good"}
+    by_name = {s["name"]: s for s in skills}
+    assert by_name["good"]["description"] == "A working skill."
+    # Malformed entry must not crash and must yield empty description.
+    assert by_name["broken"]["description"] == ""
+
+
+def test_skills_install_continues_when_one_target_blocked():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        skills_dir = home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        # Real directory at one of the per-skill targets.
+        blocker = skills_dir / "bloon"
+        blocker.mkdir()
+        (blocker / "user-content.md").write_text("hand-written")
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "install", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.output)
+
+        actions_by_target = {Path(a["target"]).name: a for a in data["actions"]}
+        assert actions_by_target["bloon"]["status"] == "blocked"
+        assert actions_by_target["start"]["status"] == "created"
+        # Real content at the blocked target must be untouched.
+        assert (blocker / "user-content.md").exists()
+
+
+def test_skills_install_umbrella_blocked_does_not_prevent_per_skill_links():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        agents = home / ".agents"
+        agents.mkdir()
+        (agents / "skills").mkdir()  # real dir at umbrella target
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "install", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.output)
+
+        actions_by_target = {a["target"]: a for a in data["actions"]}
+        umbrella_target = str(home / ".agents" / "skills")
+        assert actions_by_target[umbrella_target]["status"] == "blocked"
+        # Per-skill links are still created.
+        assert (home / ".claude" / "skills" / "bloon").is_symlink()
+        assert (home / ".claude" / "skills" / "start").is_symlink()
+
+
+def test_skills_install_blocked_dir_message_suggests_mv():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        skills_dir = home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        (skills_dir / "bloon").mkdir()
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "install", "--force", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.output)
+        bloon_action = next(a for a in data["actions"] if a["target"].endswith("/bloon"))
+        assert bloon_action["status"] == "blocked"
+        assert "mv" in bloon_action["note"]
+        assert ".backup" in bloon_action["note"]
+
+
 def test_skills_status_reports_dangling_link():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)

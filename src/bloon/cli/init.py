@@ -260,16 +260,26 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
 
     console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
 
-    if agents_md_status == "needs_section":
-        console.print()
-        console.print(
-            "[yellow]Tip:[/yellow] Add a Task Management section"
-            " to AGENTS.md with bloon commands for this project."
-        )
-
     console.print()
     console.print(
-        f'Create your first task with: [cyan]bloon add "Your task"'
+        "[bold]Next:[/bold] open this repo in Claude Code, Codex, or "
+        "Cursor and run [cyan]/start[/cyan]."
+    )
+    console.print("  [dim]/start will:[/dim]")
+    console.print("    [dim]- verify bloon can see this project[/dim]")
+    if agents_md_status == "needs_section":
+        console.print(
+            "    [dim]- offer to add a Task Management section to AGENTS.md "
+            "in your existing doc style[/dim]"
+        )
+    console.print("    [dim]- suggest or resume a task[/dim]")
+    console.print()
+    console.print(
+        "[dim]If /start is not visible, run:[/dim] [cyan]bloon skills status[/cyan]"
+    )
+    console.print()
+    console.print(
+        f'Or create a first task directly: [cyan]bloon add "Your task"'
         f' -p {settings["repo"]}[/cyan]'
     )
 

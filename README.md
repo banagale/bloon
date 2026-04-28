@@ -86,7 +86,7 @@ Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 ```bash
 # 1. Install the CLI
 git clone https://github.com/banagale/bloon.git ~/code/bloon
-cd ~/code/bloon && uv tool install -e .
+cd ~/code/bloon && uv tool install -e . --python 3.13
 
 # 2. Install the skills (enables /bloon, /start, /execute in Claude Code + Codex)
 bloon skills install
@@ -95,9 +95,22 @@ bloon skills install
 cd ~/code/your-project && bloon init
 ```
 
-Then open the project in Claude Code or Codex and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
+Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
+
+If slash commands don't appear, run `bloon skills status` to verify the symlinks.
 
 Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
+
+> **Worktree users:** install bloon from your canonical checkout, not a disposable worktree. `uv tool install -e .` remembers the path it was run from.
+
+### For AI agents setting up bloon
+
+When a user asks to set up bloon in a repo:
+
+1. Verify `bloon` is installed: `command -v bloon`. If missing, walk the user through Setup above.
+2. Run `bloon skills status` and confirm the six skills + umbrella are linked.
+3. In the target repo, run `bloon init --dry-run --json` to preview, then `bloon init --yes`.
+4. Tell the user to run `/start` in their AI editor (or run it yourself if you are that editor).
 
 ## Quick Start
 

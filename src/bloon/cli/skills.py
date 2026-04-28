@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import importlib.resources
 import json
-import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import click
+import yaml
 
 from bloon.cli.common import console, error_console
 from bloon.cli.main import main
@@ -72,7 +72,11 @@ def discover_skills(source_dir: Path) -> list[dict]:
 
 
 def _parse_skill_description(skill_md: Path) -> str:
-    """Extract the ``description:`` field from SKILL.md frontmatter."""
+    """Extract the ``description:`` field from SKILL.md frontmatter.
+
+    Uses yaml.safe_load so multiline / quoted descriptions parse correctly.
+    Returns "" if frontmatter is missing or malformed.
+    """
     try:
         content = skill_md.read_text()
     except OSError:
@@ -82,15 +86,12 @@ def _parse_skill_description(skill_md: Path) -> str:
     end = content.find("\n---", 3)
     if end == -1:
         return ""
-    front = content[3:end]
-    match = re.search(
-        r'^description:\s*(?:"((?:\\.|[^"\\])*)"|(.+))$',
-        front,
-        re.MULTILINE,
-    )
-    if not match:
+    try:
+        front = yaml.safe_load(content[3:end]) or {}
+    except yaml.YAMLError:
         return ""
-    return (match.group(1) or match.group(2)).strip()
+    description = front.get("description", "") if isinstance(front, dict) else ""
+    return str(description).strip() if description else ""
 
 
 # =============================================================================
@@ -136,8 +137,11 @@ def _ensure_symlink(
         if current == source:
             return LinkAction(target_str, source_str, "ok")
         if not dry_run:
-            target.unlink()
-            target.symlink_to(source)
+            try:
+                target.unlink()
+                target.symlink_to(source)
+            except OSError as exc:
+                return LinkAction(target_str, source_str, "error", note=str(exc))
         return LinkAction(
             target_str, source_str, "updated", note=f"was -> {current}"
         )
@@ -157,13 +161,21 @@ def _ensure_symlink(
                 target_str,
                 source_str,
                 "blocked",
-                note="real directory present; remove manually before reinstalling",
+                note="real directory at target. --force only replaces files and "
+                "symlinks; move or delete it first, e.g. "
+                f"`mv {target_str} {target_str}.backup`",
             )
         if not dry_run:
-            target.unlink()
+            try:
+                target.unlink()
+            except OSError as exc:
+                return LinkAction(target_str, source_str, "error", note=str(exc))
 
     if not dry_run:
-        target.symlink_to(source)
+        try:
+            target.symlink_to(source)
+        except OSError as exc:
+            return LinkAction(target_str, source_str, "error", note=str(exc))
     return LinkAction(target_str, source_str, "created")
 
 
@@ -241,8 +253,8 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
             )
         )
 
-    blocked = [a for a in actions if a.status == "blocked"]
-    exit_code = 1 if blocked and not dry_run else 0
+    failed = [a for a in actions if a.status in {"blocked", "error"}]
+    exit_code = 1 if failed and not dry_run else 0
 
     if json_output:
         click.echo(
@@ -276,11 +288,12 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
             line += f"  [dim]({a.note})[/dim]"
         console.print(line)
 
-    if blocked and not dry_run:
+    if failed and not dry_run:
         console.print()
+        n_ok = sum(1 for a in actions if a.status in {"ok", "created", "updated"})
         error_console.print(
-            "[red]Some links could not be installed. Use --force to replace "
-            "non-symlink entries (real directories must be removed manually).[/red]"
+            f"[red]Partial install: {n_ok} link(s) succeeded, {len(failed)} "
+            f"failed. Address the items above and re-run `bloon skills install`.[/red]"
         )
         raise SystemExit(1)
 
