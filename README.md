@@ -104,9 +104,13 @@ git clone https://github.com/banagale/bloon.git ~/code/bloon
 cd ~/code/bloon
 uv tool install -e .
 
-# 2. Symlink the bloon skill into Claude Code and/or Codex (required for /bloon and natural-language triggers)
-mkdir -p ~/.claude/skills && ln -s ~/code/bloon/skills/bloon ~/.claude/skills/bloon
-mkdir -p ~/.codex/skills  && ln -s ~/code/bloon/skills/bloon ~/.codex/skills/bloon
+# 2. Symlink bloon's skills into Claude Code and/or Codex
+#    (required for /bloon, /start, /execute, /triage, /bloon-resume, /work-alignment)
+mkdir -p ~/.claude/skills ~/.codex/skills
+for s in bloon bloon-resume start execute triage work-alignment; do
+  ln -sfn ~/code/bloon/skills/$s ~/.claude/skills/$s
+  ln -sfn ~/code/bloon/skills/$s ~/.codex/skills/$s
+done
 
 # 3. (Optional) Install Claude Code hooks for session tracking + status line
 bloon hooks install                 # Global, recommended
@@ -116,9 +120,10 @@ bloon hooks install --git           # Also install git post-commit hook
 cd ~/code/your-project
 bloon init                          # Creates project-config.yaml, registers project
 
-# 5. Open the project in Claude Code (or Codex) and run /start
-#    If the project has an AGENTS.md / CLAUDE.md without a Task Management section,
-#    the /start skill will offer to add one matching your existing doc style.
+# 5. Open the project in Claude Code (or Codex) and run /start as the first thing
+#    /start picks up the work queue / focus / suggestions and, if the project has
+#    an AGENTS.md / CLAUDE.md without a Task Management section, offers to add one
+#    matching your existing doc style.
 
 # 6. Start adding tasks (project is auto-detected from cwd)
 bloon add "Implement login flow" --priority 1
