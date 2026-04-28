@@ -30,6 +30,11 @@ TASKS_COLUMNS = [
     "completed_at", "started_at",
 ]
 
+SESSIONS_COLUMNS = [
+    "id", "task_id", "started_at", "ended_at", "transcript_path",
+    "model", "context_used_pct", "total_cost_usd",
+]
+
 TITLE_SIMILARITY_THRESHOLD = 0.95
 
 
@@ -214,6 +219,252 @@ def _dedup_orphans(
     return best
 
 
+def _get_canonical_task_statuses(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Get task ID -> {status, completed_at} for all canonical tasks."""
+    cursor = conn.execute("SELECT id, status, completed_at FROM tasks")
+    return {
+        row["id"]: {"status": row["status"], "completed_at": row["completed_at"]}
+        for row in cursor.fetchall()
+    }
+
+
+def _find_status_rollbacks(
+    conflict_dbs: list[Path],
+    canonical_statuses: dict[str, dict],
+) -> dict[str, dict]:
+    """Find tasks marked done in conflict copies but not done in canonical.
+
+    Returns dict mapping task_id -> {title, canonical_status, completed_at, source}.
+    When the same task appears in multiple conflict DBs, keeps the one with
+    the latest completed_at.
+    """
+    rollbacks: dict[str, dict] = {}
+
+    for conflict_path in conflict_dbs:
+        try:
+            conn = sqlite3.connect(f"file:{conflict_path}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+
+        try:
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'"
+            )
+            if cursor.fetchone() is None:
+                continue
+
+            cursor = conn.execute(
+                "SELECT id, title, status, completed_at FROM tasks"
+            )
+            for row in cursor.fetchall():
+                tid = row["id"]
+                if tid not in canonical_statuses:
+                    continue  # Orphan, handled separately
+                if row["status"] != "done" or not row["completed_at"]:
+                    continue
+                if canonical_statuses[tid]["status"] == "done":
+                    continue  # Already done in canonical
+
+                entry = {
+                    "title": row["title"],
+                    "canonical_status": canonical_statuses[tid]["status"],
+                    "completed_at": row["completed_at"],
+                    "source": conflict_path,
+                }
+                # Dedup: keep latest completed_at
+                if tid in rollbacks:
+                    if (entry["completed_at"] or "") > (rollbacks[tid]["completed_at"] or ""):
+                        rollbacks[tid] = entry
+                else:
+                    rollbacks[tid] = entry
+        except sqlite3.Error:
+            logger.warning("Error reading tasks from: %s", conflict_path)
+        finally:
+            conn.close()
+
+    return rollbacks
+
+
+def _fix_status_rollbacks(
+    canonical_conn: sqlite3.Connection,
+    rollbacks: dict[str, dict],
+) -> int:
+    """Apply status rollback fixes to canonical DB.
+
+    Returns count of tasks updated.
+    """
+    fixed = 0
+    for tid, info in rollbacks.items():
+        canonical_conn.execute(
+            "UPDATE tasks SET status = 'done', completed_at = ? WHERE id = ?",
+            (info["completed_at"], tid),
+        )
+        fixed += 1
+    canonical_conn.commit()
+    return fixed
+
+
+def _get_canonical_session_ids(conn: sqlite3.Connection) -> set[str]:
+    """Get all session IDs from canonical DB.
+
+    Returns empty set if sessions table doesn't exist.
+    """
+    try:
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
+        )
+        if cursor.fetchone() is None:
+            return set()
+        cursor = conn.execute("SELECT id FROM sessions")
+        return {row["id"] for row in cursor.fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _find_missing_sessions(
+    conflict_dbs: list[Path],
+    canonical_session_ids: set[str],
+) -> dict[str, dict]:
+    """Find session records in conflict DBs that don't exist in canonical.
+
+    Returns dict mapping session_id -> session dict (with all columns).
+    Deduplicates across conflict DBs, keeping the version with the latest
+    started_at.
+    """
+    missing: dict[str, dict] = {}
+
+    for conflict_path in conflict_dbs:
+        try:
+            conn = sqlite3.connect(f"file:{conflict_path}?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+        except sqlite3.Error:
+            continue
+
+        try:
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
+            )
+            if cursor.fetchone() is None:
+                continue
+
+            # Get available columns
+            cursor = conn.execute("PRAGMA table_info(sessions)")
+            available_cols = {row["name"] for row in cursor.fetchall()}
+            select_cols = [c for c in SESSIONS_COLUMNS if c in available_cols]
+
+            if not select_cols or "id" not in available_cols:
+                continue
+
+            cursor = conn.execute(f"SELECT {', '.join(select_cols)} FROM sessions")
+            for row in cursor.fetchall():
+                sid = row["id"]
+                if sid in canonical_session_ids:
+                    continue
+
+                session = {}
+                for col in select_cols:
+                    session[col] = row[col]
+                # Fill missing columns with None
+                for col in SESSIONS_COLUMNS:
+                    if col not in session:
+                        session[col] = None
+
+                # Dedup: keep latest started_at
+                if sid in missing:
+                    if (session.get("started_at") or "") > (missing[sid].get("started_at") or ""):
+                        missing[sid] = session
+                else:
+                    missing[sid] = session
+        except sqlite3.Error:
+            logger.warning("Error reading sessions from: %s", conflict_path)
+        finally:
+            conn.close()
+
+    return missing
+
+
+def _merge_sessions(
+    canonical_conn: sqlite3.Connection,
+    sessions: list[dict],
+) -> int:
+    """Insert missing sessions into canonical DB.
+
+    Returns count of sessions inserted. Uses INSERT OR IGNORE for idempotency.
+    """
+    if not sessions:
+        return 0
+
+    placeholders = ", ".join(["?"] * len(SESSIONS_COLUMNS))
+    cols = ", ".join(SESSIONS_COLUMNS)
+    sql = f"INSERT OR IGNORE INTO sessions ({cols}) VALUES ({placeholders})"
+
+    inserted = 0
+    for session in sessions:
+        values = [session.get(col) for col in SESSIONS_COLUMNS]
+        cursor = canonical_conn.execute(sql, values)
+        if cursor.rowcount > 0:
+            inserted += 1
+
+    canonical_conn.commit()
+    return inserted
+
+
+def _get_canonical_attachment_count(conn: sqlite3.Connection) -> int:
+    """Get count of attachments in canonical DB.
+
+    Returns 0 if attachments table doesn't exist.
+    """
+    try:
+        cursor = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='task_attachments'"
+        )
+        if cursor.fetchone() is None:
+            return 0
+        cursor = conn.execute("SELECT COUNT(*) FROM task_attachments")
+        return cursor.fetchone()[0]
+    except sqlite3.Error:
+        return 0
+
+
+def _check_attachment_gaps(
+    conflict_dbs: list[Path],
+    canonical_count: int,
+) -> list[dict]:
+    """Check if any conflict DB has more attachments than canonical.
+
+    Returns list of warning dicts: {file, conflict_count, canonical_count}.
+    """
+    warnings: list[dict] = []
+
+    for conflict_path in conflict_dbs:
+        try:
+            conn = sqlite3.connect(f"file:{conflict_path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            continue
+
+        try:
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='task_attachments'"
+            )
+            if cursor.fetchone() is None:
+                continue
+            cursor = conn.execute("SELECT COUNT(*) FROM task_attachments")
+            conflict_count = cursor.fetchone()[0]
+            if conflict_count > canonical_count:
+                warnings.append({
+                    "file": conflict_path.name,
+                    "conflict_count": conflict_count,
+                    "canonical_count": canonical_count,
+                })
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    return warnings
+
+
 def _merge_tasks(
     canonical_conn: sqlite3.Connection, tasks: list[dict]
 ) -> tuple[int, int]:
@@ -381,7 +632,7 @@ def _run_merge(
         console.print(f"  Stale (superseded): {stale_count} (skipped)")
         console.print(f"  Clean tasks to merge: {len(clean_tasks)}")
 
-    # Step 6: Merge
+    # Step 6: Merge orphaned tasks
     inserted = 0
     merge_skipped = 0
     if clean_tasks and not dry_run:
@@ -397,6 +648,66 @@ def _run_merge(
         if not as_json:
             console.print(
                 f"\n[yellow]Dry run:[/yellow] Would merge {len(clean_tasks)} task(s)"
+            )
+
+    # Step 6b: Detect and fix status rollbacks
+    canonical_statuses = _get_canonical_task_statuses(canonical_conn)
+    rollbacks = _find_status_rollbacks(conflict_dbs, canonical_statuses)
+    rollbacks_fixed = 0
+
+    if rollbacks:
+        if not as_json:
+            console.print(f"\nStatus rollbacks detected: {len(rollbacks)}")
+            for tid, info in rollbacks.items():
+                console.print(
+                    f"  {tid}: {info['title']} "
+                    f"(canonical={info['canonical_status']}, conflict=done)"
+                )
+
+        if not dry_run:
+            rollbacks_fixed = _fix_status_rollbacks(canonical_conn, rollbacks)
+            if not as_json:
+                console.print(f"  Fixed: {rollbacks_fixed}")
+        else:
+            rollbacks_fixed = len(rollbacks)
+            if not as_json:
+                console.print(
+                    f"  [yellow]Dry run:[/yellow] Would fix {len(rollbacks)} rollback(s)"
+                )
+
+    # Step 6c: Recover missing sessions
+    canonical_session_ids = _get_canonical_session_ids(canonical_conn)
+    missing_sessions = _find_missing_sessions(conflict_dbs, canonical_session_ids)
+    sessions_recovered = 0
+
+    if missing_sessions:
+        if not as_json:
+            console.print(f"\nMissing sessions found: {len(missing_sessions)}")
+
+        if not dry_run:
+            sessions_recovered = _merge_sessions(
+                canonical_conn, list(missing_sessions.values())
+            )
+            if not as_json:
+                console.print(f"  Recovered: {sessions_recovered}")
+        else:
+            sessions_recovered = len(missing_sessions)
+            if not as_json:
+                console.print(
+                    f"  [yellow]Dry run:[/yellow] Would recover "
+                    f"{len(missing_sessions)} session(s)"
+                )
+
+    # Step 6d: Check attachment gaps (informational only)
+    canonical_attachment_count = _get_canonical_attachment_count(canonical_conn)
+    attachment_warnings = _check_attachment_gaps(conflict_dbs, canonical_attachment_count)
+
+    if attachment_warnings and not as_json:
+        console.print("\nAttachment warnings:")
+        for warn in attachment_warnings:
+            console.print(
+                f"  {warn['file']}: {warn['conflict_count']} attachments "
+                f"vs {warn['canonical_count']} in canonical"
             )
 
     # Step 7: Archive
@@ -458,6 +769,9 @@ def _run_merge(
         "stale_skipped": stale_count,
         "tasks_merged": inserted,
         "tasks_already_existed": merge_skipped,
+        "status_rollbacks_fixed": rollbacks_fixed,
+        "sessions_recovered": sessions_recovered,
+        "attachment_warnings": attachment_warnings,
         "files_archived": len(all_conflict_files) if archive_path else 0,
         "archive_name": archive_path.name if archive_path else None,
         "archive_size": archive_size,
@@ -474,6 +788,8 @@ def _run_merge(
             f"  Tasks skipped: {skipped_total} "
             f"({noise_count} noise, {stale_count} stale)"
         )
+        console.print(f"  Status rollbacks fixed: {rollbacks_fixed}")
+        console.print(f"  Sessions recovered: {sessions_recovered}")
         if archive_path:
             console.print(f"  Files archived: {len(all_conflict_files)}")
         if freed > 0:
