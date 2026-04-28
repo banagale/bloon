@@ -482,3 +482,34 @@ def test_doctor_worktree_skipped_for_non_git_source(tmp_path, monkeypatch) -> No
     assert worktree["status"] == "skipped"
     assert "not a git checkout" in worktree["detail"]
     assert worktree["data"]["is_linked_worktree"] is False
+
+
+# ---------------------------------------------------------------------------
+# (n) inside-project + missing DB still preserves read-only contract
+# ---------------------------------------------------------------------------
+
+
+def test_doctor_inside_project_missing_db_does_not_create_it(tmp_path, monkeypatch) -> None:
+    """When run inside a registered project but with a missing DB, doctor
+    must not create the DB via the project-section check path either."""
+    home = tmp_path / "home"
+    home.mkdir()
+    db_path = tmp_path / "missing.db"
+    runner = _isolated_runner(home, db_path)
+
+    workdir = tmp_path / "myproject"
+    workdir.mkdir()
+    (workdir / "project-config.yaml").write_text("schema_version: 1\nrepo: myproj\n")
+    (workdir / "AGENTS.md").write_text("# Agents\n## Task Management\nuse bloon\n")
+    monkeypatch.chdir(workdir)
+
+    assert not db_path.exists()
+    result = runner.invoke(main, ["doctor", "--json"])
+    # db_accessible: warning (missing); registered: skipped (DB missing).
+    # Neither check path may create the file.
+    assert not db_path.exists(), result.output
+    data = json.loads(result.output)
+    by_name = {c["name"]: c for c in data["checks"]}
+    assert by_name["db_accessible"]["status"] == "warning"
+    assert by_name["registered"]["status"] == "skipped"
+    assert "database missing" in by_name["registered"]["detail"]

@@ -588,7 +588,7 @@ def _check_project_config(cwd: Path) -> tuple[CheckResult, Path | None]:
 
 def _check_registered(config_path: Path) -> CheckResult:
     from bloon.cli.common import get_db
-    from bloon.config import load_project_config
+    from bloon.config import get_db_path, load_project_config
     from bloon.db import list_projects
 
     data = load_project_config(config_path)
@@ -600,6 +600,17 @@ def _check_registered(config_path: Path) -> CheckResult:
             status="warning",
             detail="project-config.yaml has no 'repo' field",
             data={"config_path": str(config_path)},
+        )
+    # Preserve doctor's read-only contract: never open (and thus create)
+    # the DB if it isn't already there. db_accessible already reported
+    # the missing-DB warning; piggyback on that instead of duplicating.
+    if not get_db_path().exists():
+        return CheckResult(
+            section="project",
+            name="registered",
+            status="skipped",
+            detail="database missing (see db_accessible)",
+            data={"repo": repo},
         )
     conn = get_db()
     try:
