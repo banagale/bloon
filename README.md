@@ -104,26 +104,30 @@ git clone https://github.com/banagale/bloon.git ~/code/bloon
 cd ~/code/bloon
 uv tool install -e .
 
-# 2. (Optional) Install Claude Code hooks for session tracking + status line
-bloon hooks install                 # Global, recommended
-bloon hooks install --git           # Also install git post-commit hook
-
-# 3. (Optional) Link the bloon skill so Claude Code and/or Codex recognize natural-language requests
+# 2. Symlink the bloon skill into Claude Code and/or Codex (required for /bloon and natural-language triggers)
 mkdir -p ~/.claude/skills && ln -s ~/code/bloon/skills/bloon ~/.claude/skills/bloon
 mkdir -p ~/.codex/skills  && ln -s ~/code/bloon/skills/bloon ~/.codex/skills/bloon
+
+# 3. (Optional) Install Claude Code hooks for session tracking + status line
+bloon hooks install                 # Global, recommended
+bloon hooks install --git           # Also install git post-commit hook
 
 # 4. Initialize bloon inside an existing project
 cd ~/code/your-project
 bloon init                          # Creates project-config.yaml, registers project
 
-# 5. Start adding tasks (project is auto-detected from cwd)
+# 5. Open the project in Claude Code (or Codex) and run /start
+#    If the project has an AGENTS.md / CLAUDE.md without a Task Management section,
+#    the /start skill will offer to add one matching your existing doc style.
+
+# 6. Start adding tasks (project is auto-detected from cwd)
 bloon add "Implement login flow" --priority 1
 bloon add "Add tests" --parent <task-id>
 
-# 6. See what's ready to work on
+# 7. See what's ready to work on
 bloon ready
 
-# 7. Complete a task (auto-captures git commit + branch)
+# 8. Complete a task (auto-captures git commit + branch)
 bloon done <task-id> --note "Shipped in PR #42"
 ```
 
