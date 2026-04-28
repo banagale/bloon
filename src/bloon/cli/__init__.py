@@ -16,6 +16,7 @@ import bloon.cli.init  # noqa: F401  # After maintenance to override old init
 import bloon.cli.projects  # noqa: F401
 import bloon.cli.queue  # noqa: F401
 import bloon.cli.sessions  # noqa: F401
+import bloon.cli.skills  # noqa: F401
 import bloon.cli.status  # noqa: F401
 import bloon.cli.summary  # noqa: F401
 import bloon.cli.tasks  # noqa: F401
