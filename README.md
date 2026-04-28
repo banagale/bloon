@@ -108,9 +108,9 @@ uv tool install -e .
 bloon hooks install                 # Global, recommended
 bloon hooks install --git           # Also install git post-commit hook
 
-# 3. (Optional) Link the bloon skill so Claude Code recognizes natural-language requests
-mkdir -p ~/.claude/skills
-ln -s ~/code/bloon/skills/bloon ~/.claude/skills/bloon
+# 3. (Optional) Link the bloon skill so Claude Code and/or Codex recognize natural-language requests
+mkdir -p ~/.claude/skills && ln -s ~/code/bloon/skills/bloon ~/.claude/skills/bloon
+mkdir -p ~/.codex/skills  && ln -s ~/code/bloon/skills/bloon ~/.codex/skills/bloon
 
 # 4. Initialize bloon inside an existing project
 cd ~/code/your-project
