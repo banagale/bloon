@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def _isolated_runner(home: Path, db_path: Path | None = None) -> CliRunner:
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch):
+def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch) -> None:
     """A fresh HOME with skills installed produces no failures.
 
     Worktree state is mocked to "primary checkout" so the only warning that
@@ -52,6 +53,9 @@ def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     db_path = tmp_path / "bloon.db"
+    # Pre-create an empty DB so db_accessible reports ok (doctor is read-only;
+    # see test_doctor_missing_db_warns_without_creating_file).
+    sqlite3.connect(str(db_path)).close()
     runner = _isolated_runner(home, db_path)
 
     # Pretend the source dir is in a primary checkout.
@@ -83,7 +87,7 @@ def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_detects_old_python(monkeypatch, tmp_path):
+def test_doctor_detects_old_python(monkeypatch, tmp_path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     db_path = tmp_path / "bloon.db"
@@ -108,7 +112,7 @@ def test_doctor_detects_old_python(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_detects_worktree(tmp_path, monkeypatch):
+def test_doctor_detects_worktree(tmp_path, monkeypatch) -> None:
     """Linked-worktree detection produces a warning with structured data."""
     # Construct a fake "primary" repo and a linked worktree under it.
     primary = tmp_path / "primary"
@@ -149,7 +153,7 @@ def test_doctor_detects_worktree(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_detects_missing_umbrella(tmp_path, monkeypatch):
+def test_doctor_detects_missing_umbrella(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     # ~/.agents/skills is absent on a fresh HOME.
@@ -171,7 +175,7 @@ def test_doctor_detects_missing_umbrella(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_broken_bloon_import_marks_version_failed(monkeypatch, tmp_path):
+def test_doctor_broken_bloon_import_marks_version_failed(monkeypatch, tmp_path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     runner = _isolated_runner(home, tmp_path / "bloon.db")
@@ -200,7 +204,7 @@ def test_doctor_broken_bloon_import_marks_version_failed(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_skips_project_section_outside_project(tmp_path, monkeypatch):
+def test_doctor_skips_project_section_outside_project(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     workdir = tmp_path / "no-project"
@@ -226,7 +230,7 @@ def test_doctor_skips_project_section_outside_project(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_strict_treats_warning_as_failure(tmp_path, monkeypatch):
+def test_doctor_strict_treats_warning_as_failure(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     runner = _isolated_runner(home, tmp_path / "bloon.db")
@@ -255,7 +259,7 @@ def test_doctor_strict_treats_warning_as_failure(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_json_schema_keys_are_stable(tmp_path, monkeypatch):
+def test_doctor_json_schema_keys_are_stable(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     runner = _isolated_runner(home, tmp_path / "bloon.db")
@@ -303,7 +307,7 @@ def test_doctor_json_schema_keys_are_stable(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_isolated_check_failure_does_not_hide_others(monkeypatch, tmp_path):
+def test_doctor_isolated_check_failure_does_not_hide_others(monkeypatch, tmp_path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     runner = _isolated_runner(home, tmp_path / "bloon.db")
@@ -333,7 +337,7 @@ def test_doctor_isolated_check_failure_does_not_hide_others(monkeypatch, tmp_pat
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_quiet_mode_suppresses_ok_lines(tmp_path, monkeypatch):
+def test_doctor_quiet_mode_suppresses_ok_lines(tmp_path, monkeypatch) -> None:
     home = tmp_path / "home"
     home.mkdir()
     runner = _isolated_runner(home, tmp_path / "bloon.db")
@@ -360,7 +364,7 @@ def test_doctor_quiet_mode_suppresses_ok_lines(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_includes_project_section_when_inside_project(tmp_path, monkeypatch):
+def test_doctor_includes_project_section_when_inside_project(tmp_path, monkeypatch) -> None:
     """When project-config.yaml is present, the project section is populated."""
     home = tmp_path / "home"
     home.mkdir()
@@ -390,8 +394,91 @@ def test_doctor_includes_project_section_when_inside_project(tmp_path, monkeypat
     assert by_name["agents_md"]["status"] == "ok"
 
 
-def test_detect_worktree_returns_false_for_non_repo(tmp_path):
+def test_detect_worktree_returns_false_for_non_repo(tmp_path) -> None:
     """Helper returns (False, None, None) for a path that isn't a git repo."""
     is_linked, primary, common = doctor_mod._detect_worktree(tmp_path)
     assert is_linked is False
     assert primary is None
+
+
+# ---------------------------------------------------------------------------
+# (k) DB read-only contract — missing DB warns, does not create file
+# ---------------------------------------------------------------------------
+
+
+def test_doctor_missing_db_warns_without_creating_file(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    db_path = tmp_path / "missing.db"
+    runner = _isolated_runner(home, db_path)
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    assert not db_path.exists()
+
+    result = runner.invoke(main, ["doctor", "--json"])
+    assert result.exit_code == 0, result.output
+    # Doctor must NOT create the DB as a side effect.
+    assert not db_path.exists()
+
+    data = json.loads(result.output)
+    db = next(c for c in data["checks"] if c["name"] == "db_accessible")
+    assert db["status"] == "warning"
+    assert "does not exist" in db["detail"]
+    assert db["fix"] == "bloon init"
+
+
+# ---------------------------------------------------------------------------
+# (l) multi-check failure isolation — bad item types become failed results
+# ---------------------------------------------------------------------------
+
+
+def test_run_multi_check_converts_bad_items_to_failed_result() -> None:
+    results = doctor_mod._run_multi_check(
+        "ai_tools", "ai_tools", lambda: [object()]  # type: ignore[list-item]
+    )
+    assert len(results) == 1
+    assert results[0].status == "failed"
+    assert "non-CheckResult at index 0" in results[0].detail
+    assert results[0].section == "ai_tools"
+
+
+def test_run_multi_check_passes_through_valid_items() -> None:
+    valid = doctor_mod.CheckResult(
+        section="ai_tools", name="claude_code", status="ok", detail="x"
+    )
+    results = doctor_mod._run_multi_check(
+        "ai_tools", "ai_tools", lambda: [valid]
+    )
+    assert results == [valid]
+
+
+# ---------------------------------------------------------------------------
+# (m) worktree check is `skipped` for non-git source dirs
+# ---------------------------------------------------------------------------
+
+
+def test_doctor_worktree_skipped_for_non_git_source(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    db_path = tmp_path / "bloon.db"
+    sqlite3.connect(str(db_path)).close()
+    runner = _isolated_runner(home, db_path)
+
+    fake_source = _make_fake_skills_root(tmp_path / "fake-source" / "skills")
+    monkeypatch.setattr(doctor_mod, "get_skills_source_dir", lambda: fake_source)
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    result = runner.invoke(main, ["doctor", "--json"])
+    # Other warnings (e.g. claude_links missing in fresh HOME) are tolerated;
+    # we only care that the worktree check is `skipped`, not `ok`.
+    data = json.loads(result.output)
+    worktree = next(c for c in data["checks"] if c["name"] == "worktree")
+    assert worktree["status"] == "skipped"
+    assert "not a git checkout" in worktree["detail"]
+    assert worktree["data"]["is_linked_worktree"] is False

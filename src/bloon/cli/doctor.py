@@ -33,7 +33,7 @@ import sysconfig
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import click
 
@@ -46,13 +46,16 @@ from bloon.cli.skills import discover_skills, get_skills_source_dir
 # =============================================================================
 
 
+CheckStatus = Literal["ok", "warning", "failed", "skipped"]
+
+
 @dataclass
 class CheckResult:
     """One row in the doctor report."""
 
     section: str
     name: str
-    status: str  # ok | warning | failed | skipped
+    status: CheckStatus
     detail: str
     data: dict[str, Any] | None = None
     fix: str | None = None
@@ -245,6 +248,15 @@ def _detect_worktree(path: Path) -> tuple[bool, Path | None, Path | None]:
 
 def _check_worktree() -> CheckResult:
     source = get_skills_source_dir()
+    if _is_in_site_packages(source):
+        return CheckResult(
+            section="source",
+            name="worktree",
+            status="skipped",
+            detail="not applicable for packaged install",
+            data={"source_dir": str(source), "is_linked_worktree": False},
+        )
+
     # The relevant directory for worktree detection is the repo root,
     # not the bundled skills/ subdirectory.
     repo_root = source.parent if source.name == "skills" else source
@@ -254,6 +266,14 @@ def _check_worktree() -> CheckResult:
         "source_dir": str(repo_root),
         "is_linked_worktree": is_linked,
     }
+    if common_dir is None:
+        return CheckResult(
+            section="source",
+            name="worktree",
+            status="skipped",
+            detail="not a git checkout",
+            data=data,
+        )
     if is_linked and primary is not None:
         data["primary_repo_path"] = str(primary)
         return CheckResult(
@@ -265,8 +285,7 @@ def _check_worktree() -> CheckResult:
             fix=f"cd {primary} && uv tool install -e . --force",
         )
 
-    if common_dir is not None:
-        data["common_dir"] = str(common_dir)
+    data["common_dir"] = str(common_dir)
     return CheckResult(
         section="source",
         name="worktree",
@@ -282,6 +301,16 @@ def _check_db_accessible() -> CheckResult:
     from bloon.config import get_db_path
 
     path = get_db_path()
+    data = {"path": str(path)}
+    if not path.exists():
+        return CheckResult(
+            section="source",
+            name="db_accessible",
+            status="warning",
+            detail=f"database does not exist: {path}",
+            data=data,
+            fix="bloon init",
+        )
     try:
         conn = sqlite3.connect(str(path))
         try:
@@ -294,14 +323,14 @@ def _check_db_accessible() -> CheckResult:
             name="db_accessible",
             status="failed",
             detail=f"could not open database: {exc}",
-            data={"path": str(path)},
+            data=data,
         )
     return CheckResult(
         section="source",
         name="db_accessible",
         status="ok",
         detail=str(path),
-        data={"path": str(path)},
+        data=data,
     )
 
 
@@ -627,8 +656,8 @@ def _check_agents_md(cwd: Path) -> CheckResult:
     )
 
 
-def _check_hooks_installed() -> CheckResult:
-    project_dir = Path.cwd() / ".claude" / "settings.json"
+def _check_hooks_installed(cwd: Path) -> CheckResult:
+    project_dir = cwd / ".claude" / "settings.json"
     global_dir = Path.home() / ".claude" / "settings.json"
 
     def _is_configured(settings_file: Path) -> bool:
@@ -673,7 +702,7 @@ def _check_project(cwd: Path) -> list[CheckResult]:
         return results
     results.append(_run_check("project", "registered", lambda: _check_registered(config_path)))
     results.append(_run_check("project", "agents_md", lambda: _check_agents_md(cwd)))
-    results.append(_run_check("project", "hooks", _check_hooks_installed))
+    results.append(_run_check("project", "hooks", lambda: _check_hooks_installed(cwd)))
     return results
 
 
@@ -727,7 +756,23 @@ def _run_multi_check(
                 detail="check did not return a list",
             )
         ]
-    return out
+    results: list[CheckResult] = []
+    for index, item in enumerate(out):
+        if isinstance(item, CheckResult):
+            results.append(item)
+            continue
+        results.append(
+            CheckResult(
+                section=section,
+                name=name,
+                status="failed",
+                detail=(
+                    f"check returned non-CheckResult at index {index}: "
+                    f"{type(item).__name__}"
+                ),
+            )
+        )
+    return results
 
 
 # =============================================================================
