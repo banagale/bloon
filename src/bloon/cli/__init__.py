@@ -7,6 +7,7 @@
 import bloon.cli.attachments  # noqa: F401
 import bloon.cli.bootstrap  # noqa: F401
 import bloon.cli.cloud  # noqa: F401
+import bloon.cli.doctor  # noqa: F401
 import bloon.cli.focus  # noqa: F401
 import bloon.cli.hooks  # noqa: F401
 import bloon.cli.logs  # noqa: F401

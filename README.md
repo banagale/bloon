@@ -95,6 +95,8 @@ bloon skills install
 cd ~/code/your-project && bloon init
 ```
 
+Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
+
 Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
 
 If slash commands don't appear, run `bloon skills status` to verify the symlinks.
@@ -108,7 +110,7 @@ Optional: `bloon hooks install` adds session tracking, status line, and crash-re
 When a user asks to set up bloon in a repo:
 
 1. Verify `bloon` is installed: `command -v bloon`. If missing, walk the user through Setup above.
-2. Run `bloon skills status` and confirm the six skills + umbrella are linked.
+2. Run `bloon doctor --json` to confirm the install is healthy end-to-end (Python version, source dir, skills links, umbrella, AI tools). The stable `checks[].name` keys (`python`, `worktree`, `claude_links`, `umbrella`, `agents_md`, ...) let you key off specific failures without parsing prose. Add `--strict` to treat warnings as failures before bootstrapping.
 3. In the target repo, run `bloon init --dry-run --json` to preview, then `bloon init --yes`.
 4. Tell the user to run `/start` in their AI editor (or run it yourself if you are that editor).
 
@@ -282,6 +284,19 @@ Hooks provide:
 - **PostToolUse** - Checkpoint on git commits for crash recovery
 - **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
+### Diagnostics
+
+Single-shot health check for a bloon install. Read-only; never modifies anything.
+
+```bash
+bloon doctor                    # Human-readable report grouped by section
+bloon doctor --json             # Machine-readable; AI agents key off checks[].name
+bloon doctor --quiet            # Errors only; suppress ok/warning lines
+bloon doctor --strict           # Treat warnings as failures (exit 1 if any warning)
+```
+
+Covers Python version, source dir, worktree-rooted installs, skills links, umbrella, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
 
 ### Bulk Operations
 
