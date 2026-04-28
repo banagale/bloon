@@ -79,73 +79,33 @@ bloon list --phase defined                            # Query by phase
 
 See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full philosophy.
 
-## Installation
+## Setup
 
 Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
-Bloon is not yet published on PyPI. Install from source:
-
 ```bash
-git clone https://github.com/banagale/bloon.git
-cd bloon
-uv tool install -e .
-bloon --version
-```
-
-The `uv tool install -e .` command creates a global `bloon` binary on your PATH that always tracks the cloned source. Pull the repo to update.
-
-## First-Time Setup
-
-The full first-time flow, from clone to AI-integrated workflow on an existing project:
-
-```bash
-# 1. Install the CLI (see Installation above)
+# 1. Install the CLI
 git clone https://github.com/banagale/bloon.git ~/code/bloon
-cd ~/code/bloon
-uv tool install -e .
+cd ~/code/bloon && uv tool install -e .
 
-# 2. Install bloon's skills into the user-home skill paths
-#    (required for /bloon, /start, /execute, /triage, /bloon-resume, /work-alignment)
-bloon skills install                # Symlinks each skill into ~/.claude/skills/
-                                    # and creates ~/.agents/skills (Codex umbrella)
+# 2. Install the skills (enables /bloon, /start, /execute in Claude Code + Codex)
+bloon skills install
 
-# 3. (Optional) Install Claude Code hooks for session tracking + status line
-bloon hooks install                 # Global, recommended
-bloon hooks install --git           # Also install git post-commit hook
-
-# 4. Initialize bloon inside an existing project
-cd ~/code/your-project
-bloon init                          # Creates project-config.yaml, registers project
-
-# 5. Open the project in Claude Code (or Codex) and run /start as the first thing
-#    /start picks up the work queue / focus / suggestions and, if the project has
-#    an AGENTS.md / CLAUDE.md without a Task Management section, offers to add one
-#    matching your existing doc style.
-
-# 6. Start adding tasks (project is auto-detected from cwd)
-bloon add "Implement login flow" --priority 1
-bloon add "Add tests" --parent <task-id>
-
-# 7. See what's ready to work on
-bloon ready
-
-# 8. Complete a task (auto-captures git commit + branch)
-bloon done <task-id> --note "Shipped in PR #42"
+# 3. Initialize bloon in an existing project
+cd ~/code/your-project && bloon init
 ```
 
-`bloon init` is the recommended entry point for any existing project. It auto-detects the repo name, suggests a task prefix, and writes a `project-config.yaml` you can commit alongside the rest of the repo. If the project is already tracked in Linear or GitHub Issues, `bloon init` will offer to create shadow tasks for assigned issues.
+Then open the project in Claude Code or Codex and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
 
-## Quick Start (already installed)
+Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
+
+## Quick Start
 
 ```bash
-# Inside an existing project directory
-bloon init                          # Register the project (one-time)
-bloon add "Implement login flow" --priority 1
-bloon ready
-bloon done <task-id> --note "Shipped in PR #42"
+bloon add "Implement login flow" --priority 1   # Project auto-detected from cwd
+bloon ready                                     # See what's unblocked
+bloon done <task-id> --note "Shipped in PR #42" # Captures git commit + branch
 ```
-
-To register a project without `bloon init`, use `bloon project add NAME --prefix XX` and then `cd` into the directory before running task commands.
 
 ## Commands
 

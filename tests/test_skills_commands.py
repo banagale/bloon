@@ -144,7 +144,7 @@ def test_skills_list_runs():
     assert "start" in names
 
 
-def test_skills_install_dry_run():
+def test_skills_install_dry_run_predicts_created_on_fresh_home():
     with tempfile.TemporaryDirectory() as tmp:
         runner = _runner_in_home(Path(tmp))
         result = runner.invoke(main, ["skills", "install", "--dry-run", "--json"])
@@ -153,7 +153,39 @@ def test_skills_install_dry_run():
         # No real symlinks created in the fake home.
         assert not (Path(tmp) / ".claude" / "skills").exists()
         statuses = {a["status"] for a in data["actions"]}
-        assert statuses == {"would-link"}
+        assert statuses == {"created"}
+
+
+def test_skills_install_dry_run_predicts_ok_after_install():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        runner = _runner_in_home(home)
+        runner.invoke(main, ["skills", "install"])
+
+        result = runner.invoke(main, ["skills", "install", "--dry-run", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        statuses = {a["status"] for a in data["actions"]}
+        assert statuses == {"ok"}
+
+
+def test_skills_install_dry_run_predicts_updated_for_wrong_target():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        elsewhere = home / "elsewhere"
+        elsewhere.mkdir()
+        skills_dir = home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        (skills_dir / "bloon").symlink_to(elsewhere)
+
+        runner = _runner_in_home(home)
+        result = runner.invoke(main, ["skills", "install", "--dry-run", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        bloon_action = next(a for a in data["actions"] if a["target"].endswith("/bloon"))
+        assert bloon_action["status"] == "updated"
+        # Real filesystem unchanged - still points at elsewhere.
+        assert (skills_dir / "bloon").resolve() == elsewhere.resolve()
 
 
 def test_skills_install_creates_links_and_umbrella():
