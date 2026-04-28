@@ -95,6 +95,8 @@ bloon skills install
 cd ~/code/your-project && bloon init
 ```
 
+Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
+
 Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
 
 If slash commands don't appear, run `bloon skills status` to verify the symlinks.
