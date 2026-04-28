@@ -648,3 +648,527 @@ class TestConflictSelectionAndStatePreservation:
             conn.close()
             assert row["status"] == "in_progress"
             assert row["started_at"] == "2026-03-30T09:00:00"
+
+
+def _add_sessions_table(db_path: Path, sessions: list[dict] | None = None) -> None:
+    """Add a sessions table to an existing database and optionally insert rows."""
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            task_id TEXT,
+            started_at DATETIME,
+            ended_at DATETIME,
+            transcript_path TEXT,
+            model TEXT,
+            context_used_pct REAL,
+            total_cost_usd REAL
+        )
+    """)
+    if sessions:
+        for s in sessions:
+            cols = list(s.keys())
+            placeholders = ", ".join(["?"] * len(cols))
+            col_names = ", ".join(cols)
+            conn.execute(
+                f"INSERT INTO sessions ({col_names}) VALUES ({placeholders})",
+                list(s.values()),
+            )
+    conn.commit()
+    conn.close()
+
+
+def _add_task_attachments_table(
+    db_path: Path, count: int = 0
+) -> None:
+    """Add a task_attachments table to an existing database with dummy rows."""
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS task_attachments (
+            task_id TEXT NOT NULL,
+            hash TEXT NOT NULL,
+            label TEXT,
+            filename TEXT,
+            mime_type TEXT,
+            added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (task_id, hash)
+        )
+    """)
+    for i in range(count):
+        conn.execute(
+            "INSERT INTO task_attachments (task_id, hash) VALUES (?, ?)",
+            (f"tp-{i}", f"hash-{i}"),
+        )
+    conn.commit()
+    conn.close()
+
+
+class TestStatusRollbacks:
+    """Test detection and fixing of status rollbacks."""
+
+    def test_rollback_detected_and_fixed(self):
+        """Task done in conflict but open in canonical should be fixed."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Canonical has tp-1 as open
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+
+            # Conflict has tp-1 as done with completed_at
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{
+                    "id": "tp-1", "title": "Task 1",
+                    "project": "test-project", "status": "done",
+                    "completed_at": "2026-03-30T14:00:00",
+                }],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            assert "Status rollbacks detected: 1" in result.output
+            assert "Fixed: 1" in result.output
+
+            # Verify canonical task is now done
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT status, completed_at FROM tasks WHERE id = 'tp-1'"
+            ).fetchone()
+            conn.close()
+            assert row["status"] == "done"
+            assert row["completed_at"] == "2026-03-30T14:00:00"
+
+    def test_rollback_json_output(self):
+        """JSON output should include status_rollbacks_fixed count."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+                {"id": "tp-2", "title": "Task 2"},
+            ])
+
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [
+                    {
+                        "id": "tp-1", "title": "Task 1",
+                        "project": "test-project", "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                    },
+                    {
+                        "id": "tp-2", "title": "Task 2",
+                        "project": "test-project", "status": "done",
+                        "completed_at": "2026-03-30T15:00:00",
+                    },
+                ],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["status_rollbacks_fixed"] == 2
+
+    def test_no_rollback_when_already_done(self):
+        """Task done in both canonical and conflict should not be a rollback."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1", "status": "done"},
+            ])
+
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{
+                    "id": "tp-1", "title": "Task 1",
+                    "project": "test-project", "status": "done",
+                    "completed_at": "2026-03-30T14:00:00",
+                }],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["status_rollbacks_fixed"] == 0
+
+    def test_no_rollback_without_completed_at(self):
+        """Conflict task marked done but without completed_at should be ignored."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{
+                    "id": "tp-1", "title": "Task 1",
+                    "project": "test-project", "status": "done",
+                    # No completed_at
+                }],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["status_rollbacks_fixed"] == 0
+
+
+class TestMissingSessions:
+    """Test detection and recovery of missing session records."""
+
+    def test_missing_sessions_recovered(self):
+        """Sessions in conflict but not in canonical should be recovered."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            # Add sessions table to canonical with one session
+            _add_sessions_table(db_path, sessions=[
+                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+            ])
+
+            # Conflict has sess-1 (existing) + sess-2 (missing)
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_sessions_table(conflict_path, sessions=[
+                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+                {
+                    "id": "sess-2", "task_id": "tp-1",
+                    "started_at": "2026-03-30T09:00:00",
+                    "model": "claude-opus-4-20250514",
+                },
+            ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            assert "Missing sessions found: 1" in result.output
+            assert "Recovered: 1" in result.output
+
+            # Verify session is in canonical
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT id, model FROM sessions WHERE id = 'sess-2'"
+            ).fetchone()
+            conn.close()
+            assert row is not None
+            assert row["model"] == "claude-opus-4-20250514"
+
+    def test_missing_sessions_json_output(self):
+        """JSON output should include sessions_recovered count."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_sessions_table(db_path)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_sessions_table(conflict_path, sessions=[
+                {"id": "sess-10", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+                {"id": "sess-11", "task_id": "tp-1", "started_at": "2026-03-30T10:00:00"},
+            ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["sessions_recovered"] == 2
+
+    def test_no_missing_sessions_when_all_present(self):
+        """If canonical already has all sessions, count should be 0."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_sessions_table(db_path, sessions=[
+                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+            ])
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_sessions_table(conflict_path, sessions=[
+                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+            ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["sessions_recovered"] == 0
+
+    def test_sessions_dedup_across_conflict_dbs(self):
+        """Same missing session in two conflict DBs should only be counted once."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_sessions_table(db_path)
+
+            # Both conflicts have the same missing session
+            for name in [
+                "bloon (alex's conflicted copy 2026-03-28).db",
+                "bloon (alex's conflicted copy 2026-03-30).db",
+            ]:
+                conflict_path = _create_conflict_db(
+                    tmpdir, name,
+                    [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+                )
+                _add_sessions_table(conflict_path, sessions=[
+                    {"id": "sess-dup", "task_id": "tp-1", "started_at": "2026-03-28T09:00:00"},
+                ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["sessions_recovered"] == 1
+
+
+class TestAttachmentGaps:
+    """Test attachment gap warnings."""
+
+    def test_attachment_gap_warning(self):
+        """Conflict DB with more attachments than canonical should warn."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_task_attachments_table(db_path, count=2)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_task_attachments_table(conflict_path, count=5)
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            assert "Attachment warnings:" in result.output
+            assert "5 attachments" in result.output
+
+    def test_attachment_gap_json_output(self):
+        """JSON output should include attachment_warnings list."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_task_attachments_table(db_path, count=1)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_task_attachments_table(conflict_path, count=3)
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert len(data["attachment_warnings"]) == 1
+            assert data["attachment_warnings"][0]["conflict_count"] == 3
+            assert data["attachment_warnings"][0]["canonical_count"] == 1
+
+    def test_no_attachment_gap_when_equal(self):
+        """No warning when conflict has same or fewer attachments."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_task_attachments_table(db_path, count=3)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_task_attachments_table(conflict_path, count=2)
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert len(data["attachment_warnings"]) == 0
+
+
+class TestDryRunNewChecks:
+    """Test dry-run mode for the new reconciliation checks."""
+
+    def test_dry_run_shows_rollbacks_without_fixing(self):
+        """Dry run should report rollbacks but not apply fixes."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+
+            _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{
+                    "id": "tp-1", "title": "Task 1",
+                    "project": "test-project", "status": "done",
+                    "completed_at": "2026-03-30T14:00:00",
+                }],
+            )
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--dry-run", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            assert "Would fix 1 rollback" in result.output
+
+            # Verify canonical task is still open
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = 'tp-1'"
+            ).fetchone()
+            conn.close()
+            assert row["status"] == "open"
+
+    def test_dry_run_shows_sessions_without_recovering(self):
+        """Dry run should report missing sessions but not insert them."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_sessions_table(db_path)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
+            )
+            _add_sessions_table(conflict_path, sessions=[
+                {"id": "sess-dry", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+            ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--dry-run", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            assert "Would recover 1 session" in result.output
+
+            # Verify session was NOT inserted
+            conn = get_connection(db_path)
+            row = conn.execute(
+                "SELECT id FROM sessions WHERE id = 'sess-dry'"
+            ).fetchone()
+            conn.close()
+            assert row is None
+
+    def test_dry_run_json_includes_new_fields(self):
+        """Dry run JSON output should include new reconciliation fields."""
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = _setup_canonical(tmpdir, tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+            ])
+            _add_sessions_table(db_path)
+
+            conflict_path = _create_conflict_db(
+                tmpdir,
+                "bloon (conflicted copy 2026-03-30).db",
+                [
+                    {
+                        "id": "tp-1", "title": "Task 1",
+                        "project": "test-project", "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                    },
+                ],
+            )
+            _add_sessions_table(conflict_path, sessions=[
+                {"id": "sess-dry2", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+            ])
+
+            env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(
+                main,
+                ["merge-conflicts", "--dry-run", "--json", "--no-archive", "--no-cleanup"],
+                env=env,
+            )
+            assert result.exit_code == 0
+            data = json.loads(result.output)
+            assert data["status"] == "dry_run"
+            assert data["status_rollbacks_fixed"] == 1
+            assert data["sessions_recovered"] == 1
+            assert "attachment_warnings" in data
