@@ -81,32 +81,65 @@ See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full philosophy.
 
 ## Installation
 
-```bash
-# Using uv (recommended)
-uv tool install bloon
+Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
-# From source
+Bloon is not yet published on PyPI. Install from source:
+
+```bash
 git clone https://github.com/banagale/bloon.git
 cd bloon
 uv tool install -e .
+bloon --version
 ```
 
-## Quick Start
+The `uv tool install -e .` command creates a global `bloon` binary on your PATH that always tracks the cloned source. Pull the repo to update.
+
+## First-Time Setup
+
+The full first-time flow, from clone to AI-integrated workflow on an existing project:
 
 ```bash
-# Register a project
-bloon project add myproject --prefix mp
+# 1. Install the CLI (see Installation above)
+git clone https://github.com/banagale/bloon.git ~/code/bloon
+cd ~/code/bloon
+uv tool install -e .
 
-# Add tasks
-bloon add myproject "Implement login flow" --priority 1
-bloon add myproject "Add tests" --parent mp-1
+# 2. (Optional) Install Claude Code hooks for session tracking + status line
+bloon hooks install                 # Global, recommended
+bloon hooks install --git           # Also install git post-commit hook
 
-# See what's ready to work on
+# 3. (Optional) Link the bloon skill so Claude Code recognizes natural-language requests
+mkdir -p ~/.claude/skills
+ln -s ~/code/bloon/skills/bloon ~/.claude/skills/bloon
+
+# 4. Initialize bloon inside an existing project
+cd ~/code/your-project
+bloon init                          # Creates project-config.yaml, registers project
+
+# 5. Start adding tasks (project is auto-detected from cwd)
+bloon add "Implement login flow" --priority 1
+bloon add "Add tests" --parent <task-id>
+
+# 6. See what's ready to work on
 bloon ready
 
-# Complete a task (auto-captures git context)
-bloon done mp-1 --note "Shipped in PR #42"
+# 7. Complete a task (auto-captures git commit + branch)
+bloon done <task-id> --note "Shipped in PR #42"
 ```
+
+`bloon init` is the recommended entry point for any existing project. It auto-detects the repo name, suggests a task prefix, and writes a `project-config.yaml` you can commit alongside the rest of the repo. If the project is already tracked in Linear or GitHub Issues, `bloon init` will offer to create shadow tasks for assigned issues.
+
+## Quick Start (already installed)
+
+```bash
+# Inside an existing project directory
+bloon init                          # Register the project (one-time)
+bloon add "Implement login flow" --priority 1
+bloon ready
+bloon done <task-id> --note "Shipped in PR #42"
+```
+
+To register a project without `bloon init`, use `bloon project add NAME --prefix XX` and then `cd` into the directory before running task commands.
 
 ## Commands
 
@@ -327,7 +360,7 @@ bloon hooks install
 
 # Link the skill for natural language
 mkdir -p ~/.claude/skills
-ln -s /path/to/bloon/skill ~/.claude/skills/bloon
+ln -s /path/to/bloon/skills/bloon ~/.claude/skills/bloon
 ```
 
 **Hooks provide:**
@@ -391,6 +424,4 @@ uv run ruff check --fix src/  # Auto-fix what's possible
 ## License
 
 MIT
-
-# test
 
