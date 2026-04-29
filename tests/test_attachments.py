@@ -134,8 +134,8 @@ def test_attach_tiny_inline_file_skips_compression():
         assert get_attachment_content(conn, file_hash, db_path) == data
 
 
-def test_attach_inline_file_skips_non_beneficial_compression():
-    """Inline files should stay raw when zstd would make storage larger."""
+def test_attach_inline_file_compresses_at_threshold_even_if_larger():
+    """Inline files at or above 256 bytes should use zstd per schema contract."""
     import random
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -152,8 +152,8 @@ def test_attach_inline_file_skips_non_beneficial_compression():
 
         attachment = get_attachment(conn, file_hash)
         assert attachment is not None
-        assert attachment["compression"] == "none"
-        assert attachment["content"] == data
+        assert attachment["compression"] == "zstd"
+        assert len(attachment["content"]) > len(data)
         assert attachment["size"] == len(data)
         assert get_attachment_content(conn, file_hash, db_path) == data
 

@@ -1144,9 +1144,8 @@ User: bloon attach bl-a1b2 ~/Downloads/receipt.pdf
    → No: Continue to step 3
 3. Store file:
    - If size < 512KB: Store bytes in `content` column. If size >= 256 bytes,
-     attempt zstd level 3 compression and store compressed bytes only when
-     they are smaller than the original; otherwise store raw bytes with
-     `compression='none'`.
+     compress the stored bytes with zstd level 3 and set `compression='zstd'`;
+     otherwise store raw bytes with `compression='none'`.
    - If size >= 512KB:
      a. Write to files/<hash>.tmp.<pid> (temporary file)
      b. Stream copy content (chunked)
@@ -1404,11 +1403,10 @@ bloon attachment migrate-compress
 ```
 
 The command walks rows where `compression='none'`, `content IS NOT NULL`, and
-`size >= 256`, attempts zstd level 3 compression, and updates only rows whose
-compressed representation is smaller than the original. It leaves the hash and
-`size` as the original uncompressed values. It is idempotent and safe to re-run.
-After compressing at least one row, it runs `VACUUM` so SQLite releases freed
-pages and the database file shrinks on disk.
+`size >= 256`, compresses stored content with zstd level 3, and leaves the hash
+and `size` as the original uncompressed values. It is idempotent and safe to
+re-run. After compressing at least one row, it runs `VACUUM` so SQLite releases
+freed pages and the database file shrinks on disk.
 
 ### Garbage Collection
 
@@ -2043,7 +2041,7 @@ Bloon doesn't validate or fetch refs. It just stores them. This keeps bloon simp
 
 ### Why hybrid attachment storage?
 
-Attachments use a hybrid approach: small files (< 512KB) in SQLite BLOBs, larger files in a managed directory. Inline BLOBs at or above 256 bytes are compressed with zstd level 3 only when the compressed representation is smaller than the original.
+Attachments use a hybrid approach: small files (< 512KB) in SQLite BLOBs, larger files in a managed directory. Inline BLOBs at or above 256 bytes are compressed with zstd level 3 before storage.
 
 **Why not all in DB?**
 - Large files bloat the database

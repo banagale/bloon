@@ -2590,8 +2590,6 @@ def _compress_attachment_content(
 
     zstd = _get_zstandard()
     compressed = zstd.ZstdCompressor(level=level).compress(data)
-    if len(compressed) >= len(data):
-        return data, "none"
     return compressed, "zstd"
 
 
