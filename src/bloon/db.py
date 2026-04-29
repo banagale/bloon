@@ -6,8 +6,7 @@ import sqlite3
 import warnings
 from datetime import datetime
 from pathlib import Path
-from types import ModuleType
-from typing import Literal
+from typing import Literal, Protocol, cast
 
 # Schema version - increment when schema changes
 SCHEMA_VERSION = 19
@@ -22,6 +21,19 @@ ATTACHMENT_THRESHOLD = 524288
 ATTACHMENT_COMPRESSION_THRESHOLD = 256
 ATTACHMENT_ZSTD_LEVEL = 3
 AttachmentCompression = Literal["none", "zstd"]
+
+
+class _ZstdCompressor(Protocol):
+    def compress(self, data: bytes) -> bytes: ...
+
+
+class _ZstdDecompressor(Protocol):
+    def decompress(self, data: bytes, max_output_size: int = 0) -> bytes: ...
+
+
+class _ZstandardModule(Protocol):
+    def ZstdCompressor(self, level: int = 3) -> _ZstdCompressor: ...
+    def ZstdDecompressor(self) -> _ZstdDecompressor: ...
 
 # =============================================================================
 # Event type constants for unified task_activity table
@@ -2556,7 +2568,7 @@ def attachment_exists(conn: sqlite3.Connection, file_hash: str) -> bool:
     return cursor.fetchone() is not None
 
 
-def _get_zstandard() -> ModuleType:
+def _get_zstandard() -> _ZstandardModule:
     """Import zstandard lazily so startup errors stay tied to attachment use."""
     try:
         import zstandard as zstd
@@ -2564,7 +2576,7 @@ def _get_zstandard() -> ModuleType:
         raise RuntimeError(
             "zstandard is required for attachment compression; reinstall bloon"
         ) from e
-    return zstd
+    return cast(_ZstandardModule, zstd)
 
 
 def _compress_attachment_content(
@@ -2583,13 +2595,33 @@ def _compress_attachment_content(
     return compressed, "zstd"
 
 
-def _decompress_attachment_content(data: bytes, compression: str | None) -> bytes:
+def _decompress_attachment_content(
+    data: bytes,
+    compression: str | None,
+    expected_size: int | None = None,
+) -> bytes:
     """Decode attachment content from its stored representation."""
     if compression in (None, "", "none"):
+        if expected_size is not None and len(data) != expected_size:
+            raise ValueError(
+                f"Attachment content is {len(data)} bytes; expected {expected_size}"
+            )
         return data
     if compression == "zstd":
         zstd = _get_zstandard()
-        return zstd.ZstdDecompressor().decompress(data)
+        if expected_size is None:
+            decoded = zstd.ZstdDecompressor().decompress(data)
+        else:
+            decoded = zstd.ZstdDecompressor().decompress(
+                data,
+                max_output_size=expected_size,
+            )
+            if len(decoded) != expected_size:
+                raise ValueError(
+                    f"Attachment decompressed to {len(decoded)} bytes; "
+                    f"expected {expected_size}"
+                )
+        return decoded
     raise ValueError(f"Unsupported attachment compression: {compression}")
 
 
@@ -2772,6 +2804,7 @@ def get_attachment_content(
         return _decompress_attachment_content(
             attachment["content"],
             attachment.get("compression", "none"),
+            attachment.get("size"),
         )
 
     # External file

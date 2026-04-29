@@ -518,6 +518,32 @@ def test_migrate_compress_attachments_is_idempotent():
         assert second["compressed"] == 0
 
 
+def test_compressed_attachment_read_rejects_size_mismatch():
+    """Compressed rows should decode only to the recorded original size."""
+    import zstandard as zstd
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"stored attachment content\n" * 50
+        compressed = zstd.ZstdCompressor(level=3).compress(data)
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, compressed, len(data) + 1, "zstd"),
+        )
+        conn.commit()
+
+        try:
+            get_attachment_content(conn, file_hash, db_path)
+        except ValueError as e:
+            assert "expected" in str(e)
+        else:
+            raise AssertionError("expected size mismatch to raise ValueError")
+
+
 def test_link_attachment_upsert():
     """Re-linking same attachment should update metadata."""
     with tempfile.TemporaryDirectory() as tmpdir:
