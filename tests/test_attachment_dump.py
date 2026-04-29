@@ -143,6 +143,32 @@ def test_dump_over_budget_truncation():
         assert a_count <= 500
 
 
+def test_dump_reads_compressed_inline_attachment():
+    """Dump should inject decompressed text for zstd-compressed inline blobs."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Compressed dump test")
+
+        payload = "compressed dump context line\n" * 40
+        briefing = Path(tmpdir) / "brief.md"
+        briefing.write_text(payload)
+
+        result = runner.invoke(main, ["attachment", "add", task_id, str(briefing)])
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0, result.output
+        listed = json.loads(result.output)
+        assert listed[0]["compression"] == "zstd"
+
+        result = runner.invoke(main, ["attachment", "dump", task_id])
+        assert result.exit_code == 0, result.output
+        assert payload.strip() in result.output
+
+
 def test_dump_binary_filtered():
     """Binary attachments (e.g. PDF, PNG) are excluded from body injection."""
     runner = CliRunner()

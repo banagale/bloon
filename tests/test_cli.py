@@ -1049,7 +1049,7 @@ def test_fresh_install_schema_v16():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 18
+        assert version == 19
 
         # Check all tables exist
         cursor = conn.execute(

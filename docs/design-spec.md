@@ -1091,6 +1091,7 @@ CREATE TABLE attachments (
     content BLOB,                    -- File bytes (NULL if stored externally)
     external_path TEXT,              -- Relative path in files/ dir (NULL if inline)
     size INTEGER NOT NULL,           -- File size in bytes
+    compression TEXT NOT NULL DEFAULT 'none',
     mime_type TEXT,                  -- MIME type (image/png, application/pdf, etc.)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     -- Enforce exactly one storage mode: either DB blob or external file
@@ -1099,6 +1100,8 @@ CREATE TABLE attachments (
         OR
         (content IS NULL AND external_path IS NOT NULL)
     ),
+    CHECK (compression IN ('none', 'zstd')),
+    CHECK (compression = 'none' OR content IS NOT NULL),
     CHECK (size >= 0),
     -- external_path must be valid SHA-256 hex (64 chars, no traversal)
     CHECK (external_path IS NULL OR (
@@ -1135,24 +1138,31 @@ CREATE INDEX idx_task_attachments_hash ON task_attachments(hash);
 ```
 User: bloon attach bl-a1b2 ~/Downloads/receipt.pdf
 
-1. Stream-read file, compute SHA-256 hash (chunked, not all in RAM)
+1. Stream-read file, compute SHA-256 hash of the original bytes (chunked, not all in RAM)
 2. Check if hash exists in attachments table
    → Yes: Skip to step 4 (deduplication)
    → No: Continue to step 3
 3. Store file:
-   - If size < 512KB: Store bytes in `content` column
+   - If size < 512KB: Store bytes in `content` column. If size >= 256 bytes,
+     compress the stored bytes with zstd level 3 and set `compression='zstd'`;
+     otherwise store raw bytes with `compression='none'`.
    - If size >= 512KB:
      a. Write to files/<hash>.tmp.<pid> (temporary file)
      b. Stream copy content (chunked)
      c. Rename to files/<hash> (atomic on same filesystem)
      d. Store hash as `external_path` (just the hash, no directory)
-   - Record size in attachments table
+   - Record original uncompressed size in attachments table
 4. Insert row into task_attachments (task_id, hash, label, original_name, mime_type)
 5. Update task's updated_at timestamp
 6. Handle dedupe race: if PK conflict on insert, treat as success
 
 Implementation notes:
 - Hash computation must be streaming (chunked reads) to handle large files
+- Hashes and `size` are based on original uncompressed bytes so dedupe identity
+  and user-visible file size do not change when inline BLOBs are compressed.
+- Attachment readers transparently decompress `compression='zstd'` rows before
+  returning bytes to `attachment show`, `attachment export`, `attachment dump`,
+  and other call sites.
 - External file writes use temp file + atomic rename to prevent corruption
 - If atomic rename fails (destination exists from race), delete temp file and proceed
   (content is identical by hash definition)
@@ -1192,6 +1202,10 @@ bloon attachment export a1b2c3d4 ~/Desktop/ --force      # Overwrite if exists
 
 # Output attachment content to stdout
 bloon attachment show a1b2c3d4
+
+# One-shot migration - compress existing inline blobs in place
+bloon attachment migrate-compress
+bloon attachment migrate-compress --json
 
 # Garbage collection - remove orphaned blobs
 bloon gc --attachments
@@ -1294,6 +1308,7 @@ Refs:
       "size": 245678,
       "mime_type": "application/pdf",
       "storage": "database",
+      "compression": "zstd",
       "status": "ok"
     }
   ],
@@ -1356,6 +1371,39 @@ if current_version < 6:
 
     conn.execute("UPDATE schema_version SET version = 6")
 ```
+
+### Migration (Schema v19)
+
+Schema v19 adds inline compression metadata to attachment BLOB storage:
+
+```sql
+ALTER TABLE attachments
+ADD COLUMN compression TEXT NOT NULL DEFAULT 'none';
+```
+
+Fresh databases include:
+
+```sql
+compression TEXT NOT NULL DEFAULT 'none',
+CHECK (compression IN ('none', 'zstd')),
+CHECK (compression = 'none' OR content IS NOT NULL)
+```
+
+`compression='none'` preserves compatibility for old rows and direct inserts
+that omit the column. `compression='zstd'` is only valid for inline `content`
+rows; external file attachments are not migrated or recompressed.
+
+Existing inline rows are migrated explicitly, not automatically during startup:
+
+```bash
+bloon attachment migrate-compress
+```
+
+The command walks rows where `compression='none'`, `content IS NOT NULL`, and
+`size >= 256`, compresses stored content with zstd level 3, and leaves the hash
+and `size` as the original uncompressed values. It is idempotent and safe to
+re-run. After compressing at least one row, it runs `VACUUM` so SQLite releases
+freed pages and the database file shrinks on disk.
 
 ### Garbage Collection
 
@@ -1990,7 +2038,7 @@ Bloon doesn't validate or fetch refs. It just stores them. This keeps bloon simp
 
 ### Why hybrid attachment storage?
 
-Attachments use a hybrid approach: small files (< 512KB) in SQLite BLOBs, larger files in a managed directory.
+Attachments use a hybrid approach: small files (< 512KB) in SQLite BLOBs, larger files in a managed directory. Inline BLOBs at or above 256 bytes are compressed with zstd level 3 before storage.
 
 **Why not all in DB?**
 - Large files bloat the database

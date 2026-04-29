@@ -8,12 +8,17 @@ from datetime import datetime
 from pathlib import Path
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 logger = logging.getLogger(__name__)
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
+
+# Inline attachment compression threshold. Tiny payloads are left raw because
+# zstd frame overhead can exceed savings.
+ATTACHMENT_COMPRESSION_THRESHOLD = 256
+ATTACHMENT_ZSTD_LEVEL = 3
 
 # =============================================================================
 # Event type constants for unified task_activity table
@@ -133,12 +138,15 @@ CREATE TABLE IF NOT EXISTS attachments (
     content BLOB,
     external_path TEXT,
     size INTEGER NOT NULL,
+    compression TEXT NOT NULL DEFAULT 'none',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     CHECK (
         (content IS NOT NULL AND external_path IS NULL)
         OR
         (content IS NULL AND external_path IS NOT NULL)
     ),
+    CHECK (compression IN ('none', 'zstd')),
+    CHECK (compression = 'none' OR content IS NOT NULL),
     CHECK (size >= 0),
     CHECK (external_path IS NULL OR (
         length(external_path) = 64 AND
@@ -624,6 +632,17 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         if "started_at" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN started_at DATETIME")
         conn.execute("UPDATE schema_version SET version = 18")
+
+    # Migration to v19: add inline attachment compression marker
+    if current_version < 19:
+        cursor = conn.execute("PRAGMA table_info(attachments)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if columns and "compression" not in columns:
+            conn.execute(
+                "ALTER TABLE attachments "
+                "ADD COLUMN compression TEXT NOT NULL DEFAULT 'none'"
+            )
+        conn.execute("UPDATE schema_version SET version = 19")
 
     conn.commit()
 
@@ -2534,6 +2553,41 @@ def attachment_exists(conn: sqlite3.Connection, file_hash: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def _get_zstandard():
+    """Import zstandard lazily so startup errors stay tied to attachment use."""
+    try:
+        import zstandard as zstd
+    except ImportError as e:
+        raise RuntimeError(
+            "zstandard is required for attachment compression; reinstall bloon"
+        ) from e
+    return zstd
+
+
+def _compress_attachment_content(
+    data: bytes,
+    min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
+    level: int = ATTACHMENT_ZSTD_LEVEL,
+) -> tuple[bytes, str]:
+    """Return bytes to store plus the compression marker."""
+    if len(data) < min_size:
+        return data, "none"
+
+    zstd = _get_zstandard()
+    compressed = zstd.ZstdCompressor(level=level).compress(data)
+    return compressed, "zstd"
+
+
+def _decompress_attachment_content(data: bytes, compression: str | None) -> bytes:
+    """Decode attachment content from its stored representation."""
+    if compression in (None, "", "none"):
+        return data
+    if compression == "zstd":
+        zstd = _get_zstandard()
+        return zstd.ZstdDecompressor().decompress(data)
+    raise ValueError(f"Unsupported attachment compression: {compression}")
+
+
 def add_attachment(
     conn: sqlite3.Connection,
     file_path: Path,
@@ -2571,9 +2625,10 @@ def add_attachment(
         # Store in database BLOB
         with open(file_path, "rb") as f:
             content = f.read()
+        stored_content, compression = _compress_attachment_content(content)
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
-            (file_hash, content, file_size),
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, stored_content, file_size, compression),
         )
     else:
         # Store in external files directory
@@ -2643,9 +2698,10 @@ def add_attachment_from_bytes(
     # Store based on size
     if file_size < threshold:
         # Store in database BLOB
+        stored_content, compression = _compress_attachment_content(data)
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
-            (file_hash, data, file_size),
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, stored_content, file_size, compression),
         )
     else:
         # Store in external files directory
@@ -2708,7 +2764,10 @@ def get_attachment_content(
         return None
 
     if attachment["content"] is not None:
-        return attachment["content"]
+        return _decompress_attachment_content(
+            attachment["content"],
+            attachment.get("compression", "none"),
+        )
 
     # External file
     files_dir = get_files_dir(db_path)
@@ -2791,7 +2850,8 @@ def get_task_attachments(
     """
     cursor = conn.execute(
         """
-        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        SELECT ta.*, a.size, a.content, a.external_path, a.compression,
+               a.created_at as attachment_created_at
         FROM task_attachments ta
         JOIN attachments a ON ta.hash = a.hash
         WHERE ta.task_id = ?
@@ -2835,7 +2895,8 @@ def get_all_attachments(
     """Get all attachments across all tasks."""
     cursor = conn.execute(
         """
-        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        SELECT ta.*, a.size, a.content, a.external_path, a.compression,
+               a.created_at as attachment_created_at
         FROM task_attachments ta
         JOIN attachments a ON ta.hash = a.hash
         ORDER BY ta.added_at DESC
@@ -2995,6 +3056,87 @@ def lookup_attachment_by_task_and_filename(
     else:
         names = [r["filename"] for r in rows]
         return None, f"'{filename_pattern}' matches {len(rows)} attachments: {', '.join(names)}"
+
+
+def migrate_compress_attachments(
+    conn: sqlite3.Connection,
+    min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
+    level: int = ATTACHMENT_ZSTD_LEVEL,
+) -> dict:
+    """Compress eligible inline attachment blobs in place.
+
+    The content hash remains the hash of the original uncompressed bytes, so
+    deduplication semantics do not change. The attachment ``size`` column also
+    remains the original byte size exposed to callers.
+    """
+    rows = conn.execute(
+        """
+        SELECT hash, content, size
+        FROM attachments
+        WHERE compression = 'none'
+          AND content IS NOT NULL
+          AND size >= ?
+        ORDER BY created_at ASC, hash ASC
+        """,
+        (min_size,),
+    ).fetchall()
+
+    stats = {
+        "candidates": len(rows),
+        "compressed": 0,
+        "original_bytes": 0,
+        "stored_bytes_before": 0,
+        "stored_bytes_after": 0,
+        "saved_bytes": 0,
+    }
+
+    if not rows:
+        return stats
+
+    started = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started = True
+
+    try:
+        for row in rows:
+            content = bytes(row["content"])
+            compressed, compression = _compress_attachment_content(
+                content,
+                min_size=min_size,
+                level=level,
+            )
+            if compression != "zstd":
+                continue
+
+            conn.execute(
+                "UPDATE attachments SET content = ?, compression = 'zstd' WHERE hash = ?",
+                (compressed, row["hash"]),
+            )
+            stats["compressed"] += 1
+            stats["original_bytes"] += row["size"]
+            stats["stored_bytes_before"] += len(content)
+            stats["stored_bytes_after"] += len(compressed)
+
+        stats["saved_bytes"] = stats["stored_bytes_before"] - stats["stored_bytes_after"]
+
+        fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_violations:
+            raise ValueError(
+                f"foreign key check failed after attachment compression: "
+                f"{len(fk_violations)} violation(s)"
+            )
+
+        if started:
+            conn.commit()
+            if stats["compressed"] > 0:
+                conn.execute("VACUUM")
+    except Exception:
+        if started:
+            conn.rollback()
+        raise
+
+    return stats
 
 
 def verify_attachments(
