@@ -4,6 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
@@ -536,12 +537,27 @@ def test_compressed_attachment_read_rejects_size_mismatch():
         )
         conn.commit()
 
-        try:
+        with pytest.raises(ValueError, match="expected"):
             get_attachment_content(conn, file_hash, db_path)
-        except ValueError as e:
-            assert "expected" in str(e)
-        else:
-            raise AssertionError("expected size mismatch to raise ValueError")
+
+
+def test_raw_inline_attachment_read_rejects_size_mismatch():
+    """Raw inline rows should also match the recorded original size."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"raw attachment content"
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, data, len(data) + 1, "none"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="expected"):
+            get_attachment_content(conn, file_hash, db_path)
 
 
 def test_link_attachment_upsert():
