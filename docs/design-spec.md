@@ -1392,6 +1392,9 @@ CHECK (compression = 'none' OR content IS NOT NULL)
 `compression='none'` preserves compatibility for old rows and direct inserts
 that omit the column. `compression='zstd'` is only valid for inline `content`
 rows; external file attachments are not migrated or recompressed.
+SQLite cannot add the new `CHECK` constraints with `ALTER TABLE`, so v19
+migrated databases rely on application write paths for marker validity; fresh
+databases enforce the constraints at the table level.
 
 Existing inline rows are migrated explicitly, not automatically during startup:
 

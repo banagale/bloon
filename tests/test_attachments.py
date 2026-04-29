@@ -133,6 +133,30 @@ def test_attach_tiny_inline_file_skips_compression():
         assert get_attachment_content(conn, file_hash, db_path) == data
 
 
+def test_attach_inline_file_skips_non_beneficial_compression():
+    """Inline files should stay raw when zstd would make storage larger."""
+    import random
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        rng = random.Random(123)
+        data = bytes(rng.randrange(256) for _ in range(1024))
+        file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert file_size == len(data)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "none"
+        assert attachment["content"] == data
+        assert attachment["size"] == len(data)
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+
 def test_attach_large_file_stored_externally():
     """Files >= 512KB should be stored in files/ directory."""
     with tempfile.TemporaryDirectory() as tmpdir:

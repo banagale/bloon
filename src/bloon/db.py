@@ -6,6 +6,8 @@ import sqlite3
 import warnings
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
+from typing import Literal
 
 # Schema version - increment when schema changes
 SCHEMA_VERSION = 19
@@ -19,6 +21,7 @@ ATTACHMENT_THRESHOLD = 524288
 # zstd frame overhead can exceed savings.
 ATTACHMENT_COMPRESSION_THRESHOLD = 256
 ATTACHMENT_ZSTD_LEVEL = 3
+AttachmentCompression = Literal["none", "zstd"]
 
 # =============================================================================
 # Event type constants for unified task_activity table
@@ -2553,7 +2556,7 @@ def attachment_exists(conn: sqlite3.Connection, file_hash: str) -> bool:
     return cursor.fetchone() is not None
 
 
-def _get_zstandard():
+def _get_zstandard() -> ModuleType:
     """Import zstandard lazily so startup errors stay tied to attachment use."""
     try:
         import zstandard as zstd
@@ -2568,13 +2571,15 @@ def _compress_attachment_content(
     data: bytes,
     min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
     level: int = ATTACHMENT_ZSTD_LEVEL,
-) -> tuple[bytes, str]:
+) -> tuple[bytes, AttachmentCompression]:
     """Return bytes to store plus the compression marker."""
     if len(data) < min_size:
         return data, "none"
 
     zstd = _get_zstandard()
     compressed = zstd.ZstdCompressor(level=level).compress(data)
+    if len(compressed) >= len(data):
+        return data, "none"
     return compressed, "zstd"
 
 
@@ -3062,7 +3067,7 @@ def migrate_compress_attachments(
     conn: sqlite3.Connection,
     min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
     level: int = ATTACHMENT_ZSTD_LEVEL,
-) -> dict:
+) -> dict[str, int]:
     """Compress eligible inline attachment blobs in place.
 
     The content hash remains the hash of the original uncompressed bytes, so
@@ -3130,7 +3135,14 @@ def migrate_compress_attachments(
         if started:
             conn.commit()
             if stats["compressed"] > 0:
-                conn.execute("VACUUM")
+                try:
+                    conn.execute("VACUUM")
+                except sqlite3.Error:
+                    logger.warning(
+                        "VACUUM failed after attachment compression; "
+                        "compressed attachments were already committed",
+                        exc_info=True,
+                    )
     except Exception:
         if started:
             conn.rollback()
