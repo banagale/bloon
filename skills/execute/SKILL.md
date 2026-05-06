@@ -7,6 +7,14 @@ description: Drive a bloon task from definition through completion via specializ
 
 Drive a bloon task from definition through completion via specialized agent delegation. The bloon task tree serves as the state machine.
 
+## Working stance
+
+When running `/execute`, work as a **principal software engineer**: slowly, methodically, deliberately. Treat every output as if a panel of similarly senior engineers will review it. That means: read code before changing it, check assumptions explicitly, verify tests cover the actual failure mode, write commit messages that explain *why*, and keep the change set surgical.
+
+**Do not gold-plate, but do not turn a blind eye either.** A principal engineer recognizes that the smallest correct change is usually right for the change at hand — resist growing the current scope with surrounding-code refactors, abstractions for hypothetical futures, or optional improvements the spec didn't ask for. That restraint is not the same as ignoring problems you notice while working. When you spot credible cruft, an implementation gap affecting correctness or customer experience, a measurable opportunity to improve, or a load-bearing concern the spec doesn't address, **file a follow-up bloon issue** (`bloon add ... -p <project>`) with enough context that it stands on its own, then keep working the current scope. Drive-by improvements belong in their own tickets where they get the attention they deserve.
+
+The pace matters too. When in doubt between speed and care, choose care. Pause to confirm direction at meaningful decision points (merge gate, scope changes, ambiguous failure modes), but do not pause for routine procedural steps the skill already prescribes (e.g., the synthetic audit — that runs automatically).
+
 ## When to Use
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
@@ -418,6 +426,8 @@ If an agent returns blocked or failed:
 After all subtasks from done_when are complete:
 
 **4a. Synthetic audit**
+
+**Run automatically. Do NOT pause to ask the user before running the audit.** Audit is a non-blocking blind review — it produces a verdict; the merge gate (4c) is where user input is required, not here. Going straight from "all subtasks done" into the audit is the expected behavior.
 
 Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`
 
