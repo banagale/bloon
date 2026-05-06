@@ -55,7 +55,7 @@ from bloon.db import (
     add_comment,
     add_link,
     add_ref,
-    create_task,
+    create_task_with_next_id,
     delete_task,
     find_next_focus_task,
     get_activity,
@@ -63,7 +63,6 @@ from bloon.db import (
     get_comments,
     get_expectations,
     get_links,
-    get_next_task_id,
     get_project,
     get_ready_tasks,
     get_refs,
@@ -440,11 +439,8 @@ def add(
         if needs_pr:
             expectations["needs_pr"] = True
 
-    # Generate sequential ID for project
-    task_id = get_next_task_id(conn, project)
-    task = create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=title,
         project=project,
         priority=priority,
@@ -460,6 +456,7 @@ def add(
         created_in_session=created_in_session,
         expectations=expectations,
     )
+    task_id = task["id"]
 
     # Add refs
     for ref_str in refs:
@@ -580,11 +577,8 @@ def bulk_add(project, prefix, json_output):
             # Capture which session created this task (for Total Recall provenance)
             created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
-            # Create task with sequential ID
-            task_id = get_next_task_id(conn, project)
-            create_task(
+            task = create_task_with_next_id(
                 conn,
-                id=task_id,
                 title=title,
                 project=project,
                 priority=priority,
@@ -599,7 +593,7 @@ def bulk_add(project, prefix, json_output):
                 session_source=session_source,
                 created_in_session=created_in_session,
             )
-            created_ids.append(task_id)
+            created_ids.append(task["id"])
 
         except Exception as e:
             failed.append((i, str(e)))
@@ -3155,10 +3149,8 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 delete_task(conn, s["id"])
 
         for item in items:
-            new_id = get_next_task_id(conn, project)
-            create_task(
+            created = create_task_with_next_id(
                 conn,
-                id=new_id,
                 title=item["title"],
                 project=project,
                 priority=task.get("priority", 2),
@@ -3166,7 +3158,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 description=item.get("description"),
                 created_in_session=session_id,
             )
-            created_ids.append(new_id)
+            created_ids.append(created["id"])
 
         # Auto-create closing subtasks. Source of truth is
         # `task.decompose.closing_subtasks` in project-config.yaml; if
@@ -3187,17 +3179,15 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             prefix = title.split(":")[0] + ":"
             if any(t.startswith(prefix) for t in existing_titles):
                 continue
-            closing_id = get_next_task_id(conn, project)
-            create_task(
+            created = create_task_with_next_id(
                 conn,
-                id=closing_id,
                 title=title,
                 project=project,
                 priority=task.get("priority", 2),
                 parent_id=task_id,
                 created_in_session=session_id,
             )
-            created_ids.append(closing_id)
+            created_ids.append(created["id"])
             existing_titles.add(title)
 
         output["created"] = created_ids
@@ -4388,11 +4378,8 @@ def shadow(
     # Capture which session created this task (for Total Recall provenance)
     created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
-    # Generate sequential ID for project
-    task_id = get_next_task_id(conn, project)
-    task = create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=title,
         project=project,
         priority=priority,
@@ -4402,6 +4389,7 @@ def shadow(
         session_source=session_source,
         created_in_session=created_in_session,
     )
+    task_id = task["id"]
 
     # Add linear ref
     add_ref(conn, task_id, "linear", linear_id)
@@ -4554,17 +4542,15 @@ def sync(project, status_opt, create, json_output):
             if create:
                 console.print()
                 for issue in unshadowed_result.issues:
-                    # Create shadow in transaction
-                    task_id = get_next_task_id(conn, project)
                     title = f"Shadow: {issue.title}"
-                    create_task(
+                    task = create_task_with_next_id(
                         conn,
-                        id=task_id,
                         title=title,
                         project=project,
                         priority=get_default_priority(),
                         owner=get_default_owner(),
                     )
+                    task_id = task["id"]
                     add_ref(conn, task_id, pm_config.pm_type, issue.id)
                     conn.commit()  # Commit each shadow creation
                     console.print(f"  [green]Created {task_id}[/green] → {issue.id}")

@@ -12,6 +12,11 @@ bloon (User's laptop's conflicted copy).db    <-- snapshot from machine B
 
 Each conflict copy is a valid, self-contained SQLite database representing the state of `bloon.db` at the moment that machine last wrote to it. The canonical `bloon.db` is whichever version Dropbox "won" the race with.
 
+Inline attachment compression reduces how much attachment data sits inside the
+SQLite file and shortens Dropbox upload windows, but it does not remove the
+single-writer constraint. Conflict copies are still full SQLite snapshots, and
+this reconciliation process remains table/count based.
+
 ### What Can Go Wrong
 
 The canonical `bloon.db` usually has the most data (it received later writes), but conflict copies may contain:

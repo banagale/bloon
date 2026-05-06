@@ -32,6 +32,7 @@ from bloon.db import (
     link_attachment,
     lookup_attachment_by_prefix,
     lookup_attachment_by_task_and_filename,
+    migrate_compress_attachments,
     unlink_attachment,
 )
 
@@ -250,6 +251,7 @@ def attachment_list(task_id, json_output, show_all, short):
                 "size": a["size"],
                 "mime_type": a.get("mime_type"),
                 "storage": a.get("storage", "unknown"),
+                "compression": a.get("compression", "none"),
                 "status": a.get("status", "unknown"),
                 "added_at": a.get("added_at"),
                 "task_id": a.get("task_id"),
@@ -490,6 +492,30 @@ def attachment_show(identifier, filename):
 
     # Write to stdout (binary mode)
     sys.stdout.buffer.write(content)
+
+
+@attachment.command("migrate-compress")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def attachment_migrate_compress(json_output: bool) -> None:
+    """Compress existing inline attachment blobs in place.
+
+    This is idempotent: already-compressed attachments and tiny attachments
+    below the compression threshold are skipped.
+    """
+    conn = get_db()
+    stats = migrate_compress_attachments(conn)
+
+    if json_output:
+        click.echo(json.dumps(stats, indent=2))
+        return
+
+    saved = format_size(stats["saved_bytes"])
+    before = format_size(stats["stored_bytes_before"])
+    after = format_size(stats["stored_bytes_after"])
+    console.print(
+        f"Compressed [green]{stats['compressed']}[/green] attachment(s) "
+        f"from {before} to {after} (saved {saved})"
+    )
 
 
 def _is_text_like(filename: str | None, mime_type: str | None) -> bool:

@@ -4,10 +4,13 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    ATTACHMENT_COMPRESSION_THRESHOLD,
+    ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
     attachment_exists,
@@ -26,9 +29,9 @@ from bloon.db import (
     init_db,
     link_attachment,
     lookup_attachment_by_prefix,
+    migrate_compress_attachments,
     unlink_attachment,
     verify_attachments,
-    ATTACHMENT_THRESHOLD,
 )
 
 
@@ -91,6 +94,68 @@ def test_attach_small_file_stored_in_db():
         assert attachment["content"] is not None
         assert attachment["external_path"] is None
         assert attachment["size"] == 100
+
+
+def test_attach_inline_file_is_compressed_and_reads_back():
+    """Inline files at or above 256 bytes should be zstd-compressed transparently."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"compressible text payload\n" * 100
+        file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert file_size == len(data)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert len(attachment["content"]) < len(data)
+        assert attachment["size"] == len(data)
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+
+def test_attach_tiny_inline_file_skips_compression():
+    """Tiny inline files should remain raw to avoid zstd frame overhead."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"x" * (ATTACHMENT_COMPRESSION_THRESHOLD - 1)
+        file_hash, _, _ = add_attachment_from_bytes(conn, data, db_path)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "none"
+        assert attachment["content"] == data
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+
+def test_attach_inline_file_compresses_at_threshold_even_if_larger():
+    """Inline files at or above 256 bytes should use zstd per schema contract."""
+    import random
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        rng = random.Random(123)
+        data = bytes(rng.randrange(256) for _ in range(1024))
+        file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert file_size == len(data)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert len(attachment["content"]) > len(data)
+        assert attachment["size"] == len(data)
+        assert get_attachment_content(conn, file_hash, db_path) == data
 
 
 def test_attach_large_file_stored_externally():
@@ -424,6 +489,77 @@ def test_attachment_from_bytes():
         assert content == data
 
 
+def test_migrate_compress_attachments_is_idempotent():
+    """Existing uncompressed inline rows should compress once and stay readable."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"legacy inline content\n" * 100
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, data, len(data)),
+        )
+        conn.commit()
+
+        first = migrate_compress_attachments(conn)
+        attachment = get_attachment(conn, file_hash)
+
+        assert first["candidates"] == 1
+        assert first["compressed"] == 1
+        assert first["saved_bytes"] > 0
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+        second = migrate_compress_attachments(conn)
+        assert second["candidates"] == 0
+        assert second["compressed"] == 0
+
+
+def test_compressed_attachment_read_rejects_size_mismatch():
+    """Compressed rows should decode only to the recorded original size."""
+    import zstandard as zstd
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"stored attachment content\n" * 50
+        compressed = zstd.ZstdCompressor(level=3).compress(data)
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, compressed, len(data) + 1, "zstd"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="expected"):
+            get_attachment_content(conn, file_hash, db_path)
+
+
+def test_raw_inline_attachment_read_rejects_size_mismatch():
+    """Raw inline rows should also match the recorded original size."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"raw attachment content"
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, data, len(data) + 1, "none"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="expected"):
+            get_attachment_content(conn, file_hash, db_path)
+
+
 def test_link_attachment_upsert():
     """Re-linking same attachment should update metadata."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -610,6 +746,38 @@ def test_cli_attachments_json():
         assert len(data) == 1
         assert data[0]["filename"] == "json.txt"
         assert data[0]["status"] == "ok"
+        assert data[0]["compression"] == "none"
+
+
+def test_cli_attachment_migrate_compress_json():
+    """The migrate-compress CLI should compress legacy inline rows."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        conn = get_connection(db_path)
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Migration CLI task", "test")
+
+        data = b"legacy cli migration content\n" * 100
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, data, len(data)),
+        )
+        link_attachment(conn, "te-1", file_hash, filename="legacy.md")
+
+        result = runner.invoke(main, ["attachment", "migrate-compress", "--json"])
+        assert result.exit_code == 0, result.output
+        stats = json.loads(result.output)
+        assert stats["compressed"] == 1
+        assert stats["saved_bytes"] > 0
+
+        result = runner.invoke(main, ["attachment", "show", "te-1", "legacy.md"])
+        assert result.exit_code == 0, result.output
+        assert result.output.encode() == data
 
 
 def test_cli_attachments_all():
