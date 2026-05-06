@@ -990,7 +990,7 @@ def get_recent_activity(
 
 # Task CRUD operations
 
-def create_task(
+def _insert_task_row(
     conn: sqlite3.Connection,
     id: str,
     title: str,
@@ -1009,8 +1009,8 @@ def create_task(
     session_source: str | None = None,
     created_in_session: str | None = None,
     expectations: dict | None = None,
-) -> dict:
-    """Create a new task."""
+) -> None:
+    """Insert a task row without committing."""
     import json as json_module
 
     now = datetime.now().isoformat()
@@ -1031,6 +1031,55 @@ def create_task(
             blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations_json, now, now, started_at,
         ),
+    )
+
+
+def create_task(
+    conn: sqlite3.Connection,
+    id: str,
+    title: str,
+    project: str,
+    status: str = "open",
+    priority: int = 2,
+    due: str | None = None,
+    defer: str | None = None,
+    owner: str | None = None,
+    tags: str | None = None,
+    blocked_by: str | None = None,
+    parent_id: str | None = None,
+    description: str | None = None,
+    done_when: str | None = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
+    created_in_session: str | None = None,
+    expectations: dict | None = None,
+) -> dict:
+    """Create a new task with an explicit ID.
+
+    Normal user-facing creation paths should use create_task_with_next_id()
+    so friendly-ID allocation and task insertion are serialized together.
+    This explicit-ID helper remains for tests, imports, migrations, and repair
+    flows that already own identity assignment.
+    """
+    _insert_task_row(
+        conn,
+        id=id,
+        title=title,
+        project=project,
+        status=status,
+        priority=priority,
+        due=due,
+        defer=defer,
+        owner=owner,
+        tags=tags,
+        blocked_by=blocked_by,
+        parent_id=parent_id,
+        description=description,
+        done_when=done_when,
+        session_id=session_id,
+        session_source=session_source,
+        created_in_session=created_in_session,
+        expectations=expectations,
     )
     conn.commit()
 
@@ -1682,12 +1731,8 @@ def update_project_path(
     return cursor.rowcount > 0
 
 
-def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
-    """Get next task ID for a project and increment the counter atomically.
-
-    Skips over IDs that already exist (from sync conflicts, manual inserts, etc.)
-    and auto-repairs the counter if it falls behind the actual max ID.
-    """
+def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
+    """Allocate the next friendly task ID without committing."""
     project = get_project(conn, project_name)
     if not project:
         raise ValueError(f"Project {project_name} not registered")
@@ -1714,9 +1759,97 @@ def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
         "UPDATE projects SET next_seq = ? WHERE name = ?",
         (seq + 1, project_name),
     )
-    conn.commit()
 
     return task_id
+
+
+def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
+    """Get and reserve the next task ID for explicit legacy callers.
+
+    New task-creation paths should use create_task_with_next_id() so ID
+    allocation and task insertion happen under one serialized transaction.
+    This helper still commits the counter reservation for legacy migration and
+    repair flows that need an ID before updating existing rows.
+    """
+    task_id = _allocate_next_task_id(conn, project_name)
+    conn.commit()
+    return task_id
+
+
+def create_task_with_next_id(
+    conn: sqlite3.Connection,
+    title: str,
+    project: str,
+    status: str = "open",
+    priority: int = 2,
+    due: str | None = None,
+    defer: str | None = None,
+    owner: str | None = None,
+    tags: str | None = None,
+    blocked_by: str | None = None,
+    parent_id: str | None = None,
+    description: str | None = None,
+    done_when: str | None = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
+    created_in_session: str | None = None,
+    expectations: dict | None = None,
+    max_attempts: int = 100,
+) -> dict:
+    """Create a task while serializing friendly-ID allocation and insertion.
+
+    The SQLite writer lock prevents two local Bloon processes from reading the
+    same next_seq value and inserting duplicate friendly IDs. Conflicting
+    candidate IDs are skipped inside the same transaction.
+    """
+    started_tx = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started_tx = True
+
+    try:
+        last_conflict: sqlite3.IntegrityError | None = None
+        for _ in range(max_attempts):
+            task_id = _allocate_next_task_id(conn, project)
+            try:
+                _insert_task_row(
+                    conn,
+                    id=task_id,
+                    title=title,
+                    project=project,
+                    status=status,
+                    priority=priority,
+                    due=due,
+                    defer=defer,
+                    owner=owner,
+                    tags=tags,
+                    blocked_by=blocked_by,
+                    parent_id=parent_id,
+                    description=description,
+                    done_when=done_when,
+                    session_id=session_id,
+                    session_source=session_source,
+                    created_in_session=created_in_session,
+                    expectations=expectations,
+                )
+            except sqlite3.IntegrityError as exc:
+                if "tasks.id" not in str(exc):
+                    raise
+                last_conflict = exc
+                continue
+
+            if started_tx:
+                conn.commit()
+            return get_task(conn, task_id)
+
+        raise RuntimeError(
+            f"Could not allocate a unique task ID for project {project} "
+            f"after {max_attempts} attempts"
+        ) from last_conflict
+    except Exception:
+        if started_tx:
+            conn.rollback()
+        raise
 
 
 def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:

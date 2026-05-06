@@ -25,7 +25,7 @@ from bloon.config import (
     register_project_in_config,
     suggest_project_prefix,
 )
-from bloon.db import add_ref, create_task, get_next_task_id, list_projects
+from bloon.db import add_ref, create_task_with_next_id, list_projects
 from bloon.external_pm import (
     find_stale_shadows,
     get_external_pm_config,
@@ -482,16 +482,14 @@ def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
         # Linear uses 0-4, map to 0-3
         priority = min(issue.priority, 3) if issue.priority <= 4 else 2
 
-    # Create task
-    task_id = get_next_task_id(conn, project)
-    create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=f"Shadow: {issue.title}",
         project=project,
         priority=priority,
         owner=get_default_owner(),
     )
+    task_id = task["id"]
 
     # Add external reference
     add_ref(conn, task_id, pm_config.pm_type, issue.id)

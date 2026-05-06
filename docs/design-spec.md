@@ -523,6 +523,14 @@ All flows output structured JSON with `--json`:
 
 ### Task Creation
 
+All user-facing task creation paths allocate the friendly task ID and insert the
+task row through a single DB-layer allocator boundary. The allocator holds a
+serialized SQLite write transaction while it repairs the project counter, picks
+the next candidate ID, inserts the task, and advances `projects.next_seq`. This
+prevents same-machine parallel `bloon add`, `decompose --execute`, shadow, sync,
+and bootstrap flows from racing on the same `{prefix}-{seq}` value. Explicit-ID
+inserts still exist for migrations, imports, tests, and repair flows.
+
 ```bash
 # Basic
 bloon add PROJECT "Task title"
@@ -1844,7 +1852,8 @@ ALTER TABLE tasks ADD COLUMN created_in_session TEXT;
 
 This enables "time travel" - from any task, trace back to the conversation that spawned it via Total Recall/Contextify.
 
-Set automatically from `$CLAUDE_SESSION_ID` environment variable when running `bloon add`.
+Set automatically from `$CLAUDE_SESSION_ID` environment variable on task creation
+paths that create work on behalf of an AI session.
 
 ### Artifact Collection
 
