@@ -1776,6 +1776,19 @@ def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     return task_id
 
 
+def _is_task_id_conflict(exc: sqlite3.IntegrityError) -> bool:
+    """Return True when a task insert failed because tasks.id collided."""
+    primary_key_code = getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", None)
+    if (
+        primary_key_code is not None
+        and getattr(exc, "sqlite_errorcode", None) == primary_key_code
+    ):
+        return True
+
+    # Fallback for synthetic test failures and older sqlite3 behavior.
+    return "UNIQUE constraint failed: tasks.id" in str(exc)
+
+
 def create_task_with_next_id(
     conn: sqlite3.Connection,
     title: str,
@@ -1802,6 +1815,9 @@ def create_task_with_next_id(
     same next_seq value and inserting duplicate friendly IDs. Conflicting
     candidate IDs are skipped inside the same transaction.
     """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+
     started_tx = False
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
@@ -1833,7 +1849,7 @@ def create_task_with_next_id(
                     expectations=expectations,
                 )
             except sqlite3.IntegrityError as exc:
-                if "tasks.id" not in str(exc):
+                if not _is_task_id_conflict(exc):
                     raise
                 last_conflict = exc
                 continue
