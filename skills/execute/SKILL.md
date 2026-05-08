@@ -425,6 +425,22 @@ If an agent returns blocked or failed:
 
 After all subtasks from done_when are complete:
 
+**4 pre-audit. Project-level pre-review hook.**
+
+Before running the synthetic audit (4a), if the repo-root `project-config.yaml` defines `hooks.pre_review`, invoke it with the parent task id as the sole argument. This hook is intended for project-level rule-vs-diff verification — e.g. scoring the branch diff against the project's loaded rule files before any audit or external-reviewer round, so the project owns rule enforcement rather than delegating it to `/review-loop`.
+
+Exit-code semantics:
+
+- **0 = PASS:** continue to 4a (audit) normally. Any stdout the hook emits is informational; surface it briefly to the user but do not gate on it.
+- **1 = BLOCK:** treat as a hard failure unrelated to fixable findings (e.g., missing dependency, malformed diff, infrastructure problem). Print the hook's stdout and stderr to the user, leave the parent task open, and stop. The next `/execute` resume picks up here.
+- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Treat the stdout as input for a fresh impl-agent spawn whose subtask is "Address pre-review findings: <one-line summary>". After the impl-agent completes its commit, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
+
+If `hooks.pre_review` is unset or the file is missing, treat as a no-op and continue to 4a.
+
+The hook script owns its own output format. Recommended shape: stdout starts with either the literal token `PASS` or a list of findings prefixed with `[blocking]` (gates exit 2) or `[advisory]` (informational, exits 0). The orchestrator should NOT try to parse the hook's reasoning — it just dispatches based on exit code and feeds stdout to the next agent when exit is 2.
+
+This hook is distinct from `hooks.pre_execute` in two ways: (a) it fires post-implementation, when a real diff exists, rather than pre-decomposition; (b) it has a third "fix requested" exit code that loops back to impl-agent, while `pre_execute` only has block / proceed.
+
 **4a. Synthetic audit**
 
 **Run automatically. Do NOT pause to ask the user before running the audit.** Audit is a non-blocking blind review — it produces a verdict; the merge gate (4c) is where user input is required, not here. Going straight from "all subtasks done" into the audit is the expected behavior.
