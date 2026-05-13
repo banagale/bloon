@@ -493,7 +493,7 @@ def test_recommend_budget_no_attachments_returns_baseline() -> None:
         data = json.loads(result.output)
         assert data["budget"] == BASELINE_CONTEXT_BUDGET
         assert "baseline" in data["reason"].lower()
-        assert data["signals"]["has_primary"] is False
+        assert data["signals"]["has_single_primary"] is False
         assert data["signals"]["text_attachment_count"] == 0
         assert data["signals"]["config_override"] is None
 
@@ -522,7 +522,7 @@ def test_recommend_budget_single_primary_returns_elevated() -> None:
         data = json.loads(result.output)
         assert data["budget"] == ELEVATED_CONTEXT_BUDGET
         assert "primary" in data["reason"].lower()
-        assert data["signals"]["has_primary"] is True
+        assert data["signals"]["has_single_primary"] is True
 
 
 def test_recommend_budget_multiple_text_attachments_returns_elevated() -> None:
@@ -552,7 +552,7 @@ def test_recommend_budget_multiple_text_attachments_returns_elevated() -> None:
         assert data["budget"] == ELEVATED_CONTEXT_BUDGET
         assert "multiple text attachments" in data["reason"].lower()
         assert "3" in data["reason"]
-        assert data["signals"]["has_primary"] is False
+        assert data["signals"]["has_single_primary"] is False
         assert data["signals"]["text_attachment_count"] == 3
 
 
@@ -641,7 +641,7 @@ def test_recommend_budget_json_output_shape() -> None:
         assert isinstance(data["budget"], int)
         assert isinstance(data["reason"], str)
         assert set(data["signals"].keys()) == {
-            "has_primary",
+            "has_single_primary",
             "text_attachment_count",
             "config_override",
         }

@@ -80,7 +80,7 @@ class DumpAttachmentEntry(TypedDict):
 class ContextBudgetSignals(TypedDict):
     """Signals used by recommend-budget to pick a context budget."""
 
-    has_primary: bool
+    has_single_primary: bool
     text_attachment_count: int
     config_override: int | None
 
@@ -653,7 +653,7 @@ def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
     atts = get_task_attachments(conn, actual_id, db_path)
 
     primary_atts = [a for a in atts if (a.get("label") or "") == "primary"]
-    has_primary = len(primary_atts) == 1
+    has_single_primary = len(primary_atts) == 1
 
     text_attachment_count = sum(
         1
@@ -665,7 +665,7 @@ def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
     )
 
     signals = {
-        "has_primary": has_primary,
+        "has_single_primary": has_single_primary,
         "text_attachment_count": text_attachment_count,
         "config_override": config_override,
     }
@@ -677,7 +677,7 @@ def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
             "signals": signals,
         }
 
-    if has_primary:
+    if has_single_primary:
         return {
             "budget": ELEVATED_CONTEXT_BUDGET,
             "reason": "primary attachment present",
@@ -716,7 +716,7 @@ def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
       4. Otherwise → baseline (12KB).
 
     Text output is one line: ``<budget>  <reason>``. JSON output is a dict
-    with keys ``budget``, ``reason``, ``signals`` (``has_primary``,
+    with keys ``budget``, ``reason``, ``signals`` (``has_single_primary``,
     ``text_attachment_count``, ``config_override``).
     """
     try:
