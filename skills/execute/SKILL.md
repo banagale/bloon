@@ -328,6 +328,10 @@ Large changesets (default: > 1500 added + deleted lines vs the base branch) run 
 > [!IMPORTANT]
 > Run both `/review-prep` and `/review-loop` to their own termination. Mark the subtask done only after the loop terminates on an approval signal. A `block` or `request-changes` verdict on iter-01 requires iter-02: implement the blockers, submit iter-02 to the same conversation, and terminate on iter-02's approval.
 
+**Default behavior: auto-run, interrupt-to-skip. Do NOT prompt the user with an AskUserQuestion asking which review approach to take. The default is the full `/review-prep --loop-mode` + `/review-loop branch` flow.** Before submitting iter-01, print a single user-visible line announcing the imminent submission and the size of the changeset, e.g. `Running /review-loop on bl-XXX (N lines, M commits). Interrupt with "skip review" if you want to bypass it.` That announcement IS the interrupt window — the user can opt out by saying any of: `skip review`, `no review`, `don't review`, `skip the loop`, or by canceling the next tool call. If the user interrupts before submission, close the review subtask with note `bloon done <subtask-id> --note "Review skipped by user (CHANGESET_LINES=<N>). Manual review recommended."` and continue to POST-EXECUTION.
+
+For `CHANGESET_LINES > 125` the auto-run path is non-negotiable except via the explicit interrupt above. For `CHANGESET_LINES <= 125` the same default applies, but the announcement may include the size hint (`small changeset, interrupt with "skip review" to skip`) so the user knows skipping is a reasonable choice.
+
 Procedure:
 
 1. **Capture changeset size (before round 1).** Measure the incoming branch size vs the base branch. Do this ONCE, before `/review-prep` runs, so round 1's fixes don't move the goalpost.
