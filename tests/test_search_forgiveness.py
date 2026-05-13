@@ -14,12 +14,17 @@ import json
 import tempfile
 from pathlib import Path
 
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from bloon.cli import main
 
 
-def _add_task(runner, title, project="testproj", prefix=None):
+def _add_task(
+    runner: CliRunner,
+    title: str,
+    project: str = "testproj",
+    prefix: str | None = None,
+) -> Result:
     args = ["add", title, "-p", project]
     if prefix is not None:
         args += ["--prefix", prefix]
@@ -28,28 +33,34 @@ def _add_task(runner, title, project="testproj", prefix=None):
     return result
 
 
-def test_search_quoted_option_looking_query():
-    """`bloon search "--primary" -p X --json` searches for literal '--primary'."""
+def test_search_literal_known_option_requires_separator() -> None:
+    """Known option names remain options unless passed after ``--``.
+
+    Quoted vs unquoted is indistinguishable to ``CliRunner`` (it takes
+    pre-parsed argv), so the only way to actually search for the literal
+    text of a *known* option is the canonical Click-safe ``--`` form.
+    This pins that contract.
+    """
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        _add_task(runner, "Implement --primary flag", prefix="te")
+        _add_task(runner, "Document --json behavior", prefix="te")
         _add_task(runner, "Unrelated task")
 
         result = runner.invoke(
-            main, ["search", "--primary", "-p", "testproj", "--json"]
+            main, ["search", "-p", "testproj", "--json", "--", "--json"]
         )
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [t["title"] for t in data]
-        assert "Implement --primary flag" in titles
+        assert "Document --json behavior" in titles
         assert "Unrelated task" not in titles
 
 
-def test_search_bare_option_looking_query():
-    """Bare option-looking token (no quotes) is treated as query text."""
+def test_search_bare_option_looking_query() -> None:
+    """An unknown option-looking token is treated as query text."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -68,7 +79,7 @@ def test_search_bare_option_looking_query():
         assert "Something else" not in titles
 
 
-def test_search_multiple_option_looking_terms():
+def test_search_multiple_option_looking_terms() -> None:
     """Multiple option-looking tokens coalesce into a single space-joined phrase."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -89,7 +100,7 @@ def test_search_multiple_option_looking_terms():
         assert "Only --primary mentioned here" not in titles
 
 
-def test_search_double_dash_separator_still_works():
+def test_search_double_dash_separator_still_works() -> None:
     """Canonical form `bloon search -p X --json -- "--primary"` still works."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -109,7 +120,7 @@ def test_search_double_dash_separator_still_works():
         assert "No match here" not in titles
 
 
-def test_search_normal_query_unchanged():
+def test_search_normal_query_unchanged() -> None:
     """A plain-text query like 'auth' still works as before."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -127,7 +138,7 @@ def test_search_normal_query_unchanged():
         assert "Unrelated work" not in titles
 
 
-def test_search_known_options_still_parsed():
+def test_search_known_options_still_parsed() -> None:
     """`--json` and `--limit 5` must still be parsed as options, not query text.
 
     This is the load-bearing assertion that we didn't break valid option parsing.
@@ -158,7 +169,7 @@ def test_search_known_options_still_parsed():
             assert "auth" in task["title"].lower()
 
 
-def test_search_empty_query_still_lists_with_filters():
+def test_search_empty_query_still_lists_with_filters() -> None:
     """`--has-attachments` with no QUERY still works (no regression)."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:

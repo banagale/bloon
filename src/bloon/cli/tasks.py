@@ -3362,12 +3362,14 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
     Use --has-attachments alone to list all tasks with attached files, or combine
     with QUERY/--ref to filter results to only tasks with attachments.
 
-    Option-looking queries are auto-interpreted as search text, so
+    Unknown option-looking queries are auto-interpreted as search text, so
     `bloon search --primary` and `bloon search "--primary"` both search for the
-    literal string "--primary". The canonical form `bloon search -- "--primary"`
-    is still supported and preferred for ambiguous cases. Tradeoff: if you typo
-    a real option (e.g. `--jsom` instead of `--json`), it will be searched for
-    instead of triggering an error.
+    literal string "--primary". Known option names (--json, --limit, --ref,
+    --has-attachments, --global, -p, -q) still parse as options regardless of
+    quoting; use the canonical `bloon search -- "--json"` form to search for a
+    literal known-option string. Tradeoff: if you typo a real option (e.g.
+    `--jsom` instead of `--json`), it will be searched for as text instead of
+    triggering an error.
     """
     from bloon.config import get_project_from_cwd
 
