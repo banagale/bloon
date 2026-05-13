@@ -242,7 +242,16 @@ bloon attachment show HASH              # Output content to stdout
 bloon attachment dump TASK              # Assemble description + comments +
                                         # text attachments + manifest for
                                         # /execute subagent context loading
-bloon attachment dump TASK --budget 8192  # Override 12KB default aggregate budget
+bloon attachment dump TASK --budget 8192  # Override CLI default (12288/12KB)
+bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
+                                        # budget /execute should pass to
+                                        # `attachment dump` for this task.
+                                        # Baseline 12KB, elevated to 32KB
+                                        # when a --label primary attachment
+                                        # or 2+ text attachments are present.
+                                        # `project-config.yaml`'s
+                                        # `task.execute.context_budget` wins.
+bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
 bloon gc --attachments                  # Clean orphaned attachments
 bloon verify --attachments              # Check integrity
 ```

@@ -126,14 +126,18 @@ Bloon task description, substantive comments, and text-like attachments are auto
 
 1. **Description** — the single most durable spec surface. Survives compaction, always loaded, always first. Use for intent, constraints, non-obvious assumptions.
 2. **Comments ≥100 chars** — supplemental design context. Loaded newest-first, capped at 5. Good for decisions made after filing, review findings carried forward, rationale notes.
-3. **Text attachments** — longer-form spec/briefing documents. Loaded last within the 12KB aggregate budget. Use `--label primary` on the canonical attachment if the task has more than one (primary sorts first; otherwise attachments sort newest-first by `added_at`).
+3. **Text attachments** — longer-form spec/briefing documents. Loaded last within the effective `/execute` aggregate budget (baseline 12KB, elevated to 32KB when the task has a `--label primary` attachment or two or more text attachments — see "Effective budget" below). Use `--label primary` on the canonical attachment if the task has more than one (primary sorts first; otherwise attachments sort newest-first by `added_at`).
 
 ### What gets loaded
 
 - Task description (always, if non-empty)
 - Comments with body ≥100 chars, newest 5
 - Text attachments (`.md`, `.txt`, `.json`, `.yaml`, `.toml`, `.py`, `.ts`, `.tsx`, `.sh`, etc.)
-- Total budget 12KB default, overridable via `project-config.yaml`'s `task.execute.context_budget`
+- Effective budget is chosen dynamically by `bloon attachment recommend-budget`:
+  - **Baseline 12KB** when the task has at most one text-like attachment and no primary label.
+  - **Elevated 32KB** when the task has a single `--label primary` attachment OR two or more text-like attachments.
+  - `project-config.yaml`'s `task.execute.context_budget` (positive int) is an explicit override that wins over the dynamic policy.
+  - `bloon attachment dump`'s own CLI default stays at the conservative 12KB. Only `/execute` invokes the look-ahead helper; ad-hoc dumps use the small default unless `--budget` is passed explicitly.
 
 ### What does NOT get loaded
 

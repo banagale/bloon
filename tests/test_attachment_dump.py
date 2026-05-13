@@ -21,9 +21,11 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.cli.attachments import (
+    BASELINE_CONTEXT_BUDGET,
     DUMP_DEFAULT_BUDGET,
     DUMP_MAX_COMMENTS,
     DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS,
+    ELEVATED_CONTEXT_BUDGET,
 )
 
 
@@ -467,3 +469,212 @@ def test_dump_comment_newest_first_cap_5():
         assert comments_section.index("comment-6") < comments_section.index(
             "comment-2"
         )
+
+
+# ---------------------------------------------------------------------------
+# attachment recommend-budget (bl-451 look-ahead policy)
+# ---------------------------------------------------------------------------
+
+
+def test_recommend_budget_no_attachments_returns_baseline():
+    """Fresh task with no attachments returns the baseline budget."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Baseline task")
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["budget"] == BASELINE_CONTEXT_BUDGET
+        assert "baseline" in data["reason"].lower()
+        assert data["signals"]["has_primary"] is False
+        assert data["signals"]["text_attachment_count"] == 0
+        assert data["signals"]["config_override"] is None
+
+
+def test_recommend_budget_single_primary_returns_elevated():
+    """Task with one --label primary attachment elevates to 32KB."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Primary attachment task")
+
+        spec = Path(tmpdir) / "canonical-spec.md"
+        spec.write_text("canonical brief content")
+        result = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(spec), "--label", "primary"],
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["budget"] == ELEVATED_CONTEXT_BUDGET
+        assert "primary" in data["reason"].lower()
+        assert data["signals"]["has_primary"] is True
+
+
+def test_recommend_budget_multiple_text_attachments_returns_elevated():
+    """Two or more text-like attachments (no primary) elevates to 32KB."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Multi-text task")
+
+        for name, body in [
+            ("notes.md", "notes body"),
+            ("design.txt", "design body"),
+            ("plan.md", "plan body"),
+        ]:
+            f = Path(tmpdir) / name
+            f.write_text(body)
+            r = runner.invoke(main, ["attachment", "add", task_id, str(f)])
+            assert r.exit_code == 0, r.output
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["budget"] == ELEVATED_CONTEXT_BUDGET
+        assert "multiple text attachments" in data["reason"].lower()
+        assert "3" in data["reason"]
+        assert data["signals"]["has_primary"] is False
+        assert data["signals"]["text_attachment_count"] == 3
+
+
+def test_recommend_budget_single_text_attachment_uses_baseline():
+    """Boundary case: a single non-primary text attachment stays at baseline."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Single text task")
+
+        f = Path(tmpdir) / "lonely.md"
+        f.write_text("just one")
+        r = runner.invoke(main, ["attachment", "add", task_id, str(f)])
+        assert r.exit_code == 0, r.output
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["budget"] == BASELINE_CONTEXT_BUDGET
+        assert "baseline" in data["reason"].lower()
+        assert data["signals"]["text_attachment_count"] == 1
+
+
+def test_recommend_budget_config_override_wins(monkeypatch):
+    """project-config.yaml task.execute.context_budget wins over heuristics."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+
+        # Write a project-config.yaml with the override AND attachments that
+        # would otherwise trigger elevation. The override must still win.
+        config_dir = Path(tmpdir) / "proj"
+        config_dir.mkdir()
+        config_path = config_dir / "project-config.yaml"
+        config_path.write_text(
+            "schema_version: 1\n"
+            "repo: override-test\n"
+            "task:\n"
+            "  execute:\n"
+            "    context_budget: 20000\n"
+        )
+        monkeypatch.chdir(config_dir)
+
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Override task")
+
+        # Add a primary attachment that would otherwise elevate to 32KB.
+        spec = Path(tmpdir) / "canonical.md"
+        spec.write_text("canonical")
+        r = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(spec), "--label", "primary"],
+        )
+        assert r.exit_code == 0, r.output
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert data["budget"] == 20000
+        assert "config override" in data["reason"].lower()
+        assert data["signals"]["config_override"] == 20000
+
+
+def test_recommend_budget_json_output_shape():
+    """JSON output contains the documented top-level and signals keys."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "JSON shape task")
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)
+        assert set(data.keys()) == {"budget", "reason", "signals"}
+        assert isinstance(data["budget"], int)
+        assert isinstance(data["reason"], str)
+        assert set(data["signals"].keys()) == {
+            "has_primary",
+            "text_attachment_count",
+            "config_override",
+        }
+
+
+def test_recommend_budget_text_output():
+    """Text output is a single line: '<budget>  <reason>'."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Text output task")
+
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id])
+        assert result.exit_code == 0, result.output
+        line = result.output.strip()
+        # First whitespace-separated token must parse as int.
+        first, _, reason = line.partition(" ")
+        assert int(first) == BASELINE_CONTEXT_BUDGET
+        assert reason.strip()  # non-empty reason
+
+
+def test_recommend_budget_unknown_task_exits_nonzero():
+    """A missing task ID produces a non-zero exit and an error message."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        # Need to ensure a project exists so the task ID has the right shape;
+        # use an obviously-missing ID from a known prefix.
+        _make_task(runner, "Seed task")
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", "dm-99999"]
+        )
+        assert result.exit_code != 0

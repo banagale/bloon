@@ -415,6 +415,59 @@ def get_large_changeset_threshold(
     return raw
 
 
+# ─────────────────────────────────────────────────────────────────
+# /execute context budget override (task.execute.context_budget)
+# ─────────────────────────────────────────────────────────────────
+
+
+def get_execute_context_budget(
+    start_path: Path | None = None,
+) -> int | None:
+    """Resolve the explicit `/execute` context-budget override, if any.
+
+    Looks for `project-config.yaml` walking up from start_path (or cwd) and
+    reads `task.execute.context_budget`. When set to a positive int, this
+    value wins over the dynamic look-ahead policy in
+    `bloon attachment recommend-budget`. Used to keep the policy stable on
+    unusual projects where the heuristic would over- or under-shoot.
+
+    Contract:
+        - Unset, missing file, malformed YAML → None.
+        - Explicit positive int → that value.
+        - Zero, negative int, non-int, bool, or any other invalid shape → None.
+          (A budget of 0 is not a meaningful /execute setting.)
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return None
+
+    data = load_project_config(config_path)
+    if not isinstance(data, dict):
+        return None
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return None
+
+    execute_section = task_section.get("execute")
+    if not isinstance(execute_section, dict):
+        return None
+
+    raw = execute_section.get("context_budget")
+    # yaml.safe_load turns "yes"/"true" into bool, which is an int subclass.
+    # Reject bools explicitly so a misconfigured boolean doesn't silently
+    # elevate to 1-byte budget.
+    if isinstance(raw, bool):
+        return None
+    if not isinstance(raw, int) or raw <= 0:
+        return None
+
+    return raw
+
+
 def should_run_second_review_pass(
     threshold: int,
     changeset_lines: int,

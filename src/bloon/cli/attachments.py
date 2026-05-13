@@ -16,7 +16,7 @@ from bloon.cli.common import (
     get_db,
 )
 from bloon.cli.main import main
-from bloon.config import get_db_path
+from bloon.config import get_db_path, get_execute_context_budget
 from bloon.db import (
     ATTACHMENT_THRESHOLD,
     add_attachment,
@@ -36,10 +36,18 @@ from bloon.db import (
     unlink_attachment,
 )
 
+# Baseline and elevated budgets (in bytes) used by the `/execute` look-ahead
+# policy in ``bloon attachment recommend-budget``. Bloon's own dump CLI keeps
+# the baseline as its conservative default; /execute may pass the elevated
+# value when the task has richer executable context (primary attachment or
+# multiple text attachments).
+BASELINE_CONTEXT_BUDGET = 12288  # 12 KB
+ELEVATED_CONTEXT_BUDGET = 32768  # 32 KB
+
 # Default budget (in bytes) for the aggregate dump output.
 # Covers description + substantive comments + attachment bodies. The manifest
 # section itself is never budgeted and is always emitted in full.
-DUMP_DEFAULT_BUDGET = 12288  # 12 KB
+DUMP_DEFAULT_BUDGET = BASELINE_CONTEXT_BUDGET
 
 # Minimum comment body length for a comment to be considered substantive
 # enough to include in dump output.
@@ -595,6 +603,120 @@ def _order_attachments_for_dump(attachments: list[dict]) -> list[dict]:
     ordered = list(attachments)
     ordered.sort(key=dump_sort_key, reverse=True)
     return ordered
+
+
+def _recommend_context_budget(task_id: str) -> dict:
+    """Return the recommended `/execute` dump budget for ``task_id``.
+
+    Implements the look-ahead policy used by ``bloon attachment
+    recommend-budget`` so /execute can pick a deterministic, content-aware
+    budget BEFORE invoking ``bloon attachment dump``. Priority order:
+
+      1. Config override: ``task.execute.context_budget`` from
+         ``project-config.yaml`` (positive int) → that value.
+      2. Single primary-labeled attachment present → elevated 32KB.
+      3. Multiple text-like attachments (count >= 2) → elevated 32KB.
+      4. Otherwise → baseline 12KB.
+
+    The returned dict carries the chosen budget, a human-readable reason,
+    and the signals used so callers (and tests) can introspect the decision.
+    Raises a ``LookupError`` if the task does not exist; callers handle the
+    exit semantics.
+    """
+    conn = get_db()
+    db_path = get_db_path()
+
+    task = get_task(conn, task_id)
+    if not task:
+        raise LookupError(f"Task {task_id} not found")
+
+    actual_id = task["id"]
+
+    config_override = get_execute_context_budget()
+
+    try:
+        atts = get_task_attachments(conn, actual_id, db_path)
+    except Exception:  # noqa: BLE001 - signals fall back to baseline
+        atts = []
+
+    primary_atts = [a for a in atts if (a.get("label") or "") == "primary"]
+    has_primary = len(primary_atts) == 1
+
+    text_attachment_count = sum(
+        1
+        for a in atts
+        if _is_text_like(
+            a.get("filename") or a.get("original_name") or "",
+            a.get("mime_type"),
+        )
+    )
+
+    signals = {
+        "has_primary": has_primary,
+        "text_attachment_count": text_attachment_count,
+        "config_override": config_override,
+    }
+
+    if config_override is not None:
+        return {
+            "budget": config_override,
+            "reason": "config override (project-config.yaml task.execute.context_budget)",
+            "signals": signals,
+        }
+
+    if has_primary:
+        return {
+            "budget": ELEVATED_CONTEXT_BUDGET,
+            "reason": "primary attachment present",
+            "signals": signals,
+        }
+
+    if text_attachment_count >= 2:
+        return {
+            "budget": ELEVATED_CONTEXT_BUDGET,
+            "reason": f"multiple text attachments ({text_attachment_count})",
+            "signals": signals,
+        }
+
+    return {
+        "budget": BASELINE_CONTEXT_BUDGET,
+        "reason": "baseline (no elevated context signals)",
+        "signals": signals,
+    }
+
+
+@attachment.command("recommend-budget")
+@click.argument("task_id", type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
+    """Recommend a dump budget for a task based on its attachment shape.
+
+    This is the look-ahead helper used by `/execute` (Step 2b-5b) to choose a
+    content-aware budget BEFORE invoking ``bloon attachment dump``. Bloon's
+    own dump CLI default stays conservative; /execute passes the recommended
+    value when the task has richer executable context.
+
+    Policy (priority order):
+      1. ``task.execute.context_budget`` in ``project-config.yaml`` wins.
+      2. Single ``--label primary`` attachment → elevated (32KB).
+      3. Two or more text-like attachments → elevated (32KB).
+      4. Otherwise → baseline (12KB).
+
+    Text output is one line: ``<budget>  <reason>``. JSON output is a dict
+    with keys ``budget``, ``reason``, ``signals`` (``has_primary``,
+    ``text_attachment_count``, ``config_override``).
+    """
+    try:
+        recommendation = _recommend_context_budget(task_id)
+    except LookupError:
+        error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    if json_output:
+        click.echo(json.dumps(recommendation, indent=2))
+        return
+
+    click.echo(f"{recommendation['budget']}  {recommendation['reason']}")
 
 
 @attachment.command("dump")

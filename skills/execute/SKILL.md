@@ -206,13 +206,26 @@ No hardcoded filenames. Matching is purely keyword-based: domain keywords agains
 
 Before reading matched rules/skills, load the parent bloon task's description, substantive comments, and text-like attachments. This is the one skill-level place where bloon task enrichment surfaces into every subagent prompt — it eliminates the starter-prompt workaround of telling the next agent to "read the attachments before starting."
 
-Invoke the helper CLI:
+Pick the budget dynamically, then dump:
 
 ```
+# 1. Ask the look-ahead helper which budget this task warrants.
+bloon attachment recommend-budget <parent-task-id> --json
+
+# 2. Pass that budget into the dump.
 bloon attachment dump <parent-task-id> --budget <bytes>
 ```
 
-`<parent-task-id>` is the active parent task being executed (the task passed to `/execute`). `<bytes>` defaults to **12288** (12KB) and is overridable via `project-config.yaml`'s `task.execute.context_budget`.
+`<parent-task-id>` is the active parent task being executed (the task passed to `/execute`). Parse the JSON from `recommend-budget` and use its `budget` field as `<bytes>` for the dump.
+
+The recommendation policy (priority order):
+
+1. **Config override:** If `project-config.yaml` defines `task.execute.context_budget` as a positive int, the helper returns that value.
+2. **Primary attachment present:** A single attachment tagged `--label primary` elevates the budget to **32768** (32KB) so the canonical brief survives.
+3. **Multiple text attachments:** Two or more text-like attachments (`.md`, `.txt`, `.yaml`, etc., minus binaries) also elevate to **32768** (32KB).
+4. **Otherwise:** The baseline **12288** (12KB) — same as Bloon's conservative dump default.
+
+This is a `/execute`-side workflow decision; Bloon's `attachment dump` CLI default stays at 12288 so non-`/execute` callers (humans, ad-hoc scripts) keep small, predictable output. If `recommend-budget` is unavailable in an older Bloon install, fall back to invoking `attachment dump` without `--budget` (it will use Bloon's 12KB default) — do not abort dispatch.
 
 The helper's stdout is a self-contained markdown document with these sections in order: Description, Comments (newest-first, body ≥100 chars, max 5), Attachments (text-like extensions only; primary-labeled attachment first when exactly one exists, otherwise newest-first by `added_at`), and a terminating `### Bloon context manifest` listing every loaded/skipped/truncated item with byte counts. Binary attachments (PDF, images, archives) are excluded from the text sections but listed in the manifest so the subagent can request them via Read if needed.
 
