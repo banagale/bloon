@@ -77,6 +77,22 @@ class DumpAttachmentEntry(TypedDict):
     included_bytes: int
 
 
+class ContextBudgetSignals(TypedDict):
+    """Signals used by recommend-budget to pick a context budget."""
+
+    has_primary: bool
+    text_attachment_count: int
+    config_override: int | None
+
+
+class ContextBudgetRecommendation(TypedDict):
+    """Machine-readable recommendation emitted by recommend-budget."""
+
+    budget: int
+    reason: str
+    signals: ContextBudgetSignals
+
+
 # Extensions considered "text-like" for inclusion in dump body output.
 # Binary attachments (anything else, or files whose mime_type starts with
 # image/, application/pdf, application/zip, etc.) are listed in the manifest
@@ -605,7 +621,7 @@ def _order_attachments_for_dump(attachments: list[dict]) -> list[dict]:
     return ordered
 
 
-def _recommend_context_budget(task_id: str) -> dict:
+def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
     """Return the recommended `/execute` dump budget for ``task_id``.
 
     Implements the look-ahead policy used by ``bloon attachment
@@ -634,10 +650,7 @@ def _recommend_context_budget(task_id: str) -> dict:
 
     config_override = get_execute_context_budget()
 
-    try:
-        atts = get_task_attachments(conn, actual_id, db_path)
-    except Exception:  # noqa: BLE001 - signals fall back to baseline
-        atts = []
+    atts = get_task_attachments(conn, actual_id, db_path)
 
     primary_atts = [a for a in atts if (a.get("label") or "") == "primary"]
     has_primary = len(primary_atts) == 1
@@ -710,6 +723,12 @@ def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
         recommendation = _recommend_context_budget(task_id)
     except LookupError:
         error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary for machine helper
+        error_console.print(
+            f"[red]Error recommending budget for {task_id}: "
+            f"{type(exc).__name__}: {exc}[/red]"
+        )
         sys.exit(1)
 
     if json_output:

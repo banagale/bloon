@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
@@ -476,7 +477,7 @@ def test_dump_comment_newest_first_cap_5():
 # ---------------------------------------------------------------------------
 
 
-def test_recommend_budget_no_attachments_returns_baseline():
+def test_recommend_budget_no_attachments_returns_baseline() -> None:
     """Fresh task with no attachments returns the baseline budget."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -497,7 +498,7 @@ def test_recommend_budget_no_attachments_returns_baseline():
         assert data["signals"]["config_override"] is None
 
 
-def test_recommend_budget_single_primary_returns_elevated():
+def test_recommend_budget_single_primary_returns_elevated() -> None:
     """Task with one --label primary attachment elevates to 32KB."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -524,7 +525,7 @@ def test_recommend_budget_single_primary_returns_elevated():
         assert data["signals"]["has_primary"] is True
 
 
-def test_recommend_budget_multiple_text_attachments_returns_elevated():
+def test_recommend_budget_multiple_text_attachments_returns_elevated() -> None:
     """Two or more text-like attachments (no primary) elevates to 32KB."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -555,7 +556,7 @@ def test_recommend_budget_multiple_text_attachments_returns_elevated():
         assert data["signals"]["text_attachment_count"] == 3
 
 
-def test_recommend_budget_single_text_attachment_uses_baseline():
+def test_recommend_budget_single_text_attachment_uses_baseline() -> None:
     """Boundary case: a single non-primary text attachment stays at baseline."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -579,7 +580,7 @@ def test_recommend_budget_single_text_attachment_uses_baseline():
         assert data["signals"]["text_attachment_count"] == 1
 
 
-def test_recommend_budget_config_override_wins(monkeypatch):
+def test_recommend_budget_config_override_wins(monkeypatch) -> None:
     """project-config.yaml task.execute.context_budget wins over heuristics."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -622,7 +623,7 @@ def test_recommend_budget_config_override_wins(monkeypatch):
         assert data["signals"]["config_override"] == 20000
 
 
-def test_recommend_budget_json_output_shape():
+def test_recommend_budget_json_output_shape() -> None:
     """JSON output contains the documented top-level and signals keys."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -646,7 +647,7 @@ def test_recommend_budget_json_output_shape():
         }
 
 
-def test_recommend_budget_text_output():
+def test_recommend_budget_text_output() -> None:
     """Text output is a single line: '<budget>  <reason>'."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -664,7 +665,7 @@ def test_recommend_budget_text_output():
         assert reason.strip()  # non-empty reason
 
 
-def test_recommend_budget_unknown_task_exits_nonzero():
+def test_recommend_budget_unknown_task_exits_nonzero() -> None:
     """A missing task ID produces a non-zero exit and an error message."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -678,3 +679,81 @@ def test_recommend_budget_unknown_task_exits_nonzero():
             main, ["attachment", "recommend-budget", "dm-99999"]
         )
         assert result.exit_code != 0
+
+
+def test_recommend_budget_attachment_list_failure_exits_nonzero() -> None:
+    """Attachment-list failures must surface, not silently return baseline.
+
+    Regression test for iter-01 review feedback: the helper previously
+    swallowed exceptions from ``get_task_attachments`` and emitted a
+    misleading baseline recommendation, hiding DB/filesystem errors from
+    ``/execute`` callers that consume the JSON shape.
+    """
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Attachment list failure task")
+
+        with patch(
+            "bloon.cli.attachments.get_task_attachments",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = runner.invoke(
+                main,
+                ["attachment", "recommend-budget", task_id, "--json"],
+            )
+
+        assert result.exit_code != 0
+        assert "Error recommending budget" in result.output
+        assert "RuntimeError" in result.output
+        assert "boom" in result.output
+        assert "baseline" not in result.output.lower()
+
+
+@pytest.mark.parametrize(
+    "yaml_value",
+    [
+        "true",
+        "false",
+        "0",
+        "-1",
+        '"big"',
+    ],
+)
+def test_recommend_budget_ignores_invalid_config_override(
+    monkeypatch, yaml_value: str
+) -> None:
+    """Non-positive-int ``task.execute.context_budget`` values fall back.
+
+    YAML allows bools, zero, negatives, and strings under the same key.
+    ``get_execute_context_budget`` only honors positive ints; everything
+    else returns ``None`` and the helper picks the baseline. Regression
+    coverage requested in iter-01 review.
+    """
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _make_task(runner, "Invalid override task")
+
+        config_dir = Path(tmpdir) / "configdir"
+        config_dir.mkdir()
+        (config_dir / "project-config.yaml").write_text(
+            "schema_version: 1\n"
+            "repo: override-test\n"
+            "task:\n"
+            "  execute:\n"
+            f"    context_budget: {yaml_value}\n"
+        )
+        monkeypatch.chdir(config_dir)
+
+        result = runner.invoke(
+            main, ["attachment", "recommend-budget", task_id, "--json"]
+        )
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data["budget"] == BASELINE_CONTEXT_BUDGET
+        assert data["signals"]["config_override"] is None
