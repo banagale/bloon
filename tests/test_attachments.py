@@ -1771,43 +1771,53 @@ def test_attachment_add_primary_json_output() -> None:
         assert payload["demoted_primaries"] == 0
 
 
-def test_clear_primary_labels_db_helper() -> None:
-    """Direct unit test for the db.clear_primary_labels helper."""
-    from bloon.db import clear_primary_labels
+def test_link_primary_attachment_db_helper() -> None:
+    """Direct unit test for the db.link_primary_attachment atomic helper.
+
+    Replaces the previous clear_primary_labels unit test (helper removed
+    in iter-02 since the CLI is no longer a caller). The atomic helper is
+    now the single source of truth for single-primary semantics; this
+    test pins its three contracts: demote-existing-primaries, install-
+    candidate-as-primary, leave-non-primary-labels-alone.
+    """
+    from bloon.db import link_primary_attachment
 
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
         init_db(conn)
 
-        # Create project + task directly via db helpers
         create_project(conn, "test", "te")
         create_task(conn, "te-1", "Helper unit", "test")
 
-        # Make two attachments and link both with label=primary
         f1 = Path(tmpdir) / "x.md"
         f1.write_bytes(b"x content")
         f2 = Path(tmpdir) / "y.md"
         f2.write_bytes(b"y content")
-        h1, _, _ = add_attachment(conn, f1, db_path)
-        h2, _, _ = add_attachment(conn, f2, db_path)
-        link_attachment(conn, "te-1", h1, "primary", "x.md", "text/markdown")
-        link_attachment(conn, "te-1", h2, "primary", "y.md", "text/markdown")
-
-        # Also link a non-primary on the same task -- should NOT be touched
         f3 = Path(tmpdir) / "z.md"
         f3.write_bytes(b"z content")
+        h1, _, _ = add_attachment(conn, f1, db_path)
+        h2, _, _ = add_attachment(conn, f2, db_path)
         h3, _, _ = add_attachment(conn, f3, db_path)
+        # Set up two primaries plus one non-primary label (simulates legacy
+        # dirty state).
+        link_attachment(conn, "te-1", h1, "primary", "x.md", "text/markdown")
+        link_attachment(conn, "te-1", h2, "primary", "y.md", "text/markdown")
         link_attachment(conn, "te-1", h3, "notes", "z.md", "text/markdown")
 
-        n = clear_primary_labels(conn, "te-1")
-        assert n == 2
+        # Promote a brand new file (h4) atomically.
+        f4 = Path(tmpdir) / "w.md"
+        f4.write_bytes(b"w content")
+        h4, _, _ = add_attachment(conn, f4, db_path)
+        demoted = link_primary_attachment(conn, "te-1", h4, "w.md", "text/markdown")
+        assert demoted == 2
 
         rows = get_task_attachments(conn, "te-1")
         by_hash = {row["hash"]: row for row in rows}
         assert by_hash[h1]["label"] is None
         assert by_hash[h2]["label"] is None
         assert by_hash[h3]["label"] == "notes"
+        assert by_hash[h4]["label"] == "primary"
 
-        # Calling again is a no-op (zero rows changed).
-        assert clear_primary_labels(conn, "te-1") == 0
+        # Re-linking the already-primary file is a no-op demotion.
+        assert link_primary_attachment(conn, "te-1", h4, "w.md", "text/markdown") == 0
