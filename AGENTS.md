@@ -79,10 +79,19 @@ bloon attachment remove <task> <hash> # Unlink attachment from task
 bloon attachment export <hash> <dest> # Export attachment to file
 bloon attachment show <hash>          # Output attachment to stdout
 bloon attachment dump <task>          # Assemble description + comments +
-                                      # text attachments + manifest (used by
-                                      # /execute Step 2b-5b to inject task
-                                      # context into every subagent prompt;
-                                      # --budget N overrides 12KB default)
+                                      # text attachments + manifest. CLI default
+                                      # budget is 12288 (12KB); --budget N
+                                      # overrides. /execute Step 2b-5b calls
+                                      # `recommend-budget` first to pick a
+                                      # dynamic budget (baseline 12KB or
+                                      # elevated 32KB), then passes it here.
+bloon attachment recommend-budget <task>  # Look-ahead helper. Returns
+                                      # recommended /execute dump budget based
+                                      # on attachment shape (primary label +
+                                      # text-attachment count) and
+                                      # project-config.yaml task.execute.
+                                      # context_budget override. Text or
+                                      # --json output.
 
 # Session tracking (for Claude Code integration)
 bloon session start [task] --session-id <id>  # Start tracking a session
