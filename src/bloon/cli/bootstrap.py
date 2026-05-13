@@ -16,8 +16,7 @@ from bloon.cli.common import (
 from bloon.cli.main import main
 from bloon.config import get_project_from_cwd
 from bloon.db import (
-    create_task,
-    get_next_task_id,
+    create_task_with_next_id,
     list_tasks,
 )
 
@@ -399,7 +398,6 @@ def _create_tasks_bulk(
 
     for c in candidates:
         try:
-            task_id = get_next_task_id(conn, project_name)
             description = c.get("description", "")
             if c.get("source"):
                 if description:
@@ -407,9 +405,8 @@ def _create_tasks_bulk(
                 else:
                     description = f"Source: {c['source']}"
 
-            create_task(
+            task = create_task_with_next_id(
                 conn,
-                id=task_id,
                 title=c["title"],
                 project=project_name,
                 priority=c.get("priority", 2),
@@ -422,7 +419,7 @@ def _create_tasks_bulk(
                 done_when=c.get("done_when"),
                 created_in_session=session_id,
             )
-            created.append(task_id)
+            created.append(task["id"])
         except Exception as e:
             failed.append({**c, "error": str(e)})
 

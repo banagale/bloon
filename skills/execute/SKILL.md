@@ -7,6 +7,14 @@ description: Drive a bloon task from definition through completion via specializ
 
 Drive a bloon task from definition through completion via specialized agent delegation. The bloon task tree serves as the state machine.
 
+## Working stance
+
+When running `/execute`, work as a **principal software engineer**: slowly, methodically, deliberately. Treat every output as if a panel of similarly senior engineers will review it. That means: read code before changing it, check assumptions explicitly, verify tests cover the actual failure mode, write commit messages that explain *why*, and keep the change set surgical.
+
+**Do not gold-plate, but do not turn a blind eye either.** A principal engineer recognizes that the smallest correct change is usually right for the change at hand — resist growing the current scope with surrounding-code refactors, abstractions for hypothetical futures, or optional improvements the spec didn't ask for. That restraint is not the same as ignoring problems you notice while working. When you spot credible cruft, an implementation gap affecting correctness or customer experience, a measurable opportunity to improve, or a load-bearing concern the spec doesn't address, **file a follow-up bloon issue** (`bloon add ... -p <project>`) with enough context that it stands on its own, then keep working the current scope. Drive-by improvements belong in their own tickets where they get the attention they deserve.
+
+The pace matters too. When in doubt between speed and care, choose care. Pause to confirm direction at meaningful decision points (merge gate, scope changes, ambiguous failure modes), but do not pause for routine procedural steps the skill already prescribes (e.g., the synthetic audit — that runs automatically).
+
 ## When to Use
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
@@ -417,7 +425,25 @@ If an agent returns blocked or failed:
 
 After all subtasks from done_when are complete:
 
+**4 pre-audit. Project-level pre-review hook.**
+
+Before running the synthetic audit (4a), if the repo-root `project-config.yaml` defines `hooks.pre_review`, invoke it with the parent task id as the sole argument. This hook is intended for project-level rule-vs-diff verification — e.g. scoring the branch diff against the project's loaded rule files before any audit or external-reviewer round, so the project owns rule enforcement rather than delegating it to `/review-loop`.
+
+Exit-code semantics:
+
+- **0 = PASS:** continue to 4a (audit) normally. Any stdout the hook emits is informational; surface it briefly to the user but do not gate on it.
+- **1 = BLOCK:** treat as a hard failure unrelated to fixable findings (e.g., missing dependency, malformed diff, infrastructure problem). Print the hook's stdout and stderr to the user, leave the parent task open, and stop. The next `/execute` resume picks up here.
+- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Treat the stdout as input for a fresh impl-agent spawn whose subtask is "Address pre-review findings: <one-line summary>". After the impl-agent completes its commit, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
+
+If `hooks.pre_review` is unset or the file is missing, treat as a no-op and continue to 4a.
+
+The hook script owns its own output format. Recommended shape: stdout starts with either the literal token `PASS` or a list of findings prefixed with `[blocking]` (gates exit 2) or `[advisory]` (informational, exits 0). The orchestrator should NOT try to parse the hook's reasoning — it just dispatches based on exit code and feeds stdout to the next agent when exit is 2.
+
+This hook is distinct from `hooks.pre_execute` in two ways: (a) it fires post-implementation, when a real diff exists, rather than pre-decomposition; (b) it has a third "fix requested" exit code that loops back to impl-agent, while `pre_execute` only has block / proceed.
+
 **4a. Synthetic audit**
+
+**Run automatically. Do NOT pause to ask the user before running the audit.** Audit is a non-blocking blind review — it produces a verdict; the merge gate (4c) is where user input is required, not here. Going straight from "all subtasks done" into the audit is the expected behavior.
 
 Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`
 
