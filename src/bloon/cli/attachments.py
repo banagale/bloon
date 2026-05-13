@@ -21,7 +21,6 @@ from bloon.db import (
     ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
-    clear_primary_labels,
     detect_mime_type,
     get_all_attachments,
     get_attachment,
@@ -31,6 +30,7 @@ from bloon.db import (
     get_task,
     get_task_attachments,
     link_attachment,
+    link_primary_attachment,
     lookup_attachment_by_prefix,
     lookup_attachment_by_task_and_filename,
     migrate_compress_attachments,
@@ -196,7 +196,10 @@ def attachment_add(
 
     # --primary / --label conflict check. --primary and --label primary are
     # equivalent and silently accepted; --primary with any other --label is
-    # rejected so the user picks one or the other.
+    # rejected so the user picks one or the other. `primary_requested` is the
+    # single signal both paths funnel into for the atomic demote-and-link
+    # below.
+    primary_requested = is_primary or label == "primary"
     if is_primary and label is not None and label != "primary":
         console.print(
             f'[red]Error: --primary conflicts with --label "{label}". '
@@ -221,17 +224,20 @@ def attachment_add(
             if not mime_type:
                 mime_type = detect_mime_type(file_path)
 
-        # When --primary is set, demote any existing primary-labeled
-        # attachments on this task BEFORE linking the new file. Then force
-        # label = "primary" (normalizes the --primary --label primary case
-        # too).
+        # Primary path: route both --primary and --label primary through one
+        # atomic helper. link_primary_attachment runs UPDATE-demote +
+        # INSERT-link + tasks.updated_at in a BEGIN IMMEDIATE transaction so
+        # a failure cannot leave the task with zero primaries and concurrent
+        # writers cannot interleave to produce multiple primaries.
         demoted = 0
-        if is_primary:
-            demoted = clear_primary_labels(conn, task_id)
+        if primary_requested:
+            demoted = link_primary_attachment(
+                conn, task_id, file_hash, filename, mime_type
+            )
             label = "primary"
-
-        # Link to task
-        link_attachment(conn, task_id, file_hash, label, filename, mime_type)
+        else:
+            # Non-primary path: plain upsert.
+            link_attachment(conn, task_id, file_hash, label, filename, mime_type)
 
         # Delete source if --move was used
         if move and file:
@@ -1037,6 +1043,12 @@ def attachment_dump(task_id: str, budget: int) -> None:
 @click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
+@click.option(
+    "--primary",
+    "is_primary",
+    is_flag=True,
+    help="Set as the canonical primary attachment, demoting any existing primary on this task.",
+)
 @click.option("--move", is_flag=True, help="Delete source file after attaching")
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")

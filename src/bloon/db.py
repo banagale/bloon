@@ -3018,6 +3018,64 @@ def link_attachment(
     conn.commit()
 
 
+def link_primary_attachment(
+    conn: sqlite3.Connection,
+    task_id: str,
+    file_hash: str,
+    filename: str | None = None,
+    mime_type: str | None = None,
+) -> int:
+    """Atomically link an attachment as the task's sole primary attachment.
+
+    Demotes every other ``label = 'primary'`` row on ``task_id`` (excluding
+    the candidate hash itself so re-linking an already-primary file reports
+    a no-op demotion count) and links the candidate with ``label = 'primary'``
+    in a single ``BEGIN IMMEDIATE`` transaction. Returns the number of
+    existing primary rows demoted.
+
+    This is the single source of truth for single-primary semantics.
+    ``bloon attachment add --primary`` and ``bloon attachment add --label
+    primary`` both route through here so the docstring's equivalence claim
+    holds at the DB layer, and so a failure during link cannot leave the
+    task with zero primaries.
+    """
+    now = datetime.now().isoformat()
+    started_tx = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started_tx = True
+
+    try:
+        cursor = conn.execute(
+            "UPDATE task_attachments SET label = NULL "
+            "WHERE task_id = ? AND label = 'primary' AND hash <> ?",
+            (task_id, file_hash),
+        )
+
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO task_attachments
+            (task_id, hash, label, filename, mime_type, added_at)
+            VALUES (?, ?, 'primary', ?, ?, ?)
+            """,
+            (task_id, file_hash, filename, mime_type, now),
+        )
+
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE id = ?",
+            (now, task_id),
+        )
+
+        if started_tx:
+            conn.commit()
+    except Exception:
+        if started_tx:
+            conn.rollback()
+        raise
+
+    return cursor.rowcount
+
+
 def unlink_attachment(
     conn: sqlite3.Connection,
     task_id: str,

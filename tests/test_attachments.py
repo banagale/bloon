@@ -1528,7 +1528,14 @@ def test_attachment_add_primary_demotes_existing_primary() -> None:
 
 
 def test_attachment_add_primary_demotes_multiple_primaries() -> None:
-    """--primary demotes ALL existing primaries (not just one)."""
+    """--primary demotes ALL existing primaries (not just one).
+
+    Setup creates the "legacy dirty state" of multiple primaries directly
+    via DB helpers, bypassing the CLI. Going through the CLI is no longer
+    a valid way to produce multiple primaries (both --primary and
+    --label primary route through the atomic single-primary path), so the
+    repair scenario must inject the broken state below the CLI layer.
+    """
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1543,17 +1550,17 @@ def test_attachment_add_primary_demotes_multiple_primaries() -> None:
         file_c = Path(tmpdir) / "c.md"
         file_c.write_text("new canonical")
 
-        # Bypass single-primary discipline by using --label primary twice
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_a), "--label", "primary"]
-        )
-        assert result.exit_code == 0, result.output
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_b), "--label", "primary"]
-        )
-        assert result.exit_code == 0, result.output
+        # Inject legacy dirty state directly: two primary-labeled rows on
+        # the same task. The atomic helper would prevent this in the CLI,
+        # so we drop below it to simulate pre-bl-449 corrupt data.
+        conn = get_connection(db_path)
+        h_a, _, _ = add_attachment(conn, file_a, db_path)
+        h_b, _, _ = add_attachment(conn, file_b, db_path)
+        link_attachment(conn, task_id, h_a, "primary", "a.md", "text/markdown")
+        link_attachment(conn, task_id, h_b, "primary", "b.md", "text/markdown")
+        conn.close()
 
-        # Now --primary on C should demote BOTH
+        # --primary on C should demote BOTH
         result = runner.invoke(
             main, ["attachment", "add", task_id, str(file_c), "--primary", "--json"]
         )
@@ -1627,6 +1634,46 @@ def test_attachment_add_primary_with_label_primary_is_accepted() -> None:
         data = json.loads(result.output)
         assert len(data) == 1
         assert data[0]["label"] == "primary"
+
+
+def test_attachment_add_label_primary_demotes_existing_primary() -> None:
+    """--label primary has the same single-primary semantics as --primary.
+
+    iter-01 review caught a divergence between the docstring (which claims
+    --primary and --label primary are equivalent) and the implementation
+    (which only ran demotion on --primary). Both paths now route through
+    link_primary_attachment; this test pins that contract.
+    """
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Label primary equivalence")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("old canonical")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("new canonical")
+
+        # First primary via --primary.
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Replace via --label primary (the legacy form). Must demote A.
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] == "primary"
 
 
 def test_attachment_add_primary_with_label_other_rejected() -> None:
