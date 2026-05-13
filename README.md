@@ -8,9 +8,9 @@ Cross-project task management for humans and AIs. Manage a handful or a hundred 
 
 ## Why Bloon?
 
-**TODOS.md doesn't scale.** As projects grow, markdown task lists become unwieldy, consume AI context tokens, and lack structure for filtering or querying.
-
 **AI sessions start fresh.** Each new Claude/Codex session has no memory of what tasks exist, what's blocked, or what was completed yesterday.
+
+**Keep public tickets focused on what your team needs to see.** Linear and GitHub aren't designed to hold the volume of background research necessary to guide agents through a large task. Bloon shadows your official issues so you can add comments and attach files privately, off the public timeline. Enrich the shadow as your conversations progress; only conclusions need to land upstream.
 
 **Multiple projects, no single view.** When juggling 3-10 projects, there's no unified way to see "what's the most important thing across everything?"
 
