@@ -3337,8 +3337,8 @@ def unlink(source_id, link_type, target_id):
         console.print("[yellow]Link not found[/yellow]")
 
 
-@main.command()
-@click.argument("query", required=False)
+@main.command(context_settings={"ignore_unknown_options": True})
+@click.argument("query", required=False, nargs=-1, type=click.UNPROCESSED)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Search all projects")
 @click.option(
@@ -3361,8 +3361,19 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
     Use --has-attachments alone to list all tasks with attached files, or combine
     with QUERY/--ref to filter results to only tasks with attachments.
+
+    Option-looking queries are auto-interpreted as search text, so
+    `bloon search --primary` and `bloon search "--primary"` both search for the
+    literal string "--primary". The canonical form `bloon search -- "--primary"`
+    is still supported and preferred for ambiguous cases. Tradeoff: if you typo
+    a real option (e.g. `--jsom` instead of `--json`), it will be searched for
+    instead of triggering an error.
     """
     from bloon.config import get_project_from_cwd
+
+    # Coalesce variadic query tokens into a single search phrase. Unknown
+    # option-looking tokens are captured here (ignore_unknown_options=True).
+    query = " ".join(query) if query else None
 
     conn = get_db()
 
