@@ -152,6 +152,7 @@ Bloon task description, substantive comments, and text-like attachments are auto
 - Put supplemental design context in COMMENTS (≥100 chars each)
 - Use ATTACHMENTS for spec/briefing documents that don't fit inline
 - Label the canonical attachment with `bloon attachment add --label primary` if you have more than one
+- When a task's canonical spec is evolving and a newer attachment supersedes an older brief, use `bloon attachment add TASK FILE --primary` instead. The `--primary` flag demotes any existing primary-labeled attachments on the same task (clears their label) before linking the new file as primary. This avoids the failure mode where stale primary content loads first into a subagent's `/execute` context (the `ab-370` scenario where a 12KB budget hit the older spec before reaching the authoritative one).
 - The `bloon attachment dump <task-id>` CLI produces the exact document `/execute` injects; run it to preview what the next subagent will see
 
 ## Epic Intent Recognition

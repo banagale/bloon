@@ -73,6 +73,8 @@ bloon project detect-path <name> --set  # Detect and set automatically
 
 # Attachment management
 bloon attachment add <task> <file>    # Attach file to task
+bloon attachment add <task> <file> --primary  # Set as canonical primary
+                                      # (demotes any existing primary on the task)
 bloon attachment list <task>          # List attachments for task
 bloon attachment list --all           # List all attachments
 bloon attachment remove <task> <hash> # Unlink attachment from task

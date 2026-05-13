@@ -236,6 +236,7 @@ bloon refs TASK                                     # List references
 ```bash
 bloon attachment add TASK ./file.pdf        # Attach file to task
 bloon attachment add TASK ./img.png --label "Screenshot"
+bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
 bloon attachment list TASK              # List attachments
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
 bloon attachment export HASH ~/out      # Export to file

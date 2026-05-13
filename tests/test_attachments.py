@@ -1450,3 +1450,317 @@ def test_cli_attach_shorthand_with_options():
         assert result.exit_code == 0
         list_data = json.loads(result.output)
         assert list_data[0]["label"] == "My Label"
+
+
+# =============================================================================
+# --primary flag tests (bl-449)
+# =============================================================================
+
+
+def _create_task(runner: CliRunner, title: str) -> str:
+    """Helper to create a test task and return its ID."""
+    result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+    assert result.exit_code == 0, f"task creation failed: {result.output}"
+    return _extract_task_id(result.output)
+
+
+def test_attachment_add_primary_first_time_sets_label() -> None:
+    """--primary on a fresh task labels the new attachment as primary."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Primary first time")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical spec v1")
+
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Verify list shows label = "primary"
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["label"] == "primary"
+        assert data[0]["filename"] == "spec.md"
+
+
+def test_attachment_add_primary_demotes_existing_primary() -> None:
+    """--primary on a task with an existing primary demotes the old primary."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Replace primary")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("old canonical brief")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("new canonical brief")
+
+        # First attach A with --label primary
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Then attach B with --primary -- A should be demoted
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Demoted 1 existing primary attachment" in result.output
+
+        # Verify: B is primary, A is None, both still linked
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 2
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] == "primary"
+
+
+def test_attachment_add_primary_demotes_multiple_primaries() -> None:
+    """--primary demotes ALL existing primaries (not just one)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Multiple primaries")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("first primary")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("second primary")
+        file_c = Path(tmpdir) / "c.md"
+        file_c.write_text("new canonical")
+
+        # Bypass single-primary discipline by using --label primary twice
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Now --primary on C should demote BOTH
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_c), "--primary", "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["demoted_primaries"] == 2
+        assert payload["status"] == "attached"
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] is None
+        assert by_name["c.md"]["label"] == "primary"
+
+
+def test_attachment_add_primary_reattach_same_file_updates_label() -> None:
+    """Re-attaching the same file with --primary updates label, no duplicate row."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Reattach same file")
+
+        file_a = Path(tmpdir) / "draftspec.md"
+        file_a.write_text("evolving spec content")
+
+        # First attach with --label draft
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--label", "draft"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Re-attach SAME file with --primary
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # One row, label=primary
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["filename"] == "draftspec.md"
+        assert data[0]["label"] == "primary"
+
+
+def test_attachment_add_primary_with_label_primary_is_accepted() -> None:
+    """--primary --label primary is equivalent intent; succeeds."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Redundant equivalent flags")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical")
+
+        result = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(file_a), "--primary", "--label", "primary"],
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["label"] == "primary"
+
+
+def test_attachment_add_primary_with_label_other_rejected() -> None:
+    """--primary with a non-primary --label exits non-zero with a clear error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Conflict rejection")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical")
+
+        result = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(file_a), "--primary", "--label", "draft"],
+        )
+        assert result.exit_code != 0
+        # Error message must mention both flags so user knows what's wrong.
+        assert "--primary" in result.output
+        assert "--label" in result.output
+        # Verify no attachment was linked.
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data == []
+
+
+def test_attachment_add_primary_dump_loads_new_first() -> None:
+    """After --primary replaces an older primary, dump puts the new file first."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Dump ordering regression")
+
+        file_a = Path(tmpdir) / "old-brief.md"
+        file_a.write_text("OLD-CANONICAL-MARKER stale content here")
+        file_b = Path(tmpdir) / "new-brief.md"
+        file_b.write_text("NEW-CANONICAL-MARKER fresh content here")
+
+        # Attach A as primary; dump should show A first
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "dump", task_id])
+        assert result.exit_code == 0
+        old_pos = result.output.find("OLD-CANONICAL-MARKER")
+        new_pos_first_dump = result.output.find("NEW-CANONICAL-MARKER")
+        assert old_pos != -1
+        # new file not yet attached
+        assert new_pos_first_dump == -1
+
+        # Attach B with --primary; dump should now show B first, A second (no marker)
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "dump", task_id])
+        assert result.exit_code == 0
+        old_pos = result.output.find("OLD-CANONICAL-MARKER")
+        new_pos = result.output.find("NEW-CANONICAL-MARKER")
+        assert new_pos != -1, "new content missing from dump"
+        # If old content is still in dump body, it must come AFTER new.
+        if old_pos != -1:
+            assert new_pos < old_pos, (
+                "new primary did not sort before demoted old primary in dump output"
+            )
+
+
+def test_attachment_add_primary_json_output() -> None:
+    """--primary --json output contains demoted_primaries with int value."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "JSON output shape")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical brief")
+
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary", "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert "demoted_primaries" in payload
+        assert isinstance(payload["demoted_primaries"], int)
+        assert payload["demoted_primaries"] == 0
+
+
+def test_clear_primary_labels_db_helper() -> None:
+    """Direct unit test for the db.clear_primary_labels helper."""
+    from bloon.db import clear_primary_labels
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        # Create project + task directly via db helpers
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Helper unit", "test")
+
+        # Make two attachments and link both with label=primary
+        f1 = Path(tmpdir) / "x.md"
+        f1.write_bytes(b"x content")
+        f2 = Path(tmpdir) / "y.md"
+        f2.write_bytes(b"y content")
+        h1, _, _ = add_attachment(conn, f1, db_path)
+        h2, _, _ = add_attachment(conn, f2, db_path)
+        link_attachment(conn, "te-1", h1, "primary", "x.md", "text/markdown")
+        link_attachment(conn, "te-1", h2, "primary", "y.md", "text/markdown")
+
+        # Also link a non-primary on the same task -- should NOT be touched
+        f3 = Path(tmpdir) / "z.md"
+        f3.write_bytes(b"z content")
+        h3, _, _ = add_attachment(conn, f3, db_path)
+        link_attachment(conn, "te-1", h3, "notes", "z.md", "text/markdown")
+
+        n = clear_primary_labels(conn, "te-1")
+        assert n == 2
+
+        rows = get_task_attachments(conn, "te-1")
+        by_hash = {row["hash"]: row for row in rows}
+        assert by_hash[h1]["label"] is None
+        assert by_hash[h2]["label"] is None
+        assert by_hash[h3]["label"] == "notes"
+
+        # Calling again is a no-op (zero rows changed).
+        assert clear_primary_labels(conn, "te-1") == 0

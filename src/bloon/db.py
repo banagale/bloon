@@ -2964,6 +2964,26 @@ def get_attachment_content(
         return f.read()
 
 
+def clear_primary_labels(conn: sqlite3.Connection, task_id: str) -> int:
+    """Demote all existing primary-labeled attachments on a task.
+
+    Sets ``label = NULL`` on every row in ``task_attachments`` where
+    ``task_id == ?`` AND ``label == 'primary'``. Returns the number of
+    rows updated. Does NOT unlink the attachments; the files stay
+    attached, they just lose the primary label.
+
+    Called by ``bloon attachment add --primary`` to enforce
+    single-primary semantics before relinking the new file as primary.
+    """
+    cursor = conn.execute(
+        "UPDATE task_attachments SET label = NULL "
+        "WHERE task_id = ? AND label = 'primary'",
+        (task_id,),
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
 def link_attachment(
     conn: sqlite3.Connection,
     task_id: str,

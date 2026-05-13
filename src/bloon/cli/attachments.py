@@ -21,6 +21,7 @@ from bloon.db import (
     ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
+    clear_primary_labels,
     detect_mime_type,
     get_all_attachments,
     get_attachment,
@@ -131,6 +132,12 @@ def attachment():
 @click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
+@click.option(
+    "--primary",
+    "is_primary",
+    is_flag=True,
+    help="Set as the canonical primary attachment, demoting any existing primary on this task.",
+)
 @click.option("--move", is_flag=True, help="Delete source file after attaching")
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
@@ -140,6 +147,7 @@ def attachment_add(
     task_id: str,
     file: str | None,
     label: str | None,
+    is_primary: bool,
     move: bool,
     from_stdin: bool,
     name: str | None,
@@ -154,6 +162,15 @@ def attachment_add(
 
     Use --json for machine-readable output containing hash, filename,
     size, storage location, and task_id.
+
+    Use ``--primary`` to mark this file as the canonical primary attachment.
+    Any existing primary-labeled attachments on the same task are demoted
+    (their ``label`` is cleared) before the new file is linked with
+    ``label = "primary"``. This enforces single-primary semantics and is
+    the recommended path when a task's canonical spec evolves and a newer
+    attachment supersedes an older brief (see ``skills/bloon/SKILL.md``).
+    ``--primary`` and ``--label primary`` are equivalent; combining
+    ``--primary`` with a different ``--label`` value is rejected.
     """
     conn = get_db()
     db_path = get_db_path()
@@ -177,6 +194,16 @@ def attachment_add(
         console.print("[red]Error: --name is required with --stdin[/red]")
         sys.exit(1)
 
+    # --primary / --label conflict check. --primary and --label primary are
+    # equivalent and silently accepted; --primary with any other --label is
+    # rejected so the user picks one or the other.
+    if is_primary and label is not None and label != "primary":
+        console.print(
+            f'[red]Error: --primary conflicts with --label "{label}". '
+            f"Use --primary OR --label primary, not both with a different value.[/red]"
+        )
+        sys.exit(1)
+
     try:
         if from_stdin:
             # Read from stdin
@@ -193,6 +220,15 @@ def attachment_add(
             filename = name or file_path.name
             if not mime_type:
                 mime_type = detect_mime_type(file_path)
+
+        # When --primary is set, demote any existing primary-labeled
+        # attachments on this task BEFORE linking the new file. Then force
+        # label = "primary" (normalizes the --primary --label primary case
+        # too).
+        demoted = 0
+        if is_primary:
+            demoted = clear_primary_labels(conn, task_id)
+            label = "primary"
 
         # Link to task
         link_attachment(conn, task_id, file_hash, label, filename, mime_type)
@@ -216,6 +252,7 @@ def attachment_add(
                 "size": file_size,
                 "storage": storage,
                 "status": "attached",
+                "demoted_primaries": demoted,
             }
             click.echo(json.dumps(output, indent=2))
         else:
@@ -232,6 +269,10 @@ def attachment_add(
                 f"Attached [green]{filename}[/green] to "
                 f"[green]{task_id}[/green] ({storage_msg})"
             )
+            if demoted > 0:
+                console.print(
+                    f"Demoted {demoted} existing primary attachment(s) on {task_id}"
+                )
 
     except Exception as e:
         console.print(f"[red]Error attaching file: {e}[/red]")
