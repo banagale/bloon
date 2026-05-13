@@ -197,6 +197,7 @@ bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon blocked                       # Tasks with blockers
 bloon search "keyword"              # Search titles and notes
+bloon search "--primary"            # Option-looking queries are auto-treated as text
 bloon search --ref "linear:*"       # Search by reference pattern
 bloon tree -p PROJECT               # Hierarchical view
 bloon stats -p PROJECT              # Project health metrics

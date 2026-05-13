@@ -582,6 +582,15 @@ bloon search "keyword" --global     # Search all projects
 bloon search "keyword" -p PROJECT   # Explicit project
 bloon search --has-attachments      # All tasks with attachments
 bloon search "keyword" --has-attachments  # Search + filter by attachments
+
+# Option-looking queries: search treats unknown options as query text.
+bloon search "--primary" -p PROJECT     # Searches for the literal text "--primary"
+bloon search --primary -p PROJECT       # Same — bare option-looking tokens are accepted
+bloon search --primary --label          # Two tokens coalesce into "--primary --label"
+bloon search -p PROJECT -- "--primary"  # Canonical Click-safe form still works
+# Note: a typo of a real option (e.g. `--jsom` for `--json`) will be searched
+# for as text rather than erroring. Use the `--` form when you want to be sure
+# Click is not interpreting your query.
 ```
 
 ### Show task details
