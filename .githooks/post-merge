@@ -23,8 +23,12 @@ elif [[ -d "$TOOL_LIB" ]] && find "$TOOL_LIB" -maxdepth 4 -type d -name valt 2>/
     TARGET=".[cloud]"
 fi
 
-echo "Reinstalling bloon CLI tool (target: $TARGET)..."
-if uv tool install -e "$TARGET" --force 2>&1; then
+# bloon requires Python >=3.13. Pin so the hook doesn't fail when fired
+# from a shell whose default python is older (e.g. a project venv).
+PYTHON_VERSION="${BLOON_PYTHON:-3.13}"
+
+echo "Reinstalling bloon CLI tool (target: $TARGET, python: $PYTHON_VERSION)..."
+if uv tool install -e "$TARGET" --python "$PYTHON_VERSION" --force 2>&1; then
     echo "bloon CLI tool updated."
 else
     echo "Warning: bloon CLI tool reinstall failed (non-fatal)."
