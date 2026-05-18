@@ -118,6 +118,43 @@ For complex multi-phase work (3+ done_when items), use the `/execute` skill afte
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
 
+## Enrichment for /execute consumption
+
+Bloon task description, substantive comments, and text-like attachments are automatically loaded into every subagent's context when `/execute` dispatches work (see `/execute` SKILL.md Step 2b-5b). You do NOT need to write starter prompts that tell the next agent to "read the attachments before starting" — that workaround is obsolete.
+
+### Enrichment priority (strongest to weakest)
+
+1. **Description** — the single most durable spec surface. Survives compaction, always loaded, always first. Use for intent, constraints, non-obvious assumptions.
+2. **Comments ≥100 chars** — supplemental design context. Loaded newest-first, capped at 5. Good for decisions made after filing, review findings carried forward, rationale notes.
+3. **Text attachments** — longer-form spec/briefing documents. Loaded last within the effective `/execute` aggregate budget (baseline 12KB, elevated to 32KB when the task has a `--label primary` attachment or two or more text attachments — see "Effective budget" below). Use `--label primary` on the canonical attachment if the task has more than one (primary sorts first; otherwise attachments sort newest-first by `added_at`).
+
+### What gets loaded
+
+- Task description (always, if non-empty)
+- Comments with body ≥100 chars, newest 5
+- Text attachments (`.md`, `.txt`, `.json`, `.yaml`, `.toml`, `.py`, `.ts`, `.tsx`, `.sh`, etc.)
+- Effective budget is chosen dynamically by `bloon attachment recommend-budget`:
+  - **Baseline 12KB** when the task has at most one text-like attachment and no primary label.
+  - **Elevated 32KB** when the task has a single `--label primary` attachment OR two or more text-like attachments.
+  - `project-config.yaml`'s `task.execute.context_budget` (positive int) is an explicit override that wins over the dynamic policy.
+  - `bloon attachment dump`'s own CLI default stays at the conservative 12KB. Only `/execute` invokes the look-ahead helper; ad-hoc dumps use the small default unless `--budget` is passed explicitly.
+
+### What does NOT get loaded
+
+- Binary attachments (PDFs, images, archives) — surfaced in the manifest, not read as text
+- Attachments over the aggregate budget — surfaced in the manifest with a `(truncated at budget)` marker and byte count
+- Comments <100 chars — treated as progress notes, not spec
+- Refs — still pointers only; the target file is not auto-fetched. Promote to an attachment if the content matters.
+
+### Best practices for enrichment
+
+- Put durable intent/constraints in the DESCRIPTION, not the bullet list
+- Put supplemental design context in COMMENTS (≥100 chars each)
+- Use ATTACHMENTS for spec/briefing documents that don't fit inline
+- Mark the canonical attachment with `bloon attachment add TASK FILE --primary`. The `--primary` flag enforces single-primary semantics: it atomically demotes any existing primary-labeled attachments on the same task (clears their label) before linking the new file as primary. Use it both for the first canonical attachment and for every supersession — this avoids the failure mode where stale primary content loads first into a subagent's `/execute` context (the `ab-370` scenario where a 12KB budget hit the older spec before reaching the authoritative one).
+- `bloon attachment add --label primary` is accepted as a legacy equivalent and routes through the same atomic helper, but `--primary` is preferred because it makes supersession intent explicit at the call site.
+- The `bloon attachment dump <task-id>` CLI produces the exact document `/execute` injects; run it to preview what the next subagent will see
+
 ## Epic Intent Recognition
 
 When a user signals that tasks are growing beyond a single work item, recognize the intent and offer concrete structural options. This is a special case of the lifecycle escort.
@@ -529,7 +566,13 @@ This enables:
 ### Complete a task
 
 ```bash
+# Single task
 bloon done bl-xxxx --note "Merged in PR #123"
+
+# Multiple tasks in one call — the shared --note applies to all of them.
+# Use this when one atomic commit or one batched impl-agent call closes
+# a contiguous run of acceptance-criterion subtasks.
+bloon done bl-a bl-b bl-c --note "Batch: Artifact: /tmp/bl-a-impl-report.json. Commit: abc123"
 ```
 
 ### Search tasks
@@ -540,6 +583,15 @@ bloon search "keyword" --global     # Search all projects
 bloon search "keyword" -p PROJECT   # Explicit project
 bloon search --has-attachments      # All tasks with attachments
 bloon search "keyword" --has-attachments  # Search + filter by attachments
+
+# Option-looking queries: search treats unknown options as query text.
+bloon search "--primary" -p PROJECT     # Searches for the literal text "--primary"
+bloon search --primary -p PROJECT       # Same — bare option-looking tokens are accepted
+bloon search --primary --label          # Two tokens coalesce into "--primary --label"
+bloon search -p PROJECT -- "--primary"  # Canonical Click-safe form still works
+# Note: a typo of a real option (e.g. `--jsom` for `--json`) will be searched
+# for as text rather than erroring. Use the `--` form when you want to be sure
+# Click is not interpreting your query.
 ```
 
 ### Show task details
@@ -904,12 +956,15 @@ echo '[
 - Breaking down epics into multiple tasks
 - Migrating from other systems
 
-**Fallback to loops** only for operations bulk-add doesn't support:
+**Fallback to loops** only for operations that need per-task notes. Most bulk closures should just use multi-ID `bloon done`:
 
 ```bash
-# Mark multiple done (no bulk-done yet)
+# Preferred: multi-ID close with a shared note
+bloon done bl-a1b2 bl-c3d4 bl-e5f6 --note "Artifact: /tmp/bl-a1b2-impl-report.json. Commit: abc123"
+
+# Loop only when each subtask needs a distinct note
 for id in bl-a1b2 bl-c3d4; do
-  bloon done $id --note "Batch completion"
+  bloon done $id --note "Specific note for $id"
 done
 ```
 

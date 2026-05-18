@@ -4,10 +4,13 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    ATTACHMENT_COMPRESSION_THRESHOLD,
+    ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
     attachment_exists,
@@ -26,9 +29,9 @@ from bloon.db import (
     init_db,
     link_attachment,
     lookup_attachment_by_prefix,
+    migrate_compress_attachments,
     unlink_attachment,
     verify_attachments,
-    ATTACHMENT_THRESHOLD,
 )
 
 
@@ -91,6 +94,68 @@ def test_attach_small_file_stored_in_db():
         assert attachment["content"] is not None
         assert attachment["external_path"] is None
         assert attachment["size"] == 100
+
+
+def test_attach_inline_file_is_compressed_and_reads_back():
+    """Inline files at or above 256 bytes should be zstd-compressed transparently."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"compressible text payload\n" * 100
+        file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert file_size == len(data)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert len(attachment["content"]) < len(data)
+        assert attachment["size"] == len(data)
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+
+def test_attach_tiny_inline_file_skips_compression():
+    """Tiny inline files should remain raw to avoid zstd frame overhead."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"x" * (ATTACHMENT_COMPRESSION_THRESHOLD - 1)
+        file_hash, _, _ = add_attachment_from_bytes(conn, data, db_path)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "none"
+        assert attachment["content"] == data
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+
+def test_attach_inline_file_compresses_at_threshold_even_if_larger():
+    """Inline files at or above 256 bytes should use zstd per schema contract."""
+    import random
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        rng = random.Random(123)
+        data = bytes(rng.randrange(256) for _ in range(1024))
+        file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
+
+        assert is_new is True
+        assert file_size == len(data)
+
+        attachment = get_attachment(conn, file_hash)
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert len(attachment["content"]) > len(data)
+        assert attachment["size"] == len(data)
+        assert get_attachment_content(conn, file_hash, db_path) == data
 
 
 def test_attach_large_file_stored_externally():
@@ -424,6 +489,77 @@ def test_attachment_from_bytes():
         assert content == data
 
 
+def test_migrate_compress_attachments_is_idempotent():
+    """Existing uncompressed inline rows should compress once and stay readable."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"legacy inline content\n" * 100
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, data, len(data)),
+        )
+        conn.commit()
+
+        first = migrate_compress_attachments(conn)
+        attachment = get_attachment(conn, file_hash)
+
+        assert first["candidates"] == 1
+        assert first["compressed"] == 1
+        assert first["saved_bytes"] > 0
+        assert attachment is not None
+        assert attachment["compression"] == "zstd"
+        assert get_attachment_content(conn, file_hash, db_path) == data
+
+        second = migrate_compress_attachments(conn)
+        assert second["candidates"] == 0
+        assert second["compressed"] == 0
+
+
+def test_compressed_attachment_read_rejects_size_mismatch():
+    """Compressed rows should decode only to the recorded original size."""
+    import zstandard as zstd
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"stored attachment content\n" * 50
+        compressed = zstd.ZstdCompressor(level=3).compress(data)
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, compressed, len(data) + 1, "zstd"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="expected"):
+            get_attachment_content(conn, file_hash, db_path)
+
+
+def test_raw_inline_attachment_read_rejects_size_mismatch():
+    """Raw inline rows should also match the recorded original size."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        data = b"raw attachment content"
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, data, len(data) + 1, "none"),
+        )
+        conn.commit()
+
+        with pytest.raises(ValueError, match="expected"):
+            get_attachment_content(conn, file_hash, db_path)
+
+
 def test_link_attachment_upsert():
     """Re-linking same attachment should update metadata."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -610,6 +746,38 @@ def test_cli_attachments_json():
         assert len(data) == 1
         assert data[0]["filename"] == "json.txt"
         assert data[0]["status"] == "ok"
+        assert data[0]["compression"] == "none"
+
+
+def test_cli_attachment_migrate_compress_json():
+    """The migrate-compress CLI should compress legacy inline rows."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        conn = get_connection(db_path)
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Migration CLI task", "test")
+
+        data = b"legacy cli migration content\n" * 100
+        file_hash = compute_bytes_hash(data)
+        conn.execute(
+            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
+            (file_hash, data, len(data)),
+        )
+        link_attachment(conn, "te-1", file_hash, filename="legacy.md")
+
+        result = runner.invoke(main, ["attachment", "migrate-compress", "--json"])
+        assert result.exit_code == 0, result.output
+        stats = json.loads(result.output)
+        assert stats["compressed"] == 1
+        assert stats["saved_bytes"] > 0
+
+        result = runner.invoke(main, ["attachment", "show", "te-1", "legacy.md"])
+        assert result.exit_code == 0, result.output
+        assert result.output.encode() == data
 
 
 def test_cli_attachments_all():
@@ -1282,3 +1450,374 @@ def test_cli_attach_shorthand_with_options():
         assert result.exit_code == 0
         list_data = json.loads(result.output)
         assert list_data[0]["label"] == "My Label"
+
+
+# =============================================================================
+# --primary flag tests (bl-449)
+# =============================================================================
+
+
+def _create_task(runner: CliRunner, title: str) -> str:
+    """Helper to create a test task and return its ID."""
+    result = runner.invoke(main, ["add", title, "-p", "test", "--prefix", "te"])
+    assert result.exit_code == 0, f"task creation failed: {result.output}"
+    return _extract_task_id(result.output)
+
+
+def test_attachment_add_primary_first_time_sets_label() -> None:
+    """--primary on a fresh task labels the new attachment as primary."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Primary first time")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical spec v1")
+
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Verify list shows label = "primary"
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["label"] == "primary"
+        assert data[0]["filename"] == "spec.md"
+
+
+def test_attachment_add_primary_demotes_existing_primary() -> None:
+    """--primary on a task with an existing primary demotes the old primary."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Replace primary")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("old canonical brief")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("new canonical brief")
+
+        # First attach A with --label primary
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Then attach B with --primary -- A should be demoted
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Demoted 1 existing primary attachment" in result.output
+
+        # Verify: B is primary, A is None, both still linked
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 2
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] == "primary"
+
+
+def test_attachment_add_primary_demotes_multiple_primaries() -> None:
+    """--primary demotes ALL existing primaries (not just one).
+
+    Setup creates the "legacy dirty state" of multiple primaries directly
+    via DB helpers, bypassing the CLI. Going through the CLI is no longer
+    a valid way to produce multiple primaries (both --primary and
+    --label primary route through the atomic single-primary path), so the
+    repair scenario must inject the broken state below the CLI layer.
+    """
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Multiple primaries")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("first primary")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("second primary")
+        file_c = Path(tmpdir) / "c.md"
+        file_c.write_text("new canonical")
+
+        # Inject legacy dirty state directly: two primary-labeled rows on
+        # the same task. The atomic helper would prevent this in the CLI,
+        # so we drop below it to simulate pre-bl-449 corrupt data.
+        conn = get_connection(db_path)
+        h_a, _, _ = add_attachment(conn, file_a, db_path)
+        h_b, _, _ = add_attachment(conn, file_b, db_path)
+        link_attachment(conn, task_id, h_a, "primary", "a.md", "text/markdown")
+        link_attachment(conn, task_id, h_b, "primary", "b.md", "text/markdown")
+        conn.close()
+
+        # --primary on C should demote BOTH
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_c), "--primary", "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["demoted_primaries"] == 2
+        assert payload["status"] == "attached"
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] is None
+        assert by_name["c.md"]["label"] == "primary"
+
+
+def test_attachment_add_primary_reattach_same_file_updates_label() -> None:
+    """Re-attaching the same file with --primary updates label, no duplicate row."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Reattach same file")
+
+        file_a = Path(tmpdir) / "draftspec.md"
+        file_a.write_text("evolving spec content")
+
+        # First attach with --label draft
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--label", "draft"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Re-attach SAME file with --primary
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # One row, label=primary
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["filename"] == "draftspec.md"
+        assert data[0]["label"] == "primary"
+
+
+def test_attachment_add_primary_with_label_primary_is_accepted() -> None:
+    """--primary --label primary is equivalent intent; succeeds."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Redundant equivalent flags")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical")
+
+        result = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(file_a), "--primary", "--label", "primary"],
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert len(data) == 1
+        assert data[0]["label"] == "primary"
+
+
+def test_attachment_add_label_primary_demotes_existing_primary() -> None:
+    """--label primary has the same single-primary semantics as --primary.
+
+    iter-01 review caught a divergence between the docstring (which claims
+    --primary and --label primary are equivalent) and the implementation
+    (which only ran demotion on --primary). Both paths now route through
+    link_primary_attachment; this test pins that contract.
+    """
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Label primary equivalence")
+
+        file_a = Path(tmpdir) / "a.md"
+        file_a.write_text("old canonical")
+        file_b = Path(tmpdir) / "b.md"
+        file_b.write_text("new canonical")
+
+        # First primary via --primary.
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Replace via --label primary (the legacy form). Must demote A.
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--label", "primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        by_name = {row["filename"]: row for row in data}
+        assert by_name["a.md"]["label"] is None
+        assert by_name["b.md"]["label"] == "primary"
+
+
+def test_attachment_add_primary_with_label_other_rejected() -> None:
+    """--primary with a non-primary --label exits non-zero with a clear error."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Conflict rejection")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical")
+
+        result = runner.invoke(
+            main,
+            ["attachment", "add", task_id, str(file_a), "--primary", "--label", "draft"],
+        )
+        assert result.exit_code != 0
+        # Error message must mention both flags so user knows what's wrong.
+        assert "--primary" in result.output
+        assert "--label" in result.output
+        # Verify no attachment was linked.
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data == []
+
+
+def test_attachment_add_primary_dump_loads_new_first() -> None:
+    """After --primary replaces an older primary, dump puts the new file first."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "Dump ordering regression")
+
+        file_a = Path(tmpdir) / "old-brief.md"
+        file_a.write_text("OLD-CANONICAL-MARKER stale content here")
+        file_b = Path(tmpdir) / "new-brief.md"
+        file_b.write_text("NEW-CANONICAL-MARKER fresh content here")
+
+        # Attach A as primary; dump should show A first
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "dump", task_id])
+        assert result.exit_code == 0
+        old_pos = result.output.find("OLD-CANONICAL-MARKER")
+        new_pos_first_dump = result.output.find("NEW-CANONICAL-MARKER")
+        assert old_pos != -1
+        # new file not yet attached
+        assert new_pos_first_dump == -1
+
+        # Attach B with --primary; dump should now show B first, A second (no marker)
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_b), "--primary"]
+        )
+        assert result.exit_code == 0, result.output
+
+        result = runner.invoke(main, ["attachment", "dump", task_id])
+        assert result.exit_code == 0
+        old_pos = result.output.find("OLD-CANONICAL-MARKER")
+        new_pos = result.output.find("NEW-CANONICAL-MARKER")
+        assert new_pos != -1, "new content missing from dump"
+        # If old content is still in dump body, it must come AFTER new.
+        if old_pos != -1:
+            assert new_pos < old_pos, (
+                "new primary did not sort before demoted old primary in dump output"
+            )
+
+
+def test_attachment_add_primary_json_output() -> None:
+    """--primary --json output contains demoted_primaries with int value."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        task_id = _create_task(runner, "JSON output shape")
+
+        file_a = Path(tmpdir) / "spec.md"
+        file_a.write_text("canonical brief")
+
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(file_a), "--primary", "--json"]
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert "demoted_primaries" in payload
+        assert isinstance(payload["demoted_primaries"], int)
+        assert payload["demoted_primaries"] == 0
+
+
+def test_link_primary_attachment_db_helper() -> None:
+    """Direct unit test for the db.link_primary_attachment atomic helper.
+
+    Replaces the previous clear_primary_labels unit test (helper removed
+    in iter-02 since the CLI is no longer a caller). The atomic helper is
+    now the single source of truth for single-primary semantics; this
+    test pins its three contracts: demote-existing-primaries, install-
+    candidate-as-primary, leave-non-primary-labels-alone.
+    """
+    from bloon.db import link_primary_attachment
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Helper unit", "test")
+
+        f1 = Path(tmpdir) / "x.md"
+        f1.write_bytes(b"x content")
+        f2 = Path(tmpdir) / "y.md"
+        f2.write_bytes(b"y content")
+        f3 = Path(tmpdir) / "z.md"
+        f3.write_bytes(b"z content")
+        h1, _, _ = add_attachment(conn, f1, db_path)
+        h2, _, _ = add_attachment(conn, f2, db_path)
+        h3, _, _ = add_attachment(conn, f3, db_path)
+        # Set up two primaries plus one non-primary label (simulates legacy
+        # dirty state).
+        link_attachment(conn, "te-1", h1, "primary", "x.md", "text/markdown")
+        link_attachment(conn, "te-1", h2, "primary", "y.md", "text/markdown")
+        link_attachment(conn, "te-1", h3, "notes", "z.md", "text/markdown")
+
+        # Promote a brand new file (h4) atomically.
+        f4 = Path(tmpdir) / "w.md"
+        f4.write_bytes(b"w content")
+        h4, _, _ = add_attachment(conn, f4, db_path)
+        demoted = link_primary_attachment(conn, "te-1", h4, "w.md", "text/markdown")
+        assert demoted == 2
+
+        rows = get_task_attachments(conn, "te-1")
+        by_hash = {row["hash"]: row for row in rows}
+        assert by_hash[h1]["label"] is None
+        assert by_hash[h2]["label"] is None
+        assert by_hash[h3]["label"] == "notes"
+        assert by_hash[h4]["label"] == "primary"
+
+        # Re-linking the already-primary file is a no-op demotion.
+        assert link_primary_attachment(conn, "te-1", h4, "w.md", "text/markdown") == 0

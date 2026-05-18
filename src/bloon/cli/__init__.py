@@ -6,14 +6,18 @@
 # ruff: noqa: I001
 import bloon.cli.attachments  # noqa: F401
 import bloon.cli.bootstrap  # noqa: F401
+import bloon.cli.cloud  # noqa: F401
+import bloon.cli.doctor  # noqa: F401
 import bloon.cli.focus  # noqa: F401
 import bloon.cli.hooks  # noqa: F401
 import bloon.cli.logs  # noqa: F401
 import bloon.cli.maintenance  # noqa: F401
+import bloon.cli.merge_conflicts  # noqa: F401
 import bloon.cli.init  # noqa: F401  # After maintenance to override old init
 import bloon.cli.projects  # noqa: F401
 import bloon.cli.queue  # noqa: F401
 import bloon.cli.sessions  # noqa: F401
+import bloon.cli.skills  # noqa: F401
 import bloon.cli.status  # noqa: F401
 import bloon.cli.summary  # noqa: F401
 import bloon.cli.tasks  # noqa: F401
