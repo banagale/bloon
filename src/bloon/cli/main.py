@@ -1,12 +1,47 @@
 """Bloon CLI main group definition."""
 
+import importlib.util
+import os
 import sys
 import warnings
 from difflib import get_close_matches
+from pathlib import Path
 
 import click
 
 from bloon import __version__
+
+
+def _warn_if_cloud_degraded() -> None:
+    """Warn loudly if cloud is configured but the valt package is missing.
+
+    Catches the silent-degradation case where the post-merge hook (or a
+    manual `uv tool install -e .`) reinstalls bloon without the [cloud]
+    extra, leaving cloud config in place but no sync binary. Without this
+    warning, writes accumulate locally and never reach the server.
+
+    Suppressed when BLOON_SUPPRESS_CLOUD_WARN=1 or during --help/--version.
+    """
+    if os.environ.get("BLOON_SUPPRESS_CLOUD_WARN") == "1":
+        return
+    try:
+        cloud_config = Path.home() / ".config" / "bloon" / "cloud.json"
+        if not cloud_config.exists():
+            return
+        if importlib.util.find_spec("valt") is not None:
+            return
+        click.secho(
+            "WARNING: bloon cloud is configured at "
+            f"{cloud_config} but the 'valt' package is not installed. "
+            "Writes are going to the local DB only and are NOT syncing "
+            "to your server. Reinstall with:\n"
+            "  uv tool install -e \".[cloud]\" --force\n"
+            "Suppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
+            fg="red",
+            err=True,
+        )
+    except Exception:
+        pass
 
 
 def _log_cli_error(
@@ -222,4 +257,4 @@ class AliasedGroup(click.Group):
 @click.version_option(version=__version__)
 def main():
     """Bloon - Cross-project task management CLI."""
-    pass
+    _warn_if_cloud_degraded()

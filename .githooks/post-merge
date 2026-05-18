@@ -3,12 +3,28 @@
 #
 # Only runs on the primary main branch (not main-wb1, main-wb2, etc.)
 # so the global ~/.local/bin/bloon always points at ~/code/projects/bloon.
+#
+# Preserves the [cloud] extra if the previous install had valt, so cloud
+# sync doesn't silently degrade to local-only on every merge. To opt in
+# on a new machine, run `uv tool install -e ".[cloud]" --force` once;
+# the hook will keep it from there on. Set BLOON_FORCE_CLOUD=1 to force
+# the cloud extra regardless of prior state.
 
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 [[ "$BRANCH" != "main" ]] && exit 0
 
-echo "Reinstalling bloon CLI tool..."
-if uv tool install -e . --force 2>&1; then
+# Decide whether to install with the [cloud] extra. Preserve prior state
+# so we don't strip valt on machines that had cloud sync configured.
+TARGET="."
+TOOL_LIB="$HOME/.local/share/uv/tools/bloon/lib"
+if [[ "${BLOON_FORCE_CLOUD:-}" == "1" ]]; then
+    TARGET=".[cloud]"
+elif [[ -d "$TOOL_LIB" ]] && find "$TOOL_LIB" -maxdepth 4 -type d -name valt 2>/dev/null | grep -q .; then
+    TARGET=".[cloud]"
+fi
+
+echo "Reinstalling bloon CLI tool (target: $TARGET)..."
+if uv tool install -e "$TARGET" --force 2>&1; then
     echo "bloon CLI tool updated."
 else
     echo "Warning: bloon CLI tool reinstall failed (non-fatal)."
