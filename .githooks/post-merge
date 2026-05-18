@@ -19,7 +19,10 @@ TARGET="."
 TOOL_LIB="$HOME/.local/share/uv/tools/bloon/lib"
 if [[ "${BLOON_FORCE_CLOUD:-}" == "1" ]]; then
     TARGET=".[cloud]"
-elif [[ -d "$TOOL_LIB" ]] && find "$TOOL_LIB" -maxdepth 4 -type d -name valt 2>/dev/null | grep -q .; then
+elif [[ -d "$TOOL_LIB" ]] && find "$TOOL_LIB" -maxdepth 4 -type d -name "valt-*.dist-info" 2>/dev/null | grep -q .; then
+    # valt may be installed as an editable (_editable_impl_valt.pth +
+    # valt-*.dist-info, no valt/ directory) or as a regular package.
+    # Matching the dist-info dir catches both forms.
     TARGET=".[cloud]"
 fi
 
