@@ -25,7 +25,7 @@ from bloon.config import (
     register_project_in_config,
     suggest_project_prefix,
 )
-from bloon.db import add_ref, create_task, get_next_task_id, list_projects
+from bloon.db import add_ref, create_task_with_next_id, list_projects
 from bloon.external_pm import (
     find_stale_shadows,
     get_external_pm_config,
@@ -260,16 +260,26 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
 
     console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
 
-    if agents_md_status == "needs_section":
-        console.print()
-        console.print(
-            "[yellow]Tip:[/yellow] Add a Task Management section"
-            " to AGENTS.md with bloon commands for this project."
-        )
-
     console.print()
     console.print(
-        f'Create your first task with: [cyan]bloon add "Your task"'
+        "[bold]Next:[/bold] open this repo in Claude Code, Codex, or "
+        "Cursor and run [cyan]/start[/cyan]."
+    )
+    console.print("  [dim]/start will:[/dim]")
+    console.print("    [dim]- verify bloon can see this project[/dim]")
+    if agents_md_status == "needs_section":
+        console.print(
+            "    [dim]- offer to add a Task Management section to AGENTS.md "
+            "in your existing doc style[/dim]"
+        )
+    console.print("    [dim]- suggest or resume a task[/dim]")
+    console.print()
+    console.print(
+        "[dim]If /start is not visible, run:[/dim] [cyan]bloon skills status[/cyan]"
+    )
+    console.print()
+    console.print(
+        f'Or create a first task directly: [cyan]bloon add "Your task"'
         f' -p {settings["repo"]}[/cyan]'
     )
 
@@ -472,16 +482,14 @@ def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
         # Linear uses 0-4, map to 0-3
         priority = min(issue.priority, 3) if issue.priority <= 4 else 2
 
-    # Create task
-    task_id = get_next_task_id(conn, project)
-    create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=f"Shadow: {issue.title}",
         project=project,
         priority=priority,
         owner=get_default_owner(),
     )
+    task_id = task["id"]
 
     # Add external reference
     add_ref(conn, task_id, pm_config.pm_type, issue.id)

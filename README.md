@@ -8,9 +8,9 @@ Cross-project task management for humans and AIs. Manage a handful or a hundred 
 
 ## Why Bloon?
 
-**TODOS.md doesn't scale.** As projects grow, markdown task lists become unwieldy, consume AI context tokens, and lack structure for filtering or querying.
-
 **AI sessions start fresh.** Each new Claude/Codex session has no memory of what tasks exist, what's blocked, or what was completed yesterday.
+
+**Keep public tickets focused on what your team needs to see.** Linear and GitHub aren't designed to hold the volume of background research necessary to guide agents through a large task. Bloon shadows your official issues so you can add comments and attach files privately, off the public timeline. Enrich the shadow as your conversations progress; only conclusions need to land upstream.
 
 **Multiple projects, no single view.** When juggling 3-10 projects, there's no unified way to see "what's the most important thing across everything?"
 
@@ -79,33 +79,92 @@ bloon list --phase defined                            # Query by phase
 
 See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full philosophy.
 
-## Installation
+## Setup
+
+Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-# Using uv (recommended)
-uv tool install bloon
+# 1. Install the CLI
+git clone https://github.com/banagale/bloon.git ~/code/bloon
+cd ~/code/bloon && uv tool install -e . --python 3.13
 
-# From source
-git clone https://github.com/banagale/bloon.git
-cd bloon
-uv tool install -e .
+# 2. Install the skills (enables /bloon, /start, /execute in Claude Code + Codex)
+bloon skills install
+
+# 3. Initialize bloon in an existing project
+cd ~/code/your-project && bloon init
 ```
+
+Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
+
+Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. That's it — `/start` picks up focus/queue, and if your project has an `AGENTS.md` without a Task Management section it'll offer to add one in your existing doc style.
+
+If slash commands don't appear, run `bloon skills status` to verify the symlinks.
+
+Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
+
+> **Worktree users:** install bloon from your canonical checkout, not a disposable worktree. `uv tool install -e .` remembers the path it was run from.
+
+### For AI agents setting up bloon
+
+When a user asks to set up bloon in a repo:
+
+1. Verify `bloon` is installed: `command -v bloon`. If missing, walk the user through Setup above.
+2. Run `bloon doctor --json` to confirm the install is healthy end-to-end (Python version, source dir, skills links, umbrella, AI tools). The stable `checks[].name` keys (`python`, `worktree`, `claude_links`, `umbrella`, `agents_md`, ...) let you key off specific failures without parsing prose. Add `--strict` to treat warnings as failures before bootstrapping.
+3. In the target repo, run `bloon init --dry-run --json` to preview, then `bloon init --yes`.
+4. Tell the user to run `/start` in their AI editor (or run it yourself if you are that editor).
 
 ## Quick Start
 
 ```bash
-# Register a project
-bloon project add myproject --prefix mp
+bloon add "Implement login flow" --priority 1   # Project auto-detected from cwd
+bloon ready                                     # See what's unblocked
+bloon done <task-id> --note "Shipped in PR #42" # Captures git commit + branch
+```
 
-# Add tasks
-bloon add myproject "Implement login flow" --priority 1
-bloon add myproject "Add tests" --parent mp-1
+## Workflows
 
-# See what's ready to work on
-bloon ready
+How bloon is actually used. The CLI commands shown are what the AI runs; what you type is the natural-language ask.
 
-# Complete a task (auto-captures git context)
-bloon done mp-1 --note "Shipped in PR #42"
+### Drive substantial work end-to-end
+
+For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`.
+
+```
+You:  write a tech brief for adding rate limiting on /search to /tmp/
+      then create a bloon issue from it and attach the brief
+      also reference /var/log/api.log so the issue points at the failing requests
+AI:   1. Writes /tmp/rate-limit-brief.md
+      2. bloon add "Add rate limiting on /search" -p api --priority 1 \
+           --done-when "<bullets pulled from the brief>"
+      3. bloon attachment add bl-NNN /tmp/rate-limit-brief.md \
+           --label "Tech brief: rate limiting design"
+      4. bloon ref bl-NNN --add "file:/var/log/api.log|API access log"
+
+You:  /execute bl-NNN
+AI:   decomposes, dispatches subagents (research/design/impl/audit),
+      runs /review-prep + /review-loop, merges to main.
+```
+
+Two flavors of the same pattern:
+
+- **Brief-first** when you have enough up-front thinking that the brief drives the `done_when`.
+- **Done_when-first** when you don't need a separate brief; just dictate the bullets and `/execute` drafts them via escort mode if absent.
+
+### Smaller workflows
+
+```
+# Capture a follow-up mid-session
+You:  add a bloon issue to follow up on the rate-limiting work
+AI:   bloon add "Follow up on rate-limiting work" --priority 2
+
+# Bookend a session
+At session start: /start    # loads focus or queue, suggests a task if neither
+At session end:   /wrap     # commits hanging todos, surfaces gaps for next time
+
+# Triage and pick the next task
+You:  /triage                          # review and clean stale tasks
+You:  /execute bl-NNN                  # drive a defined task to done
 ```
 
 ## Commands
@@ -138,6 +197,7 @@ bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon blocked                       # Tasks with blockers
 bloon search "keyword"              # Search titles and notes
+bloon search "--primary"            # Unknown option-looking queries are auto-treated as text
 bloon search --ref "linear:*"       # Search by reference pattern
 bloon tree -p PROJECT               # Hierarchical view
 bloon stats -p PROJECT              # Project health metrics
@@ -176,10 +236,24 @@ bloon refs TASK                                     # List references
 ```bash
 bloon attachment add TASK ./file.pdf        # Attach file to task
 bloon attachment add TASK ./img.png --label "Screenshot"
+bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
 bloon attachment list TASK              # List attachments
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
 bloon attachment export HASH ~/out      # Export to file
 bloon attachment show HASH              # Output content to stdout
+bloon attachment dump TASK              # Assemble description + comments +
+                                        # text attachments + manifest for
+                                        # /execute subagent context loading
+bloon attachment dump TASK --budget 8192  # Override CLI default (12288/12KB)
+bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
+                                        # budget /execute should pass to
+                                        # `attachment dump` for this task.
+                                        # Baseline 12KB, elevated to 32KB
+                                        # when a --label primary attachment
+                                        # or 2+ text attachments are present.
+                                        # `project-config.yaml`'s
+                                        # `task.execute.context_budget` wins.
+bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
 bloon gc --attachments                  # Clean orphaned attachments
 bloon verify --attachments              # Check integrity
 ```
@@ -220,6 +294,30 @@ bloon session check             # Check for interrupted sessions
 
 For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
 
+### Skills
+
+Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+
+```bash
+bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
+bloon skills install --codex-legacy   # Also create ~/.codex/skills (older Codex builds)
+bloon skills install --claude-only    # Skip the ~/.agents umbrella
+bloon skills install --force          # Replace existing non-symlink files (real dirs are never deleted)
+bloon skills uninstall          # Remove bloon-owned symlinks (skips non-bloon symlinks and real dirs)
+bloon skills uninstall --keep-umbrella   # Remove per-skill links but leave ~/.agents/skills in place
+bloon skills status             # Show installed state, dangling links, umbrella status
+bloon skills list               # List available skills with descriptions
+```
+
+The canonical install layout is:
+
+```
+~/.claude/skills/<name>  -> <bloon-source>/skills/<name>
+~/.agents/skills         -> ~/.claude/skills          (Codex / Cursor)
+```
+
+Idempotent: re-run after `git pull` to pick up new skills.
+
 ### Hooks
 
 Install Claude Code hooks for automatic session tracking:
@@ -242,6 +340,19 @@ Hooks provide:
 - **PostToolUse** - Checkpoint on git commits for crash recovery
 - **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
+### Diagnostics
+
+Single-shot health check for a bloon install. Read-only; never modifies anything.
+
+```bash
+bloon doctor                    # Human-readable report grouped by section
+bloon doctor --json             # Machine-readable; AI agents key off checks[].name
+bloon doctor --quiet            # Errors only; suppress ok/warning lines
+bloon doctor --strict           # Treat warnings as failures (exit 1 if any warning)
+```
+
+Covers Python version, source dir, worktree-rooted installs, skills links, umbrella, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
 
 ### Bulk Operations
 
@@ -288,6 +399,19 @@ description: My project description
 
 task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
+
+  # Optional: customize the closing subtasks that `bloon decompose --execute`
+  # auto-appends. If omitted, the hardcoded defaults (Review + Documentation)
+  # are used. Set `enabled: false` on an entry to skip it; omit the entire
+  # list or set `closing_subtasks: []` to opt out entirely.
+  decompose:
+    closing_subtasks:
+      - id: review
+        title: "Review: /review-prep and /review-loop with no remaining P0/P1 issues"
+        enabled: true
+      - id: documentation
+        title: "Documentation: check and update affected docs"
+        enabled: true
 ```
 
 ## AI Integration
@@ -300,17 +424,13 @@ Bloon is designed for AI-operated workflows. It auto-detects sessions from envir
 | `CODEX_SESSION_ID` | Codex |
 | `GEMINI_SESSION_ID` | Gemini |
 
-### Claude Code Integration
+### Claude Code / Codex Integration
 
-For full integration with Claude Code, install hooks and the skill:
+For full integration, install bloon's skills and (optionally) the hooks:
 
 ```bash
-# Install hooks for session tracking (global by default)
-bloon hooks install
-
-# Link the skill for natural language
-mkdir -p ~/.claude/skills
-ln -s /path/to/bloon/skill ~/.claude/skills/bloon
+bloon skills install            # Symlinks skills into ~/.claude/skills + ~/.agents/skills umbrella
+bloon hooks install             # (Optional) session tracking, status line, focus detection
 ```
 
 **Hooks provide:**
@@ -374,6 +494,4 @@ uv run ruff check --fix src/  # Auto-fix what's possible
 ## License
 
 MIT
-
-# test
 
