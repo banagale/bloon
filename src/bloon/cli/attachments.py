@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import click
 from rich.table import Table
@@ -15,7 +16,7 @@ from bloon.cli.common import (
     get_db,
 )
 from bloon.cli.main import main
-from bloon.config import get_db_path
+from bloon.config import get_db_path, get_execute_context_budget
 from bloon.db import (
     ATTACHMENT_THRESHOLD,
     add_attachment,
@@ -24,13 +25,100 @@ from bloon.db import (
     get_all_attachments,
     get_attachment,
     get_attachment_content,
+    get_comments,
     get_files_dir,
     get_task,
     get_task_attachments,
     link_attachment,
+    link_primary_attachment,
     lookup_attachment_by_prefix,
     lookup_attachment_by_task_and_filename,
+    migrate_compress_attachments,
     unlink_attachment,
+)
+
+# Baseline and elevated budgets (in bytes) used by the `/execute` look-ahead
+# policy in ``bloon attachment recommend-budget``. Bloon's own dump CLI keeps
+# the baseline as its conservative default; /execute may pass the elevated
+# value when the task has richer executable context (primary attachment or
+# multiple text attachments).
+BASELINE_CONTEXT_BUDGET = 12288  # 12 KB
+ELEVATED_CONTEXT_BUDGET = 32768  # 32 KB
+
+# Default budget (in bytes) for the aggregate dump output.
+# Covers description + substantive comments + attachment bodies. The manifest
+# section itself is never budgeted and is always emitted in full.
+DUMP_DEFAULT_BUDGET = BASELINE_CONTEXT_BUDGET
+
+# Minimum comment body length for a comment to be considered substantive
+# enough to include in dump output.
+DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS = 100
+
+# Maximum number of substantive comments to include.
+DUMP_MAX_COMMENTS = 5
+
+
+class DumpAttachmentEntry(TypedDict):
+    """State for a single attachment as it moves through the dump pipeline.
+
+    ``status`` is one of: ``"pending"`` (initial), ``"loaded"`` (body fully
+    included), ``"truncated"`` (body cut at remaining budget), or ``"skipped"``
+    (body not injected; ``reason`` populated).
+    """
+
+    hash: str
+    filename: str
+    label: str | None
+    size: int
+    mime_type: str | None
+    is_text: bool
+    status: str
+    reason: str | None
+    body: str | None
+    included_bytes: int
+
+
+class ContextBudgetSignals(TypedDict):
+    """Signals used by recommend-budget to pick a context budget."""
+
+    has_single_primary: bool
+    text_attachment_count: int
+    config_override: int | None
+
+
+class ContextBudgetRecommendation(TypedDict):
+    """Machine-readable recommendation emitted by recommend-budget."""
+
+    budget: int
+    reason: str
+    signals: ContextBudgetSignals
+
+
+# Extensions considered "text-like" for inclusion in dump body output.
+# Binary attachments (anything else, or files whose mime_type starts with
+# image/, application/pdf, application/zip, etc.) are listed in the manifest
+# but their bodies are NOT injected.
+DUMP_TEXT_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".md",
+        ".txt",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".sh",
+        ".go",
+        ".rs",
+        ".rb",
+        ".java",
+        ".kt",
+        ".swift",
+    }
 )
 
 
@@ -44,12 +132,28 @@ def attachment():
 @click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
+@click.option(
+    "--primary",
+    "is_primary",
+    is_flag=True,
+    help="Set as the canonical primary attachment, demoting any existing primary on this task.",
+)
 @click.option("--move", is_flag=True, help="Delete source file after attaching")
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json_output):
+def attachment_add(
+    task_id: str,
+    file: str | None,
+    label: str | None,
+    is_primary: bool,
+    move: bool,
+    from_stdin: bool,
+    name: str | None,
+    mime_type: str | None,
+    json_output: bool,
+) -> None:
     """Attach a file to a task.
 
     The file is stored in the database (for small files < 512KB) or in a
@@ -58,6 +162,15 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
 
     Use --json for machine-readable output containing hash, filename,
     size, storage location, and task_id.
+
+    Use ``--primary`` to mark this file as the canonical primary attachment.
+    Any existing primary-labeled attachments on the same task are demoted
+    (their ``label`` is cleared) before the new file is linked with
+    ``label = "primary"``. This enforces single-primary semantics and is
+    the recommended path when a task's canonical spec evolves and a newer
+    attachment supersedes an older brief (see ``skills/bloon/SKILL.md``).
+    ``--primary`` and ``--label primary`` are equivalent; combining
+    ``--primary`` with a different ``--label`` value is rejected.
     """
     conn = get_db()
     db_path = get_db_path()
@@ -81,6 +194,19 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
         console.print("[red]Error: --name is required with --stdin[/red]")
         sys.exit(1)
 
+    # --primary / --label conflict check. --primary and --label primary are
+    # equivalent and silently accepted; --primary with any other --label is
+    # rejected so the user picks one or the other. `primary_requested` is the
+    # single signal both paths funnel into for the atomic demote-and-link
+    # below.
+    primary_requested = is_primary or label == "primary"
+    if is_primary and label is not None and label != "primary":
+        console.print(
+            f'[red]Error: --primary conflicts with --label "{label}". '
+            f"Use --primary OR --label primary, not both with a different value.[/red]"
+        )
+        sys.exit(1)
+
     try:
         if from_stdin:
             # Read from stdin
@@ -98,8 +224,20 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
             if not mime_type:
                 mime_type = detect_mime_type(file_path)
 
-        # Link to task
-        link_attachment(conn, task_id, file_hash, label, filename, mime_type)
+        # Primary path: route both --primary and --label primary through one
+        # atomic helper. link_primary_attachment runs UPDATE-demote +
+        # INSERT-link + tasks.updated_at in a BEGIN IMMEDIATE transaction so
+        # a failure cannot leave the task with zero primaries and concurrent
+        # writers cannot interleave to produce multiple primaries.
+        demoted = 0
+        if primary_requested:
+            demoted = link_primary_attachment(
+                conn, task_id, file_hash, filename, mime_type
+            )
+            label = "primary"
+        else:
+            # Non-primary path: plain upsert.
+            link_attachment(conn, task_id, file_hash, label, filename, mime_type)
 
         # Delete source if --move was used
         if move and file:
@@ -120,6 +258,7 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
                 "size": file_size,
                 "storage": storage,
                 "status": "attached",
+                "demoted_primaries": demoted,
             }
             click.echo(json.dumps(output, indent=2))
         else:
@@ -136,6 +275,10 @@ def attachment_add(task_id, file, label, move, from_stdin, name, mime_type, json
                 f"Attached [green]{filename}[/green] to "
                 f"[green]{task_id}[/green] ({storage_msg})"
             )
+            if demoted > 0:
+                console.print(
+                    f"Demoted {demoted} existing primary attachment(s) on {task_id}"
+                )
 
     except Exception as e:
         console.print(f"[red]Error attaching file: {e}[/red]")
@@ -179,6 +322,7 @@ def attachment_list(task_id, json_output, show_all, short):
                 "size": a["size"],
                 "mime_type": a.get("mime_type"),
                 "storage": a.get("storage", "unknown"),
+                "compression": a.get("compression", "none"),
                 "status": a.get("status", "unknown"),
                 "added_at": a.get("added_at"),
                 "task_id": a.get("task_id"),
@@ -421,10 +565,490 @@ def attachment_show(identifier, filename):
     sys.stdout.buffer.write(content)
 
 
+@attachment.command("migrate-compress")
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def attachment_migrate_compress(json_output: bool) -> None:
+    """Compress existing inline attachment blobs in place.
+
+    This is idempotent: already-compressed attachments and tiny attachments
+    below the compression threshold are skipped.
+    """
+    conn = get_db()
+    stats = migrate_compress_attachments(conn)
+
+    if json_output:
+        click.echo(json.dumps(stats, indent=2))
+        return
+
+    saved = format_size(stats["saved_bytes"])
+    before = format_size(stats["stored_bytes_before"])
+    after = format_size(stats["stored_bytes_after"])
+    console.print(
+        f"Compressed [green]{stats['compressed']}[/green] attachment(s) "
+        f"from {before} to {after} (saved {saved})"
+    )
+
+
+def _is_text_like(filename: str | None, mime_type: str | None) -> bool:
+    """Classify an attachment as text-like for dump-body inclusion.
+
+    An attachment qualifies when either:
+      - Its filename extension is in ``DUMP_TEXT_EXTENSIONS``.
+      - Its filename has no extension at all (e.g., a ``Makefile``).
+
+    When neither condition holds, the attachment is treated as binary. A
+    ``mime_type`` that starts with a common binary family (``image/``,
+    ``video/``, ``audio/``, ``application/pdf``, ``application/zip``,
+    ``application/octet-stream``) forces binary classification even if the
+    filename would otherwise pass — defends against cases where a binary
+    file was uploaded with a misleading extension.
+    """
+    if mime_type:
+        lowered = mime_type.lower()
+        binary_prefixes = ("image/", "video/", "audio/")
+        binary_exact = {
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+            "application/x-tar",
+            "application/octet-stream",
+        }
+        if lowered.startswith(binary_prefixes) or lowered in binary_exact:
+            return False
+
+    if not filename:
+        # No filename at all: cannot classify; treat as binary to be safe.
+        return False
+
+    # Consider only the portion after the last path separator so labels like
+    # ``notes/design.md`` still resolve to ``.md``.
+    base = filename.rsplit("/", 1)[-1]
+    if "." not in base:
+        # No extension (e.g., Makefile, README) - treat as text-like.
+        return True
+
+    ext = "." + base.rsplit(".", 1)[-1].lower()
+    return ext in DUMP_TEXT_EXTENSIONS
+
+
+def _normalize_text(content: bytes) -> str:
+    """Decode attachment bytes and normalize line endings to ``\\n``.
+
+    Uses universal newline handling (CRLF and lone CR both become LF). Any
+    decoding failure is replaced with the Unicode replacement character rather
+    than crashing; the dump output is meant to be best-effort context.
+    """
+    text = content.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _order_attachments_for_dump(attachments: list[dict]) -> list[dict]:
+    """Order attachments for dump output.
+
+    - If exactly one attachment has ``label == "primary"``, it sorts first;
+      the remainder follow in ``added_at`` descending order (newest-first).
+    - Otherwise, all attachments are sorted by ``added_at`` descending.
+    """
+    primary = [a for a in attachments if (a.get("label") or "") == "primary"]
+
+    def dump_sort_key(att: dict) -> tuple[str, str]:
+        # ``added_at`` has second-level precision, so two attachments can share a
+        # timestamp. Include ``hash`` as a stable secondary key so dump output
+        # is deterministic across runs (hashes are content-addressed and thus
+        # uniquely identify the attachment).
+        return (att.get("added_at") or "", att.get("hash") or "")
+
+    if len(primary) == 1:
+        rest = [a for a in attachments if a is not primary[0]]
+        rest.sort(key=dump_sort_key, reverse=True)
+        return [primary[0], *rest]
+
+    ordered = list(attachments)
+    ordered.sort(key=dump_sort_key, reverse=True)
+    return ordered
+
+
+def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
+    """Return the recommended `/execute` dump budget for ``task_id``.
+
+    Implements the look-ahead policy used by ``bloon attachment
+    recommend-budget`` so /execute can pick a deterministic, content-aware
+    budget BEFORE invoking ``bloon attachment dump``. Priority order:
+
+      1. Config override: ``task.execute.context_budget`` from
+         ``project-config.yaml`` (positive int) → that value.
+      2. Single primary-labeled attachment present → elevated 32KB.
+      3. Multiple text-like attachments (count >= 2) → elevated 32KB.
+      4. Otherwise → baseline 12KB.
+
+    The returned dict carries the chosen budget, a human-readable reason,
+    and the signals used so callers (and tests) can introspect the decision.
+    Raises a ``LookupError`` if the task does not exist; callers handle the
+    exit semantics.
+    """
+    conn = get_db()
+    db_path = get_db_path()
+
+    task = get_task(conn, task_id)
+    if not task:
+        raise LookupError(f"Task {task_id} not found")
+
+    actual_id = task["id"]
+
+    config_override = get_execute_context_budget()
+
+    atts = get_task_attachments(conn, actual_id, db_path)
+
+    primary_atts = [a for a in atts if (a.get("label") or "") == "primary"]
+    has_single_primary = len(primary_atts) == 1
+
+    text_attachment_count = sum(
+        1
+        for a in atts
+        if _is_text_like(
+            a.get("filename") or a.get("original_name") or "",
+            a.get("mime_type"),
+        )
+    )
+
+    signals = {
+        "has_single_primary": has_single_primary,
+        "text_attachment_count": text_attachment_count,
+        "config_override": config_override,
+    }
+
+    if config_override is not None:
+        return {
+            "budget": config_override,
+            "reason": "config override (project-config.yaml task.execute.context_budget)",
+            "signals": signals,
+        }
+
+    if has_single_primary:
+        return {
+            "budget": ELEVATED_CONTEXT_BUDGET,
+            "reason": "primary attachment present",
+            "signals": signals,
+        }
+
+    if text_attachment_count >= 2:
+        return {
+            "budget": ELEVATED_CONTEXT_BUDGET,
+            "reason": f"multiple text attachments ({text_attachment_count})",
+            "signals": signals,
+        }
+
+    return {
+        "budget": BASELINE_CONTEXT_BUDGET,
+        "reason": "baseline (no elevated context signals)",
+        "signals": signals,
+    }
+
+
+@attachment.command("recommend-budget")
+@click.argument("task_id", type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
+    """Recommend a dump budget for a task based on its attachment shape.
+
+    This is the look-ahead helper used by `/execute` (Step 2b-5b) to choose a
+    content-aware budget BEFORE invoking ``bloon attachment dump``. Bloon's
+    own dump CLI default stays conservative; /execute passes the recommended
+    value when the task has richer executable context.
+
+    Policy (priority order):
+      1. ``task.execute.context_budget`` in ``project-config.yaml`` wins.
+      2. Single ``--label primary`` attachment → elevated (32KB).
+      3. Two or more text-like attachments → elevated (32KB).
+      4. Otherwise → baseline (12KB).
+
+    Text output is one line: ``<budget>  <reason>``. JSON output is a dict
+    with keys ``budget``, ``reason``, ``signals`` (``has_single_primary``,
+    ``text_attachment_count``, ``config_override``).
+    """
+    try:
+        recommendation = _recommend_context_budget(task_id)
+    except LookupError:
+        error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001 - CLI boundary for machine helper
+        error_console.print(
+            f"[red]Error recommending budget for {task_id}: "
+            f"{type(exc).__name__}: {exc}[/red]"
+        )
+        sys.exit(1)
+
+    if json_output:
+        click.echo(json.dumps(recommendation, indent=2))
+        return
+
+    click.echo(f"{recommendation['budget']}  {recommendation['reason']}")
+
+
+@attachment.command("dump")
+@click.argument("task_id", type=TASK_ID)
+@click.option(
+    "--budget",
+    type=click.IntRange(min=0),
+    default=DUMP_DEFAULT_BUDGET,
+    show_default=True,
+    help="Maximum bytes for description + comments + attachment bodies combined. "
+    "The manifest section is always emitted regardless of this budget.",
+)
+def attachment_dump(task_id: str, budget: int) -> None:
+    """Emit a deterministic markdown document with task context.
+
+    Assembles the task's description, substantive comments (body length
+    at or above ``DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS``, newest-first, capped
+    at ``DUMP_MAX_COMMENTS``), and text-like attachment bodies into a single
+    markdown document for consumption by ``/execute``'s Step 2b-5b.
+
+    Binary attachments are listed in the manifest but their bodies are never
+    injected. Over-budget attachments are truncated at the remaining budget
+    with a ``(truncated at budget)`` marker. Description content is always
+    included, even if it alone exceeds the budget (with a manifest note).
+
+    The output is terminated by a ``### Bloon context manifest`` section that
+    enumerates every loaded, truncated, or skipped item with byte counts.
+    This section is never budgeted — it is a deterministic audit surface.
+    """
+    conn = get_db()
+    db_path = get_db_path()
+
+    task = get_task(conn, task_id)
+    if not task:
+        error_console.print(f"[red]Task {task_id} not found[/red]")
+        sys.exit(1)
+
+    actual_id = task["id"]
+    title = task.get("title") or ""
+    description_raw = task.get("description") or ""
+    description = description_raw.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Comments
+    all_comments = get_comments(conn, actual_id)
+    total_comments = len(all_comments)
+    substantive = [
+        c for c in all_comments if len(c.get("body") or "") >= DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS
+    ]
+    # Newest-first, capped. ``created_at`` has second-level precision so we
+    # break ties with ``id`` (autoincrement: higher id = newer insertion).
+    substantive.sort(
+        key=lambda c: (c.get("created_at") or "", c.get("id") or 0),
+        reverse=True,
+    )
+    candidate_comments = substantive[:DUMP_MAX_COMMENTS]
+
+    # Attachments (use get_task_attachments and handle failures gracefully).
+    attachment_error: str | None = None
+    atts: list[dict] = []
+    try:
+        atts = get_task_attachments(conn, actual_id, db_path)
+    except Exception as e:  # noqa: BLE001 - intentionally broad, falls into manifest
+        attachment_error = f"{type(e).__name__}: {e}"
+        atts = []
+
+    ordered_atts = _order_attachments_for_dump(atts)
+
+    # Partition into text-like (candidates for body injection) and binary.
+    attachment_entries: list[DumpAttachmentEntry] = []
+    for att in ordered_atts:
+        filename = att.get("filename") or att.get("original_name") or ""
+        mime_type = att.get("mime_type")
+        is_text = _is_text_like(filename, mime_type)
+        entry: DumpAttachmentEntry = {
+            "hash": att["hash"],
+            "filename": filename,
+            "label": att.get("label"),
+            "size": att.get("size") or 0,
+            "mime_type": mime_type,
+            "is_text": is_text,
+            "status": "pending",  # loaded | truncated | skipped
+            "reason": None,  # populated when skipped
+            "body": None,  # populated when loaded or truncated
+            "included_bytes": 0,
+        }
+        attachment_entries.append(entry)
+
+    # Begin budget accounting. The manifest is never budgeted; only the body
+    # sections consume bytes. Strategy:
+    #   1. Description always included (counts toward budget but does not
+    #      block other content if it overflows — a note is surfaced).
+    #   2. Comments in newest-first order; skip any that would push over.
+    #   3. Attachments in ordered list; include whole if it fits, otherwise
+    #      truncate at remaining budget.
+    #
+    # ``budget_used`` counts the content we've committed to inject (UTF-8
+    # byte length of the normalized text). This is a conservative proxy for
+    # the downstream prompt size the orchestrator has to manage.
+    budget_used = 0
+    description_included = bool(description)
+    description_note: str | None = None
+    if description_included:
+        desc_bytes = len(description.encode("utf-8"))
+        budget_used += desc_bytes
+        if desc_bytes > budget:
+            description_note = "description exceeded budget but included as mandatory"
+
+    loaded_comments: list[dict] = []
+    skipped_comment_bytes: int = 0
+    for comment in candidate_comments:
+        body = (comment.get("body") or "").replace("\r\n", "\n").replace("\r", "\n")
+        body_bytes = len(body.encode("utf-8"))
+        if budget_used + body_bytes > budget:
+            skipped_comment_bytes += body_bytes
+            continue
+        budget_used += body_bytes
+        loaded_comments.append({**comment, "body": body, "bytes": body_bytes})
+
+    # Attachment body loading.
+    for entry in attachment_entries:
+        if not entry["is_text"]:
+            entry["status"] = "skipped"
+            reason = "binary"
+            if entry.get("mime_type"):
+                reason = f"binary ({entry['mime_type']})"
+            entry["reason"] = reason
+            continue
+
+        try:
+            content = get_attachment_content(conn, entry["hash"], db_path)
+        except Exception as e:  # noqa: BLE001 - surface in manifest, keep dumping
+            entry["status"] = "skipped"
+            entry["reason"] = f"content read failed: {type(e).__name__}: {e}"
+            continue
+        if content is None:
+            entry["status"] = "skipped"
+            entry["reason"] = "content missing on disk"
+            continue
+
+        text = _normalize_text(content)
+        text_bytes = len(text.encode("utf-8"))
+        remaining = budget - budget_used
+        if remaining <= 0:
+            entry["status"] = "skipped"
+            entry["reason"] = "over budget"
+            continue
+        if text_bytes <= remaining:
+            entry["status"] = "loaded"
+            entry["body"] = text
+            entry["included_bytes"] = text_bytes
+            budget_used += text_bytes
+        else:
+            # Truncate. Encode then decode to trim to a UTF-8 boundary.
+            encoded = text.encode("utf-8")[:remaining]
+            truncated = encoded.decode("utf-8", errors="ignore")
+            entry["status"] = "truncated"
+            entry["body"] = truncated
+            entry["included_bytes"] = len(truncated.encode("utf-8"))
+            budget_used += entry["included_bytes"]
+
+    # ------------------------------------------------------------------
+    # Render markdown.
+    # ------------------------------------------------------------------
+    lines: list[str] = []
+    lines.append(f"## Bloon task context for {actual_id}: {title}")
+    lines.append("")
+
+    # Description section
+    if description_included:
+        lines.append("### Description")
+        lines.append("")
+        lines.append(description)
+        lines.append("")
+
+    # Comments section
+    if loaded_comments:
+        lines.append(f"### Comments ({len(loaded_comments)} of {total_comments} loaded)")
+        lines.append("")
+        for idx, comment in enumerate(loaded_comments, start=1):
+            ts = comment.get("created_at") or ""
+            lines.append(f"#### Comment {idx} ({ts})")
+            lines.append("")
+            lines.append(comment["body"])
+            lines.append("")
+
+    # Attachments section (only for entries that have bodies)
+    body_entries = [e for e in attachment_entries if e["status"] in ("loaded", "truncated")]
+    if body_entries:
+        lines.append("### Attachments")
+        lines.append("")
+        for entry in body_entries:
+            header_bits = [entry["filename"] or "(unnamed)"]
+            if entry.get("label"):
+                header_bits.append(f"label={entry['label']}")
+            header_bits.append(f"{entry['size']} bytes")
+            header_bits.append(entry["status"])
+            lines.append(f"#### {header_bits[0]} ({', '.join(header_bits[1:])})")
+            lines.append("")
+            lines.append(entry["body"] or "")
+            if entry["status"] == "truncated":
+                lines.append("")
+                lines.append("(truncated at budget)")
+            lines.append("")
+
+    # Manifest section (always emitted, never budgeted)
+    lines.append("### Bloon context manifest")
+    if description_included:
+        if description_note:
+            lines.append(f"- Description: included ({description_note})")
+        else:
+            lines.append("- Description: included")
+    else:
+        lines.append("- Description: omitted (empty)")
+
+    total_substantive = len(substantive)
+    lines.append(
+        f"- Comments: {len(loaded_comments)} of {total_comments} loaded "
+        f"(substantive threshold: body >= {DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS} chars, "
+        f"max {DUMP_MAX_COMMENTS})"
+    )
+    if total_substantive > DUMP_MAX_COMMENTS:
+        lines.append(
+            f"  - {total_substantive} comments met the substantive threshold; "
+            f"{total_substantive - len(loaded_comments)} omitted (cap or budget)"
+        )
+    elif skipped_comment_bytes > 0:
+        lines.append(
+            f"  - {skipped_comment_bytes} bytes of substantive comment content "
+            f"skipped due to budget"
+        )
+
+    if attachment_error is not None:
+        lines.append(f"- Attachments: list failed: {attachment_error}")
+    elif not attachment_entries:
+        lines.append("- Attachments: none")
+    else:
+        for entry in attachment_entries:
+            name = entry["filename"] or "(unnamed)"
+            if entry["status"] == "loaded":
+                detail = f"{entry['size']} bytes, loaded"
+            elif entry["status"] == "truncated":
+                detail = (
+                    f"{entry['size']} bytes, truncated at budget "
+                    f"({entry['included_bytes']} bytes included)"
+                )
+            else:
+                reason = entry["reason"] or "unknown"
+                detail = f"{entry['size']} bytes, skipped: {reason}"
+            label_part = f", label={entry['label']}" if entry.get("label") else ""
+            lines.append(f"- Attachment: {name}{label_part} ({detail})")
+
+    lines.append(f"- Budget: {budget_used} of {budget} bytes used")
+
+    click.echo("\n".join(lines))
+
+
 @main.command("attach")
 @click.argument("task_id", type=TASK_ID)
 @click.argument("file", required=False, type=click.Path(exists=True))
 @click.option("--label", help="Label for the attachment")
+@click.option(
+    "--primary",
+    "is_primary",
+    is_flag=True,
+    help="Set as the canonical primary attachment, demoting any existing primary on this task.",
+)
 @click.option("--move", is_flag=True, help="Delete source file after attaching")
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")

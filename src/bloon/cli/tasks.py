@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +41,7 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.config import (
+    get_closing_subtasks,
     get_db_path,
     get_default_owner,
     get_default_priority,
@@ -53,7 +55,7 @@ from bloon.db import (
     add_comment,
     add_link,
     add_ref,
-    create_task,
+    create_task_with_next_id,
     delete_task,
     find_next_focus_task,
     get_activity,
@@ -61,7 +63,6 @@ from bloon.db import (
     get_comments,
     get_expectations,
     get_links,
-    get_next_task_id,
     get_project,
     get_ready_tasks,
     get_refs,
@@ -438,11 +439,8 @@ def add(
         if needs_pr:
             expectations["needs_pr"] = True
 
-    # Generate sequential ID for project
-    task_id = get_next_task_id(conn, project)
-    task = create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=title,
         project=project,
         priority=priority,
@@ -458,6 +456,7 @@ def add(
         created_in_session=created_in_session,
         expectations=expectations,
     )
+    task_id = task["id"]
 
     # Add refs
     for ref_str in refs:
@@ -578,11 +577,8 @@ def bulk_add(project, prefix, json_output):
             # Capture which session created this task (for Total Recall provenance)
             created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
-            # Create task with sequential ID
-            task_id = get_next_task_id(conn, project)
-            create_task(
+            task = create_task_with_next_id(
                 conn,
-                id=task_id,
                 title=title,
                 project=project,
                 priority=priority,
@@ -597,7 +593,7 @@ def bulk_add(project, prefix, json_output):
                 session_source=session_source,
                 created_in_session=created_in_session,
             )
-            created_ids.append(task_id)
+            created_ids.append(task["id"])
 
         except Exception as e:
             failed.append((i, str(e)))
@@ -1571,7 +1567,28 @@ def edit(
     if description:
         updates["description"] = description
     if done_when:
-        updates["done_when"] = done_when
+        normalized_done_when = normalize_done_when(done_when)
+        if not normalized_done_when.strip():
+            # Input normalized to empty (e.g. was pure hook frontmatter).
+            # Preserve the existing ``if done_when:`` skip behavior by
+            # not updating the field rather than silently clearing it.
+            pass
+        elif not _has_accepted_done_when_lines(normalized_done_when):
+            console.print(
+                "[red]Error: done_when must be bullet-formatted.[/red]\n"
+                "Accepted line prefixes:\n"
+                "  - <criterion>       (dash bullet)\n"
+                "  * <criterion>       (asterisk bullet)\n"
+                "  1. <criterion>      (numbered)\n"
+                "  1) <criterion>      (numbered, paren style)\n"
+                "  - [ ] <criterion>   (checkbox bullet)\n"
+                "  - [x] <criterion>   (checkbox bullet, checked)\n"
+                "Prose or single-line input won't decompose correctly; "
+                "rewrite as a bullet list.",
+            )
+            sys.exit(1)
+        else:
+            updates["done_when"] = normalized_done_when
 
     # Handle parent (reparenting)
     if parent is not None:
@@ -2606,6 +2623,148 @@ def subtasks(task_id, phases_only, json_output):
 # =============================================================================
 
 
+# Maximum size of a leading YAML block we'll consider for stripping.
+# Anything larger is treated as intentional content, not hook output.
+_NORMALIZE_YAML_MAX_BYTES = 4096
+
+# Keys emitted by bloon-frontmatter-inject.sh. If the leading YAML block
+# parses to a mapping containing at least one of these keys, it's the
+# hook's output and safe to strip (strict mode).
+_HOOK_FRONTMATTER_KEYS = frozenset({
+    "session_id", "agent_id", "date", "task_id",
+})
+
+
+def normalize_done_when(text: str, *, broad: bool = False) -> str:
+    """Strip bloon's own YAML frontmatter from done_when input.
+
+    Protects against contamination from the bloon-frontmatter-inject.sh
+    PostToolUse hook, which prepends YAML frontmatter to files written
+    under /tmp. When that frontmatter flows into ``bloon edit --done-when``
+    via ``@path`` references, the ``---`` and ``session_id:`` lines become
+    garbage subtasks at decompose time.
+
+    Behavior contract (see docs/specs/done-when-normalization.md for the
+    source of truth):
+
+    1. LF-normalize first (``\\r\\n`` and ``\\r`` become ``\\n``) so the
+       leading-block regex is deterministic.
+    2. Inspect only the first leading ``---\\n...---\\n`` block. Body-
+       internal ``---`` horizontal rules are never touched.
+    3. Parse the block body as YAML, with a ~4KB size cap. If parsing
+       fails or the block exceeds the cap, return the text unchanged --
+       it's not our hook's output, so leave it alone.
+    4. Strict-by-default (the default shape bloon's hook emits):
+       strip only if the parsed YAML is a mapping AND contains at
+       least one key from ``{session_id, agent_id, date, task_id}``.
+       Other keys may be present; they don't block stripping.
+    5. ``broad=True`` opt-in: strip any leading YAML block that parses
+       as valid YAML within the size cap. Use only when a future hook
+       version adds keys outside the strict set and strict matching
+       fails. Not safe as the general-purpose default.
+
+    Idempotent on already-normalized input.
+
+    Args:
+        text: Raw done_when input (may include hook frontmatter).
+        broad: Opt-in wider stripping (see rule 5 above).
+
+    Returns:
+        The input text with any leading hook-shaped YAML block removed.
+        Body trailing content is preserved verbatim except for leading
+        blank lines which are trimmed once the block is stripped.
+    """
+    if not text:
+        return text
+
+    # Rule 1: LF-normalize.
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Rule 2: must start with a fenced leading block.
+    if not normalized.startswith("---"):
+        return normalized
+
+    # Find the closing '---' line. Look only at lines starting at index 0.
+    # We need the first closing '---\n' that is on its own line after the
+    # opening one. A literal '---' inside a subsequent line (e.g. 'a---b')
+    # must not count.
+    lines = normalized.split("\n")
+    if len(lines) < 2 or lines[0].strip() != "---":
+        return normalized
+
+    close_idx: int | None = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            close_idx = i
+            break
+    if close_idx is None:
+        # No closing delimiter; not a complete frontmatter block.
+        return normalized
+
+    # Reject an empty block (``---\n---``): no content between the
+    # delimiters is not a valid frontmatter payload.
+    if close_idx == 1:
+        return normalized
+
+    block_body = "\n".join(lines[1:close_idx])
+
+    # Rule 3a: size cap. Treat oversized blocks as intentional content.
+    if len(block_body.encode("utf-8", errors="ignore")) > _NORMALIZE_YAML_MAX_BYTES:
+        return normalized
+
+    # Rule 3b: must parse as valid YAML. On failure, leave unchanged.
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(block_body)
+    except yaml.YAMLError:
+        return normalized
+
+    # Rule 4 / Rule 5: decide whether to strip.
+    if broad:
+        # Any valid YAML inside the size cap is strippable.
+        should_strip = parsed is not None
+    else:
+        should_strip = (
+            isinstance(parsed, dict)
+            and bool(parsed)
+            and any(key in _HOOK_FRONTMATTER_KEYS for key in parsed)
+        )
+
+    if not should_strip:
+        return normalized
+
+    # Everything after the closing '---' line is the body. Preserve
+    # trailing newlines and internal structure; only trim leading blank
+    # lines directly after the frontmatter so the body starts cleanly.
+    body_lines = lines[close_idx + 1:]
+    while body_lines and body_lines[0].strip() == "":
+        body_lines.pop(0)
+    return "\n".join(body_lines)
+
+
+# Regex describing accepted done_when line prefixes. Checkbox bullets
+# (``- [ ]``, ``- [x]``) are a bullet variant and match the general
+# bullet prefix; ``parse_done_when`` handles the checkbox body.
+_DONE_WHEN_ITEM_PREFIX = re.compile(
+    r"^\s*(?:[-*]\s+|\d+[.)]\s+)"
+)
+
+
+def _has_accepted_done_when_lines(text: str) -> bool:
+    """Return True iff ``text`` has at least one bullet/numbered line.
+
+    Empty input returns False; callers decide whether empty is allowed
+    (it's allowed when clearing the field, rejected when setting it).
+    """
+    if not text or not text.strip():
+        return False
+    for line in text.split("\n"):
+        if _DONE_WHEN_ITEM_PREFIX.match(line):
+            return True
+    return False
+
+
 def parse_done_when(text: str) -> list[dict]:
     """Parse done_when text into structured items.
 
@@ -2630,6 +2789,21 @@ def parse_done_when(text: str) -> list[dict]:
             # Strip leading "- " from first part if present
             cleaned = [re.sub(r"^[-*]\s+", "", p) for p in parts]
             text = "\n".join(f"- {p}" for p in cleaned)
+        else:
+            # Try sentence-boundary splitting for prose-style done_when.
+            # Split on ". " followed by an uppercase letter, avoiding
+            # common abbreviations (e.g., i.e., vs., etc., Dr., Mr., etc.)
+            _abbrev = (
+                r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)"
+                r"(?<!\betc)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
+            )
+            sentences = re.split(
+                _abbrev + r"\.\s+(?=[A-Z])", text.strip()
+            )
+            if len(sentences) > 1:
+                # Strip trailing period from each sentence
+                cleaned = [s.rstrip(".").strip() for s in sentences if s.strip()]
+                text = "\n".join(f"- {s}" for s in cleaned)
 
     items: list[dict] = []
     current_title = ""
@@ -2883,6 +3057,15 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         _decompose_guidance(conn, task, task_id, json_output)
         return
 
+    # Defensive pre-parse: strip any leading hook-shaped YAML block that
+    # leaked into the stored value (e.g. historical rows written before
+    # ``bloon edit --done-when`` started normalizing at save time). A no-op
+    # on clean input.
+    done_when = normalize_done_when(done_when)
+    if not done_when.strip():
+        _decompose_guidance(conn, task, task_id, json_output)
+        return
+
     # Parse done_when into items
     items = parse_done_when(done_when)
     if not items:
@@ -2966,10 +3149,8 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 delete_task(conn, s["id"])
 
         for item in items:
-            new_id = get_next_task_id(conn, project)
-            create_task(
+            created = create_task_with_next_id(
                 conn,
-                id=new_id,
                 title=item["title"],
                 project=project,
                 priority=task.get("priority", 2),
@@ -2977,7 +3158,37 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 description=item.get("description"),
                 created_in_session=session_id,
             )
-            created_ids.append(new_id)
+            created_ids.append(created["id"])
+
+        # Auto-create closing subtasks. Source of truth is
+        # `task.decompose.closing_subtasks` in project-config.yaml; if
+        # unset or malformed, falls back to the hardcoded defaults
+        # (review + documentation) for backcompat. Empty list = opt-out.
+        closing_subtasks = get_closing_subtasks()
+        # Only check completed subtasks for dedup (pending were deleted during refresh)
+        surviving = completed if refresh else (completed + pending)
+        existing_titles = {s["title"] for s in surviving} | {
+            item["title"] for item in items
+        }
+        for closing in closing_subtasks:
+            title = closing["title"]
+            # Skip if a subtask with matching prefix already exists.
+            # Prefix dedup mirrors the legacy behavior (first word +
+            # colon), so "Review: ..." matches any pre-existing "Review:"
+            # subtask regardless of trailing text.
+            prefix = title.split(":")[0] + ":"
+            if any(t.startswith(prefix) for t in existing_titles):
+                continue
+            created = create_task_with_next_id(
+                conn,
+                title=title,
+                project=project,
+                priority=task.get("priority", 2),
+                parent_id=task_id,
+                created_in_session=session_id,
+            )
+            created_ids.append(created["id"])
+            existing_titles.add(title)
 
         output["created"] = created_ids
         output["mode"] = "execute"
@@ -3126,8 +3337,8 @@ def unlink(source_id, link_type, target_id):
         console.print("[yellow]Link not found[/yellow]")
 
 
-@main.command()
-@click.argument("query", required=False)
+@main.command(context_settings={"ignore_unknown_options": True})
+@click.argument("query", required=False, nargs=-1, type=click.UNPROCESSED)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Search all projects")
 @click.option(
@@ -3150,8 +3361,21 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
     Use --has-attachments alone to list all tasks with attached files, or combine
     with QUERY/--ref to filter results to only tasks with attachments.
+
+    Unknown option-looking queries are auto-interpreted as search text, so
+    `bloon search --primary` and `bloon search "--primary"` both search for the
+    literal string "--primary". Known option names (--json, --limit, --ref,
+    --has-attachments, --global, -p, -q) still parse as options regardless of
+    quoting; use the canonical `bloon search -- "--json"` form to search for a
+    literal known-option string. Tradeoff: if you typo a real option (e.g.
+    `--jsom` instead of `--json`), it will be searched for as text instead of
+    triggering an error.
     """
     from bloon.config import get_project_from_cwd
+
+    # Coalesce variadic query tokens into a single search phrase. Unknown
+    # option-looking tokens are captured here (ignore_unknown_options=True).
+    query = " ".join(query) if query else None
 
     conn = get_db()
 
@@ -4167,11 +4391,8 @@ def shadow(
     # Capture which session created this task (for Total Recall provenance)
     created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
-    # Generate sequential ID for project
-    task_id = get_next_task_id(conn, project)
-    task = create_task(
+    task = create_task_with_next_id(
         conn,
-        id=task_id,
         title=title,
         project=project,
         priority=priority,
@@ -4181,6 +4402,7 @@ def shadow(
         session_source=session_source,
         created_in_session=created_in_session,
     )
+    task_id = task["id"]
 
     # Add linear ref
     add_ref(conn, task_id, "linear", linear_id)
@@ -4333,17 +4555,15 @@ def sync(project, status_opt, create, json_output):
             if create:
                 console.print()
                 for issue in unshadowed_result.issues:
-                    # Create shadow in transaction
-                    task_id = get_next_task_id(conn, project)
                     title = f"Shadow: {issue.title}"
-                    create_task(
+                    task = create_task_with_next_id(
                         conn,
-                        id=task_id,
                         title=title,
                         project=project,
                         priority=get_default_priority(),
                         owner=get_default_owner(),
                     )
+                    task_id = task["id"]
                     add_ref(conn, task_id, pm_config.pm_type, issue.id)
                     conn.commit()  # Commit each shadow creation
                     console.print(f"  [green]Created {task_id}[/green] → {issue.id}")

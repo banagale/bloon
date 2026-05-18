@@ -1,9 +1,52 @@
 """Configuration loader for bloon."""
 
 import os
+import sys
 from pathlib import Path
+from typing import TypedDict
 
 import yaml
+
+# ─────────────────────────────────────────────────────────────────
+# Decompose closing-subtask defaults
+# ─────────────────────────────────────────────────────────────────
+#
+# Hardcoded fallback used by `bloon decompose --execute` when the repo
+# either has no project-config.yaml or the config does not define
+# `task.decompose.closing_subtasks`. Kept verbatim from the pre-config
+# hardcoded behavior so existing projects see no change without opt-in.
+
+DEFAULT_CLOSING_SUBTASKS: list[dict] = [
+    {
+        "id": "review",
+        "title": (
+            "Review: /review-prep and /review-loop with no remaining "
+            "P0/P1 issues"
+        ),
+        "enabled": True,
+    },
+    {
+        "id": "documentation",
+        "title": (
+            "Documentation: check and update affected docs"
+            " (ops guides, env vars, API docs, architecture)"
+        ),
+        "enabled": True,
+    },
+]
+
+
+class ClosingSubtask(TypedDict):
+    """Schema for a single closing subtask entry.
+
+    Attributes:
+        id: Freeform identifier (used for diagnostics/logging only;
+            never persisted as task metadata).
+        title: The subtask title to create during `bloon decompose --execute`.
+    """
+
+    id: str
+    title: str
 
 
 def get_config_path() -> Path:
@@ -175,6 +218,271 @@ def load_project_config(config_path: Path) -> dict:
         return data
     except Exception:
         return {}
+
+
+def get_closing_subtasks(
+    start_path: Path | None = None,
+) -> list[ClosingSubtask]:
+    """Resolve the closing-subtask list for `bloon decompose --execute`.
+
+    Looks for `project-config.yaml` (walking up from start_path, or cwd if
+    None) and reads `task.decompose.closing_subtasks`. Only entries whose
+    `enabled` field is truthy (or absent — treated as True) are returned.
+    If the config file is missing, unparseable, or the key is absent, falls
+    back to DEFAULT_CLOSING_SUBTASKS so existing projects see unchanged
+    behavior without opt-in.
+
+    Invalid individual entries (missing title, non-string title, non-dict
+    entry) are skipped with a warning to stderr; surviving valid entries
+    are still returned. Config-wide problems (YAML parse failure, non-list
+    value at the key) fall back to defaults with a warning.
+
+    Args:
+        start_path: Directory to begin the walk from. Defaults to cwd.
+
+    Returns:
+        List of `{id, title}` dicts in config order, filtered to enabled
+        entries only. Empty list is a valid result (opt-out of closing
+        subtasks entirely). A missing / malformed config returns the
+        defaults list.
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return _default_closing_subtasks()
+
+    try:
+        with open(config_path) as f:
+            data = yaml.safe_load(f) or {}
+    except (yaml.YAMLError, OSError) as exc:
+        _warn_closing_config(
+            config_path,
+            f"could not parse project-config.yaml ({exc}); "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    if not isinstance(data, dict):
+        _warn_closing_config(
+            config_path,
+            "top-level project-config.yaml is not a mapping; "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return _default_closing_subtasks()
+
+    decompose_section = task_section.get("decompose")
+    if not isinstance(decompose_section, dict):
+        return _default_closing_subtasks()
+
+    if "closing_subtasks" not in decompose_section:
+        return _default_closing_subtasks()
+
+    raw_entries = decompose_section.get("closing_subtasks")
+    if not isinstance(raw_entries, list):
+        _warn_closing_config(
+            config_path,
+            "task.decompose.closing_subtasks is not a list; "
+            "falling back to hardcoded closing subtasks",
+        )
+        return _default_closing_subtasks()
+
+    # Empty list is a valid opt-out; return empty (not defaults).
+    resolved: list[ClosingSubtask] = []
+    skipped_disabled: list[str] = []
+
+    for idx, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict):
+            _warn_closing_config(
+                config_path,
+                f"closing_subtasks[{idx}] is not a mapping; skipping",
+            )
+            continue
+
+        title = entry.get("title")
+        if not isinstance(title, str) or not title.strip():
+            entry_id = entry.get("id", f"index {idx}")
+            _warn_closing_config(
+                config_path,
+                f"closing_subtasks entry {entry_id!r} has missing or "
+                "non-string title; skipping",
+            )
+            continue
+
+        # `enabled` defaults to True if omitted (forward-compat).
+        enabled = entry.get("enabled", True)
+        entry_id = str(entry.get("id", f"index-{idx}"))
+
+        if not enabled:
+            skipped_disabled.append(entry_id)
+            continue
+
+        resolved.append({"id": entry_id, "title": title})
+
+    if skipped_disabled:
+        # Info-level note to stderr (not a warning) so operators can see
+        # which intentionally-disabled entries were skipped.
+        _info_closing_config(
+            config_path,
+            "closing_subtasks disabled and skipped: "
+            + ", ".join(skipped_disabled),
+        )
+
+    return resolved
+
+
+def _default_closing_subtasks() -> list[ClosingSubtask]:
+    """Return a copy of the hardcoded default closing subtasks (enabled only)."""
+    return [
+        {"id": entry["id"], "title": entry["title"]}
+        for entry in DEFAULT_CLOSING_SUBTASKS
+        if entry.get("enabled", True)
+    ]
+
+
+def _warn_closing_config(config_path: Path, message: str) -> None:
+    """Emit a warning about closing-subtask config to stderr."""
+    print(
+        f"warning: {config_path}: {message}",
+        file=sys.stderr,
+    )
+
+
+def _info_closing_config(config_path: Path, message: str) -> None:
+    """Emit an info note about closing-subtask config to stderr."""
+    print(
+        f"info: {config_path}: {message}",
+        file=sys.stderr,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────
+# Large-changeset review threshold (task.review)
+# ─────────────────────────────────────────────────────────────────
+
+DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES = 1500
+
+
+def get_large_changeset_threshold(
+    start_path: Path | None = None,
+) -> int:
+    """Resolve the large-changeset review threshold for `/execute`'s Review subtask.
+
+    Looks for `project-config.yaml` walking up from start_path (or cwd) and
+    reads `task.review.large_changeset_threshold_lines`. The value is the
+    added+deleted-line count above which `/execute` runs a second
+    fresh-conversation review pass after round 1 ships.
+
+    Contract:
+        - Unset, missing file, malformed YAML → DEFAULT (1500).
+        - Explicit non-negative int → that value (0 is a valid opt-out).
+        - Negative int, non-int, bool (yaml loads "yes" as True), or any
+          other invalid shape → DEFAULT (1500).
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    data = load_project_config(config_path)
+    if not isinstance(data, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    review_section = task_section.get("review")
+    if not isinstance(review_section, dict):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    raw = review_section.get("large_changeset_threshold_lines")
+    # yaml.safe_load turns "yes"/"true" into bool, which is an int subclass.
+    # Reject bools explicitly so a misconfigured boolean doesn't silently
+    # become 0 (opt-out) or 1 (always-fire).
+    if isinstance(raw, bool):
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+    if not isinstance(raw, int) or raw < 0:
+        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+
+    return raw
+
+
+# ─────────────────────────────────────────────────────────────────
+# /execute context budget override (task.execute.context_budget)
+# ─────────────────────────────────────────────────────────────────
+
+
+def get_execute_context_budget(
+    start_path: Path | None = None,
+) -> int | None:
+    """Resolve the explicit `/execute` context-budget override, if any.
+
+    Looks for `project-config.yaml` walking up from start_path (or cwd) and
+    reads `task.execute.context_budget`. When set to a positive int, this
+    value wins over the dynamic look-ahead policy in
+    `bloon attachment recommend-budget`. Used to keep the policy stable on
+    unusual projects where the heuristic would over- or under-shoot.
+
+    Contract:
+        - Unset, missing file, malformed YAML → None.
+        - Explicit positive int → that value.
+        - Zero, negative int, non-int, bool, or any other invalid shape → None.
+          (A budget of 0 is not a meaningful /execute setting.)
+    """
+    if start_path is None:
+        start_path = Path.cwd()
+
+    config_path = find_project_config(start_path)
+    if config_path is None:
+        return None
+
+    data = load_project_config(config_path)
+    if not isinstance(data, dict):
+        return None
+
+    task_section = data.get("task")
+    if not isinstance(task_section, dict):
+        return None
+
+    execute_section = task_section.get("execute")
+    if not isinstance(execute_section, dict):
+        return None
+
+    raw = execute_section.get("context_budget")
+    # yaml.safe_load turns "yes"/"true" into bool, which is an int subclass.
+    # Reject bools explicitly so a misconfigured boolean doesn't silently
+    # elevate to 1-byte budget.
+    if isinstance(raw, bool):
+        return None
+    if not isinstance(raw, int) or raw <= 0:
+        return None
+
+    return raw
+
+
+def should_run_second_review_pass(
+    threshold: int,
+    changeset_lines: int,
+) -> bool:
+    """Decide whether `/execute`'s Review subtask should run round 2.
+
+    Round 2 fires when threshold is positive AND the measured changeset size
+    strictly exceeds it. A threshold of 0 is the opt-out and always returns
+    False regardless of changeset size. The strict `>` (not `>=`) matches
+    the plan's 1499/1500/1501 boundary semantics: exactly-at-threshold does
+    not trigger round 2; one line over does.
+    """
+    if threshold <= 0:
+        return False
+    return changeset_lines > threshold
 
 
 def get_project_settings(project_name: str) -> dict:

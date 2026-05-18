@@ -73,11 +73,27 @@ bloon project detect-path <name> --set  # Detect and set automatically
 
 # Attachment management
 bloon attachment add <task> <file>    # Attach file to task
+bloon attachment add <task> <file> --primary  # Set as canonical primary
+                                      # (demotes any existing primary on the task)
 bloon attachment list <task>          # List attachments for task
 bloon attachment list --all           # List all attachments
 bloon attachment remove <task> <hash> # Unlink attachment from task
 bloon attachment export <hash> <dest> # Export attachment to file
 bloon attachment show <hash>          # Output attachment to stdout
+bloon attachment dump <task>          # Assemble description + comments +
+                                      # text attachments + manifest. CLI default
+                                      # budget is 12288 (12KB); --budget N
+                                      # overrides. /execute Step 2b-5b calls
+                                      # `recommend-budget` first to pick a
+                                      # dynamic budget (baseline 12KB or
+                                      # elevated 32KB), then passes it here.
+bloon attachment recommend-budget <task>  # Look-ahead helper. Returns
+                                      # recommended /execute dump budget based
+                                      # on attachment shape (primary label +
+                                      # text-attachment count) and
+                                      # project-config.yaml task.execute.
+                                      # context_budget override. Text or
+                                      # --json output.
 
 # Session tracking (for Claude Code integration)
 bloon session start [task] --session-id <id>  # Start tracking a session
@@ -120,6 +136,11 @@ bloon hooks install --global         # Install to ~/.claude/ for all projects
 bloon hooks status                   # Check installation status
 bloon hooks list                     # List available hooks
 bloon hooks check                    # Validate hook configuration
+
+# Diagnostics
+bloon doctor                         # Health check: Python, source, skills, AI tools, project
+bloon doctor --json                  # Machine-readable; stable checks[].name keys for AI agents
+bloon doctor --strict                # Treat warnings as failures (exit 1 on any warning)
 ```
 
 ## Execution Skill (/execute)

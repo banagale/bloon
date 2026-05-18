@@ -158,6 +158,86 @@ class TestSubagentFrontmatterInjection:
             "Explicit session_id from input should take precedence"
         )
 
+    def test_default_exclude_skips_done_when_staging_files(self, integration_env):
+        """
+        The default exclude list (``*-done-when.md``, ``*-done_when.md``)
+        must prevent the hook from contaminating done_when staging files
+        under /tmp (bl-394).
+        """
+        file_path = integration_env.write_artifact(
+            "px-164-done-when.md",
+            "- Bullet one\n- Bullet two\n",
+        )
+
+        hook_input = {
+            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+            "cwd": str(integration_env.tmp_path),
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(file_path)},
+        }
+
+        exit_code, _, _ = integration_env.run_hook(
+            "bloon-frontmatter-inject.sh", hook_input,
+        )
+        assert exit_code == 0
+
+        content = file_path.read_text()
+        assert content == "- Bullet one\n- Bullet two\n", (
+            "Hook must not prepend frontmatter to done-when staging files; "
+            f"content was:\n{content}"
+        )
+
+    def test_default_exclude_skips_done_when_underscore_variant(self, integration_env):
+        """``*-done_when.md`` (underscore) is also excluded by default."""
+        file_path = integration_env.write_artifact(
+            "px-164-done_when.md",
+            "- Bullet\n",
+        )
+
+        hook_input = {
+            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+            "cwd": str(integration_env.tmp_path),
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(file_path)},
+        }
+
+        integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
+        assert file_path.read_text() == "- Bullet\n"
+
+    def test_bloon_frontmatter_exclude_env_override(self, integration_env):
+        """
+        ``BLOON_FRONTMATTER_EXCLUDE`` (colon- or newline-separated globs)
+        overrides the default exclude list.
+        """
+        integration_env.env["BLOON_FRONTMATTER_EXCLUDE"] = "custom-*.md"
+
+        # Default-excluded name should now be processed (override replaces default).
+        default_path = integration_env.write_artifact(
+            "px-164-done-when.md",
+            "# Will get frontmatter now\n",
+        )
+        # Custom-excluded name should be skipped.
+        custom_path = integration_env.write_artifact(
+            "custom-skip.md",
+            "untouched\n",
+        )
+
+        for fp in (default_path, custom_path):
+            hook_input = {
+                "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+                "cwd": str(integration_env.tmp_path),
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(fp)},
+            }
+            integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
+
+        assert default_path.read_text().startswith("---"), (
+            "Overridden exclude list must allow the default name through."
+        )
+        assert custom_path.read_text() == "untouched\n", (
+            "Custom exclude pattern must still skip its matches."
+        )
+
     def test_no_session_info_uses_placeholder(self, integration_env):
         """
         If neither session_id in input NOR CLAUDE_SESSION_ID env var is set,

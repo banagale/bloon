@@ -6,14 +6,34 @@ import sqlite3
 import warnings
 from datetime import datetime
 from pathlib import Path
+from typing import Literal, Protocol, cast
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 logger = logging.getLogger(__name__)
 
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
+
+# Inline attachment compression threshold. Tiny payloads are left raw because
+# zstd frame overhead can exceed savings.
+ATTACHMENT_COMPRESSION_THRESHOLD = 256
+ATTACHMENT_ZSTD_LEVEL = 3
+AttachmentCompression = Literal["none", "zstd"]
+
+
+class _ZstdCompressor(Protocol):
+    def compress(self, data: bytes) -> bytes: ...
+
+
+class _ZstdDecompressor(Protocol):
+    def decompress(self, data: bytes, max_output_size: int = 0) -> bytes: ...
+
+
+class _ZstandardModule(Protocol):
+    def ZstdCompressor(self, level: int = 3) -> _ZstdCompressor: ...
+    def ZstdDecompressor(self) -> _ZstdDecompressor: ...
 
 # =============================================================================
 # Event type constants for unified task_activity table
@@ -133,12 +153,15 @@ CREATE TABLE IF NOT EXISTS attachments (
     content BLOB,
     external_path TEXT,
     size INTEGER NOT NULL,
+    compression TEXT NOT NULL DEFAULT 'none',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     CHECK (
         (content IS NOT NULL AND external_path IS NULL)
         OR
         (content IS NULL AND external_path IS NOT NULL)
     ),
+    CHECK (compression IN ('none', 'zstd')),
+    CHECK (compression = 'none' OR content IS NOT NULL),
     CHECK (size >= 0),
     CHECK (external_path IS NULL OR (
         length(external_path) = 64 AND
@@ -239,12 +262,39 @@ def get_default_db_path() -> Path:
     return data_dir / "bloon.db"
 
 
+# Touch-on-commit: ensures file-sync tools detect writes.
+# SQLite may reuse free pages without changing file size or mtime,
+# causing Maestral/Dropbox to miss the write. Touching the file
+# after commit guarantees mtime is updated.
+#
+# Enabled by default. Disable with BLOON_NO_TOUCH_ON_COMMIT=1
+# (e.g., if cloud sync is no longer used or a future SQLite/sync
+# change makes this unnecessary).
+_TOUCH_ON_COMMIT = os.environ.get("BLOON_NO_TOUCH_ON_COMMIT", "") not in ("1", "true")
+
+
+class _TouchOnCommitConnection(sqlite3.Connection):
+    """SQLite connection that touches the DB file after commit."""
+
+    def __init__(self, db_path, *args, **kwargs):
+        super().__init__(db_path, *args, **kwargs)
+        self._db_path = str(db_path)
+
+    def commit(self):
+        super().commit()
+        if _TOUCH_ON_COMMIT:
+            try:
+                os.utime(self._db_path, None)
+            except OSError:
+                pass
+
+
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     """Get database connection with row factory."""
     if db_path is None:
         db_path = get_default_db_path()
 
-    conn = sqlite3.connect(db_path)
+    conn = _TouchOnCommitConnection(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")  # 5 second busy timeout
@@ -598,6 +648,17 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN started_at DATETIME")
         conn.execute("UPDATE schema_version SET version = 18")
 
+    # Migration to v19: add inline attachment compression marker
+    if current_version < 19:
+        cursor = conn.execute("PRAGMA table_info(attachments)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if columns and "compression" not in columns:
+            conn.execute(
+                "ALTER TABLE attachments "
+                "ADD COLUMN compression TEXT NOT NULL DEFAULT 'none'"
+            )
+        conn.execute("UPDATE schema_version SET version = 19")
+
     conn.commit()
 
 
@@ -929,7 +990,7 @@ def get_recent_activity(
 
 # Task CRUD operations
 
-def create_task(
+def _insert_task_row(
     conn: sqlite3.Connection,
     id: str,
     title: str,
@@ -948,8 +1009,8 @@ def create_task(
     session_source: str | None = None,
     created_in_session: str | None = None,
     expectations: dict | None = None,
-) -> dict:
-    """Create a new task."""
+) -> None:
+    """Insert a task row without committing."""
     import json as json_module
 
     now = datetime.now().isoformat()
@@ -970,6 +1031,55 @@ def create_task(
             blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations_json, now, now, started_at,
         ),
+    )
+
+
+def create_task(
+    conn: sqlite3.Connection,
+    id: str,
+    title: str,
+    project: str,
+    status: str = "open",
+    priority: int = 2,
+    due: str | None = None,
+    defer: str | None = None,
+    owner: str | None = None,
+    tags: str | None = None,
+    blocked_by: str | None = None,
+    parent_id: str | None = None,
+    description: str | None = None,
+    done_when: str | None = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
+    created_in_session: str | None = None,
+    expectations: dict | None = None,
+) -> dict:
+    """Create a new task with an explicit ID.
+
+    Normal user-facing creation paths should use create_task_with_next_id()
+    so friendly-ID allocation and task insertion are serialized together.
+    This explicit-ID helper remains for tests, imports, migrations, and repair
+    flows that already own identity assignment.
+    """
+    _insert_task_row(
+        conn,
+        id=id,
+        title=title,
+        project=project,
+        status=status,
+        priority=priority,
+        due=due,
+        defer=defer,
+        owner=owner,
+        tags=tags,
+        blocked_by=blocked_by,
+        parent_id=parent_id,
+        description=description,
+        done_when=done_when,
+        session_id=session_id,
+        session_source=session_source,
+        created_in_session=created_in_session,
+        expectations=expectations,
     )
     conn.commit()
 
@@ -1621,24 +1731,141 @@ def update_project_path(
     return cursor.rowcount > 0
 
 
-def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
-    """Get next task ID for a project and increment the counter atomically."""
+def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
+    """Allocate the next friendly task ID without committing."""
     project = get_project(conn, project_name)
     if not project:
         raise ValueError(f"Project {project_name} not registered")
 
     prefix = project["prefix"]
     seq = project["next_seq"]
+
+    # Find the actual max sequence number in use
+    cursor = conn.execute(
+        "SELECT MAX(CAST(SUBSTR(id, ?) AS INTEGER)) FROM tasks "
+        "WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
+        (len(prefix) + 2, f"{prefix}-%", len(prefix) + 2),
+    )
+    max_existing = cursor.fetchone()[0] or 0
+
+    # Use whichever is higher: the counter or max_existing + 1
+    if max_existing >= seq:
+        seq = max_existing + 1
+
     task_id = f"{prefix}-{seq}"
 
-    # Increment counter
+    # Set counter to seq + 1
     conn.execute(
-        "UPDATE projects SET next_seq = next_seq + 1 WHERE name = ?",
-        (project_name,),
+        "UPDATE projects SET next_seq = ? WHERE name = ?",
+        (seq + 1, project_name),
     )
-    conn.commit()
 
     return task_id
+
+
+def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
+    """Get and reserve the next task ID for explicit legacy callers.
+
+    New task-creation paths should use create_task_with_next_id() so ID
+    allocation and task insertion happen under one serialized transaction.
+    This helper still commits the counter reservation for legacy migration and
+    repair flows that need an ID before updating existing rows.
+    """
+    task_id = _allocate_next_task_id(conn, project_name)
+    conn.commit()
+    return task_id
+
+
+def _is_task_id_conflict(exc: sqlite3.IntegrityError) -> bool:
+    """Return True when a task insert failed because tasks.id collided."""
+    primary_key_code = getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", None)
+    if (
+        primary_key_code is not None
+        and getattr(exc, "sqlite_errorcode", None) == primary_key_code
+    ):
+        return True
+
+    # Fallback for synthetic test failures and older sqlite3 behavior.
+    return "UNIQUE constraint failed: tasks.id" in str(exc)
+
+
+def create_task_with_next_id(
+    conn: sqlite3.Connection,
+    title: str,
+    project: str,
+    status: str = "open",
+    priority: int = 2,
+    due: str | None = None,
+    defer: str | None = None,
+    owner: str | None = None,
+    tags: str | None = None,
+    blocked_by: str | None = None,
+    parent_id: str | None = None,
+    description: str | None = None,
+    done_when: str | None = None,
+    session_id: str | None = None,
+    session_source: str | None = None,
+    created_in_session: str | None = None,
+    expectations: dict | None = None,
+    max_attempts: int = 100,
+) -> dict:
+    """Create a task while serializing friendly-ID allocation and insertion.
+
+    The SQLite writer lock prevents two local Bloon processes from reading the
+    same next_seq value and inserting duplicate friendly IDs. Conflicting
+    candidate IDs are skipped inside the same transaction.
+    """
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+
+    started_tx = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started_tx = True
+
+    try:
+        last_conflict: sqlite3.IntegrityError | None = None
+        for _ in range(max_attempts):
+            task_id = _allocate_next_task_id(conn, project)
+            try:
+                _insert_task_row(
+                    conn,
+                    id=task_id,
+                    title=title,
+                    project=project,
+                    status=status,
+                    priority=priority,
+                    due=due,
+                    defer=defer,
+                    owner=owner,
+                    tags=tags,
+                    blocked_by=blocked_by,
+                    parent_id=parent_id,
+                    description=description,
+                    done_when=done_when,
+                    session_id=session_id,
+                    session_source=session_source,
+                    created_in_session=created_in_session,
+                    expectations=expectations,
+                )
+            except sqlite3.IntegrityError as exc:
+                if not _is_task_id_conflict(exc):
+                    raise
+                last_conflict = exc
+                continue
+
+            if started_tx:
+                conn.commit()
+            return get_task(conn, task_id)
+
+        raise RuntimeError(
+            f"Could not allocate a unique task ID for project {project} "
+            f"after {max_attempts} attempts"
+        ) from last_conflict
+    except Exception:
+        if started_tx:
+            conn.rollback()
+        raise
 
 
 def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
@@ -2490,6 +2717,61 @@ def attachment_exists(conn: sqlite3.Connection, file_hash: str) -> bool:
     return cursor.fetchone() is not None
 
 
+def _get_zstandard() -> _ZstandardModule:
+    """Import zstandard lazily so startup errors stay tied to attachment use."""
+    try:
+        import zstandard as zstd
+    except ImportError as e:
+        raise RuntimeError(
+            "zstandard is required for attachment compression; reinstall bloon"
+        ) from e
+    return cast(_ZstandardModule, zstd)
+
+
+def _compress_attachment_content(
+    data: bytes,
+    min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
+    level: int = ATTACHMENT_ZSTD_LEVEL,
+) -> tuple[bytes, AttachmentCompression]:
+    """Return bytes to store plus the compression marker."""
+    if len(data) < min_size:
+        return data, "none"
+
+    zstd = _get_zstandard()
+    compressed = zstd.ZstdCompressor(level=level).compress(data)
+    return compressed, "zstd"
+
+
+def _decompress_attachment_content(
+    data: bytes,
+    compression: str | None,
+    expected_size: int | None = None,
+) -> bytes:
+    """Decode attachment content from its stored representation."""
+    if compression in (None, "", "none"):
+        if expected_size is not None and len(data) != expected_size:
+            raise ValueError(
+                f"Attachment content is {len(data)} bytes; expected {expected_size}"
+            )
+        return data
+    if compression == "zstd":
+        zstd = _get_zstandard()
+        if expected_size is None:
+            decoded = zstd.ZstdDecompressor().decompress(data)
+        else:
+            decoded = zstd.ZstdDecompressor().decompress(
+                data,
+                max_output_size=expected_size,
+            )
+            if len(decoded) != expected_size:
+                raise ValueError(
+                    f"Attachment decompressed to {len(decoded)} bytes; "
+                    f"expected {expected_size}"
+                )
+        return decoded
+    raise ValueError(f"Unsupported attachment compression: {compression}")
+
+
 def add_attachment(
     conn: sqlite3.Connection,
     file_path: Path,
@@ -2527,9 +2809,10 @@ def add_attachment(
         # Store in database BLOB
         with open(file_path, "rb") as f:
             content = f.read()
+        stored_content, compression = _compress_attachment_content(content)
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
-            (file_hash, content, file_size),
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, stored_content, file_size, compression),
         )
     else:
         # Store in external files directory
@@ -2599,9 +2882,10 @@ def add_attachment_from_bytes(
     # Store based on size
     if file_size < threshold:
         # Store in database BLOB
+        stored_content, compression = _compress_attachment_content(data)
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) VALUES (?, ?, ?)",
-            (file_hash, data, file_size),
+            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+            (file_hash, stored_content, file_size, compression),
         )
     else:
         # Store in external files directory
@@ -2664,7 +2948,11 @@ def get_attachment_content(
         return None
 
     if attachment["content"] is not None:
-        return attachment["content"]
+        return _decompress_attachment_content(
+            attachment["content"],
+            attachment.get("compression", "none"),
+            attachment.get("size"),
+        )
 
     # External file
     files_dir = get_files_dir(db_path)
@@ -2710,6 +2998,64 @@ def link_attachment(
     conn.commit()
 
 
+def link_primary_attachment(
+    conn: sqlite3.Connection,
+    task_id: str,
+    file_hash: str,
+    filename: str | None = None,
+    mime_type: str | None = None,
+) -> int:
+    """Atomically link an attachment as the task's sole primary attachment.
+
+    Demotes every other ``label = 'primary'`` row on ``task_id`` (excluding
+    the candidate hash itself so re-linking an already-primary file reports
+    a no-op demotion count) and links the candidate with ``label = 'primary'``
+    in a single ``BEGIN IMMEDIATE`` transaction. Returns the number of
+    existing primary rows demoted.
+
+    This is the single source of truth for single-primary semantics.
+    ``bloon attachment add --primary`` and ``bloon attachment add --label
+    primary`` both route through here so the docstring's equivalence claim
+    holds at the DB layer, and so a failure during link cannot leave the
+    task with zero primaries.
+    """
+    now = datetime.now().isoformat()
+    started_tx = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started_tx = True
+
+    try:
+        cursor = conn.execute(
+            "UPDATE task_attachments SET label = NULL "
+            "WHERE task_id = ? AND label = 'primary' AND hash <> ?",
+            (task_id, file_hash),
+        )
+
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO task_attachments
+            (task_id, hash, label, filename, mime_type, added_at)
+            VALUES (?, ?, 'primary', ?, ?, ?)
+            """,
+            (task_id, file_hash, filename, mime_type, now),
+        )
+
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE id = ?",
+            (now, task_id),
+        )
+
+        if started_tx:
+            conn.commit()
+    except Exception:
+        if started_tx:
+            conn.rollback()
+        raise
+
+    return cursor.rowcount
+
+
 def unlink_attachment(
     conn: sqlite3.Connection,
     task_id: str,
@@ -2747,7 +3093,8 @@ def get_task_attachments(
     """
     cursor = conn.execute(
         """
-        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        SELECT ta.*, a.size, a.content, a.external_path, a.compression,
+               a.created_at as attachment_created_at
         FROM task_attachments ta
         JOIN attachments a ON ta.hash = a.hash
         WHERE ta.task_id = ?
@@ -2791,7 +3138,8 @@ def get_all_attachments(
     """Get all attachments across all tasks."""
     cursor = conn.execute(
         """
-        SELECT ta.*, a.size, a.content, a.external_path, a.created_at as attachment_created_at
+        SELECT ta.*, a.size, a.content, a.external_path, a.compression,
+               a.created_at as attachment_created_at
         FROM task_attachments ta
         JOIN attachments a ON ta.hash = a.hash
         ORDER BY ta.added_at DESC
@@ -2951,6 +3299,94 @@ def lookup_attachment_by_task_and_filename(
     else:
         names = [r["filename"] for r in rows]
         return None, f"'{filename_pattern}' matches {len(rows)} attachments: {', '.join(names)}"
+
+
+def migrate_compress_attachments(
+    conn: sqlite3.Connection,
+    min_size: int = ATTACHMENT_COMPRESSION_THRESHOLD,
+    level: int = ATTACHMENT_ZSTD_LEVEL,
+) -> dict[str, int]:
+    """Compress eligible inline attachment blobs in place.
+
+    The content hash remains the hash of the original uncompressed bytes, so
+    deduplication semantics do not change. The attachment ``size`` column also
+    remains the original byte size exposed to callers.
+    """
+    rows = conn.execute(
+        """
+        SELECT hash, content, size
+        FROM attachments
+        WHERE compression = 'none'
+          AND content IS NOT NULL
+          AND size >= ?
+        ORDER BY created_at ASC, hash ASC
+        """,
+        (min_size,),
+    ).fetchall()
+
+    stats = {
+        "candidates": len(rows),
+        "compressed": 0,
+        "original_bytes": 0,
+        "stored_bytes_before": 0,
+        "stored_bytes_after": 0,
+        "saved_bytes": 0,
+    }
+
+    if not rows:
+        return stats
+
+    started = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started = True
+
+    try:
+        for row in rows:
+            content = bytes(row["content"])
+            compressed, compression = _compress_attachment_content(
+                content,
+                min_size=min_size,
+                level=level,
+            )
+            if compression != "zstd":
+                continue
+
+            conn.execute(
+                "UPDATE attachments SET content = ?, compression = 'zstd' WHERE hash = ?",
+                (compressed, row["hash"]),
+            )
+            stats["compressed"] += 1
+            stats["original_bytes"] += row["size"]
+            stats["stored_bytes_before"] += len(content)
+            stats["stored_bytes_after"] += len(compressed)
+
+        stats["saved_bytes"] = stats["stored_bytes_before"] - stats["stored_bytes_after"]
+
+        fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_violations:
+            raise ValueError(
+                f"foreign key check failed after attachment compression: "
+                f"{len(fk_violations)} violation(s)"
+            )
+
+        if started:
+            conn.commit()
+            if stats["compressed"] > 0:
+                try:
+                    conn.execute("VACUUM")
+                except sqlite3.Error:
+                    logger.warning(
+                        "VACUUM failed after attachment compression; "
+                        "compressed attachments were already committed",
+                        exc_info=True,
+                    )
+    except Exception:
+        if started:
+            conn.rollback()
+        raise
+
+    return stats
 
 
 def verify_attachments(

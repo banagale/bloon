@@ -4,27 +4,24 @@ These hook scripts integrate bloon session tracking with Claude Code's lifecycle
 
 ## Quick Setup
 
-1. Copy hook scripts to your project:
-   ```bash
-   mkdir -p .claude/hooks
-   cp /path/to/bloon/hooks/*.sh .claude/hooks/
-   chmod +x .claude/hooks/*.sh
-   ```
+Use the CLI installer. It writes the hook configuration into your `settings.json` and points it at the bloon-installed scripts (no copying, always up-to-date).
 
-2. Add hook configuration to `.claude/settings.json`:
-   ```bash
-   # If you don't have a settings.json, copy the template
-   cp /path/to/bloon/hooks/settings-template.json .claude/settings.json
+```bash
+bloon hooks install                 # Install globally to ~/.claude/settings.json
+bloon hooks install --project       # Install to current project's .claude/settings.json
+bloon hooks install --git           # Also install a git post-commit hook
+bloon hooks status                  # Verify installation
+```
 
-   # Or merge the hooks section into your existing settings
-   ```
+Then set focus and start Claude Code:
 
-3. Set your current task focus:
-   ```bash
-   bloon focus bl-123
-   ```
+```bash
+bloon focus bl-123
+```
 
-4. Start Claude Code - sessions will be tracked automatically!
+Sessions are tracked automatically.
+
+> The scripts in this directory are kept for reference and template generation. The canonical copies that hooks actually run live inside the installed `bloon` package.
 
 ## How It Works
 
