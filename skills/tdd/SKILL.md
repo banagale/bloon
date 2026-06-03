@@ -79,8 +79,9 @@ Confirms the right test fails for the right reason. This is the gate that preven
   reason: <one line>
   failure_mode: <intended | setup | import | timing | leak | regression | wrong-scope | impl-detail-name>   # required when verdict=fail
   staged: <true if verdict=pass>
+  staged_test_blob: <git hash-object of the staged test file, when verdict=pass>   # tamper guard
   ```
-- **On pass:** `git add` the red test (stage only, do NOT commit) and return `verdict: pass, staged: true`. The staged red test is how the test passes to the green agent: green sees a staged failing test it must not edit.
+- **On pass:** `git add` the red test (stage only, do NOT commit), record the staged test's blob hash (`git hash-object <test_file>`) in `staged_test_blob`, and return `verdict: pass, staged: true`. The staged red test is how the test passes to the green agent: green sees a staged failing test it must not edit. The reviewer later recomputes `git hash-object <test_file>` and compares it against `staged_test_blob` before committing, so any post-staging change to the test (staged or unstaged) is caught.
 - **On fail:** leave nothing staged, record `failure_mode` and `reason`, and send the red agent back with that context. Never proceed to green on a fail.
 
 ### Role 3: Green agent (write scope: implementation files ONLY)
@@ -123,8 +124,9 @@ Confirms the right test fails for the right reason. This is the gate that preven
   ```bash
   git diff --cached -- <test_file>   # the staged red test, exactly as the verifier left it
   git diff -- <test_file>            # MUST be empty: no unstaged change to the test after verifier staging
+  test "$(git hash-object <test_file>)" = "<staged_test_blob from the verifier return>"   # blob-hash match
   ```
-  If `git diff -- <test_file>` is non-empty, a role edited the test in the worktree after the verifier staged it (the "green changed the test in the worktree but not staged" loophole). Reject: do not commit. Send back through the loop and re-verify the red test before retrying.
+  If `git diff -- <test_file>` is non-empty, or the `git hash-object` blob hash does not match the verifier's recorded `staged_test_blob`, a role edited the test in the worktree after the verifier staged it (the "green changed the test in the worktree but not staged" loophole). Reject: do not commit. Send back through the loop and re-verify the red test before retrying. The blob-hash compare is the authoritative tamper check; the `git diff` checks are the human-readable corroboration.
   Write-scope reconciliation: this keeps the reviewer at "commits only; authors no behavior" — staging the green agent's already-written files and committing is not authoring. The reviewer writes no test or implementation content; it only stages and records.
   The combined red+green commit is the loop's unit of progress.
 - **On reject:** send the green agent back with ONLY the needed fixes, then re-run the narrow test and re-review. Do not send back to red unless the reject reason is that the test is wrong.

@@ -172,16 +172,21 @@ bullet classified by mode, gate, and `/tdd` routing.
 | Each in-scope visible action is implemented or disabled in the correct reference state. | behavioral | `/tdd` for the implemented/disabled-state path | Yes |
 | Any deferred/superseded/removed action is documented with evidence and the issue remains open. | governance | evidence/closure gate | No |
 | Share/export/pin-to-dashboard reuse existing report view primitives where applicable. | behavioral | `/tdd` red/green over the wired actions | Yes |
-| PROJ-321 Group-by behavior is reproduced against populated data and query mode before fixing. | recon/decision, then behavioral | Recorded reproduction first (recon), then `/tdd` once the behavior is being fixed | The recon clause: No. The subsequent fix: Yes. |
-| Automated tests, manual LLM inspection, and final interactive QA cover all visible result toolbar actions. | behavioral + manual/visual | `/tdd` for automated coverage; interactive-qa-script + LLM inspection for the manual coverage | Yes (automated clause); manual clause routes to the QA/inspection gate |
+| PROJ-321 Group-by behavior is reproduced against populated data and query mode before fixing. | recon/decision | Recorded reproduction note | No |
+| The corrected Group-by behavior is implemented for populated data and query mode. | behavioral | `/tdd` red/green over the fixed behavior | Yes |
+| Visible report-toolbar actions produce their expected side effects. | behavioral | `/tdd` for automated coverage | Yes |
+| Final interactive QA and LLM inspection confirm visible report-toolbar actions match the reference surface. | manual/visual | interactive-qa-script + LLM inspection | No |
 
-Reading: the behavioral content of three bullets routes to `/tdd`; one is pure recon; one is
-recon-then-behavioral; the conditional-scope outcome is split into a `[behavioral]` in-scope bullet
-(routes to `/tdd`) and a separate `[governance]` deferral bullet (routes to the evidence/closure
-gate); and the last bullet carries an additional manual/visual inspection gate. A naive "every bullet
-is a test" reading would have written red tests for the recon and manual bullets, which have no
-behavior to assert, and would have dropped the deferral governance entirely. Splitting and
-classifying first routes each outcome to the gate that can actually prove it.
+Reading: every bullet carries exactly one mode (no exceptions). The original px-1683 source had
+two muddled bullets, a "reproduce then fix" bullet and an "automated tests plus manual QA" bullet,
+each mixing two modes; both are split here so each outcome routes to the single gate that can prove
+it. The reproduce/fix pair becomes a `[recon]` reproduction bullet (no test) plus a `[behavioral]`
+fix bullet (`/tdd`); the test/QA bullet becomes a `[behavioral]` side-effect bullet (`/tdd`) plus a
+`[manual]` interactive-QA bullet (QA/inspection gate). The conditional-scope outcome is likewise
+split into a `[behavioral]` in-scope bullet and a separate `[governance]` deferral bullet. A naive
+"every bullet is a test" reading would have written red tests for the recon and manual bullets,
+which have no behavior to assert, and would have dropped the deferral governance entirely.
+Splitting and classifying first routes each outcome to the gate that can actually prove it.
 
 ## Quick reference
 

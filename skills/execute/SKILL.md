@@ -202,6 +202,8 @@ When the parent `done_when` carries `[behavioral]` bullets, `/tdd` **replaces th
 
 If `bloon decompose` rewrites or strips `[behavioral]` tags from the subtask titles, re-read the **parent** `done_when` (not the subtask titles) as the authoritative tag source — the parent's tagged bullets are the contract; the decomposed subtasks are execution scaffolding.
 
+**Idempotency on resume.** Before invoking `/tdd`, check whether the behavioral slice is already done: if the synthetic "TDD behavioral implementation" subtask, or the mapped behavioral subtasks, are already closed, do NOT re-run `/tdd`. A resumed `/execute` skips straight to the non-behavioral gates. `/tdd` runs once per parent per run, never twice.
+
 #### Non-behavioral gate routing table
 
 Non-behavioral bullets must be **verified at their own gate**, not silently dropped to impl-agent. Route each tagged non-behavioral bullet as follows and record the gate output on the closing subtask note:
