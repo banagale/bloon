@@ -80,6 +80,8 @@ Example:
 
 Do not summarize the inventory as "the files in the example-app directory". Enumerate each path explicitly. The inventory is what lets a fresh implementer and the `/tdd` loop locate every seam without re-deriving the map.
 
+**Scope the inventory; do not over-collect.** Inventory every file required to **understand, modify, or verify the slice** — and stop there. Do NOT include broad neighboring files just because they sit in the same directory or import the same module. A neighboring file belongs in the inventory only when it is a **direct caller, a contract (type/schema/interface), config, a test covering the affected surface, or a direct dependency** of the changed code. "Every related file" means every file in the slice's blast radius, not every file in the area.
+
 ## Total Recall history pass
 
 Before finalizing the brief, run a history sweep for prior occurrences of this problem, prior fixes, prior regressions, and prior decisions about the affected surface. **Delegate this to the existing history-research agent. Do not define a new history-search agent.**
@@ -112,8 +114,12 @@ Example bullet:
 
 Rules for writing the behavior list:
 
-- One observable outcome per bullet, exactly one tag per bullet. If a bullet seems to need two tags, it is two outcomes; split it.
-- The one sanctioned exception is the conditional-scope pattern (`[behavioral]` + governed deferral fallback), per Section 5 of `verification-modes.md`.
+- One observable outcome per bullet, exactly one tag per bullet, no exceptions. If a bullet seems to need two tags, it is two outcomes; split it.
+- Conditional-scope outcomes use the SPLIT-bullet convention, not a dual-tag bullet (Section 5 of `verification-modes.md`): emit a `[behavioral]` bullet for the in-scope action and a separate `[governance]` bullet for the deferral path, e.g.
+  ```
+  - [behavioral] Each in-scope visible action is implemented.
+  - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
+  ```
 - Write each bullet as a **criterion** (observable behavior, stable across an implementation pivot), not as **evidence** (a specific test, hook name, or file). "Applied values change the query payload" is a criterion; "useRangePicker returns the applied value" is evidence masquerading as a criterion.
 - The `[behavioral]` bullets are what `/tdd` later turns into runnable red tests. The other five modes route to their own gates (grep/lint, interactive QA + LLM inspection, recon artifact, naming scan, evidence check) and never produce a red test.
 
@@ -142,7 +148,7 @@ The synthesizer is the only seat that authors prose and is therefore opus. The r
 
 ## Algorithm
 
-1. **Resolve the subject.** From the invocation argument or the conversation, determine the problem and derive `<slug>`. If a tracker ref is present (`PROJ-XXXX` / `--ref linear:XXX`), read that issue (via the `linear-integration` skill) read-only for context; do not mutate it.
+1. **Resolve the subject.** From the invocation argument or the conversation, determine the problem and derive `<slug>`. If a tracker ref is present (`PROJ-XXXX` / `--ref linear:XXX`), read that issue (via the `linear-integration` skill) read-only for context. **Use only READ operations** on `linear-integration`: do not call any comment / update / status-transition / assign / create API, even for governance or process notes. Working notes go on the bloon shadow (once one exists) or the brief, never on the Linear issue, unless the current user turn explicitly requests a Linear write.
 2. **Codebase recon (sonnet, read-only).** Fan out over the affected paths. Identify the root cause and every related file. Gather the raw inputs for the File Inventory.
 3. **History sweep (`query:contextify-researcher` / `contextify_researcher`).** Run the Total Recall pass on prior occurrences. Seed it with the problem statement and recon findings.
 4. **Format the inventory (haiku).** Turn recon output into the File Inventory: every related file as `\`full/path\` - role`.

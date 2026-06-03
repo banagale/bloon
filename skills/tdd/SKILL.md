@@ -97,6 +97,12 @@ Confirms the right test fails for the right reason. This is the gate that preven
   ```
 - **Hard rule:** if the test cannot pass without changing the test itself, the green agent **STOPS and escalates** (`escalation:` set). It never weakens, rewrites, or deletes the staged test to go green. A test that must change to pass is either a wrong test (send back to red) or a scope discovery (surface to user). The green agent decides neither; it escalates.
 
+**Fixture, snapshot, and shared-config ownership.** Resolving the edge cases of green's write scope:
+
+- **Snapshots are test artifacts** and belong to the red agent's domain. Green does not author or update snapshot files; a snapshot that must change is a red-side change.
+- **Generated fixtures** may be updated by green **only where the ecosystem requires it** (e.g. a codegen step the test depends on regenerates a committed fixture). Green updates the generated fixture as a mechanical consequence of the implementation, not as test authoring; if updating it changes asserted behavior, that is a red/scope question, not a green decision.
+- **Test-setup config changes** (test runner config, setup files, fixtures the test harness loads) belong to the **red agent** (it owns the test surface), or to a dedicated setup step, or to explicit user approval — **never silently to green**. Green never edits shared test-setup config to make a test pass; if the test needs a setup change, that routes back through red.
+
 ### Role 4: Reviewer (write scope: commits only; authors nothing)
 
 - **Receives:** the staged red test diff and the green agent's implementation diff.
@@ -107,7 +113,20 @@ Confirms the right test fails for the right reason. This is the gate that preven
   reason: <one line>
   needed_fixes: <list, when verdict=reject>
   ```
-- **On approve:** commit the red test + green code **together** as one atomic commit with a conventional message communicating client value (e.g. `feat(reports): wire pin-to-dashboard action`). The combined red+green commit is the loop's unit of progress.
+- **On approve:** commit the red test + green code **together** as one atomic commit. The green agent wrote implementation files but did not stage or commit them; the reviewer stages and commits. Explicit mechanics:
+  ```bash
+  git add <impl_files>          # stage the green agent's implementation (the red test is already staged by the verifier)
+  git diff --cached             # confirm staged set = red test + green impl, nothing else
+  git commit -m "feat(reports): wire pin-to-dashboard action"   # conventional message communicating client value
+  ```
+  **Red-test-unchanged guard (run before the commit).** Confirm the staged red test is byte-for-byte the one the verifier staged, and that no worktree edit slipped into the test after staging:
+  ```bash
+  git diff --cached -- <test_file>   # the staged red test, exactly as the verifier left it
+  git diff -- <test_file>            # MUST be empty: no unstaged change to the test after verifier staging
+  ```
+  If `git diff -- <test_file>` is non-empty, a role edited the test in the worktree after the verifier staged it (the "green changed the test in the worktree but not staged" loophole). Reject: do not commit. Send back through the loop and re-verify the red test before retrying.
+  Write-scope reconciliation: this keeps the reviewer at "commits only; authors no behavior" — staging the green agent's already-written files and committing is not authoring. The reviewer writes no test or implementation content; it only stages and records.
+  The combined red+green commit is the loop's unit of progress.
 - **On reject:** send the green agent back with ONLY the needed fixes, then re-run the narrow test and re-review. Do not send back to red unless the reject reason is that the test is wrong.
 
 ### Role 5: Refactor gate (write scope: refactor commits only)
@@ -136,11 +155,11 @@ Runs after a green commit, before looping to the next behavior.
 Runs ONCE after the behavior loop is stable (all behavioral bullets covered, committed, refactored).
 
 - **Receives:** the ticket scope (the behavioral bullets) and the full branch diff.
-- **Does:** scoped to the ticket, finds defects, gaps, or missed edge cases tied to the implemented behavior. For each real, in-scope finding, it builds the smallest behavior test that proves the defect and hands it to the red verifier, then runs the normal red -> verifier -> green -> reviewer -> refactor flow for that finding.
+- **Does:** scoped to the ticket, finds defects, gaps, or missed edge cases tied to the implemented behavior. Risk-review authors nothing — it reads and classifies. For each real, in-scope finding, it **emits a proposed behavioral criterion plus a rationale** for the defect (not a test). The normal opus **red agent then writes the failing test** for that criterion, which runs through the standard red -> verifier -> green -> reviewer -> refactor flow. Risk-review never writes a test directly (that would violate both the model policy and write-scope isolation — test authoring is the opus red agent's job).
 - **Returns:**
   ```
   findings: <count>
-  in_scope_fixed: <list of behaviors run back through the loop>
+  in_scope_criteria: <list of proposed behavioral criteria + rationale, each handed to the red agent>
   out_of_scope: <list left as ticket/shadow observations, not expanded>
   ```
 - **Rule:** a finding that is real but **out of scope** does NOT expand the loop. It becomes a ticket/shadow observation (`bloon comment <task-id> "..."`, or a follow-up `bloon add ... -p <project>`), per the family's "file a follow-up, keep the change surgical" stance. Risk-review never broadens scope; it either fixes in-scope-via-the-loop or records out-of-scope.
@@ -154,7 +173,7 @@ Runs ONCE after the behavior loop is stable (all behavioral bullets covered, com
 | Green -> Reviewer | impl diff + structured return | the implementation to judge against the staged test |
 | Reviewer -> Refactor gate | the committed red+green diff | the unit to clean up |
 | Refactor gate -> next loop | separate cleanup commit (or none) | a clean baseline for the next behavior |
-| Risk-review -> loop / tracker | new red tests (in-scope) or observations (out-of-scope) | post-loop hardening |
+| Risk-review -> loop / tracker | proposed behavioral criteria (in-scope, red agent writes the test) or observations (out-of-scope) | post-loop hardening |
 
 No role reads another role's reasoning; only its filesystem output (staged changes, commits, `/tmp/` artifacts) and its structured return. This mirrors `/execute`'s "never accumulate implementation context" invariant.
 
@@ -214,7 +233,7 @@ Per the family policy, any seat that **writes code or product artifacts is opus*
 | Refactor gate | impl-agent | **opus** | rewrites code (a product artifact) |
 | Red verifier | audit-agent | sonnet | reads + judges pass/fail; authors nothing |
 | Reviewer | audit-agent | sonnet | reads + judges; commits but authors no behavior |
-| Risk-review | audit-agent | sonnet | reads + classifies findings; in-scope fixes route back through the opus red/green seats |
+| Risk-review | audit-agent | sonnet | reads + classifies findings into proposed criteria; authors no test — in-scope criteria route to the opus red agent which writes the test |
 
 Caveat (from `rules/agent-behavior.md`): native subagents re-inject the system prompt and MCP schemas (~10x token cost per turn), so only split a role into its own subagent when the work is genuinely isolatable. The write-scope isolation here is exactly such a case (red and green must not share a context that could let one weaken the other's work), so the split is justified. Keep each role's return compact (5-10 lines) to control cost.
 

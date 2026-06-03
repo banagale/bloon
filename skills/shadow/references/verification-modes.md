@@ -36,6 +36,21 @@ belong to it and which verification GATE proves it.
 Only **behavioral** bullets route to `/tdd`. The other five modes have their own gates and never
 produce a red test.
 
+### Classification notes (no new modes)
+
+Two bullet kinds recur often enough to call out how they classify into the existing six modes:
+
+- **Performance / SLO bullets** are **behavioral** when the outcome is measured by runtime behavior
+  (a request completes under a latency target, a render does not re-fire); **static** when the
+  outcome is a budget or config check (a bundle-size budget, a configured concurrency limit);
+  **governance** when the outcome requires recorded benchmark evidence (a benchmark run captured and
+  linked as proof).
+- **Migration / data-integrity bullets** are **behavioral**, **static**, or **governance** depending
+  on what proves them: behavioral when the proof is runtime behavior (data reads back correctly after
+  the migration), static when the proof is schema shape (a column exists, a constraint is declared),
+  governance when the proof is migration evidence (a dry-run log or backfill record captured and
+  linked).
+
 ## 2. The /shadow done_when derivation procedure
 
 When `/shadow` builds a `done_when` from a `/tech-briefing` brief, it tags EACH bullet with
@@ -63,9 +78,9 @@ Example (from the brief's behavior-list format):
 ```
 
 Rules:
-- Exactly one tag per bullet. If a bullet seems to need two, it is two outcomes; split it. The one
-  documented exception is the conditional-scope pattern (Section 5), where a single bullet carries
-  a behavioral outcome plus a governed deferral fallback.
+- Exactly one tag per bullet, no exceptions. If a bullet seems to need two, it is two outcomes;
+  split it. Conditional-scope outcomes use the split-bullet convention in Section 5 (a `[behavioral]`
+  bullet plus a separate `[governance]` bullet), never a single dual-tag bullet.
 - The tagged bullet block is the hand-off artifact. There is no separate file and no new bloon
   field; the `## Behavior list` section in the brief carries the tags through to the shadow's
   `done_when`.
@@ -119,29 +134,32 @@ The test for "is this a pivot I can make freely?": after the change, is the same
 still the goal? If yes, it is evidence-level, proceed. If the observable behavior moved, it is
 scope, surface it.
 
-## 5. The conditional-scope escape-hatch bullet
+## 5. The conditional-scope split-bullet convention
 
 Some outcomes are not purely test-demonstrable: a control may turn out to be out of scope, blocked,
-or superseded mid-implementation. The idiomatic mechanism is the conditional-scope bullet, which
-pairs a behavioral outcome with a governed deferral fallback:
+or superseded mid-implementation. The convention is to **split this into two bullets** — one
+`[behavioral]` for the in-scope action and one `[governance]` for the deferral path — so each bullet
+carries exactly one tag and routes cleanly:
 
 ```
-- [behavioral] Each visible action is implemented, OR documented as deferred/superseded with
-  evidence and the issue left open.
+- [behavioral] Each in-scope visible action is implemented.
+- [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
 ```
 
 Semantics:
-- The primary clause is behavioral and routes to `/tdd` when the action is implemented.
-- The fallback clause is a governance obligation: if the action is not implemented, the deferral
-  must be **documented with evidence** (why it is deferred or superseded) and the issue must be
-  **left open** so the obligation is not silently dropped.
-- This is the codified way to close a bullet whose outcome may legitimately be "not built this
-  pass" without lying about it being done. It is already idiomatic in the shadow corpus; this
-  document names the pattern rather than inventing it.
+- The `[behavioral]` bullet routes to `/tdd` and is proven by a runnable test when the action is
+  implemented.
+- The `[governance]` bullet routes to the evidence/closure gate: if an action is not implemented, the
+  deferral must be **documented with evidence** (why it is deferred or superseded) and the issue must
+  be **left open** so the obligation is not silently dropped.
+- This is the codified way to allow an outcome that may legitimately be "not built this pass" without
+  lying about it being done. It is idiomatic in the shadow corpus; this document names the
+  pattern.
 
-A conditional-scope bullet is the one sanctioned case of a single bullet carrying two modes
-(behavioral + governance). Both gates apply: the test gate for the implemented path, the
-evidence/closure gate for the deferred path.
+The split keeps the machine contract clean: `/execute` sees `[behavioral]` and routes to `/tdd`, and
+sees `[governance]` and routes to the evidence/closure gate, with no ambiguity about whether a single
+bullet means "build it" or "defer it". There is **no two-tag exception** — exactly one tag per bullet
+holds everywhere.
 
 ## 6. Worked example
 
@@ -151,23 +169,27 @@ bullet classified by mode, gate, and `/tdd` routing.
 | Bullet | Mode | Gate | Routes to /tdd? |
 |--------|------|------|-----------------|
 | Reference behavior is reconfirmed for Copy, Download, Share, Export, Pin to dashboard, Filter, and Group-by state. | recon/decision | Brief artifact / recorded reconfirmation note | No |
-| Each visible action is implemented, disabled in the correct reference state, or removed. | behavioral + conditional-scope | `/tdd` for the implemented/disabled-state path; evidence/closure gate for the deferred path | Yes (behavioral clause) |
+| Each in-scope visible action is implemented or disabled in the correct reference state. | behavioral | `/tdd` for the implemented/disabled-state path | Yes |
+| Any deferred/superseded/removed action is documented with evidence and the issue remains open. | governance | evidence/closure gate | No |
 | Share/export/pin-to-dashboard reuse existing report view primitives where applicable. | behavioral | `/tdd` red/green over the wired actions | Yes |
 | PROJ-321 Group-by behavior is reproduced against populated data and query mode before fixing. | recon/decision, then behavioral | Recorded reproduction first (recon), then `/tdd` once the behavior is being fixed | The recon clause: No. The subsequent fix: Yes. |
 | Automated tests, manual LLM inspection, and final interactive QA cover all visible result toolbar actions. | behavioral + manual/visual | `/tdd` for automated coverage; interactive-qa-script + LLM inspection for the manual coverage | Yes (automated clause); manual clause routes to the QA/inspection gate |
 
-Reading: of five bullets, the behavioral content of three routes to `/tdd`; one is pure recon; one
-is recon-then-behavioral; two carry an additional non-test gate (conditional-scope governance,
-manual/visual inspection). A naive "every bullet is a test" reading would have written red tests for
-the recon and manual bullets, which have no behavior to assert, and would have dropped the deferral
-governance entirely. Classifying first routes each clause to the gate that can actually prove it.
+Reading: the behavioral content of three bullets routes to `/tdd`; one is pure recon; one is
+recon-then-behavioral; the conditional-scope outcome is split into a `[behavioral]` in-scope bullet
+(routes to `/tdd`) and a separate `[governance]` deferral bullet (routes to the evidence/closure
+gate); and the last bullet carries an additional manual/visual inspection gate. A naive "every bullet
+is a test" reading would have written red tests for the recon and manual bullets, which have no
+behavior to assert, and would have dropped the deferral governance entirely. Splitting and
+classifying first routes each outcome to the gate that can actually prove it.
 
 ## Quick reference
 
 - Six modes: behavioral, static/structural, manual/visual, recon/decision, hygiene/naming,
-  governance. Exactly one per bullet (conditional-scope is the documented exception).
+  governance. Exactly one tag per bullet, no exceptions (conditional-scope uses the split-bullet
+  convention: a `[behavioral]` bullet plus a separate `[governance]` bullet).
 - Only `[behavioral]` bullets route to `/tdd`. `/execute` triggers `/tdd` on >=1 behavioral bullet.
 - Bullets are criteria (observable behavior, stable); tests are evidence (revisable).
 - Changing the test is free; changing the behavior is a scope change to surface to the user.
-- Conditional-scope bullet = implement OR document deferral/superseded with evidence and leave the
-  issue open.
+- Conditional-scope = two bullets: `[behavioral]` in-scope action implemented + `[governance]`
+  deferral/superseded documented with evidence and the issue left open.

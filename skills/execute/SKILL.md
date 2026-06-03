@@ -133,6 +133,7 @@ Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has 
 1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
 2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
+   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/shadow/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so behavioral bullets route to `/tdd` at the implementation step. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path; tagged tasks opt into the new gate routing. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
 4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
    - **HIGH** (default — proceed without asking): any of —
      - The Linear ref (or task description) is detailed enough that the bullets are direct paraphrases of behavior already described, with no scope ambiguity.
@@ -183,11 +184,37 @@ Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree
 This routing is **additive, not a replacement** (G7): the existing impl-agent path remains the path for all non-behavioral work. Specifically —
 
 - `[behavioral]` bullets -> `/tdd`.
-- Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the impl-agent classification above, unchanged.
+- Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the per-mode gate routing table below (untagged impl/verification/docs subtasks stay on the impl-agent classification above, unchanged).
 - A task with **zero** `[behavioral]` bullets never invokes `/tdd`; it follows the existing impl-agent / batched-impl-agent flow exactly as before.
 - **Escort mode is preserved unchanged for simple tasks** (pd-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
 
 Because this is a new routing branch beside the existing one (no impl-agent routing line is deleted), the hard-cutover citation does not apply.
+
+#### `/tdd` dispatch branch (concrete handoff)
+
+When the parent `done_when` carries `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for the behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole `[behavioral]` block (not once per decomposed subtask). The dispatch procedure:
+
+1. **Extract the behavioral block.** Collect every `[behavioral]`-tagged bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
+2. **Invoke `/tdd <parent-id>`** with that behavior list plus the primary-attachment context (the brief; already loaded into `project_context` via Step 2b-5b). One invocation per parent consumes all behavioral bullets; `/tdd` internally loops red/green/refactor once per bullet.
+3. **Treat `/tdd`'s completion summary as the implementation artifact** for the behavioral slice (the same role an impl-agent's `impl-report.json` plays). Its summary lists behavioral bullets covered, commits created, and verification commands run.
+4. **Close the corresponding behavioral implementation subtask(s)** per Step 3d's artifact/close-note expectations: if `bloon decompose` produced subtasks that map to the behavioral bullets, close those contiguous subtasks in a single multi-ID `bloon done` call with `/tdd`'s summary as the note. If no clean mapping exists (decompose did not split the behavioral block into discrete subtasks), create and close one synthetic subtask `bloon add "TDD behavioral implementation" -p <project> --parent <parent-id>` then `bloon done <synthetic-id> --note "Implemented via /tdd. <summary>. Commits: <hashes>."`.
+5. **Continue with non-behavioral gates.** After `/tdd` returns, resume the Step 3 queue loop for the remaining non-behavioral subtasks, routing each by the gate table below.
+
+If `bloon decompose` rewrites or strips `[behavioral]` tags from the subtask titles, re-read the **parent** `done_when` (not the subtask titles) as the authoritative tag source — the parent's tagged bullets are the contract; the decomposed subtasks are execution scaffolding.
+
+#### Non-behavioral gate routing table
+
+Non-behavioral bullets must be **verified at their own gate**, not silently dropped to impl-agent. Route each tagged non-behavioral bullet as follows and record the gate output on the closing subtask note:
+
+| Tag | Gate action |
+|-----|-------------|
+| `[static]` | Run the explicit grep / lint / type / knip command over the diff and record the command output. |
+| `[manual]` | Produce and run an interactive QA script against the running surface; capture screenshots and an LLM-inspection summary. |
+| `[recon]` | Verify the brief / decision artifact exists and contains the recorded finding. |
+| `[hygiene]` | Run naming / private-path / leak scans over the changed artifacts and record the result. |
+| `[governance]` | Verify the closure note, evidence, follow-up task, or deferral marker exists and is linked. |
+
+Untagged impl/verification/docs subtasks (legacy `done_when` with no verification-mode tags) stay on the existing impl-agent classification unchanged.
 
 ### Step 2b: LOAD PROJECT CONTEXT
 

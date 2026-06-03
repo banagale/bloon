@@ -42,6 +42,8 @@ This skill never mutates a tracker issue and never creates one.
 - **Mode B** reads the referenced Linear issue **via the `linear-integration` skill**, read-only, for title, description, comments, and state context. It does **not** add comments, change status, reassign, or otherwise write to Linear unless the user explicitly asks in the current turn (and even then, the write is a separate, user-requested action, not part of the `/shadow` flow). The issue id is carried into the shadow as `--ref linear:PROJ-XXXX` so the bloon shadow links back to it.
 - **Mode A** creates **no** Linear issue. The problem lives only as a bloon shadow plus its attached brief. If the work later warrants a Linear issue, that is a separate, explicit user decision.
 
+**Hard call-level restriction.** When invoking the `linear-integration` skill from `/shadow`, use **only READ operations** (read issue, read comments, read state). Do **not** call any comment / update / status-transition / assign / create API — not even to record a governance note. Governance notes, reconciliation notes, and any working commentary go on the **bloon shadow** (`bloon comment <task-id> "..."`), never on the Linear issue. The single exception is a Linear write the **current user turn explicitly requests**; even then it is a separate, user-authored action outside the `/shadow` flow, not something `/shadow` initiates on its own. This closes the indirect-mutation loophole where a reused skill or governance step writes to Linear without an explicit request.
+
 This matches cross-cutting decision 5: Linear stays read-only by default; bloon is the working record.
 
 ## Relationship to `/tech-briefing`, `/tdd`, and `/execute`
@@ -87,7 +89,12 @@ Rules `/shadow` applies when deriving the `done_when`:
 - **Carry the tags through verbatim.** The brief's behavior-list bullets already classify each outcome; the shadow's `done_when` is the same tagged block. Do not strip the tags - `/execute` reads them to route.
 - **Only `[behavioral]` bullets are marked for `/tdd`.** The other five modes route to their own gates and never produce a red test. A shadow with zero `[behavioral]` bullets is valid and will not invoke `/tdd` at execute time.
 - **`/shadow` derives, it does not run `/tdd`.** No code exists at shadow time; the tags are a plan, and `/tdd` writes the runnable red tests later (D1: behavior PLAN at brief time, runnable red tests at execute time).
-- **One tag per bullet**, with the single documented exception of the conditional-scope bullet (`[behavioral]` + governed deferral fallback) defined in Section 5 of `verification-modes.md`.
+- **Exactly one tag per bullet, no exceptions.** Conditional-scope outcomes use the SPLIT-bullet convention rather than a dual-tag single bullet (Section 5 of `verification-modes.md`):
+  ```
+  - [behavioral] Each in-scope visible action is implemented.
+  - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
+  ```
+  The `[behavioral]` bullet routes to `/tdd`; the `[governance]` bullet routes to the evidence/closure gate. Never write a single bullet carrying two tags.
 - If the brief's behavior list is missing tags (e.g. an older brief), classify each bullet against the taxonomy before writing the `done_when`; never write an untagged `done_when`.
 
 The criterion-vs-evidence and discovery-pivot semantics in `verification-modes.md` apply: bullets are observable behavior (stable), tests are evidence (revisable). Write each bullet as a criterion, not as a specific test or hook name.
@@ -96,14 +103,14 @@ The criterion-vs-evidence and discovery-pivot semantics in `verification-modes.m
 
 Run `/review-loop` on the brief **only** when the brief is complex, ambiguous, or high-risk. Simple briefs skip the gate. This is conditional by default, not always-on.
 
-Treat a brief as review-worthy (run `/review-loop` on the brief) when **any** of these hold:
+**Risk-based triggers are DOMINANT over the bullet-count heuristic.** If any risk trigger fires, the brief is review-worthy regardless of how few bullets it has. A 2-bullet auth or data-deletion brief always reviews. Treat a brief as review-worthy (run `/review-loop` on the brief) when **any** of these hold:
 
+- The change is high-risk (dominant triggers — these review regardless of bullet count): schema/migration changes, auth/authz, security-sensitive paths, data deletion, multi-surface changes, or anything the brief's Dependencies/Risks section marks as blocking.
 - The proposed solution spans multiple services, repos, or surfaces (broad blast radius).
 - The root cause is uncertain, contested, or the brief itself flags ambiguity in the approach.
-- The change is high-risk: schema/migration changes, auth/authz, security-sensitive paths, data deletion, or anything the brief's Dependencies/Risks section marks as blocking.
-- The behavior list is large (heuristic: ~8+ behavioral bullets) or carries multiple conditional-scope bullets.
+- The behavior list is large (heuristic: ~8+ behavioral bullets) or carries multiple conditional-scope bullets. This count heuristic is a **floor that only escalates** — it can never veto a risk trigger. A small behavior list does not make an auth/data-deletion/schema/security/multi-surface brief skip review.
 
-Skip the gate (proceed straight to shadow creation) when the brief is a contained, single-surface change with a clear root cause and a short, unambiguous behavior list.
+Skip the gate (proceed straight to shadow creation) only when the brief is a contained, single-surface change with a clear root cause, a short unambiguous behavior list, **and** no risk trigger fired.
 
 When the gate runs: invoke `/review-loop` against the brief artifact, fold approved findings back into the brief (re-invoking `/tech-briefing`'s synthesizer step or editing the artifact directly), then continue. When it is skipped, note in the return that the review gate was skipped and why (so the user can ask for it).
 
@@ -118,19 +125,20 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
    - In both modes, derive a kebab-case `<slug>` for the brief (from the issue id or a short problem summary, e.g. `proj-9017-logs-toolbar`, `metric-seed-crash`).
 3. **Author the brief - call `/tech-briefing`.** Hand it the resolved problem and (Mode B) the issue ref. `/tech-briefing` writes `/tmp/<slug>-briefing.md` with the seven sections plus the tagged `## Behavior list`, and returns the brief path and the `done_when`-ready bullet block. Do not author the brief inline; `/tech-briefing` owns it.
 4. **Conditional review gate (D2).** Apply the review-worthiness heuristic above. If review-worthy, run `/review-loop` on the brief and fold findings back in. If simple, skip and record that it was skipped.
-5. **Create the bloon shadow.** Choose the project from the AGENTS routing table.
+5. **Check for an existing shadow (Mode B), before creating one.** Run `bloon search --ref linear:PROJ-XXXX` (use `bloon search --ref`, NOT `bloon list --ref` — `list` has no `--ref` flag). If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it and ask whether to enrich or start fresh. See "Finding an existing shadow" for the full rule. (Mode A has no `--ref`, so this check is skipped.)
+6. **Create the bloon shadow.** Choose the project from the AGENTS routing table.
    - **Mode B:** `bloon add -p <project> "Shadow: PROJ-XXXX <short title>" --ref linear:PROJ-XXXX`
    - **Mode A:** `bloon add -p <project> "<short problem title>"`  (no `--ref`)
    Capture the new task id from the command output.
-6. **Attach the brief as primary.** `bloon attachment add <task-id> /tmp/<slug>-briefing.md --primary`. The `--primary` label elevates the brief so `/execute`'s context loader keeps it (32KB budget for a primary attachment).
-7. **Derive and set the `done_when`.** Take the brief's tagged behavior-list block (the `### done_when (ready to paste)` block), confirm every bullet carries exactly one verification-mode tag (classify any untagged bullet against `verification-modes.md`), then set it. Prefer writing the tagged block to a file and setting it with the file form so multi-line bullets survive intact:
+7. **Attach the brief as primary.** `bloon attachment add <task-id> /tmp/<slug>-briefing.md --primary`. The `--primary` label elevates the brief so `/execute`'s context loader keeps it (32KB budget for a primary attachment).
+8. **Derive and set the `done_when`.** Take the brief's tagged behavior-list block (the `### done_when (ready to paste)` block), confirm every bullet carries exactly one verification-mode tag (classify any untagged bullet against `verification-modes.md`), then set it. Prefer writing the tagged block to a file and setting it with the file form so multi-line bullets survive intact:
    ```bash
    # write the tagged bullets to /tmp/<slug>-done-when.md, then:
    bloon edit <task-id> --done-when @/tmp/<slug>-done-when.md
    ```
    Only `[behavioral]` bullets are marked for `/tdd`; do not run `/tdd`.
-8. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
-9. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the count of `[behavioral]` vs other-mode bullets, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
+9. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
+10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the count of `[behavioral]` vs other-mode bullets, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
 
 ## Finding an existing shadow
 
