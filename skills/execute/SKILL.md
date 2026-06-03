@@ -46,6 +46,40 @@ Before starting, verify:
 
 Load the task state using `bloon show <id> --json`. The JSON includes a `phase` field (computed by `infer_phase()`). Use `phase` as the primary routing key. If subtask details are needed, load with `bloon subtasks <id> --json`.
 
+### Tracker-ref target (auto-`/shadow`)
+
+`/execute` may be invoked with a **tracker issue id** (e.g. `PROJ-XXXX`, `PROJ-XXXX`, `PROJ-XXXX`) instead of a bloon task id. When the argument matches a `TEAM-NNNN` pattern rather than a bloon id, resolve it to a shadow before any phase routing:
+
+1. **Resolve the shadow:** `bloon search --ref linear:<ID>` (use `bloon search --ref`, NOT `bloon list --ref` — the `list` command has no `--ref` flag).
+2. **Shadow exists:** take the returned shadow id and continue normally — load it via `bloon show <shadow-id> --json` and proceed to Phase Routing as if that id had been passed.
+3. **No shadow exists:** invoke `/shadow <ID>` to create and enrich a shadow (Mode B: read the Linear issue read-only, author the brief, attach it `--primary`, derive a verification-mode-tagged `done_when`). `/shadow` returns a shadow id; continue with that id into Phase Routing.
+
+**D3 confirmation policy (mirror the escort-mode HIGH/LOW framing).** The auto-`/shadow` step is silent when context is rich and asks once when context is thin:
+
+- **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/shadow <ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /shadow. Proceeding.`), and continue.
+- **LOW confidence (ask once):** the issue is thin OR the conversation gives little shape. Ask a single confirmation (`No shadow exists for <ID>. Create one via /shadow and execute it?`) before invoking `/shadow`. One round-trip only; do not re-ask after approval.
+
+When in doubt between HIGH and LOW, prefer HIGH — `/shadow`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit. This branch is additive: a bloon-id argument still resolves directly via `bloon show` exactly as before.
+
+**Worked example — `/execute PROJ-XXXX` with no shadow:**
+
+```
+/execute PROJ-4321
+
+1. Argument matches TEAM-NNNN (PROJ-4321), not a bloon id -> tracker-ref path.
+2. bloon search --ref linear:PROJ-4321
+   -> (no results) — no shadow exists.
+3. HIGH confidence (issue is detailed, conversation is clear) -> silent auto-shadow:
+   /shadow PROJ-4321
+   -> Mode B: reads PROJ-4321 read-only, /tech-briefing authors the brief,
+      brief attached --primary, done_when derived + verification-mode tagged.
+   -> returns shadow px-1850.
+   Print: "No shadow for PROJ-4321; created shadow px-1850 via /shadow. Proceeding."
+4. Continue with px-1850: bloon show px-1850 --json -> phase routing as normal.
+```
+
+(Documents the demonstrable path. A live `/execute` against a named real Linear-ref-without-shadow is recorded as a manual follow-up.)
+
 ### Phase Routing
 
 **captured or research** (no done_when):
@@ -141,6 +175,17 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 **Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch rather than one per subtask. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
 
 Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree at decompose time) is deferred per the technical briefing — batching is documentation-only for now.
+
+**Behavioral-bullet routing to `/tdd` (resolution A6).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). When one or more bullets carry the `[behavioral]` tag, route the implementation of those behavioral slices through **`/tdd`** rather than the lone impl-agent. `/tdd` runs the red/green/refactor loop (it writes the runnable red tests from the `[behavioral]` plan bullets at execute time, then green code, then a refactor pass). Pass the `[behavioral]` bullets to `/tdd` as its behavior list.
+
+This routing is **additive, not a replacement** (G7): the existing impl-agent path remains the path for all non-behavioral work. Specifically —
+
+- `[behavioral]` bullets -> `/tdd`.
+- Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the impl-agent classification above, unchanged.
+- A task with **zero** `[behavioral]` bullets never invokes `/tdd`; it follows the existing impl-agent / batched-impl-agent flow exactly as before.
+- **Escort mode is preserved unchanged for simple tasks** (pd-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
+
+Because this is a new routing branch beside the existing one (no impl-agent routing line is deleted), the hard-cutover citation does not apply.
 
 ### Step 2b: LOAD PROJECT CONTEXT
 
