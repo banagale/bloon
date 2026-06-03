@@ -50,6 +50,10 @@ This matches cross-cutting decision 5: Linear stays read-only by default; bloon 
 - `/shadow` **derives** the `done_when` from the brief's behavior list and **tags** each bullet with its verification mode, but it does **not run `/tdd`** - there is no code at shadow time. `/tdd` runs later, at implementation time, invoked by `/execute`.
 - `/execute` consumes the shadow this skill produces. `/execute` reads the verification-mode tags and routes the `[behavioral]` bullets to `/tdd`. The auto-shadow handoff (when `/execute` runs against a Linear ref with no existing shadow) lives in `/execute`; `/shadow` keeps a clean seam by returning a shadow id the caller can pass straight into `/execute`.
 
+## Model policy
+
+`/shadow` runs in the main thread and has no writer subagents of its own; it delegates brief authoring to `/tech-briefing` (whose synthesizer seat is opus) and never writes code. See `skills/shadow/references/model-policy.md` for the family-wide policy (writers = opus; readers/verifiers/recon = cheaper).
+
 ## Project routing (AGENTS.md table)
 
 The shadow is created in the bloon project that matches the work, per the AGENTS.md routing table:
