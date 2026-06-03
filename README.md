@@ -88,7 +88,7 @@ Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 git clone https://github.com/banagale/bloon.git ~/code/bloon
 cd ~/code/bloon && uv tool install -e . --python 3.13
 
-# 2. Install the skills (enables /bloon, /start, /execute in Claude Code + Codex)
+# 2. Install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex)
 bloon skills install
 
 # 3. Initialize bloon in an existing project
@@ -128,7 +128,7 @@ How bloon is actually used. The CLI commands shown are what the AI runs; what yo
 
 ### Drive substantial work end-to-end
 
-For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`.
+For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`. The `/shadow` skill now automates exactly this sequence (brief -> shadow -> done_when): it calls `/tech-briefing` to author the brief, creates the shadow, attaches the brief as primary, and derives a verification-mode-tagged `done_when`. `/execute` then drives the shadow, routing the `[behavioral]` bullets to `/tdd` for red/green/refactor at implementation time. The manual steps below remain valid; `/shadow` is the one-shot path.
 
 ```
 You:  write a tech brief for adding rate limiting on /search to /tmp/
@@ -296,7 +296,7 @@ For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at"
 
 ### Skills
 
-Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/shadow`, `/tech-briefing`, `/tdd`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
 
 ```bash
 bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
@@ -308,6 +308,20 @@ bloon skills uninstall --keep-umbrella   # Remove per-skill links but leave ~/.a
 bloon skills status             # Show installed state, dangling links, umbrella status
 bloon skills list               # List available skills with descriptions
 ```
+
+The bundled skills and their roles:
+
+| Skill | Role |
+|-------|------|
+| `/start` | Orient a session: load focus/queue, suggest the next task, force the task list. |
+| `/bloon` | Natural-language access to the full bloon CLI (add, query, comment, attach, etc.). |
+| `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
+| `/shadow` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon shadow ready for `/execute`: authors the brief, attaches it, and derives a verification-mode-tagged `done_when`. |
+| `/tech-briefing` | Author an engineering deep-technical brief (file inventory, plan, history pass, behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
+| `/tdd` | Run a multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets; invoked by `/execute`. |
+| `/execute` | Drive a bloon task from definition through completion via specialized agents, auto-`/shadow` for a tracker ref with no shadow, and route behavioral work to `/tdd`. |
+| `/triage` | Review and clean stale tasks; rebalance priorities. |
+| `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 
 The canonical install layout is:
 

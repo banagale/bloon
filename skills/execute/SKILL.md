@@ -19,6 +19,8 @@ The pace matters too. When in doubt between speed and care, choose care. Pause t
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
+If you invoke `/execute` against a tracker issue id (e.g. `PROJ-XXXX`) that has no bloon shadow yet, `/execute` hands off to `/shadow` to create and enrich one first (see the auto-`/shadow` step under Entry Point Algorithm). To start from an enriched shadow deliberately, run `/shadow` before `/execute`.
+
 If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria. Default behavior is silent commit when the AI is confident in the draft — no round-trip. Approval is requested only when confidence is genuinely low (thin description with no parent shape, conflicting source signals, or scope ambiguity). This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) and removes the always-confirm round-trip when the user has done decent up-front research.
 
 ## Trigger Phrases
