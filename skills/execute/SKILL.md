@@ -75,9 +75,9 @@ When in doubt between HIGH and LOW, prefer HIGH — `/shadow`'s own review gate 
    /shadow PROJ-4321
    -> Mode B: reads PROJ-4321 read-only, /tech-briefing authors the brief,
       brief attached --primary, done_when derived + verification-mode tagged.
-   -> returns shadow px-1850.
-   Print: "No shadow for PROJ-4321; created shadow px-1850 via /shadow. Proceeding."
-4. Continue with px-1850: bloon show px-1850 --json -> phase routing as normal.
+   -> returns shadow pd-1850.
+   Print: "No shadow for PROJ-4321; created shadow pd-1850 via /shadow. Proceeding."
+4. Continue with pd-1850: bloon show pd-1850 --json -> phase routing as normal.
 ```
 
 (Documents the demonstrable path. A live `/execute` against a named real Linear-ref-without-shadow is recorded as a manual follow-up.)
@@ -179,30 +179,54 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree at decompose time) is deferred per the technical briefing — batching is documentation-only for now.
 
-**Behavioral-bullet routing to `/tdd` (resolution A6).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). When one or more bullets carry the `[behavioral]` tag, route the implementation of those behavioral slices through **`/tdd`** rather than the lone impl-agent. `/tdd` runs the red/green/refactor loop (it writes the runnable red tests from the `[behavioral]` plan bullets at execute time, then green code, then a refactor pass). Pass the `[behavioral]` bullets to `/tdd` as its behavior list.
+**Behavioral-bullet routing to `/tdd` or green gate (resolution A6).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). Behavioral bullets carry intent:
+
+- `[behavioral:new]` and legacy bare `[behavioral]` add new behavior and route through **`/tdd`** unless the legacy preservation guard below fires.
+- `[behavioral:update]` changes behavior already covered by existing tests and routes through **`/tdd`**, with the red step editing the existing contract test instead of adding a parallel test.
+- `[behavioral:preserve]` preserves existing behavior through a split/extract/rename/move/refactor and routes through an impl-agent plus a **green gate**. New tests, assertion edits, and weakened coverage are forbidden unless the task's `done_when` is explicitly changed.
 
 This routing is **additive, not a replacement** (G7): the existing impl-agent path remains the path for all non-behavioral work. Specifically —
 
-- `[behavioral]` bullets -> `/tdd`.
+- `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullets -> `/tdd`.
+- `[behavioral:preserve]` bullets -> impl-agent plus green gate.
 - Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the per-mode gate routing table below (untagged impl/verification/docs subtasks stay on the impl-agent classification above, unchanged).
-- A task with **zero** `[behavioral]` bullets never invokes `/tdd`; it follows the existing impl-agent / batched-impl-agent flow exactly as before.
-- **Escort mode is preserved unchanged for simple tasks** (pd-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
+- A task with **zero** new/update behavioral bullets never invokes `/tdd`; it follows the existing impl-agent / batched-impl-agent flow plus any preserve green gates exactly as before.
+- **Escort mode is preserved unchanged for simple tasks** (or-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
 
 Because this is a new routing branch beside the existing one (no impl-agent routing line is deleted), the hard-cutover citation does not apply.
 
+**Legacy preservation guard.** Bare `[behavioral]` is legacy syntax and normally means `[behavioral:new]`. Before invoking `/tdd` for a bare `[behavioral]` block, scan the parent title, description, primary brief, and `done_when` for preservation/refactor signals. If any signal hits, downgrade the bare behavioral block to the `[behavioral:preserve]` path and log a one-line routing note: `routing: behavioral->green-gate (refactor/preserve detected: <signal>)`.
+
+Signals include:
+
+- Title or description contains `split`, `extract`, `refactor`, `move`, `rename`, `decompose`, `behavior-preserving`, `file-size`, or `file-reduction`.
+- A `done_when` bullet contains `no assertion added`, `no assertion removed`, `no assertion weakened`, `no test reworded`, `byte-identical`, `pure move`, `deleted (no shim)`, `unchanged hash`, or `multiset preserved`.
+- The intended diff is test-file to test-file relocation/splitting and the task demands matching test count, assertion inventory, or unchanged coverage.
+
+When the guard fires, do not invoke `/tdd`. Route to impl-agent with an explicit green gate: run the existing scoped test command(s), confirm the count/inventory/assertion-preservation checks, and close with the routing note plus gate evidence. Green tests prove the suite passes, not that behavior is unchanged (a weakened-but-passing assertion stays green), so for a preservation contract include an artifact-matched preservation check (for a test-file move, a body/assertion-level comparison such as a normalized body-hash multiset) even when the `done_when` does not explicitly request one.
+
 #### `/tdd` dispatch branch (concrete handoff)
 
-When the parent `done_when` carries `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for the behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole `[behavioral]` block (not once per decomposed subtask). The dispatch procedure:
+When the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
 
-1. **Extract the behavioral block.** Collect every `[behavioral]`-tagged bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
+1. **Extract the TDD behavioral block.** Collect every `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
 2. **Invoke `/tdd <parent-id>`** with that behavior list plus the primary-attachment context (the brief; already loaded into `project_context` via Step 2b-5b). One invocation per parent consumes all behavioral bullets; `/tdd` internally loops red/green/refactor once per bullet.
 3. **Treat `/tdd`'s completion summary as the implementation artifact** for the behavioral slice (the same role an impl-agent's `impl-report.json` plays). Its summary lists behavioral bullets covered, commits created, and verification commands run.
 4. **Close the corresponding behavioral implementation subtask(s)** per Step 3d's artifact/close-note expectations: if `bloon decompose` produced subtasks that map to the behavioral bullets, close those contiguous subtasks in a single multi-ID `bloon done` call with `/tdd`'s summary as the note. If no clean mapping exists (decompose did not split the behavioral block into discrete subtasks), create and close one synthetic subtask `bloon add "TDD behavioral implementation" -p <project> --parent <parent-id>` then `bloon done <synthetic-id> --note "Implemented via /tdd. <summary>. Commits: <hashes>."`.
 5. **Continue with non-behavioral gates.** After `/tdd` returns, resume the Step 3 queue loop for the remaining non-behavioral subtasks, routing each by the gate table below.
 
-If `bloon decompose` rewrites or strips `[behavioral]` tags from the subtask titles, re-read the **parent** `done_when` (not the subtask titles) as the authoritative tag source — the parent's tagged bullets are the contract; the decomposed subtasks are execution scaffolding.
+If `bloon decompose` rewrites or strips behavioral tags from the subtask titles, re-read the **parent** `done_when` (not the subtask titles) as the authoritative tag source — the parent's tagged bullets are the contract; the decomposed subtasks are execution scaffolding.
 
 **Idempotency on resume.** Before invoking `/tdd`, check whether the behavioral slice is already done: if the synthetic "TDD behavioral implementation" subtask, or the mapped behavioral subtasks, are already closed, do NOT re-run `/tdd`. A resumed `/execute` skips straight to the non-behavioral gates. `/tdd` runs once per parent per run, never twice.
+
+#### Behavior-preserving green-gate branch
+
+When the parent `done_when` carries `[behavioral:preserve]` bullets, or the legacy preservation guard downgrades bare `[behavioral]` bullets, keep the implementation on the impl-agent path and attach a green gate:
+
+1. **Extract the preserve block.** Collect every `[behavioral:preserve]` bullet plus any downgraded legacy bare `[behavioral]` bullet.
+2. **Dispatch impl-agent with preservation constraints.** Include the preserve block, the detected routing signal if applicable, and the explicit rule: do not add tests, remove tests, weaken assertions, or rewrite assertions unless the task already says to update behavior.
+3. **Run the green gate.** Execute the existing scoped test command(s) named by the task or discovered from the affected tests. Also run any requested inventory checks: matching test count, matching describe/test-name list, assertion multiset preservation, deleted-original/no-shim check, or unchanged hash checks.
+4. **Close preserve subtasks with evidence.** Record the routing note, implementation summary, scoped command(s), and preservation checks in the `bloon done` note. If no clean subtask mapping exists, create and close one synthetic subtask named `Behavior-preserving implementation`.
 
 #### Non-behavioral gate routing table
 
