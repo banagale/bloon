@@ -219,6 +219,8 @@ If `bloon decompose` rewrites or strips behavioral tags from the subtask titles,
 
 **Idempotency on resume.** Before invoking `/tdd`, check whether the behavioral slice is already done: if the synthetic "TDD behavioral implementation" subtask, or the mapped behavioral subtasks, are already closed, do NOT re-run `/tdd`. A resumed `/execute` skips straight to the non-behavioral gates. `/tdd` runs once per parent per run, never twice.
 
+**Availability fallback (when `/tdd` is not installed).** `/tdd` is not present in every environment. Before invoking it, confirm it resolves (a `tdd` skill / `.claude/skills/tdd*`); if it does not, do NOT skip the test-first discipline. Route the behavioral block to a single impl-agent with an **explicit TDD instruction**: author the failing test(s) for the behavioral bullets first, confirm they fail for the right reason (record the red evidence), then implement, then confirm green. This is the same red→green→evidence contract `/tdd` would enforce, executed by the impl-agent. Everything downstream (close-note, gates, audit) is unchanged.
+
 #### Behavior-preserving green-gate branch
 
 When the parent `done_when` carries `[behavioral:preserve]` bullets, or the legacy preservation guard downgrades bare `[behavioral]` bullets, keep the implementation on the impl-agent path and attach a green gate:
@@ -235,12 +237,14 @@ Non-behavioral bullets must be **verified at their own gate**, not silently drop
 | Tag | Gate action |
 |-----|-------------|
 | `[static]` | Run the explicit grep / lint / type / knip command over the diff and record the command output. |
-| `[manual]` | Produce and run an interactive QA script against the running surface; capture screenshots and an LLM-inspection summary. |
+| `[manual]` | Produce and run an interactive QA script that **drives the actual running route and asserts the observable transition** (DOM/URL/state change), not just a screenshot; capture screenshots and an LLM-inspection summary. |
 | `[recon]` | Verify the brief / decision artifact exists and contains the recorded finding. |
 | `[hygiene]` | Run naming / private-path / leak scans over the changed artifacts and record the result. |
 | `[governance]` | Verify the closure note, evidence, follow-up task, or deferral marker exists and is linked. |
 
 Untagged impl/verification/docs subtasks (legacy `done_when` with no verification-mode tags) stay on the existing impl-agent classification unchanged.
+
+**Live behavioral probe (recommended for UI behavior).** Unit tests (from `/tdd` or the impl-agent) prove the contract in isolation, but for behavioral UI bullets the single highest-signal verification is **driving the running app and asserting the real observable**. When a dev server is available, after the behavioral slice is green, drive the actual route (headless browser over the running server) and assert the concrete transition the bullet promises — e.g. focus the control and assert the menu opens, type and assert the list filters, select and assert the URL/state persists. This routinely catches two classes of problem unit tests and blind audits miss: (a) behavior that is *data-dependent* (works only with a populated fixture/seed — see the Choose/Recon data-dependence check in `/super-execute`), and (b) wiring that passes a mocked test but is inert against the real render path. Record the probe command and observed result on the closing subtask note. Treat a failed probe as a blocker even when unit tests are green.
 
 ### Step 2b: LOAD PROJECT CONTEXT
 
