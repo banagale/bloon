@@ -227,7 +227,7 @@ When the parent `done_when` carries `[behavioral:preserve]` bullets, or the lega
 
 1. **Extract the preserve block.** Collect every `[behavioral:preserve]` bullet plus any downgraded legacy bare `[behavioral]` bullet.
 2. **Dispatch impl-agent with preservation constraints.** Include the preserve block, the detected routing signal if applicable, and the explicit rule: do not add tests, remove tests, weaken assertions, or rewrite assertions unless the task already says to update behavior.
-3. **Run the green gate.** Execute the existing scoped test command(s) named by the task or discovered from the affected tests. Also run any requested inventory checks: matching test count, matching describe/test-name list, assertion multiset preservation, deleted-original/no-shim check, or unchanged hash checks.
+3. **Run the green gate.** Execute the existing scoped test command(s) named by the task or discovered from the affected tests. "Scoped" means an **explicit file list** (the affected tests plus named adjacent files covering the change), recorded with file names and counts — a workspace's bare test script counts as full-suite regardless of workspace scoping and belongs to CI, never a local gate. Also run any requested inventory checks: matching test count, matching describe/test-name list, assertion multiset preservation, deleted-original/no-shim check, or unchanged hash checks.
 4. **Close preserve subtasks with evidence.** Record the routing note, implementation summary, scoped command(s), and preservation checks in the `bloon done` note. If no clean subtask mapping exists, create and close one synthetic subtask named `Behavior-preserving implementation`.
 
 #### Non-behavioral gate routing table
