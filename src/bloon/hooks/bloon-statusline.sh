@@ -227,6 +227,12 @@ echo -e "$STATUS"
 # ============================================================================
 
 if [ -n "$SESSION_ID" ]; then
+    # Sidecar: expose context % to the session's own agent (mailman context-refresh protocol).
+    # Agents cannot see their own context usage; the statusline can. One file per session,
+    # overwritten every render, read via: cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct
+    mkdir -p /tmp/claude-context 2>/dev/null
+    printf '%s' "$CONTEXT_PCT" > "/tmp/claude-context/${SESSION_ID}.pct" 2>/dev/null
+
     # Update session metrics and alignment silently in background
     (
         bloon session update "$SESSION_ID" --context-pct "$CONTEXT_PCT" --json >/dev/null 2>&1
