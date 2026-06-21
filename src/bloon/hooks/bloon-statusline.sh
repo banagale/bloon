@@ -161,6 +161,18 @@ fi
 
 # Determine context color based on percentage
 CONTEXT_INT=${CONTEXT_PCT%.*}
+
+# Sidecar: write the context % to /tmp/claude-context/<session_id>.pct on every
+# render. Agents cannot see their own context usage, so the mailman worker
+# protocol reads this file (`cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct`) and
+# the orchestrator reads it to track each lane. Atomic write avoids partial reads.
+if [ -n "$SESSION_ID" ] && [ -n "$CONTEXT_INT" ]; then
+    mkdir -p /tmp/claude-context 2>/dev/null
+    PCT_TMP="/tmp/claude-context/${SESSION_ID}.pct.$$"
+    if printf '%s\n' "$CONTEXT_INT" > "$PCT_TMP" 2>/dev/null; then
+        mv -f "$PCT_TMP" "/tmp/claude-context/${SESSION_ID}.pct" 2>/dev/null || rm -f "$PCT_TMP" 2>/dev/null
+    fi
+fi
 if [ "$CONTEXT_INT" -ge 90 ]; then
     CTX_COLOR="${BLINK}${RED}"
     CTX_WARN=" ⚠"
