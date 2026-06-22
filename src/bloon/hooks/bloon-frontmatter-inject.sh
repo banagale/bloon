@@ -72,6 +72,29 @@ for pattern in $EXCLUDE_PATTERNS; do
 done
 IFS="$OLD_IFS"
 
+# Skip files whose PATH matches a configured exclusion prefix.
+#
+# BLOON_FRONTMATTER_EXCLUDE_PATHS takes a colon- or newline-separated list of
+# path prefixes. Defaults cover the mailman mailbox tree (/tmp/wb-comms*) and the
+# worktree continuation pointers (/tmp/wb-continuations*): both are transport /
+# message artifacts consumed verbatim, where a prepended frontmatter block would
+# corrupt a mailman message's front matter or a /clear continuation. Same
+# rationale as the done_when basename exclusion above, but path-scoped because
+# these files have arbitrary basenames.
+DEFAULT_EXCLUDE_PATHS='/tmp/wb-comms:/private/tmp/wb-comms:/tmp/wb-continuations:/private/tmp/wb-continuations'
+EXCLUDE_PATH_PREFIXES="${BLOON_FRONTMATTER_EXCLUDE_PATHS:-$DEFAULT_EXCLUDE_PATHS}"
+IFS=$':\n'
+for prefix in $EXCLUDE_PATH_PREFIXES; do
+    [ -z "$prefix" ] && continue
+    case "$FILE_PATH" in
+        "$prefix"*)
+            IFS="$OLD_IFS"
+            exit 0
+            ;;
+    esac
+done
+IFS="$OLD_IFS"
+
 # Skip if file doesn't exist or is empty
 [ -f "$FILE_PATH" ] && [ -s "$FILE_PATH" ] || exit 0
 
