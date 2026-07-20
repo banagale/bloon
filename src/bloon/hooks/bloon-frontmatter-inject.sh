@@ -9,7 +9,7 @@
 # Config: Add PostToolUse matcher for "Write" in settings.json
 
 # Version marker - synced with bloon Python package
-BLOON_HOOKS_VERSION="0.1.1"
+BLOON_HOOKS_VERSION="0.1.0"
 
 set -e
 
@@ -42,14 +42,6 @@ is_in_tmp() {
     return 1
 }
 is_in_tmp || exit 0
-
-# Skip worktree-mailbox (mailman) comms trees. Their state files (state-worker.md,
-# state-orch.md) are key:value docs, not front-matter documents; stamping them adds a
-# duplicate session_id that breaks mm-send --state. Directory guard, not basename, so the
-# whole mailbox tree is protected regardless of filename.
-case "$FILE_PATH" in
-    */wb-comms-*/* | */wb-comms/*) exit 0 ;;
-esac
 
 # Only process .md and .txt files
 EXT="${FILE_PATH##*.}"
