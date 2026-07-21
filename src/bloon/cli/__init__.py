@@ -22,6 +22,7 @@ import bloon.cli.skills  # noqa: F401
 import bloon.cli.status  # noqa: F401
 import bloon.cli.summary  # noqa: F401
 import bloon.cli.tasks  # noqa: F401
+import bloon.cli.view  # noqa: F401
 # fmt: on
 from bloon.cli.main import main
 

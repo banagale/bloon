@@ -171,6 +171,13 @@ SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement,
 scoping preference, because the database is shared between machines under a single-writer
 discipline (see `docs/conflict-reconciliation.md`).
 
+`bloon view` writes its artifact to `~/.local/state/bloon/view/<task-id>.html` (mode `0600`
+in a `0700` directory, `XDG_STATE_HOME` honored), not `/tmp`, because a page carries a whole
+task brief. The filename is deterministic per task, so a path printed earlier still opens
+that task. Artifacts are regenerable and carry no state of their own, so retention is blunt:
+`bloon view --cleanup` drops anything older than 14 days and `--older-than 0` drops all of
+them.
+
 Task content is untrusted input: comments and attachments are agent-authored and may contain
 text ingested from the web. All markdown renders with raw HTML escaped, links pass a
 scheme allowlist, and attachments are classified by *safety* rather than by MIME guess, so
