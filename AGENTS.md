@@ -12,6 +12,8 @@ Bloon is a CLI-first cross-project task manager. It provides a unified view of t
 - Tasks reference external docs, not replace them
 - No daemon, no sync complexity
 
+**"No daemon" is load-bearing, and the reading surface honors it.** `bloon read` and `bloon view` run and exit. `bloon serve` runs in the foreground until Ctrl-C. Nothing auto-starts in the background, nothing survives its invoking command, and there is no PID file, idle watchdog, or orphan reaping anywhere in the viewer. An earlier design proposed a detached auto-starting server and argued it "was not really a daemon"; two independent external reviews called that rationalization and they were right. If always-live task URLs are ever wanted, the intended path is launchd socket activation (the OS owns the socket and supervises the process), adopted as an explicit, documented amendment to this principle rather than smuggled in under a redefinition of the word.
+
 **CLI design principle: Be flexible on syntax, strict on semantics.**
 
 AI agents are the primary operators of bloon. The user expresses intent ("let's work on bl-73") and the AI invokes the appropriate commands. Users rarely run bloon directly.
@@ -141,7 +143,38 @@ bloon hooks check                    # Validate hook configuration
 bloon doctor                         # Health check: Python, source, skills, AI tools, project
 bloon doctor --json                  # Machine-readable; stable checks[].name keys for AI agents
 bloon doctor --strict                # Treat warnings as failures (exit 1 on any warning)
+
+# Reading a task (human-facing; read-only)
+bloon read <target>                  # Render task in the terminal (rich): comments,
+                                     # done_when, and the primary attachment inline
+bloon read <target> --markdown       # Emit the whole task as one markdown document
+                                     # (paste an entire task into an agent session)
+bloon view <target>                  # Render a self-contained HTML file and open it.
+                                     # No server. Works offline. Default reading surface.
+bloon view <target> --no-open        # Write the artifact, print the path, don't launch
+bloon serve                          # Foreground live server (Ctrl-C to stop), loopback only
 ```
+
+**Targets** for `read`/`view` accept more than an ID, because the common request is spoken
+rather than typed ("open the one we just made", "open its umbrella"):
+
+| Target | Resolves to |
+|---|---|
+| `bl-152` | that task (aliases resolved) |
+| `latest` | most recently created task in the cwd-detected project (`--global` widens) |
+| `focus` | the current focus task |
+| `umbrella` / `parent` | the immediate parent |
+| `root` | the topmost ancestor |
+
+These commands are **read-only by construction**: every database connection is opened with
+SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
+scoping preference, because the database is shared between machines under a single-writer
+discipline (see `docs/conflict-reconciliation.md`).
+
+Task content is untrusted input: comments and attachments are agent-authored and may contain
+text ingested from the web. All markdown renders with raw HTML escaped, links pass a
+scheme allowlist, and attachments are classified by *safety* rather than by MIME guess, so
+HTML and SVG attachments are always downloads and never render inline.
 
 ## Execution Skill (/execute)
 
