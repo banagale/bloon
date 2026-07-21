@@ -114,6 +114,14 @@ class AliasedGroup(click.Group):
         "roadmap": "tree",
         # Suggest variations
         "next": "suggest",
+        # Reading surfaces. `view` renders a static HTML artifact and opens it;
+        # these are the verbs an AI reaches for when the user says "open it".
+        "open": "view",
+        "web": "view",
+        "browse": "view",
+        "preview": "view",
+        # `read` renders in the terminal.
+        "cat": "read",
     }
 
     def get_command(self, ctx, cmd_name):

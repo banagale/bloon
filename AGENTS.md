@@ -166,6 +166,13 @@ rather than typed ("open the one we just made", "open its umbrella"):
 | `umbrella` / `parent` | the immediate parent |
 | `root` | the topmost ancestor |
 
+**Alias policy for the reading surfaces** (recorded deliberately, not left implicit): `open`,
+`web`, `browse`, and `preview` all resolve to `view`; `cat` resolves to `read`. These are the
+verbs an agent reaches for when a user says "open it" or "show me that issue", and per the
+CLI design principle above the tool should match what AIs naturally expect rather than making
+them guess the one true spelling. `serve` gets no alias: starting a server is an explicit act
+and should be typed explicitly.
+
 These commands are **read-only by construction**: every database connection is opened with
 SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
 scoping preference, because the database is shared between machines under a single-writer
