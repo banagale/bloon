@@ -37,6 +37,7 @@ import os
 import re
 import sys
 import webbrowser
+from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -501,6 +502,10 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
         with readonly_snapshot(db_path) as conn:
             focus = self._focus_row(conn)
             recent = _recent_rows(conn, project, RECENT_LIMIT)
+        # The focus task is by definition recently touched, so it led both lists
+        # and the index opened on the same row twice.
+        if focus is not None:
+            recent = [row for row in recent if row.id != focus.id]
         html = render_index_page(
             ServedResolver(),
             focus=focus,
@@ -516,7 +521,7 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
         db_path = self.server.db_path
         with readonly_snapshot(db_path) as conn:
             rows = search_tasks(conn, term, project=self.server.project)[:SEARCH_LIMIT]
-            results = [_index_row(row) for row in rows]
+            results = [_search_row(conn, row, term) for row in rows]
         html = render_index_page(
             ServedResolver(),
             results=results,
@@ -546,6 +551,47 @@ def _index_row(row: dict) -> IndexRow:
         project=row["project"],
         updated_at=parse_timestamp(row["updated_at"]),
     )
+
+
+#: Characters of surrounding text kept either side of a search hit.
+_SNIPPET_PAD = 60
+
+
+def _search_row(conn, row: dict, term: str) -> IndexRow:
+    """An index row that says why it matched, when the title does not.
+
+    Search reaches into descriptions and comment bodies, so a result can be
+    correct and still look arbitrary: bl-255 "Fix --note semantics" is a real
+    hit for "viewer" because a comment says so. Without the excerpt the reader
+    has no way to tell a good match from a broken search.
+    """
+    base = _index_row(row)
+    needle = term.lower()
+    if needle in (row["title"] or "").lower():
+        return base
+    source = row["description"] or ""
+    where = "description"
+    if needle not in source.lower():
+        hit = conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ? AND LOWER(body) LIKE ? "
+            "ORDER BY created_at LIMIT 1",
+            (row["id"], f"%{needle}%"),
+        ).fetchone()
+        if hit is None:
+            return base
+        source, where = hit["body"] or "", "comment"
+    return replace(base, note=f"{where}: {_excerpt(source, needle)}")
+
+
+def _excerpt(text: str, needle: str) -> str:
+    """A one-line window of ``text`` around ``needle``."""
+    flat = " ".join(text.split())
+    at = flat.lower().find(needle)
+    if at < 0:
+        return flat[: _SNIPPET_PAD * 2].strip()
+    start = max(0, at - _SNIPPET_PAD)
+    end = min(len(flat), at + len(needle) + _SNIPPET_PAD)
+    return ("…" if start else "") + flat[start:end].strip() + ("…" if end < len(flat) else "")
 
 
 def _recent_rows(conn, project: str | None, limit: int) -> list[IndexRow]:

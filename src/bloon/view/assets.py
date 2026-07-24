@@ -157,11 +157,19 @@ margin:0;font-size:13px;line-height:1.45}
 .meta dd{margin:0;min-width:0}
 .rail-block{margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
 .rail-label{font:12px var(--mono);color:var(--text-muted);margin:0 0 6px}
+.qualifier{font:11px var(--mono);color:var(--text-faint);white-space:nowrap}
 .tags{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0;padding:0;list-style:none;font-size:13px}
 .tags li{color:var(--text-muted)}
 .refs{margin:0;padding:0;list-style:none;font-size:13px}
-.refs li{display:flex;gap:6px;align-items:center;min-height:44px}
-.refs .r-type{color:var(--text-faint);font:12px var(--mono)}
+.refs li{display:flex;gap:6px;align-items:baseline;min-height:44px}
+/* flex:none is load-bearing. body sets overflow-wrap:anywhere, so a flex item
+   allowed to shrink has a min-content width of one character: beside a long URL
+   the type column collapsed and "url" rendered as three stacked letters. */
+.refs .r-type{flex:none;color:var(--text-faint);font:12px var(--mono)}
+.refs li>span:last-child,.refs .r-text{min-width:0;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap}
+.refs a{display:inline-flex;align-items:baseline;gap:4px;min-width:0;max-width:100%}
+.refs .r-ext{flex:none}
 
 .contents{display:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
 .contents:target{display:block}
@@ -237,8 +245,12 @@ color:var(--text-muted);font-size:14px}
 border-bottom:1px solid var(--border);background:var(--bg-raised)}
 .chip{padding:1px 6px;border:1px solid var(--accent);border-radius:4px;
 font:11px/1.7 var(--mono);color:var(--accent)}
-.doc-name{font:13px var(--mono);min-width:0;overflow:hidden;text-overflow:ellipsis;
-white-space:nowrap}
+.doc-name{font:13px var(--mono);min-width:0;overflow:hidden}
+/* Middle ellipsis that responds to the column instead of to a character budget:
+   the stem elides against whatever width is left, the extension never does. */
+.fn{display:inline-flex;max-width:100%;min-width:0;vertical-align:bottom}
+.fn-stem{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fn-ext{flex:none}
 .doc-size{font-size:12px;color:var(--text-muted)}
 .doc-actions{display:flex;gap:4px;margin-left:auto}
 .doc-action{display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 10px;
@@ -257,6 +269,7 @@ padding:8px 4px;color:inherit;text-decoration:none}
 a.row:hover{background:var(--accent-soft)}
 .row-id{flex:none;font:13px var(--mono);color:var(--text-muted)}
 .row-title{flex:1 1 14ch;min-width:0}
+.row-note{display:block;font:12px/1.5 var(--mono);color:var(--text-muted);margin-top:2px}
 .row-kind{flex:none;font:12px var(--mono);color:var(--text-muted);min-width:9ch}
 .row-status{flex:none;margin-left:auto;font-size:12px;color:var(--text-muted)}
 .row.inert{color:var(--text-muted)}
@@ -347,6 +360,10 @@ align-items:baseline}
 
 @media (min-width:1200px){
 .wrap{max-width:1360px;margin:0 auto;padding:32px 48px 120px}
+/* The bar has room to spare here; a parent clipped to 24ch was a phone budget
+   applied to a desktop. */
+.crumb-title{max-width:52ch}
+.parent-link{max-width:none}
 }
 
 @media print{

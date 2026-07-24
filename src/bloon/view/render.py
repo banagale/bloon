@@ -44,6 +44,7 @@ from bloon.view.model import (
     AttachmentView,
     CommentView,
     LinkView,
+    RefView,
     TaskViewModel,
     format_day,
     format_stamp,
@@ -63,7 +64,9 @@ __all__ = [
     "CLAMP_UPDATE",
     "SUBTASK_GROUP_THRESHOLD",
     "IndexRow",
+    "compact_url",
     "middle_ellipsis",
+    "split_filename",
     "render_index_page",
     "render_not_found",
     "render_task_page",
@@ -85,10 +88,9 @@ SUBTASK_GROUP_THRESHOLD = 20
 #: where the document is unambiguously the point of the page.
 ATTACHMENT_EXPANDED_BELOW_COMMENTS = 3
 
-#: Filename budget in the document header, in characters. Sized so a shortened
-#: name still fits a 320px viewport at 13px mono: past that the CSS ellipsis
-#: takes over and eats the extension, which is the one part worth keeping.
-DOC_NAME_CHARS = 32
+#: Attachment count past which the file list collapses, matching the subtask
+#: rule. One corpus task carries 30 files; listed flat they outweigh the task.
+ATTACHMENT_GROUP_THRESHOLD = 12
 
 #: Verification modes bloon writes into ``done_when`` bullets.
 VERIFICATION_MODES = ("behavioral", "static", "manual", "recon", "governance")
@@ -140,6 +142,46 @@ def middle_ellipsis(name: str, limit: int = 40) -> str:
     head = (budget + 1) // 2
     tail = budget - head
     return stem[:head] + "…" + (stem[-tail:] if tail else "") + dot + ext
+
+
+def split_filename(name: str) -> tuple[str, str]:
+    """Split a filename into the part that may be elided and the part that may not.
+
+    Truncating server-side to a fixed character budget shortens the name by the
+    same amount at 320px and at 1440px, so a name that fits a desktop header
+    twice over still renders as ``bloon-web-issu…iewer-briefing.md``. Emitting
+    both halves lets CSS elide the stem against the *actual* column width while
+    the extension stays pinned, which is a middle ellipsis that responds to the
+    viewport rather than guessing at it.
+    """
+    name = (name or "").strip()
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext) > 8:
+        return name, ""
+    return stem, dot + ext
+
+
+def _filename(name: str) -> str:
+    """Filename markup whose stem elides against the column and whose extension does not."""
+    stem, ext = split_filename(name)
+    tail = f'<span class="fn-ext">{escape_html(ext)}</span>' if ext else ""
+    return f'<span class="fn"><span class="fn-stem">{escape_html(stem)}</span>{tail}</span>'
+
+
+def compact_url(url: str) -> str:
+    """A URL shortened to what a reader can act on: host and a hint of path.
+
+    Refs live in a ~240px rail. Opaque conversation URLs are the common case in
+    the corpus and carry no readable path, so the address itself is reduced to
+    an identifier and the full value is carried in ``title``.
+    """
+    rest = url.split("://", 1)[-1]
+    host, slash, path = rest.partition("/")
+    host = host.removeprefix("www.")
+    if not slash or not path:
+        return host
+    path = path.rstrip("/")
+    return f"{host}/{path}" if len(path) <= 16 else f"{host}/{path[:14]}…"
 
 
 def _estimate_height(text: str) -> int:
@@ -202,6 +244,10 @@ class IndexRow:
     status: StatusDisplay
     project: str | None = None
     updated_at: datetime | None = None
+    #: Why this row is here, when the title does not show it. Search matches
+    #: description and comment bodies too, and a result whose title has nothing
+    #: to do with the query otherwise looks like a broken search.
+    note: str | None = None
 
 
 # --------------------------------------------------------------------------
@@ -412,8 +458,12 @@ class _TaskPage:
         facts: list[str] = []
         rollup = task.rollup
         if rollup.total:
+            # "0 of 7 subtasks open" states the achievement as an absence and
+            # reads as a double negative on exactly the tasks that are finished.
             facts.append(
-                f"{rollup.remaining} of {rollup.total} "
+                f"all {rollup.total} {_plural(rollup.total, 'subtask')} done"
+                if rollup.remaining == 0
+                else f"{rollup.remaining} of {rollup.total} "
                 f"{_plural(rollup.total, 'subtask')} open"
             )
         criteria = self._criteria_count()
@@ -475,11 +525,19 @@ class _TaskPage:
         ]
         rows.extend((label, value) for label, value in optional if value)
         if task.progress_total:
+            # This count recurses the whole descendant tree while the state
+            # strip counts direct children, so pd-389 reads "288/306" beside
+            # "15 of 72 subtasks open". Same task, two denominators: say which.
+            scope = (
+                ' <span class="qualifier">all levels</span>'
+                if task.progress_total != task.rollup.total
+                else ""
+            )
             rows.append(
                 (
                     "Progress",
                     f"{task.progress_done}/{task.progress_total} "
-                    f"({task.progress_percent}%)",
+                    f"({task.progress_percent}%){scope}",
                 )
             )
 
@@ -496,31 +554,39 @@ class _TaskPage:
         if task.refs:
             out.append('<div class="rail-block"><p class="rail-label">Refs</p><ul class="refs">')
             for ref in task.refs:
-                link = self._ref_link(ref.ref_type, ref.ref_value, ref.display)
-                out.append(f"<li>{link}</li>")
+                out.append(f"<li>{self._ref_link(ref)}</li>")
             out.append("</ul></div>")
 
         out.append(self._contents(sections))
         out.append("</aside>")
         return "".join(out)
 
-    def _ref_link(self, ref_type: str, ref_value: str, display: str) -> str:
+    def _ref_link(self, ref: RefView) -> str:
         """An external ref, linked only when its scheme survives the allowlist.
 
         A ref that is not a URL at all (an issue key, a commit) is text, which
-        is what it is.
+        is what it is. A ref that *is* a URL is shown by what it means rather
+        than by its address: the rail is a narrow column, and a raw
+        ``https://chatgpt.com/c/<uuid>`` wraps over three lines and says
+        nothing. The full address stays in ``title`` and in the href.
         """
         from bloon.view.safety import safe_url
 
-        kind = f'<span class="r-type">{escape_html(ref_type)}</span>'
-        url = safe_url(ref_value) if "//" in ref_value or ref_value.startswith("mailto:") else None
+        value = ref.ref_value
+        kind = f'<span class="r-type">{escape_html(ref.ref_type)}</span>'
+        url = safe_url(value) if "//" in value or value.startswith("mailto:") else None
         if url and url.split(":", 1)[0].lower() in {"http", "https", "mailto"}:
+            text = ref.label or ref.description or compact_url(url)
+            # The label elides; the outbound marker does not, or the one cue
+            # that the ref leaves the machine is the first thing cut.
             return (
-                f"{kind}<a href=\"{escape_html(url)}\" rel=\"noopener noreferrer\" "
-                f'target="_blank">{escape_html(display)} '
-                f'<span aria-hidden="true">{GLYPHS["external"]}</span></a>'
+                f'{kind}<a href="{escape_html(url)}" rel="noopener noreferrer" '
+                f'target="_blank" title="{escape_html(value)}">'
+                f'<span class="r-text">{escape_html(text)}</span>'
+                f'<span class="r-ext" aria-hidden="true">{GLYPHS["external"]}</span></a>'
             )
-        return f"{kind}<span>{escape_html(display)}</span>"
+        title = f' title="{escape_html(ref.description)}"' if ref.description else ""
+        return f"{kind}<span{title}>{escape_html(ref.display)}</span>"
 
     def _contents(self, sections: Sequence[_Section]) -> str:
         """Plain anchors, built only from sections that exist.
@@ -584,8 +650,7 @@ class _TaskPage:
         if primary:
             head.append('<span class="chip">primary</span>')
         head.append(
-            f'<span class="doc-name" title="{escape_html(name)}">'
-            f"{escape_html(middle_ellipsis(name, DOC_NAME_CHARS))}</span>"
+            f'<span class="doc-name" title="{escape_html(name)}">{_filename(name)}</span>'
             f'<span class="doc-size">{escape_html(attachment.size_display)}</span>'
         )
         head.append(self._attachment_actions(attachment, resolved))
@@ -819,27 +884,44 @@ class _TaskPage:
         if not others:
             return None
         rows = []
+        reachable = False
         for attachment in others:
             resolved = self.policy.resolve(attachment)
             href = self.links.attachment_href(attachment.hash, download=True)
             name = attachment.display_name
             inner = (
-                f'<span class="row-title" title="{escape_html(name)}">'
-                f"{escape_html(middle_ellipsis(name, 48))}</span>"
+                f'<span class="row-title" title="{escape_html(name)}">{_filename(name)}</span>'
                 f'<span class="row-kind">{escape_html(resolved.disposition.label)}</span>'
                 f'<span class="row-status">{escape_html(attachment.size_display)}</span>'
             )
             if href:
+                reachable = True
                 rows.append(
                     f'<li><a class="row" href="{escape_html(href)}" download>{inner}</a></li>'
                 )
             else:
                 rows.append(f'<li><span class="row inert">{inner}</span></li>')
+
+        listing = f'<ul class="rows">{"".join(rows)}</ul>'
+        if len(others) > ATTACHMENT_GROUP_THRESHOLD:
+            listing = (
+                f'<details class="group"><summary>All {len(others)} files</summary>'
+                f"{listing}</details>"
+            )
+        note = ""
+        if not reachable:
+            # A static artifact carries no blob store, so these rows go nowhere.
+            # Saying so beats thirty filenames that silently do nothing.
+            note = (
+                '<p class="empty">Bytes are not carried in this file. '
+                "Use <code>bloon serve</code>, or "
+                "<code>bloon attachment export</code>, to open them.</p>"
+            )
         html = (
             '<h2 class="section-label">Attachments'
             f'<span class="section-meta">{len(others)} '
             f'{_plural(len(others), "file")}</span></h2>'
-            f'<ul class="rows">{"".join(rows)}</ul>'
+            f"{note}{listing}"
         )
         return _Section("attachments", "Attachments", html, "structure")
 
@@ -866,15 +948,22 @@ class _TaskPage:
             f'<span class="section-meta">{len(task.comments)} '
             f'{_plural(len(task.comments), "comment")}</span>'
         ]
-        latest = task.comments[-1]
+        # Jump to the latest thing a person wrote. With checkpoints filtered out
+        # the last comment is usually hidden, and an anchor to a hidden element
+        # moves the page nowhere.
+        authored = [c for c in task.comments if not c.is_checkpoint]
+        latest = (authored or list(task.comments))[-1]
         label.append(f'<a class="jump" href="#{latest.anchor}">Jump to latest</a></h2>')
 
         parts = ["".join(label)]
         if checkpoints:
-            # CSS-only: the filter works with scripting disabled.
+            # CSS-only: the filter works with scripting disabled. Checked by
+            # default, because these are machine bookkeeping and they are the
+            # majority of the section on exactly the tasks with the most history
+            # worth reading: pd-1213 is 38 of 44, all of them "Completed task:".
             uid = self._next_id("cp")
             parts.append(
-                f'<input type="checkbox" class="cp-toggle" id="{uid}">'
+                f'<input type="checkbox" class="cp-toggle" id="{uid}" checked>'
                 f'<label class="filter" for="{uid}">'
                 '<span class="box" aria-hidden="true"></span>'
                 f"Hide {checkpoints} checkpoint {_plural(checkpoints, 'entry', 'entries')}</label>"
@@ -1188,10 +1277,13 @@ def render_index_page(
 
 def _index_row(links: LinkResolver, row: IndexRow) -> str:
     bucket = row.status.bucket.value.replace("_", "-")
+    title = escape_html(row.title)
+    if row.note:
+        title += f'<span class="row-note">{escape_html(row.note)}</span>'
     inner = (
         f'<span class="g g-{bucket}" aria-hidden="true">{escape_html(row.status.glyph)}</span>'
         f'<span class="row-id">{escape_html(row.id)}</span>'
-        f'<span class="row-title">{escape_html(row.title)}</span>'
+        f'<span class="row-title">{title}</span>'
     )
     if row.project:
         inner += f'<span class="row-kind">{escape_html(row.project)}</span>'

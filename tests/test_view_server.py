@@ -415,6 +415,48 @@ def test_search_covers_comment_bodies_not_just_titles():
         assert other not in text
 
 
+def test_a_result_matched_off_title_shows_the_text_that_matched():
+    """Otherwise a correct hit is indistinguishable from a broken search.
+
+    The title is all a result row shows, so a task surfacing on a comment body
+    looks unrelated to what was typed.
+    """
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "An unremarkable title")
+        _run(runner, "comment", task_id, "Deep in here the needle is buried, with context.")
+
+        with running(db_path) as server:
+            status, _, body = request(server, "/search?q=needle")
+
+        text = body.decode()
+        assert status == 200
+        assert "comment:" in text
+        assert "the needle is buried" in text
+
+
+def test_a_result_matched_on_its_title_needs_no_excerpt():
+    with workspace() as (runner, db_path, _):
+        _add(runner, "The needle itself")
+        with running(db_path) as server:
+            _, _, body = request(server, "/search?q=needle")
+        assert '<span class="row-note">' not in body.decode()
+
+
+def test_the_focus_task_is_not_repeated_under_recent(monkeypatch):
+    """Focus state lives in ``.claude/current-task`` relative to the cwd, which
+    ``BLOON_DB_PATH`` does not isolate. Setting it for real would rewrite the
+    focus of whatever project the suite is run from."""
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "The focused one")
+        monkeypatch.setattr("bloon.cli.common.get_current_task", lambda: task_id)
+        with running(db_path) as server:
+            _, _, body = request(server, "/")
+        text = body.decode()
+        assert "Focus" in text
+        # Once as Focus, and not again in the list of recently touched tasks.
+        assert text.count(f">{task_id}<") == 1
+
+
 def test_a_page_reflects_a_comment_committed_after_the_server_started():
     with workspace() as (runner, db_path, _):
         task_id = _add(runner, "Live view")

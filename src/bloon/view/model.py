@@ -191,7 +191,12 @@ class RefView:
 
     @property
     def display(self) -> str:
-        return self.label or f"{self.ref_type}:{self.ref_value}"
+        """Visible text for the ref, without its type.
+
+        The rail prints ``ref_type`` in its own column, so repeating it here
+        rendered every ref twice over: ``github  github:agency-ai/repo#123``.
+        """
+        return self.label or self.ref_value
 
 
 @dataclass(frozen=True, slots=True)

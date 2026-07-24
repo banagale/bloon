@@ -34,12 +34,15 @@ from bloon.view.model import (
     rollup_from_statuses,
 )
 from bloon.view.render import (
+    ATTACHMENT_GROUP_THRESHOLD,
     SUBTASK_GROUP_THRESHOLD,
     IndexRow,
+    compact_url,
     middle_ellipsis,
     render_index_page,
     render_not_found,
     render_task_page,
+    split_filename,
 )
 from bloon.view.resolver import (
     ContentAttachmentPolicy,
@@ -189,6 +192,45 @@ def test_javascript_ref_does_not_survive_as_href():
     assert "Sneaky" in rail and "Sneakier" in rail
     assert 'href="https://example.test/ok"' in rail
     assert 'rel="noopener noreferrer"' in rail
+
+
+def _rail_refs(html: str) -> str:
+    start = html.index('<ul class="refs">')
+    return html[start : html.index("</ul>", start)]
+
+
+def test_a_ref_does_not_print_its_type_twice():
+    """The rail prints ``ref_type`` in its own column."""
+    task = make_task(refs=(RefView("github", "example/repo#123", None, None),))
+    rail = _rail_refs(render(task))
+    assert ">example/repo#123<" in rail
+    assert "github:agency-ai" not in rail
+
+
+def test_an_opaque_url_ref_shows_what_it_is_rather_than_its_address():
+    """A ~240px rail cannot show a UUID URL, and the UUID says nothing anyway."""
+    url = "https://chatgpt.com/c/<id>"
+    described = RefView("url", url, None, "ChatGPT review loop (2 iterations, approved)")
+    bare = RefView("url", url, None, None)
+
+    rail = _rail_refs(render(make_task(refs=(described, bare))))
+    assert "ChatGPT review loop (2 iterations, approved)" in rail
+    assert "chatgpt.com/c/00000000-000…" in rail
+    # Elided for reading only: the link and the tooltip carry the whole address.
+    assert f'href="{url}"' in rail
+    assert f'title="{url}"' in rail
+
+
+def test_the_ref_type_column_cannot_collapse():
+    """``body{overflow-wrap:anywhere}`` let the flex label shrink to one
+    character wide, so "url" rendered as three stacked letters."""
+    assert ".refs .r-type{flex:none;" in BASE_CSS
+
+
+def test_compact_url_keeps_the_host_and_a_readable_hint():
+    assert compact_url("https://www.example.test/") == "example.test"
+    assert compact_url("https://example.test/docs/api") == "example.test/docs/api"
+    assert compact_url("https://example.test/" + "z" * 40).endswith("…")
 
 
 def test_unsafe_markdown_link_renders_inert():
@@ -346,6 +388,34 @@ def test_checkpoint_comments_are_demoted_not_dropped():
     assert "Hide 1 checkpoint entry" in activity
 
 
+def test_checkpoints_are_filtered_out_until_asked_for():
+    """The filter starts on, because the noise is the majority of the section.
+
+    pd-1213 carries 44 comments of which 38 are ``Completed task:`` bookkeeping.
+    Defaulting the filter off meant the page opened on machine output and buried
+    the six comments a person wrote.
+    """
+    task = make_task(
+        comments=[comment(1, "Real analysis here.", minute=1)]
+        + [comment(i, f"[Checkpoint] Completed task: ct-{i}", minute=i) for i in range(2, 8)]
+    )
+    activity = section(render(task), "activity")
+    assert re.search(r'<input type="checkbox" class="cp-toggle" id="\w+" checked>', activity)
+    assert "Hide 6 checkpoint entries" in activity
+    # Filtered, never dropped: the history is still in the document.
+    assert "Completed task: pd-7" in activity
+
+
+def test_jump_to_latest_targets_the_newest_authored_comment():
+    """A jump to a filtered-out checkpoint moves the page nowhere."""
+    authored = comment(1, "The substantive one.", minute=1)
+    task = make_task(
+        comments=[authored, comment(2, "[Checkpoint] Git commit: deadbee", minute=2)]
+    )
+    activity = section(render(task), "activity")
+    assert f'class="jump" href="#{authored.anchor}"' in activity
+
+
 def test_comments_render_in_ascending_order_and_are_not_truncated():
     long_body = "x" * 4000
     task = make_task(
@@ -389,6 +459,36 @@ def test_many_subtasks_group_completed_ones_into_details():
     # Completed rows are inside the disclosure, open ones above it.
     assert html.index("vr-24") < summary_at
     assert html.index("vr-2\"") > summary_at or html.index(">vr-2<") > summary_at
+
+
+def test_a_fully_complete_parent_states_it_positively():
+    """"0 of 7 subtasks open" states an achievement as an absence."""
+    children = [subtask(f"vr-{i}", f"Child {i}", "done") for i in range(2, 9)]
+    html = render(make_task(subtasks=children))
+    assert "all 7 subtasks done" in html
+    assert "0 of 7" not in html
+
+
+def test_a_partly_complete_parent_still_counts_what_is_left():
+    children = [subtask("vr-2", "a", "done"), subtask("vr-3", "b", "open")]
+    assert "1 of 2 subtasks open" in render(make_task(subtasks=children))
+
+
+def test_recursive_progress_says_it_counts_a_different_tree():
+    """The rail recurses every descendant while the strip counts direct children.
+
+    pd-389 shows "288/306 (94%)" beside "15 of 72 subtasks open". Both are
+    right; unlabelled together they read as a contradiction.
+    """
+    children = [subtask("vr-2", "a", "done"), subtask("vr-3", "b", "open")]
+    task = make_task(subtasks=children, progress_done=288, progress_total=306)
+    assert "all levels" in render(task)
+
+
+def test_progress_is_unqualified_when_the_trees_agree():
+    children = [subtask("vr-2", "a", "done"), subtask("vr-3", "b", "open")]
+    task = make_task(subtasks=children, progress_done=1, progress_total=2)
+    assert "all levels" not in render(task)
 
 
 def test_few_subtasks_stay_expanded():
@@ -566,15 +666,73 @@ def test_primary_attachment_is_not_relisted_in_other_attachments():
     assert "brief.md" not in others
 
 
+def test_a_long_attachment_list_collapses_like_a_long_subtask_list():
+    """pd-82 carries 30 files; flat, the manifest outweighs the task."""
+    files = [
+        attachment(hash=f"{i:064d}", filename=f"agent-{i}.jsonl", mime="application/json")
+        for i in range(ATTACHMENT_GROUP_THRESHOLD + 3)
+    ]
+    html = section(render(make_task(attachments=tuple(files))), "attachments")
+    assert "<details" in html
+    assert f"All {len(files)} files" in html
+    assert "agent-0.jsonl" in html
+
+
+def test_a_short_attachment_list_stays_open():
+    files = [attachment(hash=f"{i:064d}", filename=f"note-{i}.md") for i in range(3)]
+    html = section(render(make_task(attachments=tuple(files))), "attachments")
+    assert "<details" not in html
+
+
+def test_unreachable_attachments_say_where_the_bytes_are():
+    """A static artifact carries no blob store, so every row is inert.
+
+    Thirty filenames that silently do nothing read as a broken page rather than
+    as a deliberate limit of the format.
+    """
+    files = (attachment(hash="c" * 64, filename="research.json", mime="application/json"),)
+    html = section(
+        render(make_task(attachments=files), links=StaticResolver(materialized=())),
+        "attachments",
+    )
+    assert "bloon serve" in html
+    assert "bloon attachment export" in html
+
+
+def test_reachable_attachments_carry_no_such_note():
+    files = (attachment(hash="c" * 64, filename="research.json", mime="application/json"),)
+    html = section(render(make_task(attachments=files)), "attachments")
+    assert "bloon serve" not in html
+
+
 def test_long_attachment_filename_keeps_its_extension():
+    """The stem is what gives way, and it gives way to the column, not to a constant.
+
+    Shortening server-side shortened by the same amount at every viewport, so a
+    name with room to spare on a desktop header still rendered elided. The
+    extension now sits in its own span that is excluded from eliding, and the
+    whole name stays addressable through ``title``.
+    """
     name = "extremely-long-technical-briefing-document-name-v3-final.markdown"
+    stem = "extremely-long-technical-briefing-document-name-v3-final"
     primary = attachment(filename=name, primary=True)
     doc = section(
         render(make_task(attachments=(primary,), primary_attachment=primary)), "primary"
     )
-    assert ".markdown</span>" in doc
-    assert "…" in doc
+    assert f'<span class="fn-stem">{stem}</span>' in doc
+    assert '<span class="fn-ext">.markdown</span>' in doc
     assert f'title="{name}"' in doc
+
+
+def test_split_filename_isolates_the_extension():
+    assert split_filename("brief.md") == ("brief", ".md")
+    assert split_filename("no-extension") == ("no-extension", "")
+    # A trailing dotted segment that is not plausibly an extension stays in the
+    # stem, so a version-suffixed name does not lose most of itself to the tail.
+    assert split_filename("archive.2026-07-24-snapshot") == (
+        "archive.2026-07-24-snapshot",
+        "",
+    )
 
 
 def test_middle_ellipsis_preserves_the_extension():
