@@ -76,12 +76,14 @@ IFS="$OLD_IFS"
 #
 # BLOON_FRONTMATTER_EXCLUDE_PATHS takes a colon- or newline-separated list of
 # path prefixes. Defaults cover the mailman mailbox tree (/tmp/wb-comms*) and the
-# worktree continuation pointers (/tmp/wb-continuations*): both are transport /
-# message artifacts consumed verbatim, where a prepended frontmatter block would
-# corrupt a mailman message's front matter or a /clear continuation. Same
-# rationale as the done_when basename exclusion above, but path-scoped because
-# these files have arbitrary basenames.
-DEFAULT_EXCLUDE_PATHS='/tmp/wb-comms:/private/tmp/wb-comms:/tmp/wb-continuations:/private/tmp/wb-continuations'
+# worktree continuation pointers (/tmp/wb-continuations*), and the outbound staging
+# tree (/tmp/outbound*) used for bodies published verbatim to an external system
+# (PR and issue descriptions, tracker comments): all are transport / message
+# artifacts consumed verbatim, where a prepended frontmatter block would corrupt a
+# mailman message's front matter or a /clear continuation, or publish session and
+# task identifiers outside the machine. Same rationale as the done_when basename
+# exclusion above, but path-scoped because these files have arbitrary basenames.
+DEFAULT_EXCLUDE_PATHS='/tmp/wb-comms:/private/tmp/wb-comms:/tmp/wb-continuations:/private/tmp/wb-continuations:/tmp/outbound:/private/tmp/outbound'
 EXCLUDE_PATH_PREFIXES="${BLOON_FRONTMATTER_EXCLUDE_PATHS:-$DEFAULT_EXCLUDE_PATHS}"
 IFS=$':\n'
 for prefix in $EXCLUDE_PATH_PREFIXES; do
@@ -100,6 +102,16 @@ IFS="$OLD_IFS"
 
 # Skip if already has frontmatter
 head -1 "$FILE_PATH" 2>/dev/null | grep -q '^---$' && exit 0
+
+# Skip when the first non-empty line opens an HTML comment. A leading comment is a
+# marker for a consuming system (GitHub PR / issue template ids are the common case),
+# not prose worth indexing, and such a file is published verbatim — frontmatter above
+# it leaks session and task identifiers into the destination. Report-style artifacts
+# open with a heading, so this does not catch them.
+FIRST_LINE=$(grep -m1 -v '^[[:space:]]*$' "$FILE_PATH" 2>/dev/null || true)
+case "$FIRST_LINE" in
+    '<!--'*) exit 0 ;;
+esac
 
 # Get focused task if any (walk upward from CWD to find .claude/current-task)
 CURRENT_TASK=""
