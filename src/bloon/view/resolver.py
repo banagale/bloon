@@ -77,6 +77,10 @@ class LinkResolver(Protocol):
     rather than a link that would fail.
     """
 
+    #: Whether re-requesting a page from this transport can return newer bytes.
+    #: A file on disk cannot, so a control offering to refresh one is a lie.
+    is_live: bool
+
     def task_href(self, task_id: str) -> str | None:
         """URL for another task's page, or ``None`` if it is not reachable."""
         ...
@@ -101,6 +105,8 @@ class ServedResolver:
     Task IDs and hashes are percent-encoded, so a malformed ID cannot escape
     its path segment.
     """
+
+    is_live = True
 
     def task_href(self, task_id: str) -> str | None:
         task_id = (task_id or "").strip()
@@ -133,6 +139,8 @@ class StaticResolver:
     the renderer presents it as inert text. That is the honest rendering: the
     file does not exist, and a link to it would 404 off the local disk.
     """
+
+    is_live = False
 
     def __init__(
         self,

@@ -1062,3 +1062,15 @@ def test_renders_a_task_assembled_from_a_real_database():
     assert "A real comment about" in html
     assert "Ship it" in html
     assert "http://" not in html and "https://" not in html
+
+
+def test_a_static_page_does_not_offer_to_reload_itself():
+    """Re-reading a file returns the same bytes it already showed."""
+    html = render(make_task(), links=StaticResolver(materialized=("vr-1",)))
+    assert ">reload</a>" not in html
+    assert "bloon view vr-1" in html
+
+
+def test_a_served_page_can_offer_to_reload():
+    html = render(make_task(), links=ServedResolver())
+    assert ">reload</a>" in html

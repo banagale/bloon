@@ -1036,10 +1036,17 @@ class _TaskPage:
                 f'aria-label="{escape_html(section.label)}">{section.html}</section>'
             )
 
-        reload_href = self.links.task_href(task.id)
         foot = f"as of {escape_html(task.snapshot_display or format_stamp(datetime.now()))}"
-        if reload_href:
+        reload_href = self.links.task_href(task.id)
+        if reload_href and getattr(self.links, "is_live", False):
             foot += f' <a href="{escape_html(reload_href)}">reload</a>'
+        else:
+            # A file cannot fetch newer bytes, so "reload" beside a snapshot
+            # time promised something re-reading the same file cannot deliver.
+            foot += (
+                f" {GLYPHS['separator']} "
+                f"<code>bloon view {escape_html(task.id)}</code> to refresh"
+            )
         if task.redirected_from:
             origin = escape_html(task.redirected_from)
             foot = f"redirected from {origin} {GLYPHS['separator']} {foot}"
