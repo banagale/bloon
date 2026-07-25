@@ -24,6 +24,7 @@ nothing to do with reading.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import NoReturn
 
 import click
@@ -71,6 +72,13 @@ def _resolve(target: str | None, *, scope_global: bool, project: str | None) -> 
     help="Print only the path (or URL with --served). Implies --no-open.",
 )
 @click.option(
+    "--link",
+    "as_link",
+    is_flag=True,
+    help="Print a markdown link to the page. Uses a running server if one answers, "
+    "otherwise writes the file. Implies --no-open.",
+)
+@click.option(
     "--served",
     is_flag=True,
     help="Use a server that is already running instead of writing a file.",
@@ -97,6 +105,7 @@ def view(
     target: str | None,
     no_open: bool,
     print_url: bool,
+    as_link: bool,
     served: bool,
     port: int,
     scope_global: bool,
@@ -139,6 +148,7 @@ def view(
       bloon view latest --global
       bloon view bl-152 --no-open    # write it, print the path
       bloon view bl-152 --served     # use a running `bloon serve`
+      bloon view bl-152 --link       # print [bl-152](...) to paste into a reply
     """
     from bloon.view.server import open_in_browser
     from bloon.view.static_out import StaticViewError, cleanup_static, state_dir, write_static_page
@@ -154,18 +164,25 @@ def view(
         return
 
     task_id = _resolve(target, scope_global=scope_global, project=project)
-    quiet = print_url
-    open_it = not (no_open or print_url)
+    quiet = print_url or as_link
+    open_it = not (no_open or print_url or as_link)
 
-    if served:
-        from bloon.view.server import DEFAULT_HOST, probe_server
+    from bloon.view.server import DEFAULT_HOST, probe_server
 
-        if not probe_server(DEFAULT_HOST, port):
-            _fail(
-                f"No bloon server is answering on {DEFAULT_HOST}:{port}.\n"
-                f"Start one with `bloon serve --port {port}`, or drop --served "
-                "to write a static page instead."
-            )
+    # --link asks for a destination that will still resolve when clicked. A
+    # running server answers for every task without writing anything, so prefer
+    # it when one is there and fall back to a file when it is not. --served is
+    # a demand rather than a preference, so it still fails loudly.
+    use_server = served or (as_link and probe_server(DEFAULT_HOST, port))
+
+    if served and not probe_server(DEFAULT_HOST, port):
+        _fail(
+            f"No bloon server is answering on {DEFAULT_HOST}:{port}.\n"
+            f"Start one with `bloon serve --port {port}`, or drop --served "
+            "to write a static page instead."
+        )
+
+    if use_server:
         destination = f"http://{DEFAULT_HOST}:{port}/{task_id}"
     else:
         from bloon.config import get_db_path
@@ -182,10 +199,15 @@ def view(
 
     # The path is printed before the browser is touched, so a launch that
     # stalls or fails still leaves the caller with something to open.
-    if quiet:
+    if as_link:
+        # A bare filesystem path is not a link. Terminals linkify a file: URI,
+        # and as_uri() is what encodes a home directory containing spaces.
+        href = destination if use_server else Path(destination).resolve().as_uri()
+        click.echo(f"[{task_id}]({href})")
+    elif quiet:
         click.echo(destination)
     else:
-        click.echo(destination if served else f"Wrote {destination}")
+        click.echo(destination if use_server else f"Wrote {destination}")
 
     if open_it and not open_in_browser(destination):
         click.echo("No browser was opened. Open the path above yourself.", err=True)

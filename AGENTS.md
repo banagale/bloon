@@ -152,6 +152,7 @@ bloon read <target> --markdown       # Emit the whole task as one markdown docum
 bloon view <target>                  # Render a self-contained HTML file and open it.
                                      # No server. Works offline. Default reading surface.
 bloon view <target> --no-open        # Write the artifact, print the path, don't launch
+bloon view <target> --link           # Print [bl-152](...) to paste into a reply
 bloon serve                          # Foreground live server (Ctrl-C to stop), loopback only
 ```
 
@@ -172,6 +173,23 @@ verbs an agent reaches for when a user says "open it" or "show me that issue", a
 CLI design principle above the tool should match what AIs naturally expect rather than making
 them guess the one true spelling. `serve` gets no alias: starting a server is an explicit act
 and should be typed explicitly.
+
+**Make task IDs clickable when you mention them.** A reply that says "bl-152 is blocked by
+bl-149" gives the reader two IDs and a retyping job. `bloon view <id> --link` prints a
+markdown link whose destination is guaranteed to resolve, so paste that instead:
+
+```
+$ bloon view bl-152 --link
+[bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
+```
+
+The flag picks its own destination and that choice is the whole point of it. If a
+`bloon serve` is answering on the port it emits that server's URL and writes nothing, because
+a served URL resolves for every task in the database. If no server is answering it renders the
+artifact first and emits a `file:` URI, so the link works when clicked rather than landing on a
+file that was never written. Terminals linkify a `file:` URI; they do not linkify a bare path,
+which is why `--print-url` (still a path, for shell composition) is the wrong thing to paste
+into prose.
 
 These commands are **read-only by construction**: every database connection is opened with
 SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a

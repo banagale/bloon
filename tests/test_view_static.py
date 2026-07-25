@@ -18,6 +18,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 from click.testing import CliRunner
@@ -407,6 +408,39 @@ def test_view_print_url_prints_only_the_path():
         lines = [line for line in result.output.splitlines() if line.strip()]
         assert len(lines) == 1
         assert Path(lines[0]).exists()
+
+
+def test_view_link_emits_a_markdown_link_to_a_file_that_exists():
+    """Terminals linkify a file: URI. They do not linkify a bare path."""
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "Linkable")
+        result = runner.invoke(main, ["view", task_id, "--link"])
+
+        assert result.exit_code == 0, result.output
+        line = result.output.strip()
+        assert line.startswith(f"[{task_id}](file://")
+        assert line.endswith(")")
+        target = Path(urlparse(line[line.index("(") + 1 : -1]).path)
+        assert target.exists()
+        assert task_id in target.read_text()
+
+
+def test_view_link_prefers_a_running_server_and_writes_nothing(monkeypatch):
+    """A served URL resolves for every task, so no file needs writing at all."""
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "Servable")
+        monkeypatch.setattr("bloon.view.server.probe_server", lambda host, port: True)
+        wrote = []
+        monkeypatch.setattr(
+            "bloon.view.static_out.write_static_page",
+            lambda *a, **k: wrote.append(a) or Path("/nope"),
+        )
+
+        result = runner.invoke(main, ["view", task_id, "--link", "--port", "8791"])
+
+        assert result.exit_code == 0, result.output
+        assert result.output.strip() == f"[{task_id}](http://127.0.0.1:8791/{task_id})"
+        assert wrote == []
 
 
 def test_view_of_an_unknown_task_exits_non_zero_without_a_traceback():
