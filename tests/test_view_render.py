@@ -25,7 +25,6 @@ from bloon.cli import main
 from bloon.view.assets import (
     PAGE_CSS,
     PAGE_JS,
-    STALE_MINUTES,
     THEME_BOOT_JS,
     asset_bytes,
 )
@@ -153,6 +152,27 @@ def section(html: str, anchor: str) -> str:
     return html[start : html.index("</section>", start)]
 
 
+def css_decls(css: str, selector: str) -> dict[str, str]:
+    """Declarations that apply to ``selector``, parsed rather than substring-matched.
+
+    ``assert ".refs .r-type{flex:none;" in BASE_CSS`` passes on the literal text
+    and fails on a reformat, and it says nothing about whether the property
+    reaches the element. Parsing the rules is barely more code and checks the
+    thing the test claims to check.
+    """
+    found: dict[str, str] = {}
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for block in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        selectors = [s.strip() for s in block.group(1).split(",")]
+        if selector not in selectors:
+            continue
+        for decl in block.group(2).split(";"):
+            if ":" in decl:
+                prop, _, value = decl.partition(":")
+                found[prop.strip()] = value.strip()
+    return found
+
+
 def topbar(html: str) -> str:
     """The sticky bar's markup, with the stylesheet excluded."""
     start = html.index('<header class="topbar">')
@@ -227,10 +247,18 @@ def test_an_opaque_url_ref_shows_what_it_is_rather_than_its_address():
     assert f'title="{url}"' in rail
 
 
-def test_the_ref_type_column_cannot_collapse():
+def test_the_ref_type_label_is_pinned_against_a_shrinking_flex_row():
     """``body{overflow-wrap:anywhere}`` let the flex label shrink to one
-    character wide, so "url" rendered as three stacked letters."""
-    assert ".refs .r-type{flex:none;" in BASE_CSS
+    character wide, so "url" rendered as three stacked letters.
+
+    Two halves make the bug: the row is a flex container, and the label was
+    allowed to shrink inside it. Both are asserted, because fixing either one
+    alone would leave the defect reachable from the other.
+    """
+    assert css_decls(BASE_CSS, ".refs li")["display"] == "flex"
+    assert css_decls(BASE_CSS, ".refs .r-type")["flex"] == "none"
+    # The value, not the label, is what gives way when the row is too narrow.
+    assert css_decls(BASE_CSS, ".refs .r-text")["text-overflow"] == "ellipsis"
 
 
 def test_compact_url_keeps_the_host_and_a_readable_hint():
@@ -488,7 +516,11 @@ def test_recursive_progress_says_it_counts_a_different_tree():
     """
     children = [subtask("vr-2", "a", "done"), subtask("vr-3", "b", "open")]
     task = make_task(subtasks=children, progress_done=288, progress_total=306)
-    assert "all levels" in render(task)
+    rail = render(task)
+    at = rail.index("<dt>Progress</dt>")
+    row = rail[at : rail.index("</dd>", at)]
+    assert "288/306" in row
+    assert '<span class="qualifier">all levels</span>' in row
 
 
 def test_progress_is_unqualified_when_the_trees_agree():
@@ -1092,19 +1124,46 @@ def test_a_page_carries_its_snapshot_time_and_a_hidden_staleness_banner():
     the timestamp it was rendered at, and the script reveals it when the gap is
     wide enough to matter.
     """
-    task = make_task()
-    html = render(task, links=StaticResolver(materialized=("vr-1",)))
+    html = render(make_task(), links=StaticResolver(materialized=("vr-1",)))
 
-    assert f'data-snapshot="{task.snapshot_at.isoformat()}"' in html
+    stamp = re.search(r'data-snapshot-ms="(\d+)"', html)
+    assert stamp, "the page must carry the moment it was rendered, as an integer"
+    # An ISO string would hand the contract to Date.parse: a naive isoformat()
+    # has no offset and six fractional digits, which is outside the format
+    # ECMAScript defines, reads as local time on new engines and UTC on old
+    # ones, and is an hour wrong across a DST boundary. Each failure is silent,
+    # because NaN >= 15 is false and the banner just never appears.
+    assert int(stamp.group(1)) == int(NOW.astimezone().timestamp() * 1000)
+    assert "Date.parse" not in PAGE_JS
+
     assert '<div class="stale" id="stale" role="status" hidden>' in html
     assert 'class="stale-age"' in html
-    assert f"{STALE_MINUTES}" in PAGE_JS
-    assert "data-snapshot" in PAGE_JS
 
 
 def test_the_refresh_command_is_click_to_copy_not_a_dead_string():
     """A file cannot regenerate itself, so copying the command is the honest
     substitute for a refresh button."""
     html = render(make_task(), links=StaticResolver(materialized=("vr-1",)))
-    assert 'data-copy="bloon view vr-1"' in html
-    assert "code[data-copy]{cursor:pointer" in BASE_CSS
+
+    # The page's delegated handler fires on any ancestor carrying [data-copy],
+    # so what matters is that the attribute holds the command verbatim and that
+    # both places offering a refresh carry it: the banner and the footer.
+    assert html.count('data-copy="bloon view vr-1"') == 2
+    assert 'data-copied="Copied the refresh command"' in html
+    # A real button, so it is focusable and works from the keyboard. A styled
+    # <code> looked the same to a mouse and was inert to everything else.
+    assert '<button type="button" class="cmd-copy"' in html
+    assert "<code data-copy" not in html
+
+    # A served page can genuinely reload, so its footer links instead of
+    # offering a command. The banner keeps its copyable command for the case
+    # where the page is restored from history rather than refetched, but the
+    # two surfaces must not both claim to be the way to refresh.
+    served = render(make_task(), links=ServedResolver())
+    start = served.index('<footer class="foot">')
+    foot = served[start : served.index("</footer>", start)]
+    assert ">reload</a>" in foot
+    assert "data-copy" not in foot
+    # The banner keeps its copyable command either way, since a page restored
+    # from history is stale even when it was served.
+    assert served.count('data-copy="bloon view vr-1"') == 1

@@ -734,3 +734,19 @@ def test_the_server_finishes_what_it_started_by_configuration():
     """The two attributes that make ``server_close`` wait, stated once."""
     assert ViewHTTPServer.daemon_threads is False
     assert ViewHTTPServer.block_on_close is True
+
+
+def test_a_wildcard_in_the_term_cannot_make_provenance_name_the_wrong_comment():
+    """`_` and `%` are LIKE wildcards, and the excerpt is the one field whose
+    whole job is explaining why a row matched."""
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "Unremarkable title")
+        _run(runner, "comment", task_id, "Older decoy: core-sources is not the term.")
+        _run(runner, "comment", task_id, "Exact match: core_sources is the term.")
+
+        with running(db_path) as server:
+            _, _, body = request(server, "/search?q=core_sources")
+
+        text = body.decode()
+        assert "Exact match: core_sources is the term." in text
+        assert "Older decoy" not in text

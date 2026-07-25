@@ -541,11 +541,14 @@ $ bloon view bl-152 --link
 [bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
 ```
 
-Paste that verbatim into your reply. The flag picks the destination for you: if a
-`bloon serve` is answering it emits that server's URL and writes nothing, and if none is
-it renders the artifact first so the link works when clicked. Never hand-assemble the
-URL or guess the path, because a link to a file that was never written is worse than a
-plain ID.
+Paste that verbatim into your reply. The flag renders the artifact first, so the link
+resolves when clicked. Never hand-assemble the URL or guess the path: a link to a file
+that was never written is worse than a plain ID.
+
+It emits a file, not a server URL, even when a server is running. `bloon serve` is
+foreground and stops when its terminal does, so a served link is live but outlives
+nothing, and the link you are writing gets clicked later. `--link --served` opts into the
+live URL explicitly when you want it.
 
 Markdown link syntax is the right output here, verified rather than assumed: Claude Code
 renders `[bl-152](file:///…)` as a real OSC 8 terminal hyperlink, and cmd-click opens the
@@ -554,10 +557,10 @@ page. Do not downgrade it to a bare URL on the theory that the label will not su
 **A `file:` link is a snapshot, and says so.** Clicked hours later from a scrolled-back
 transcript it shows the task as it was when written, not as it is. The page handles this
 itself: past 15 minutes old it opens with a banner giving its age and the refresh
-command, so a reader is never silently misled. It cannot regenerate itself, because a
-`file:` page has no way to run a command. If the user wants links that stay current, that
-is what `bloon serve` is for, and `--link` will prefer it automatically whenever one is
-running.
+command, so a reader with scripting enabled is not silently misled. It cannot regenerate
+itself, because a `file:` page has no way to run a command. If the user wants a link that
+is current at the moment they click it, `bloon serve` plus `--link --served` is that, at
+the cost of dying with the server.
 
 Use it when the task is the subject of what you are saying: the task you just created,
 finished, or focused; a blocker you are reporting; the two or three tasks in a short

@@ -425,22 +425,45 @@ def test_view_link_emits_a_markdown_link_to_a_file_that_exists():
         assert task_id in target.read_text()
 
 
-def test_view_link_prefers_a_running_server_and_writes_nothing(monkeypatch):
-    """A served URL resolves for every task, so no file needs writing at all."""
+def test_link_served_emits_the_live_url_and_writes_nothing(monkeypatch):
+    """`--link --served` is the explicit opt-in to an ephemeral live URL.
+
+    The probe asks for the task, not the index: a server answering on the port
+    against a different database serves "/" perfectly well and 404s this task.
+    """
     with workspace() as (runner, db_path, _):
         task_id = _add(runner, "Servable")
-        monkeypatch.setattr("bloon.view.server.probe_server", lambda host, port: True)
+        asked = []
+
+        def _probe(host, port, *a, path="/", **kw):
+            asked.append(path)
+            return True
+
+        monkeypatch.setattr("bloon.view.server.probe_server", _probe)
         wrote = []
         monkeypatch.setattr(
             "bloon.view.static_out.write_static_page",
             lambda *a, **k: wrote.append(a) or Path("/nope"),
         )
 
-        result = runner.invoke(main, ["view", task_id, "--link", "--port", "8791"])
+        result = runner.invoke(main, ["view", task_id, "--link", "--served", "--port", "8791"])
 
         assert result.exit_code == 0, result.output
         assert result.output.strip() == f"[{task_id}](http://127.0.0.1:8791/{task_id})"
         assert wrote == []
+        assert asked == [f"/{task_id}"]
+
+
+def test_link_served_fails_when_that_server_does_not_have_the_task(monkeypatch):
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "Elsewhere")
+        monkeypatch.setattr("bloon.view.server.probe_server", lambda *a, **k: False)
+
+        result = runner.invoke(main, ["view", task_id, "--link", "--served"])
+
+        assert result.exit_code != 0
+        assert task_id in result.output
+        assert "Traceback" not in result.output
 
 
 def test_view_of_an_unknown_task_exits_non_zero_without_a_traceback():
@@ -515,3 +538,35 @@ def test_the_view_stack_is_not_imported_at_cli_startup():
         check=True,
     )
     assert result.stdout.strip() == "[]"
+
+
+def test_link_writes_a_durable_artifact_even_while_a_server_is_running(monkeypatch):
+    """`bloon serve` is foreground, so it stops when its terminal does.
+
+    A --link URL is written into a reply for someone to click later, and a
+    served link outlives nothing. The file is a snapshot that still opens
+    tomorrow, and the page says how old it is.
+    """
+    with workspace() as (runner, db_path, _):
+        task_id = _add(runner, "Durable")
+        monkeypatch.setattr("bloon.view.server.probe_server", lambda *a, **k: True)
+
+        result = runner.invoke(main, ["view", task_id, "--link"])
+
+        assert result.exit_code == 0, result.output
+        assert result.output.strip().startswith(f"[{task_id}](file://")
+        assert artifact_path(task_id).exists()
+
+
+def test_contradictory_output_flags_are_refused_rather_than_ranked():
+    with workspace() as (runner, _db, tmpdir):
+        task_id = _add(runner, "Contradictions")
+        for args, expected in (
+            (["--link", "--print-url"], "--link and --print-url"),
+            (["--served", "-o", str(tmpdir / "x.html")], "--output"),
+            (["--served", "--flat"], "--flat"),
+        ):
+            result = runner.invoke(main, ["view", task_id, *args])
+            assert result.exit_code != 0, args
+            assert expected in result.output, (args, result.output)
+            assert "Traceback" not in result.output

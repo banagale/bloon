@@ -166,8 +166,7 @@ margin:0;font-size:13px;line-height:1.45}
    allowed to shrink has a min-content width of one character: beside a long URL
    the type column collapsed and "url" rendered as three stacked letters. */
 .refs .r-type{flex:none;color:var(--text-faint);font:12px var(--mono)}
-.refs li>span:last-child,.refs .r-text{min-width:0;overflow:hidden;
-text-overflow:ellipsis;white-space:nowrap}
+.refs .r-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .refs a{display:inline-flex;align-items:baseline;gap:4px;min-width:0;max-width:100%}
 .refs .r-ext{flex:none}
 
@@ -241,7 +240,8 @@ border-radius:999px;font:11px/1.7 var(--mono);color:var(--text-muted);white-spac
 color:var(--text-muted);font-size:14px}
 .stale{margin:0 0 18px;padding:10px 14px;border:1px solid var(--accent);
 border-radius:var(--r);background:var(--accent-soft);font-size:14px}
-code[data-copy]{cursor:pointer;border-bottom:1px dotted var(--text-faint)}
+.cmd-copy{padding:1px 5px;border:0;border-bottom:1px dotted var(--text-faint);border-radius:4px;
+background:var(--code-bg);font:0.88em var(--mono);cursor:pointer}
 
 .doc{border:1px solid var(--border);border-radius:10px;background:var(--bg-doc);overflow:hidden}
 .doc-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;
@@ -447,14 +447,14 @@ if(id){e.preventDefault();copy(id,'Copied '+id)}}
 else if(k==='l'){el=d.querySelector('.jump');
 if(el){e.preventDefault();location.hash=el.getAttribute('href')}}
 else if(k==='/'){el=d.querySelector('.search-form input');if(el){e.preventDefault();el.focus()}}});
-var sn=root.getAttribute('data-snapshot'),sb=d.getElementById('stale');
-if(sn&&sb){var m=(Date.now()-Date.parse(sn))/6e4;
-if(m>=STALE){var U=[[1440,'day'],[60,'hour'],[1,'minute']],i,n;
+var sn=root.getAttribute('data-snapshot-ms'),sb=d.getElementById('stale');
+if(sn&&sb){var m=(Date.now()-Number(sn))/6e4;
+if(m>=__STALE_MINUTES__){var U=[[1440,'day'],[60,'hour'],[1,'minute']],i,n;
 for(i=0;i<3;i++){if(m>=U[i][0]){n=Math.floor(m/U[i][0]);
 sb.querySelector('.stale-age').textContent=n+' '+U[i][1]+(n>1?'s':'');break}}
 sb.hidden=false}}
 })();
-""".replace("STALE", str(STALE_MINUTES)))
+""".replace("__STALE_MINUTES__", str(STALE_MINUTES)))
 
 
 def asset_bytes() -> int:

@@ -183,13 +183,14 @@ $ bloon view bl-152 --link
 [bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
 ```
 
-The flag picks its own destination and that choice is the whole point of it. If a
-`bloon serve` is answering on the port it emits that server's URL and writes nothing, because
-a served URL resolves for every task in the database. If no server is answering it renders the
-artifact first and emits a `file:` URI, so the link works when clicked rather than landing on a
-file that was never written. Terminals linkify a `file:` URI; they do not linkify a bare path,
-which is why `--print-url` (still a path, for shell composition) is the wrong thing to paste
-into prose.
+`--link` always writes the artifact and emits a `file:` URI, and that choice is the point of
+it. `bloon serve` is foreground, so it stops when its terminal does, while a `--link` URL is
+written into a reply for someone to click later: a served link is live but outlives nothing.
+The file still opens tomorrow, and the page says how old it is. `--link --served` asks for
+the live URL explicitly, and probes that server for *this task* before emitting it, because a
+server running against a different database answers `/` and 404s the task. Terminals linkify a
+`file:` URI; they do not linkify a bare path, which is why `--print-url` (still a path, for
+shell composition) is the wrong thing to paste into prose.
 
 A `file:` link is a snapshot. Clicked hours later out of a scrolled-back transcript it
 shows the task as it was, not as it is, so past 15 minutes old the page opens with a

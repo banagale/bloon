@@ -501,11 +501,13 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
         project = self.server.project
         with readonly_snapshot(db_path) as conn:
             focus = self._focus_row(conn)
-            recent = _recent_rows(conn, project, RECENT_LIMIT)
-        # The focus task is by definition recently touched, so it led both lists
-        # and the index opened on the same row twice.
+            # One extra, because the focus task is by definition recently
+            # touched: dropping it from a list already cut to RECENT_LIMIT would
+            # leave the index one row short every single time.
+            recent = _recent_rows(conn, project, RECENT_LIMIT + 1)
         if focus is not None:
             recent = [row for row in recent if row.id != focus.id]
+        recent = recent[:RECENT_LIMIT]
         html = render_index_page(
             ServedResolver(),
             focus=focus,
@@ -572,10 +574,16 @@ def _search_row(conn, row: dict, term: str) -> IndexRow:
     source = row["description"] or ""
     where = "description"
     if needle not in source.lower():
+        # instr(), not LIKE: `_` and `%` are wildcards, so a search for
+        # `core_sources` matches an older comment saying `core-sources`, and
+        # _excerpt then cannot find the literal term and returns the head of the
+        # wrong comment. A provenance line that names the wrong text is worse
+        # than no provenance line, because it is the thing that was supposed to
+        # explain an otherwise arbitrary-looking result.
         hit = conn.execute(
-            "SELECT body FROM task_comments WHERE task_id = ? AND LOWER(body) LIKE ? "
+            "SELECT body FROM task_comments WHERE task_id = ? AND instr(LOWER(body), ?) > 0 "
             "ORDER BY created_at LIMIT 1",
-            (row["id"], f"%{needle}%"),
+            (row["id"], needle),
         ).fetchone()
         if hit is None:
             return base
@@ -704,20 +712,32 @@ def serve(
     run_forever(server)
 
 
-def probe_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, timeout: float = 0.6) -> bool:
-    """True when a *bloon* viewer is answering on that port.
+def probe_server(
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    timeout: float = 0.6,
+    path: str = "/",
+) -> bool:
+    """True when a *bloon* viewer is answering on that port for ``path``.
 
     A bare TCP connect would call any service on 8791 a bloon server, so this
     sends a real request with a valid ``Host`` header and checks who answered.
+
+    ``path`` matters for callers that are about to hand someone a URL. A server
+    running against a different database answers ``/`` perfectly well and 404s
+    the task, so probing the index proves the wrong thing: asking for the task
+    itself is what makes "this link resolves" a claim rather than a hope.
     """
     import http.client
 
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        conn.request("HEAD", "/", headers={"Host": f"{host}:{port}"})
+        conn.request("HEAD", path, headers={"Host": f"{host}:{port}"})
         response = conn.getresponse()
         response.read()
-        return (response.getheader("Server") or "").startswith("bloon-view")
+        if not (response.getheader("Server") or "").startswith("bloon-view"):
+            return False
+        return response.status == HTTPStatus.OK
     except (OSError, http.client.HTTPException):
         return False
     finally:

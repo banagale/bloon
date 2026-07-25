@@ -26,6 +26,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import quote
 
 import click
 
@@ -163,21 +164,36 @@ def view(
         )
         return
 
+    # Contradictions are refused rather than resolved by precedence. An agent
+    # is the usual caller and cannot see which flag quietly won.
+    if as_link and print_url:
+        _fail("--link and --print-url both choose the output format. Pass one.")
+    if served and output:
+        _fail("--output writes a file; --served uses a running server. Pass one.")
+    if served and flat:
+        _fail("--flat controls what gets written; --served writes nothing. Pass one.")
+
     task_id = _resolve(target, scope_global=scope_global, project=project)
     quiet = print_url or as_link
     open_it = not (no_open or print_url or as_link)
 
     from bloon.view.server import DEFAULT_HOST, probe_server
 
-    # --link asks for a destination that will still resolve when clicked. A
-    # running server answers for every task without writing anything, so prefer
-    # it when one is there and fall back to a file when it is not. --served is
-    # a demand rather than a preference, so it still fails loudly.
-    use_server = served or (as_link and probe_server(DEFAULT_HOST, port))
+    # --link does NOT prefer a running server, and that is the whole point.
+    # `bloon serve` is foreground by design, so it stops when its terminal does,
+    # while a --link URL is written into a reply for someone to click later. A
+    # served link is live but outlives nothing; the file is a snapshot that
+    # still opens tomorrow, and the page says how old it is. Durability wins for
+    # a link that gets pasted. --served asks for the live URL explicitly.
+    use_server = served
 
-    if served and not probe_server(DEFAULT_HOST, port):
+    if served and not probe_server(
+        DEFAULT_HOST, port, path=f"/{quote(task_id, safe='')}"
+    ):
         _fail(
-            f"No bloon server is answering on {DEFAULT_HOST}:{port}.\n"
+            f"No bloon server on {DEFAULT_HOST}:{port} is serving {task_id}.\n"
+            f"A server answering there but running against a different database "
+            f"will not have it.\n"
             f"Start one with `bloon serve --port {port}`, or drop --served "
             "to write a static page instead."
         )

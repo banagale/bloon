@@ -38,6 +38,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from bloon.view.assets import GLYPHS, PAGE_CSS, PAGE_JS, THEME_BOOT_JS
 from bloon.view.model import (
@@ -175,12 +176,16 @@ def compact_url(url: str) -> str:
     the corpus and carry no readable path, so the address itself is reduced to
     an identifier and the full value is carried in ``title``.
     """
-    rest = url.split("://", 1)[-1]
-    host, slash, path = rest.partition("/")
-    host = host.removeprefix("www.")
-    if not slash or not path:
+    # urlsplit().hostname, not hand-parsing: everything before the first slash
+    # includes userinfo, so "https://example.com@evil.test/" would display as
+    # "example.com@evil.test" and then elide from the right to "example.com…".
+    # Refs are agent-authored from web-ingested text, and the rail is exactly
+    # where a reader decides whether to follow a link.
+    parts = urlsplit(url)
+    host = (parts.hostname or "").removeprefix("www.")
+    path = parts.path.rstrip("/").lstrip("/")
+    if not path:
         return host
-    path = path.rstrip("/")
     return f"{host}/{path}" if len(path) <= 16 else f"{host}/{path[:14]}…"
 
 
@@ -585,8 +590,11 @@ class _TaskPage:
                 f'<span class="r-text">{escape_html(text)}</span>'
                 f'<span class="r-ext" aria-hidden="true">{GLYPHS["external"]}</span></a>'
             )
+        # Same class as the linked branch's label. Eliding used to be selected by
+        # `span:last-child`, which only ever matched here: a linked ref's last
+        # child is the <a>, so that rule described a shape rather than a role.
         title = f' title="{escape_html(ref.description)}"' if ref.description else ""
-        return f"{kind}<span{title}>{escape_html(ref.display)}</span>"
+        return f'{kind}<span class="r-text"{title}>{escape_html(ref.display)}</span>'
 
     def _contents(self, sections: Sequence[_Section]) -> str:
         """Plain anchors, built only from sections that exist.
@@ -961,9 +969,15 @@ class _TaskPage:
             # default, because these are machine bookkeeping and they are the
             # majority of the section on exactly the tasks with the most history
             # worth reading: pd-1213 is 38 of 44, all of them "Completed task:".
+            #
+            # Only when something survives it. On an all-checkpoint task the
+            # filter hides every row, leaving an empty list under a header
+            # counting comments: total content loss, which is the same defect
+            # this default was added to fix, inverted.
             uid = self._next_id("cp")
+            on = " checked" if authored else ""
             parts.append(
-                f'<input type="checkbox" class="cp-toggle" id="{uid}" checked>'
+                f'<input type="checkbox" class="cp-toggle" id="{uid}"{on}>'
                 f'<label class="filter" for="{uid}">'
                 '<span class="box" aria-hidden="true"></span>'
                 f"Hide {checkpoints} checkpoint {_plural(checkpoints, 'entry', 'entries')}</label>"
@@ -1039,14 +1053,19 @@ class _TaskPage:
         # A file: page cannot run a command to regenerate itself, and nothing
         # here pretends otherwise. Clicking the command copies it, which is the
         # honest version of a refresh button: one click, then paste.
+        # A button, not a styled <code>. The delegated handler fires on click
+        # from anywhere, so a <code> looked identical to a mouse and was inert
+        # to a keyboard: no focus, no Enter, nothing for a screen reader to
+        # announce as actionable. The page enforces 44px targets and ships four
+        # keyboard shortcuts, so a mouse-only control is out of step with it.
+        cmd = f"bloon view {escape_html(task.id)}"
         refresh = (
-            f'<code data-copy="bloon view {escape_html(task.id)}" '
-            f'data-copied="Copied the refresh command" title="Click to copy">'
-            f"bloon view {escape_html(task.id)}</code>"
+            f'<button type="button" class="cmd-copy" data-copy="{cmd}" '
+            f'data-copied="Copied the refresh command">{cmd}</button>'
         )
         foot = f"as of {escape_html(task.snapshot_display or format_stamp(datetime.now()))}"
         reload_href = self.links.task_href(task.id)
-        if reload_href and getattr(self.links, "is_live", False):
+        if reload_href and self.links.is_live:
             foot += f' <a href="{escape_html(reload_href)}">reload</a>'
         else:
             # A file cannot fetch newer bytes, so "reload" beside a snapshot
@@ -1075,13 +1094,19 @@ class _TaskPage:
             + "</div></main>"
             + f'<footer class="foot">{foot}</footer>'
         )
-        snapshot = task.snapshot_at or datetime.now()
+        # Epoch milliseconds, not an ISO string. A naive isoformat() carries no
+        # offset and six fractional digits: outside the format ECMAScript
+        # defines, read as local time by newer engines and as UTC by older ones,
+        # and an hour wrong across a DST boundary. Each of those yields NaN or a
+        # skewed age, both of which fail silently by leaving the banner hidden.
+        # An integer has one reading everywhere and needs no Date.parse.
+        snapshot = (task.snapshot_at or datetime.now()).astimezone()
         return _document(
             title=f"{task.id} · {task.title}",
             body=self._topbar(sections) + content,
             root_attrs=(
                 f' data-task-id="{escape_html(task.id)}"'
-                f' data-snapshot="{snapshot.isoformat()}"'
+                f' data-snapshot-ms="{int(snapshot.timestamp() * 1000)}"'
             ),
         )
 
