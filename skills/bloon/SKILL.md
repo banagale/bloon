@@ -551,6 +551,14 @@ Markdown link syntax is the right output here, verified rather than assumed: Cla
 renders `[bl-152](file:///…)` as a real OSC 8 terminal hyperlink, and cmd-click opens the
 page. Do not downgrade it to a bare URL on the theory that the label will not survive.
 
+**A `file:` link is a snapshot, and says so.** Clicked hours later from a scrolled-back
+transcript it shows the task as it was when written, not as it is. The page handles this
+itself: past 15 minutes old it opens with a banner giving its age and the refresh
+command, so a reader is never silently misled. It cannot regenerate itself, because a
+`file:` page has no way to run a command. If the user wants links that stay current, that
+is what `bloon serve` is for, and `--link` will prefer it automatically whenever one is
+running.
+
 Use it when the task is the subject of what you are saying: the task you just created,
 finished, or focused; a blocker you are reporting; the two or three tasks in a short
 list. Do not link every ID in a twenty-row table, and do not re-link the same task in

@@ -22,7 +22,13 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
-from bloon.view.assets import PAGE_CSS, PAGE_JS, THEME_BOOT_JS, asset_bytes
+from bloon.view.assets import (
+    PAGE_CSS,
+    PAGE_JS,
+    STALE_MINUTES,
+    THEME_BOOT_JS,
+    asset_bytes,
+)
 from bloon.view.model import (
     AncestorView,
     AttachmentView,
@@ -531,7 +537,10 @@ def test_status_variants_share_one_indicator():
 
 def test_status_is_conveyed_by_glyph_and_text_not_color_alone():
     html = render(make_task(status=normalize_status("blocked")))
-    pill = html[html.index('<div class="pills">') : html.index("</div>", html.index("pills"))]
+    # Anchor the slice to the opening tag. Searching for the bare word finds
+    # the ".pills" rule in the inlined stylesheet and slices the wrong element.
+    start = html.index('<div class="pills">')
+    pill = html[start : html.index("</div>", start)]
     assert "⊘" in pill
     assert "blocked</span>" in pill
     assert 'class="pill status-blocked"' in pill
@@ -1074,3 +1083,28 @@ def test_a_static_page_does_not_offer_to_reload_itself():
 def test_a_served_page_can_offer_to_reload():
     html = render(make_task(), links=ServedResolver())
     assert ">reload</a>" in html
+
+
+def test_a_page_carries_its_snapshot_time_and_a_hidden_staleness_banner():
+    """A link pasted into a transcript gets clicked hours later.
+
+    Age is only knowable at read time, so the page ships the banner hidden with
+    the timestamp it was rendered at, and the script reveals it when the gap is
+    wide enough to matter.
+    """
+    task = make_task()
+    html = render(task, links=StaticResolver(materialized=("vr-1",)))
+
+    assert f'data-snapshot="{task.snapshot_at.isoformat()}"' in html
+    assert '<div class="stale" id="stale" role="status" hidden>' in html
+    assert 'class="stale-age"' in html
+    assert f"{STALE_MINUTES}" in PAGE_JS
+    assert "data-snapshot" in PAGE_JS
+
+
+def test_the_refresh_command_is_click_to_copy_not_a_dead_string():
+    """A file cannot regenerate itself, so copying the command is the honest
+    substitute for a refresh button."""
+    html = render(make_task(), links=StaticResolver(materialized=("vr-1",)))
+    assert 'data-copy="bloon view vr-1"' in html
+    assert "code[data-copy]{cursor:pointer" in BASE_CSS

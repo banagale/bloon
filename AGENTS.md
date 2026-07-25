@@ -191,6 +191,13 @@ file that was never written. Terminals linkify a `file:` URI; they do not linkif
 which is why `--print-url` (still a path, for shell composition) is the wrong thing to paste
 into prose.
 
+A `file:` link is a snapshot. Clicked hours later out of a scrolled-back transcript it
+shows the task as it was, not as it is, so past 15 minutes old the page opens with a
+banner giving its age and the refresh command. It cannot regenerate itself: a `file:`
+page has no way to run a command, and the page does not pretend otherwise. Clicking the
+command copies it, which is the honest version of a refresh button. Links that stay
+current are what `bloon serve` is for.
+
 These commands are **read-only by construction**: every database connection is opened with
 SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
 scoping preference, because the database is shared between machines under a single-writer

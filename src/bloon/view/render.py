@@ -1036,6 +1036,14 @@ class _TaskPage:
                 f'aria-label="{escape_html(section.label)}">{section.html}</section>'
             )
 
+        # A file: page cannot run a command to regenerate itself, and nothing
+        # here pretends otherwise. Clicking the command copies it, which is the
+        # honest version of a refresh button: one click, then paste.
+        refresh = (
+            f'<code data-copy="bloon view {escape_html(task.id)}" '
+            f'data-copied="Copied the refresh command" title="Click to copy">'
+            f"bloon view {escape_html(task.id)}</code>"
+        )
         foot = f"as of {escape_html(task.snapshot_display or format_stamp(datetime.now()))}"
         reload_href = self.links.task_href(task.id)
         if reload_href and getattr(self.links, "is_live", False):
@@ -1043,26 +1051,38 @@ class _TaskPage:
         else:
             # A file cannot fetch newer bytes, so "reload" beside a snapshot
             # time promised something re-reading the same file cannot deliver.
-            foot += (
-                f" {GLYPHS['separator']} "
-                f"<code>bloon view {escape_html(task.id)}</code> to refresh"
-            )
+            foot += f" {GLYPHS['separator']} {refresh} to refresh"
         if task.redirected_from:
             origin = escape_html(task.redirected_from)
             foot = f"redirected from {origin} {GLYPHS['separator']} {foot}"
 
+        # The snapshot age is only knowable when the page is read, not when it
+        # is written, so the banner ships hidden and the script reveals it. A
+        # link emitted into a transcript gets clicked hours later, and until
+        # this the page gave no sign at the top that it was a frozen copy.
+        stale = (
+            '<div class="stale" id="stale" role="status" hidden>'
+            'Snapshot from <span class="stale-age"></span> ago. '
+            f"The task may have changed since. {refresh} to refresh.</div>"
+        )
         content = (
-            '<main id="main" class="wrap"><div class="layout">'
+            '<main id="main" class="wrap">'
+            + stale
+            + '<div class="layout">'
             + self._identity()
             + self._rail(sections)
             + f'<div class="col-main">{"".join(body)}</div>'
             + "</div></main>"
             + f'<footer class="foot">{foot}</footer>'
         )
+        snapshot = task.snapshot_at or datetime.now()
         return _document(
             title=f"{task.id} · {task.title}",
             body=self._topbar(sections) + content,
-            root_attrs=f' data-task-id="{escape_html(task.id)}"',
+            root_attrs=(
+                f' data-task-id="{escape_html(task.id)}"'
+                f' data-snapshot="{snapshot.isoformat()}"'
+            ),
         )
 
 

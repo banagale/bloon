@@ -239,6 +239,9 @@ margin:0 0 10px;font:12px/1.5 var(--mono);color:var(--text-muted)}
 border-radius:999px;font:11px/1.7 var(--mono);color:var(--text-muted);white-space:nowrap}
 .empty{margin:0;padding-left:14px;border-left:3px solid var(--border);
 color:var(--text-muted);font-size:14px}
+.stale{margin:0 0 18px;padding:10px 14px;border:1px solid var(--accent);
+border-radius:var(--r);background:var(--accent-soft);font-size:14px}
+code[data-copy]{cursor:pointer;border-bottom:1px dotted var(--text-faint)}
 
 .doc{border:1px solid var(--border);border-radius:10px;background:var(--bg-doc);overflow:hidden}
 .doc-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 12px;
@@ -389,10 +392,16 @@ if(t){document.documentElement.setAttribute('data-theme',t)}}catch(e){}
 """
 
 
-#: Everything else the page can do without: theme toggle, clipboard copy, and
-#: the four keyboard shortcuts. Collapse and checkpoint filtering are CSS, so
-#: nothing here is required to read the page.
-PAGE_JS = """
+#: Age, in minutes, past which a static page announces that it is a snapshot.
+#: Sized so the ordinary case (click the link the moment it is printed) stays
+#: silent, while a link clicked after stepping away says so. A served page is
+#: rendered per request, so its age at load is ~0 and the banner never fires.
+STALE_MINUTES = 15
+
+#: Everything else the page can do without: theme toggle, clipboard copy, the
+#: four keyboard shortcuts, and the snapshot-age banner. Collapse and
+#: checkpoint filtering are CSS, so nothing here is required to read the page.
+PAGE_JS = ("""
 (function(){
 'use strict';
 var d=document,root=d.documentElement,KEY='bloon-theme',toast,timer;
@@ -438,8 +447,14 @@ if(id){e.preventDefault();copy(id,'Copied '+id)}}
 else if(k==='l'){el=d.querySelector('.jump');
 if(el){e.preventDefault();location.hash=el.getAttribute('href')}}
 else if(k==='/'){el=d.querySelector('.search-form input');if(el){e.preventDefault();el.focus()}}});
+var sn=root.getAttribute('data-snapshot'),sb=d.getElementById('stale');
+if(sn&&sb){var m=(Date.now()-Date.parse(sn))/6e4;
+if(m>=STALE){var U=[[1440,'day'],[60,'hour'],[1,'minute']],i,n;
+for(i=0;i<3;i++){if(m>=U[i][0]){n=Math.floor(m/U[i][0]);
+sb.querySelector('.stale-age').textContent=n+' '+U[i][1]+(n>1?'s':'');break}}
+sb.hidden=false}}
 })();
-"""
+""".replace("STALE", str(STALE_MINUTES)))
 
 
 def asset_bytes() -> int:
