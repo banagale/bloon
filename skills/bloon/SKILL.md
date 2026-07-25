@@ -547,6 +547,10 @@ it renders the artifact first so the link works when clicked. Never hand-assembl
 URL or guess the path, because a link to a file that was never written is worse than a
 plain ID.
 
+Markdown link syntax is the right output here, verified rather than assumed: Claude Code
+renders `[bl-152](file:///…)` as a real OSC 8 terminal hyperlink, and cmd-click opens the
+page. Do not downgrade it to a bare URL on the theory that the label will not survive.
+
 Use it when the task is the subject of what you are saying: the task you just created,
 finished, or focused; a blocker you are reporting; the two or three tasks in a short
 list. Do not link every ID in a twenty-row table, and do not re-link the same task in
