@@ -32,6 +32,8 @@ text and inherits its color.
 
 from __future__ import annotations
 
+import re
+
 __all__ = ["GLYPHS", "PAGE_CSS", "PAGE_JS", "THEME_BOOT_JS", "asset_bytes"]
 
 #: UI glyphs. Status glyphs live in :mod:`bloon.view.status`, since they are
@@ -54,7 +56,7 @@ GLYPHS: dict[str, str] = {
 }
 
 
-PAGE_CSS = """
+_AUTHORED_CSS = """
 :root{
 color-scheme:light dark;
 --bg:#fbfaf8;--bg-raised:#ffffff;--bg-doc:#fffef9;--border:#e6e3dd;
@@ -161,7 +163,11 @@ margin:0;font-size:13px;line-height:1.45}
 .tags{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0;padding:0;list-style:none;font-size:13px}
 .tags li{color:var(--text-muted)}
 .refs{margin:0;padding:0;list-style:none;font-size:13px}
-.refs li{display:flex;gap:6px;align-items:baseline;min-height:44px}
+/* Padding, not min-height. Baseline alignment puts items at the cross-start
+   edge, so a 14px row inside a 44px box sat 4px from the top with 26px of dead
+   space under it. Symmetric padding reaches the same 44px tap target with the
+   content actually centered in it. */
+.refs li{display:flex;gap:6px;align-items:baseline;padding:15px 0}
 /* flex:none is load-bearing. body sets overflow-wrap:anywhere, so a flex item
    allowed to shrink has a min-content width of one character: beside a long URL
    the type column collapsed and "url" rendered as three stacked letters. */
@@ -382,6 +388,21 @@ body{font-size:11pt}
 a{color:#000}
 }
 """
+
+
+def _strip_comments(css: str) -> str:
+    """Drop ``/* ... */`` before the stylesheet ships.
+
+    The rationale in this file is written for whoever changes it next, and that
+    is worth real space in the source. It is worth nothing in the payload, where
+    it was costing ~800 bytes on every page against a 20 KB budget. Nothing here
+    puts a comment marker inside a string or a ``content:`` value, so a plain
+    strip is sound; :func:`asset_bytes` measures what actually ships.
+    """
+    return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.S))
+
+
+PAGE_CSS = _strip_comments(_AUTHORED_CSS)
 
 
 #: Runs in ``<head>`` so a stored preference applies before first paint. A

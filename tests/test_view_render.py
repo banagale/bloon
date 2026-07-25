@@ -822,7 +822,20 @@ def test_page_references_no_external_resource():
 
 
 def test_inline_asset_budget_is_under_20kb():
-    assert asset_bytes() < 20 * 1024
+    # The message matters as much as the assertion. This number is not a
+    # preference about page weight: it is what made "self-contained" mean
+    # something, and it is why search is server-rendered rather than a palette
+    # filtering 7,601 tasks in the page. Someone who hits this ceiling should
+    # end up arguing with that reason, not quietly raising a constant until the
+    # test passes again.
+    assert asset_bytes() < 20 * 1024, (
+        f"Inline CSS+JS is {asset_bytes()} bytes, over the 20,480-byte budget.\n"
+        "That budget is load-bearing: it is what forced server-rendered search "
+        "instead of an in-page palette over the whole corpus, and it is the "
+        "reason a page is self-contained rather than merely small.\n"
+        "Buy the space by removing something, or raise the number deliberately "
+        "and record why the argument it won no longer applies."
+    )
     assert asset_bytes() == len((PAGE_CSS + PAGE_JS + THEME_BOOT_JS).encode("utf-8"))
 
 

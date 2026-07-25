@@ -89,6 +89,10 @@ MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 RECENT_LIMIT = 20
 SEARCH_LIMIT = 50
 
+#: Longest search term honored. Nothing useful is longer, and the value bounds
+#: both the scan pattern and the excerpt built for every result row.
+MAX_SEARCH_TERM = 128
+
 #: Bytes handed to the classifier for sniffing.
 SNIFF_BYTES = 4096
 
@@ -517,7 +521,11 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
         self._send_html(HTTPStatus.OK, html)
 
     def _search(self, query: str) -> None:
-        term = (query or "").strip()
+        # Search is the one route whose work is unbounded by the caller, and it
+        # runs inside the read snapshot: an uncapped term becomes a scan pattern
+        # and an excerpt on every one of SEARCH_LIMIT rows, all while holding
+        # SHARED against a database other machines write to.
+        term = (query or "").strip()[:MAX_SEARCH_TERM]
         if not term:
             return self._index()
         db_path = self.server.db_path
