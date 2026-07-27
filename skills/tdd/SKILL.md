@@ -194,38 +194,17 @@ For each `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy `[behavi
 6. **Refactor gate:** run the checklist, clean up if needed, commit cleanup separately, re-verify.
 7. **Coverage decision:** new/update behavioral bullets remain -> loop to step 1. All covered -> run **risk-review** (Role 6) once, then run the final verification and report.
 
-## Product guardrails (merged from commands/tdd.md)
+## Stack-specific guardrails
 
-These constraints are mandatory for any role that runs tests or quality gates in a Product (or sibling product) repo. They are merged from the single-agent `commands/tdd.md`.
+Test command scoping, test-path conventions, E2E policy, and lint/typecheck gates are
+stack-specific, and getting them wrong is expensive (a root `pnpm test` in a turbo monorepo spikes
+the machine into critical memory pressure).
 
-### Test command scoping (critical)
-
-- **NEVER run `pnpm test` from a repo root.** The product repos are turbo monorepos; a root `pnpm test` fans out across every workspace and spikes the machine into critical memory pressure. Passing a single file path to the root `pnpm test` does NOT scope it down.
-- **Always scope to ONE workspace**, using the narrowest of:
-  1. `pnpm --filter <package-name> test '<relative/path/to/file.test.ts>'`
-  2. From inside the app directory: `cd apps/<app> && pnpm test '<file>'` (add `--grep "<pattern>"` and cap workers where supported).
-- Always wrap file paths in quotes (e.g. `pnpm --filter @example/example-app test 'app/api/v1/[...path]/route.test.ts'`).
-- The red agent and green agent run only their narrow one-file command first; broaden only to the **named adjacent test files** touched by or covering the change — an explicit file list, recorded with file names and counts. **A workspace's full test script counts as full-suite regardless of workspace scoping and belongs to CI — never run it locally** (large workspaces run 300+ files / 15+ min, and overlapping a dev-DB migrate/seed produces unattributable failures).
-
-### Product test-path conventions
-
-Place new tests by layer (from `commands/tdd.md`). For `[behavioral:update]`, prefer the existing test file that already owns the contract over adding a new file:
-
-- tRPC integration: `app/api/trpc/routers/{domain}.integration.test.ts`
-- REST schema validation (OpenAPI endpoints): `tests/api-runtime-validation/{domain}.test.ts`
-- React component: `Component.test.tsx` alongside the component
-- Utility: `utils.test.ts` alongside the function
-
-The file inventory in the brief identifies the affected surface; map each behavioral bullet to the matching layer above.
-
-### E2E policy
-
-Do **not** author or modify E2E (Playwright) tests as part of this loop unless explicitly requested. The full E2E policy lives in `rules/e2e-testing.md`; load it before any E2E work. If a behavioral bullet appears to need E2E coverage, surface that to the user rather than silently writing an E2E test. A run that needs an E2E regression check uses the existing package script (e.g. `pnpm e2e`, `pnpm test:e2e`) only if one exists and only when asked.
-
-### Lint and typecheck gates
-
-- Before the reviewer commits, lint and typecheck must pass for the changed files. Use check-only commands matching CI: `pnpm turbo typecheck lint --filter=<app>`. Do NOT run `lint:fix` (it auto-fixes the whole app and rewrites unrelated files).
-- Never add lint/type/format suppression comments to make a gate pass. Fix the underlying code; if a suppression is genuinely required, get explicit user approval with the narrowest scope (`rules/code-quality.md`).
+- **pnpm / turbo monorepos** (the Product repos and siblings): read
+  `references/pnpm-turbo-stack.md` before the red agent runs. Mandatory for any role that runs
+  tests or quality gates there.
+- **Any other stack:** use the project's own test invocation and gates from its `AGENTS.md`. Do
+  not apply the pnpm conventions by analogy.
 
 ## Model plan (family model policy)
 
@@ -282,7 +261,7 @@ If invoked by `/execute`, return this as a compact structured summary (the paren
 2. **Never weaken a test to pass it.** The green agent escalates instead. The verifier and reviewer enforce that the test still proves the behavior for the right reason.
 3. **One behavior, one red test change, one red+green commit.** Refactor cleanups are separate commits.
 4. **Red is verified before green.** A red test that fails for the wrong reason never reaches the green agent.
-5. **Never run `pnpm test` from a repo root.** Scope to one workspace, narrowest file first.
+5. **Never run a full suite locally; it belongs to CI.** Run the narrowest command first and widen only to named adjacent files. In pnpm/turbo repos that specifically means never `pnpm test` from a repo root; see `references/pnpm-turbo-stack.md`.
 6. **Behavior list in, runnable red out.** `/tdd` consumes `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy `[behavioral]` plan bullets and writes or updates the runnable red tests at execute time (D1). It does not invent behaviors, broaden scope, or handle behavior-preserving refactors.
 7. **Standards are referenced, not duplicated.** `/test` + `rules/test-quality.md` own test quality; `verification-modes.md` owns the taxonomy; this skill owns the loop.
 8. **State passes via filesystem, not conversation.** Roles exchange staged changes, commits, and structured returns; no role reads another's reasoning (mirrors `/execute`).

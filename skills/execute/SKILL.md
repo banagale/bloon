@@ -52,7 +52,7 @@ Load the task state using `bloon show <id> --json`. The JSON includes a `phase` 
 
 `/execute` may be invoked with a **tracker issue id** (e.g. `PROJ-XXXX`, `PROJ-XXXX`, `PROJ-XXXX`) instead of a bloon task id. When the argument matches a `TEAM-NNNN` pattern rather than a bloon id, resolve it to a shadow before any phase routing:
 
-1. **Resolve the shadow:** `bloon search --ref linear:<ID>` (use `bloon search --ref`, NOT `bloon list --ref` — the `list` command has no `--ref` flag).
+1. **Resolve the shadow:** `bloon search --ref linear:<ID>`.
 2. **Shadow exists:** take the returned shadow id and continue normally — load it via `bloon show <shadow-id> --json` and proceed to Phase Routing as if that id had been passed.
 3. **No shadow exists:** invoke `/shadow <ID>` to create and enrich a shadow (Mode B: read the Linear issue read-only, author the brief, attach it `--primary`, derive a verification-mode-tagged `done_when`). `/shadow` returns a shadow id; continue with that id into Phase Routing.
 

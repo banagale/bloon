@@ -125,7 +125,7 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
    - In both modes, derive a kebab-case `<slug>` for the brief (from the issue id or a short problem summary, e.g. `proj-9017-logs-toolbar`, `metric-seed-crash`).
 3. **Author the brief - call `/tech-briefing`.** Hand it the resolved problem and (Mode B) the issue ref. `/tech-briefing` writes `/tmp/<slug>-briefing.md` with the seven sections plus the tagged `## Behavior list`, and returns the brief path and the `done_when`-ready bullet block. Do not author the brief inline; `/tech-briefing` owns it.
 4. **Conditional review gate (D2).** Apply the review-worthiness heuristic above. If review-worthy, run `/review-loop` on the brief and fold findings back in. If simple, skip and record that it was skipped.
-5. **Check for an existing shadow (Mode B), before creating one.** Run `bloon search --ref linear:PROJ-XXXX` (use `bloon search --ref`, NOT `bloon list --ref` — `list` has no `--ref` flag). If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it and ask whether to enrich or start fresh. See "Finding an existing shadow" for the full rule. (Mode A has no `--ref`, so this check is skipped.)
+5. **Check for an existing shadow (Mode B), before creating one.** Run `bloon search --ref linear:PROJ-XXXX`. If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it and ask whether to enrich or start fresh. (Mode A has no `--ref`, so this check is skipped.)
 6. **Create the bloon shadow.** Choose the project from the AGENTS routing table.
    - **Mode B:** `bloon add -p <project> "Shadow: PROJ-XXXX <short title>" --ref linear:PROJ-XXXX`
    - **Mode A:** `bloon add -p <project> "<short problem title>"`  (no `--ref`)
@@ -139,16 +139,6 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
    Only `[behavioral]` bullets are marked for `/tdd`; do not run `/tdd`.
 9. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
 10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the count of `[behavioral]` vs other-mode bullets, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
-
-## Finding an existing shadow
-
-Before creating a new shadow in Mode B, check whether one already exists for the issue:
-
-```bash
-bloon search --ref linear:PROJ-XXXX
-```
-
-Use `bloon search --ref`, **not** `bloon list --ref` (the `list` command has no `--ref` flag). If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it to the user and ask whether to enrich it or start fresh.
 
 ## Output budget
 
@@ -173,5 +163,4 @@ Do not dump the full brief or the full `done_when` inline; the shadow id, the br
 6. **`/shadow` does not run `/tdd`.** No code exists at shadow time. The tags are a plan; `/tdd` writes the red tests later, invoked by `/execute`.
 7. **Conditional review gate.** Run `/review-loop` on the brief only for complex/ambiguous/high-risk briefs; simple briefs skip it (D2).
 8. **Verify before returning.** `bloon attachment dump <task-id>` must confirm the primary brief and a non-empty tagged `done_when`.
-9. **Use `bloon search --ref` to find existing shadows**, never `bloon list --ref`. Do not create duplicate shadows for the same Linear issue.
-10. **Project routing follows the AGENTS table.** PRODUCT → `product`, architecture/tooling → `architecture`, ops/skills/scripts → `client`, historical product → `product`.
+9. **Project routing follows the AGENTS table.** PRODUCT → `product`, architecture/tooling → `architecture`, ops/skills/scripts → `client`, historical product → `product`.
