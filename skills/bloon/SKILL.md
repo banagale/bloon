@@ -1,6 +1,6 @@
 ---
 name: bloon
-description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, attachments, shadow tickets, linking to Linear/GitHub, or says "what should I work on", "add a task", "mark done", "attach file to issue", "link to PROJ-XXX", "bloon".
+description: Cross-project task management via Bloon CLI. Use when user asks about tasks, TODOs, work items, priorities, attachments, shadow tickets, linking to Linear/GitHub, or wants to read or open a task in the terminal or a browser. Triggers include "what should I work on", "add a task", "mark done", "attach file to issue", "link to PROJ-XXX", "open bl-XXX", "show me that issue", "read that ticket", "browse my tasks", "bloon".
 ---
 
 # Bloon Task Management
@@ -261,6 +261,9 @@ When a queue exists, `bloon done` advances within the queue. Otherwise, focus ad
 - "link to linear" / "connect to PROJ-XXX"
 - "make this a shadow of..."
 - "shadow ticket for [external issue]"
+- "open bl-xxx" / "open that issue" / "show me that ticket in a browser"
+- "let me read that" / "what's in bl-xxx"
+- "let me click around the issues" / "browse my tasks"
 
 ## Preconditions
 
@@ -485,11 +488,109 @@ bloon add "Task title" --priority high             # also valid
 - `bloon comments` → `bloon comment` (defaults to listing)
 - `bloon note` / `bloon notes` → `bloon comment`
 - `bloon roadmap` → `bloon tree` (with refs shown by default)
+- `bloon open` / `web` / `browse` / `preview` → `bloon view`
+- `bloon cat` → `bloon read`
+- `bloon serve` has no alias: starting a server is an explicit act
 
 **Complete example with project, priority, and note:**
 ```bash
 bloon add "Fix login button alignment" -p client --priority p1 --description "Noticed during QA review"
 ```
+
+## Reading a Task: read / view / serve
+
+`bloon show` is a terminal dump for machines. When a **human** wants to read a task,
+these are the surfaces. All three are read-only by construction (`mode=ro` plus
+`PRAGMA query_only=ON`), so none of them can touch the shared database.
+
+```bash
+bloon read bl-152              # rich terminal render: comments, criteria, primary attachment
+bloon read bl-152 --markdown   # the whole task as one document, pipeable
+bloon view bl-152              # self-contained HTML file, opened in the browser
+bloon view bl-152 --no-open    # write it, print the path
+bloon view bl-152 --link       # print a markdown link (see below)
+bloon serve                    # foreground server on 127.0.0.1, Ctrl-C to stop
+```
+
+**Targets are spoken, not just typed.** `latest`, `focus`, `parent`/`umbrella`, and
+`root` all resolve, so "open the one we just made" is `bloon view latest` and "open its
+umbrella" is `bloon view umbrella`. Do not make the user look up an ID you can resolve.
+
+**Which surface to reach for:**
+
+| The user says | Run |
+|---|---|
+| "show me bl-152", "what's in that ticket" | `bloon read bl-152` |
+| "open it", "open that in a browser", "let me look at it" | `bloon view bl-152` |
+| "I want to click around", "let me browse the issues" | `bloon serve`, then tell them the URL |
+| you need the whole task as context in your own reply | `bloon read bl-152 --markdown` |
+
+**`bloon serve` is foreground and must be started by the user.** It holds the terminal
+until Ctrl-C. Never background it, never leave one running after a task, and never write
+a wrapper that detaches it. If a live server would help, say so and let the user start
+it. `bloon view` needs no server at all and is the default answer.
+
+### Always link the task IDs you mention
+
+When a reply names a task, make it clickable rather than leaving the reader to retype an
+ID. `bloon view <id> --link` prints a markdown link whose destination is guaranteed to
+resolve:
+
+```bash
+$ bloon view bl-152 --link
+[bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
+```
+
+Paste that verbatim into your reply. The flag renders the artifact first, so the link
+resolves when clicked. Never hand-assemble the URL or guess the path: a link to a file
+that was never written is worse than a plain ID.
+
+It emits a file, not a server URL, even when a server is running. `bloon serve` is
+foreground and stops when its terminal does, so a served link is live but outlives
+nothing, and the link you are writing gets clicked later. `--link --served` opts into the
+live URL explicitly when you want it.
+
+Markdown link syntax is the right output here, verified rather than assumed: Claude Code
+renders `[bl-152](file:///…)` as a real OSC 8 terminal hyperlink, and cmd-click opens the
+page. Do not downgrade it to a bare URL on the theory that the label will not survive.
+
+**A `file:` link is a snapshot, and says so.** Clicked hours later from a scrolled-back
+transcript it shows the task as it was when written, not as it is. The page handles this
+itself: past 15 minutes old it opens with a banner giving its age and the refresh
+command, so a reader with scripting enabled is not silently misled. It cannot regenerate
+itself, because a `file:` page has no way to run a command. If the user wants a link that
+is current at the moment they click it, `bloon serve` plus `--link --served` is that, at
+the cost of dying with the server.
+
+Use it when the task is the subject of what you are saying: the task you just created,
+finished, or focused; a blocker you are reporting; the two or three tasks in a short
+list. Do not link every ID in a twenty-row table, and do not re-link the same task in
+every paragraph. One `--link` call per task, reused.
+
+### Reachability, so you can say what is true
+
+Inside a page, the parent, children, and directly-linked tasks are navigable, and bare
+task IDs appearing in comment bodies become links. The boundary differs by surface, and
+it is worth knowing before you promise a user they can click around:
+
+- **`bloon view`** materializes the task plus its parent, children, and linked tasks,
+  capped at 64 pages. Anything beyond that renders as inert grey text rather than a
+  broken link. The ancestor chain above the immediate parent is deliberately not
+  written, so clicking "up" repeatedly stops at the parent. `bloon view root` still
+  resolves and renders the topmost ancestor directly.
+- **`bloon serve`** has no boundary: every task is a URL, plus an index and search.
+
+### What it cannot do
+
+The viewer **cannot edit anything**. No inline field editing, no status changes, no
+commenting, no creating. Mutations stay on the CLI (`bloon edit`, `bloon comment`,
+`bloon done`). This is not a missing feature to work around: the database is shared
+between machines under single-writer discipline, and a second writer produces the
+Dropbox conflict copies described in `docs/conflict-reconciliation.md`.
+
+Artifacts land in `~/.local/state/bloon/view/` at mode 0600 because a page carries a
+whole task brief. They are regenerable, so `bloon view --cleanup` drops anything older
+than 14 days and `--cleanup --older-than 0` drops all of them.
 
 ## Core Commands
 

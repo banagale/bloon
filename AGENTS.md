@@ -12,6 +12,8 @@ Bloon is a CLI-first cross-project task manager. It provides a unified view of t
 - Tasks reference external docs, not replace them
 - No daemon, no sync complexity
 
+**"No daemon" is load-bearing, and the reading surface honors it.** `bloon read` and `bloon view` run and exit. `bloon serve` runs in the foreground until Ctrl-C. Nothing auto-starts in the background, nothing survives its invoking command, and there is no PID file, idle watchdog, or orphan reaping anywhere in the viewer. An earlier design proposed a detached auto-starting server and argued it "was not really a daemon"; two independent external reviews called that rationalization and they were right. If always-live task URLs are ever wanted, the intended path is launchd socket activation (the OS owns the socket and supervises the process), adopted as an explicit, documented amendment to this principle rather than smuggled in under a redefinition of the word.
+
 **CLI design principle: Be flexible on syntax, strict on semantics.**
 
 AI agents are the primary operators of bloon. The user expresses intent ("let's work on bl-73") and the AI invokes the appropriate commands. Users rarely run bloon directly.
@@ -141,7 +143,78 @@ bloon hooks check                    # Validate hook configuration
 bloon doctor                         # Health check: Python, source, skills, AI tools, project
 bloon doctor --json                  # Machine-readable; stable checks[].name keys for AI agents
 bloon doctor --strict                # Treat warnings as failures (exit 1 on any warning)
+
+# Reading a task (human-facing; read-only)
+bloon read <target>                  # Render task in the terminal (rich): comments,
+                                     # done_when, and the primary attachment inline
+bloon read <target> --markdown       # Emit the whole task as one markdown document
+                                     # (paste an entire task into an agent session)
+bloon view <target>                  # Render a self-contained HTML file and open it.
+                                     # No server. Works offline. Default reading surface.
+bloon view <target> --no-open        # Write the artifact, print the path, don't launch
+bloon view <target> --link           # Print [bl-152](...) to paste into a reply
+bloon serve                          # Foreground live server (Ctrl-C to stop), loopback only
 ```
+
+**Targets** for `read`/`view` accept more than an ID, because the common request is spoken
+rather than typed ("open the one we just made", "open its umbrella"):
+
+| Target | Resolves to |
+|---|---|
+| `bl-152` | that task (aliases resolved) |
+| `latest` | most recently created task in the cwd-detected project (`--global` widens) |
+| `focus` | the current focus task |
+| `umbrella` / `parent` | the immediate parent |
+| `root` | the topmost ancestor |
+
+**Alias policy for the reading surfaces** (recorded deliberately, not left implicit): `open`,
+`web`, `browse`, and `preview` all resolve to `view`; `cat` resolves to `read`. These are the
+verbs an agent reaches for when a user says "open it" or "show me that issue", and per the
+CLI design principle above the tool should match what AIs naturally expect rather than making
+them guess the one true spelling. `serve` gets no alias: starting a server is an explicit act
+and should be typed explicitly.
+
+**Make task IDs clickable when you mention them.** A reply that says "bl-152 is blocked by
+bl-149" gives the reader two IDs and a retyping job. `bloon view <id> --link` prints a
+markdown link whose destination is guaranteed to resolve, so paste that instead:
+
+```
+$ bloon view bl-152 --link
+[bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
+```
+
+`--link` always writes the artifact and emits a `file:` URI, and that choice is the point of
+it. `bloon serve` is foreground, so it stops when its terminal does, while a `--link` URL is
+written into a reply for someone to click later: a served link is live but outlives nothing.
+The file still opens tomorrow, and the page says how old it is. `--link --served` asks for
+the live URL explicitly, and probes that server for *this task* before emitting it, because a
+server running against a different database answers `/` and 404s the task. Terminals linkify a
+`file:` URI; they do not linkify a bare path, which is why `--print-url` (still a path, for
+shell composition) is the wrong thing to paste into prose.
+
+A `file:` link is a snapshot. Clicked hours later out of a scrolled-back transcript it
+shows the task as it was, not as it is, so past 15 minutes old the page opens with a
+banner giving its age and the refresh command. It cannot regenerate itself: a `file:`
+page has no way to run a command, and the page does not pretend otherwise. Clicking the
+command copies it, which is the honest version of a refresh button. Links that stay
+current are what `bloon serve` is for.
+
+These commands are **read-only by construction**: every database connection is opened with
+SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
+scoping preference, because the database is shared between machines under a single-writer
+discipline (see `docs/conflict-reconciliation.md`).
+
+`bloon view` writes its artifact to `~/.local/state/bloon/view/<task-id>.html` (mode `0600`
+in a `0700` directory, `XDG_STATE_HOME` honored), not `/tmp`, because a page carries a whole
+task brief. The filename is deterministic per task, so a path printed earlier still opens
+that task. Artifacts are regenerable and carry no state of their own, so retention is blunt:
+`bloon view --cleanup` drops anything older than 14 days and `--older-than 0` drops all of
+them.
+
+Task content is untrusted input: comments and attachments are agent-authored and may contain
+text ingested from the web. All markdown renders with raw HTML escaped, links pass a
+scheme allowlist, and attachments are classified by *safety* rather than by MIME guess, so
+HTML and SVG attachments are always downloads and never render inline.
 
 ## Execution Skill (/execute)
 
