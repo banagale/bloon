@@ -11,6 +11,7 @@ from bloon.cli import main
 from bloon.cli.projects import check_hooks_installed
 from bloon.config import get_project_for_linear_team
 from bloon.db import (
+    SCHEMA_VERSION,
     add_attachment_from_bytes,
     add_comment,
     add_event,
@@ -1039,7 +1040,7 @@ def test_update_task_id_updates_new_tables():
         assert links[0]["source_task_id"] == "te-100"
 
 
-def test_fresh_install_schema_v16():
+def test_fresh_install_schema_current():
     """Test that fresh install creates all current schema tables correctly."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -1049,7 +1050,7 @@ def test_fresh_install_schema_v16():
         # Check schema version
         cursor = conn.execute("SELECT version FROM schema_version")
         version = cursor.fetchone()["version"]
-        assert version == 19
+        assert version == SCHEMA_VERSION
 
         # Check all tables exist
         cursor = conn.execute(

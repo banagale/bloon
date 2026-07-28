@@ -3,13 +3,14 @@
 import logging
 import os
 import sqlite3
+import uuid as uuid_module
 import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,31 @@ ANNOTATION_EVENT_TYPES = {
 # All known event types
 KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
 
+# Push selection is `updated_at > watermark`, so updated_at has to be true for
+# every write path, not just the well-behaved ones. It was not: merge_conflicts
+# copies a source row's old updated_at verbatim, its status-rollback repair and
+# move_task update rows without touching it at all. Those edits would be
+# invisible to sync forever. Enforcing the stamp in the database rather than in
+# each caller is what lets the dirty-tracking table go away instead of being
+# replaced by an equally forgettable bookkeeping call.
+#
+# The WHEN clause leaves an explicitly-supplied updated_at alone, so a pull can
+# still apply the remote row's timestamp. Format matches datetime.now()
+# .isoformat() (local, 'T' separator) because these values are compared as
+# strings; SQLite's CURRENT_TIMESTAMP would be UTC and space-separated, and
+# would sort inconsistently against every other row.
+UPDATED_AT_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS trg_tasks_updated_at
+AFTER UPDATE ON tasks
+FOR EACH ROW
+WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+    UPDATE tasks
+       SET updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime')
+     WHERE id = NEW.id;
+END;
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
@@ -72,6 +98,7 @@ CREATE TABLE IF NOT EXISTS projects (
 
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
+    uuid TEXT UNIQUE,
     title TEXT NOT NULL,
     project TEXT NOT NULL,
     status TEXT DEFAULT 'open',
@@ -316,6 +343,7 @@ def init_db(conn: sqlite3.Connection) -> None:
     if row is None:
         # Fresh database - run full schema
         conn.executescript(SCHEMA)
+        conn.executescript(UPDATED_AT_TRIGGER)
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
     else:
         # Existing database - run migrations first, then idempotent schema parts
@@ -658,6 +686,47 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 "ADD COLUMN compression TEXT NOT NULL DEFAULT 'none'"
             )
         conn.execute("UPDATE schema_version SET version = 19")
+
+    # Migration to v20: immutable per-task UUID, used as the cloud sync key.
+    #
+    # Friendly IDs are minted from projects.next_seq under the SQLite writer
+    # lock, which is per-file and therefore per-machine. Two machines working
+    # offline mint the same friendly ID for unrelated tasks, and Valt upserts
+    # by sync key with last-writer-wins, so one silently destroys the other.
+    # The UUID is the sync identity; the friendly ID stays a display label.
+    if current_version < 20:
+        cursor = conn.execute("PRAGMA table_info(tasks)")
+        columns = {row[1] for row in cursor.fetchall()}
+        if "uuid" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN uuid TEXT")
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE uuid IS NULL OR uuid = ''"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE tasks SET uuid = ? WHERE id = ?",
+                (str(uuid_module.uuid4()), row[0]),
+            )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_uuid ON tasks(uuid)"
+        )
+        # cloud_dirty is retired. Nothing ever wrote to it: _mark_dirty() had
+        # no callers, so push silently skipped closed tasks, pull silently
+        # overwrote local edits without logging a conflict, and pull --full
+        # deleted local-only tasks its dirty-orphan guard was meant to save.
+        # Push selection now derives from updated_at, which the ordinary write
+        # path already maintains, so there is no separate call to forget.
+        conn.execute("DROP TABLE IF EXISTS cloud_dirty")
+        conn.execute("UPDATE schema_version SET version = 20")
+
+    # Deliberately outside the version gate. The trigger is a standing
+    # invariant, not a one-time step, and CREATE TRIGGER IF NOT EXISTS is
+    # idempotent. Gating it means a database that reached this version from an
+    # intermediate build without the trigger can never acquire it: the gate is
+    # already satisfied, so the migration is skipped forever and push silently
+    # stops seeing edits from write paths that forget updated_at. Running it
+    # every time also self-heals such a database on the next command.
+    conn.executescript(UPDATED_AT_TRIGGER)
 
     conn.commit()
 
@@ -1017,17 +1086,21 @@ def _insert_task_row(
     expectations_json = json_module.dumps(expectations) if expectations else None
     started_at = now if status == "in_progress" else None
 
+    # Minted here, inside the caller's BEGIN IMMEDIATE, and never rewritten.
+    # This is the identity Valt syncs on; the friendly id is a display label.
+    task_uuid = str(uuid_module.uuid4())
+
     conn.execute(
         """
         INSERT INTO tasks (
-            id, title, project, status, priority, due, defer, owner, tags,
+            id, uuid, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations, created_at, updated_at, started_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            id, title, project, status, priority, due, defer, owner, tags,
+            id, task_uuid, title, project, status, priority, due, defer, owner, tags,
             blocked_by, parent_id, description, done_when, session_id, session_source,
             created_in_session, expectations_json, now, now, started_at,
         ),

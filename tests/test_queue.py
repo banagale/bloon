@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    SCHEMA_VERSION,
     create_project,
     create_task,
     get_connection,
@@ -1003,7 +1004,7 @@ class TestQueueWorktreeScoping:
             cursor = conn.execute(
                 "SELECT version FROM schema_version"
             )
-            assert cursor.fetchone()["version"] == 19
+            assert cursor.fetchone()["version"] == SCHEMA_VERSION
 
 
 class TestGetWorktreeFromCwd:

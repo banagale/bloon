@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    SCHEMA_VERSION,
     add_activity,
     add_work_log,
     create_project,
@@ -490,7 +491,7 @@ def test_schema_migration_v9():
 
         # Verify schema version is 17 (migration continues to latest)
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 19
+        assert cursor.fetchone()["version"] == SCHEMA_VERSION
 
 
 def test_fresh_install_schema_v11():
@@ -501,7 +502,7 @@ def test_fresh_install_schema_v11():
         init_db(conn)
 
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 19
+        assert cursor.fetchone()["version"] == SCHEMA_VERSION
 
         # Verify tables exist
         cursor = conn.execute(
@@ -1132,7 +1133,7 @@ def test_schema_migration_v10_to_v11():
 
         # Verify schema version is latest
         cursor = conn.execute("SELECT version FROM schema_version")
-        assert cursor.fetchone()["version"] == 19
+        assert cursor.fetchone()["version"] == SCHEMA_VERSION
 
 
 # =============================================================================
