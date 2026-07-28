@@ -635,6 +635,11 @@ def pull(full: bool, dry_run: bool):
     if not entries:
         console.print("[dim]No new changes.[/dim]")
         _set_cloud_state(conn, "sync_cursor", str(final_cursor))
+        # Also on the nothing-to-do path: a machine already level with the
+        # remote is just as bootstrapped as one that applied entries, and
+        # skipping this leaves the push guard shut for exactly the machines
+        # that are already in sync.
+        _set_cloud_state(conn, "bootstrapped", "true")
         return
 
     if dry_run:
