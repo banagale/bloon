@@ -479,8 +479,17 @@ def _merge_tasks(
     cols = ", ".join(TASKS_COLUMNS)
     sql = f"INSERT OR IGNORE INTO tasks ({cols}) VALUES ({placeholders})"
 
+    # A recovered row carries the source DB's updated_at, which is older than
+    # this machine's push watermark, so cloud sync would never select it and
+    # the recovery would stay local forever. Stamp it as changed now. The
+    # AFTER UPDATE trigger cannot do this: an INSERT is not an update, and
+    # stamping every insert would clobber the timestamps a pull must preserve.
+    merged_at = datetime.now().isoformat()
     for task in tasks:
-        values = [task.get(col) for col in TASKS_COLUMNS]
+        values = [
+            merged_at if col == "updated_at" else task.get(col)
+            for col in TASKS_COLUMNS
+        ]
         cursor = canonical_conn.execute(sql, values)
         if cursor.rowcount > 0:
             inserted += 1

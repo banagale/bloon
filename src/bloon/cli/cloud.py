@@ -109,11 +109,6 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS cloud_dirty (
-            task_id TEXT PRIMARY KEY,
-            dirtied_at TEXT DEFAULT (datetime('now')),
-            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
-        );
         CREATE TABLE IF NOT EXISTS cloud_conflicts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id TEXT NOT NULL,
@@ -123,7 +118,8 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             resolution TEXT DEFAULT 'server_wins'
         );
         CREATE TABLE IF NOT EXISTS cloud_deletes (
-            task_id TEXT PRIMARY KEY,
+            task_uuid TEXT PRIMARY KEY,
+            task_id TEXT,
             deleted_at TEXT DEFAULT (datetime('now')),
             snapshot TEXT
         );
@@ -149,33 +145,37 @@ def _set_cloud_state(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
-def _is_dirty(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Check if a task has unpushed local changes."""
+def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Whether a task changed locally since the last successful push.
+
+    Derived from updated_at, which every write path already maintains. The
+    previous design kept a cloud_dirty table that nothing ever wrote to, so
+    this check silently returned False forever and took conflict detection
+    and pull --full's orphan guard down with it.
+    """
+    watermark = _get_cloud_state(conn, "push_watermark")
+    if not watermark:
+        return True
     row = conn.execute(
-        "SELECT 1 FROM cloud_dirty WHERE task_id = ?", (task_id,)
+        "SELECT 1 FROM tasks WHERE id = ? AND updated_at > ?",
+        (task_id, watermark),
     ).fetchone()
     return row is not None
 
 
-def _mark_dirty(conn: sqlite3.Connection, task_id: str) -> None:
-    """Mark a task as having unpushed local changes."""
-    conn.execute(
-        "INSERT OR REPLACE INTO cloud_dirty (task_id) VALUES (?)",
-        (task_id,),
-    )
-    conn.commit()
+def _remote_is_newer(local_row, remote: dict) -> bool:
+    """Whether the remote payload is strictly newer than the local row.
 
-
-def _clear_dirty(conn: sqlite3.Connection, task_ids: list[str]) -> None:
-    """Clear dirty flags for successfully pushed tasks."""
-    if not task_ids:
-        return
-    placeholders = ",".join("?" for _ in task_ids)
-    conn.execute(
-        f"DELETE FROM cloud_dirty WHERE task_id IN ({placeholders})",
-        task_ids,
-    )
-    conn.commit()
+    Compared as ISO strings, which sort chronologically. When either timestamp
+    is missing or unreadable this returns True so the row is still applied and,
+    if it also changed locally, recorded as a conflict. Failing toward "apply
+    and log" keeps the ambiguous case visible instead of dropping it.
+    """
+    local_updated = str(local_row["updated_at"] or "")
+    remote_updated = str(remote.get("updated_at") or "")
+    if not local_updated or not remote_updated:
+        return True
+    return remote_updated > local_updated
 
 
 def _log_conflict(
@@ -198,30 +198,42 @@ def _log_conflict(
 
 
 def _journal_delete(
-    conn: sqlite3.Connection, task_id: str, snapshot: dict | None = None
+    conn: sqlite3.Connection,
+    task_uuid: str,
+    task_id: str,
+    snapshot: dict | None = None,
 ) -> None:
-    """Record a task deletion in the delete journal for sync."""
+    """Record a task deletion in the delete journal for sync.
+
+    Keyed by UUID because that is what the remote matches on; the friendly id
+    is kept only so the journal is legible to a human.
+    """
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_deletes (task_id, snapshot) VALUES (?, ?)",
-        (task_id, json.dumps(snapshot, default=str) if snapshot else None),
+        "INSERT OR REPLACE INTO cloud_deletes (task_uuid, task_id, snapshot)"
+        " VALUES (?, ?, ?)",
+        (
+            task_uuid,
+            task_id,
+            json.dumps(snapshot, default=str) if snapshot else None,
+        ),
     )
     conn.commit()
 
 
 def _get_pending_deletes(conn: sqlite3.Connection) -> list[str]:
-    """Get task IDs pending deletion sync."""
-    rows = conn.execute("SELECT task_id FROM cloud_deletes").fetchall()
-    return [r["task_id"] for r in rows]
+    """UUIDs of tasks pending deletion sync."""
+    rows = conn.execute("SELECT task_uuid FROM cloud_deletes").fetchall()
+    return [r["task_uuid"] for r in rows]
 
 
-def _clear_deletes(conn: sqlite3.Connection, task_ids: list[str]) -> None:
-    """Clear delete journal entries after successful push."""
-    if not task_ids:
+def _clear_deletes(conn: sqlite3.Connection, task_uuids: list[str]) -> None:
+    """Clear delete journal entries (by UUID) after a successful push."""
+    if not task_uuids:
         return
-    placeholders = ",".join("?" for _ in task_ids)
+    placeholders = ",".join("?" for _ in task_uuids)
     conn.execute(
-        f"DELETE FROM cloud_deletes WHERE task_id IN ({placeholders})",
-        task_ids,
+        f"DELETE FROM cloud_deletes WHERE task_uuid IN ({placeholders})",
+        task_uuids,
     )
     conn.commit()
 
@@ -243,14 +255,23 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     is_deleted is reserved for true hard deletes only.
     Comments are excluded from sync content for v1 because comment IDs
     are local autoincrement integers that collide across devices.
+
+    source_id is the task UUID, never the friendly id. Friendly ids come from
+    a per-project counter guarded by the SQLite writer lock, which is per-file
+    and so per-machine: two machines offline mint the same id for unrelated
+    tasks, and Valt upserts by source_id last-writer-wins. Keying on the UUID
+    is what stops one machine's task silently overwriting the other's.
     """
     task_dict = task_to_dict(task)
+    task_uuid = task["uuid"]
+    task_dict["uuid"] = task_uuid
     content = json.dumps(task_dict, default=str)
 
     metadata = {
         "project": task["project"],
         "status": task["status"],
         "priority": task["priority"],
+        "friendly_id": task["id"],
     }
     if task.get("parent_id"):
         metadata["parent_id"] = task["parent_id"]
@@ -258,7 +279,7 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     return {
         "producer": PRODUCER,
         "kind": KIND,
-        "source_id": task["id"],
+        "source_id": task_uuid,
         "schema_version": SCHEMA_VERSION,
         "content": content,
         "metadata": metadata,
@@ -339,6 +360,10 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     conn = get_db()
     _ensure_cloud_tables(conn)
 
+    # Recorded before selection so a concurrent edit cannot slip between the
+    # query and the completion stamp. See where it is committed below.
+    push_started_at = datetime.now().isoformat()
+
     has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
 
     if not has_bootstrapped:
@@ -353,9 +378,9 @@ def push(project: str | None, push_all: bool, dry_run: bool):
                 )
             if probe.entries:
                 error_console.print(
-                    "[yellow]Remote already has bloon data. "
-                    "Run 'bloon cloud pull --full' first to avoid "
-                    "overwriting newer remote data.[/yellow]"
+                    "[yellow]Remote already has bloon data. Run "
+                    "'bloon cloud pull' first so this machine adopts it "
+                    "before pushing.[/yellow]"
                 )
                 raise SystemExit(1)
         except SystemExit:
@@ -379,20 +404,22 @@ def push(project: str | None, push_all: bool, dry_run: bool):
             conn, project=project, include_done=True, include_archived=True
         )
     else:
-        # Normal push: open/in-progress tasks + dirty tasks
-        tasks = list_tasks(conn, project=project)
-        # Add done/archived tasks that are in the dirty set
-        dirty_ids = {
-            r["task_id"]
-            for r in conn.execute("SELECT task_id FROM cloud_dirty").fetchall()
-        }
-        if dirty_ids:
-            existing_ids = {t["id"] for t in tasks}
-            for did in dirty_ids:
-                if did not in existing_ids:
-                    t = get_task(conn, did)
-                    if t and (not project or t["project"] == project):
-                        tasks.append(t)
+        # Everything touched since the last successful push, whatever its
+        # status. Selecting only open tasks (the old behaviour) meant closing
+        # a task never reached Valt, because a done task drops out of
+        # list_tasks() and the dirty set that was supposed to carry it was
+        # never populated.
+        watermark = _get_cloud_state(conn, "push_watermark")
+        if watermark:
+            rows = conn.execute(
+                "SELECT * FROM tasks WHERE updated_at > ? ORDER BY updated_at",
+                (watermark,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM tasks").fetchall()
+        tasks = [
+            r for r in rows if not project or r["project"] == project
+        ]
 
     if not tasks:
         console.print("[dim]No tasks to push.[/dim]")
@@ -404,9 +431,8 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     delete_set = set(pending_deletes)
 
     # Exclude deleted tasks from regular entries
-    tasks = [t for t in tasks if t["id"] not in delete_set]
+    tasks = [t for t in tasks if t["uuid"] not in delete_set]
     entries = [_task_to_entry(dict(t), conn) for t in tasks]
-    pushed_ids = [t["id"] for t in tasks]
     delete_entries = [
         {
             "producer": PRODUCER,
@@ -456,8 +482,14 @@ def push(project: str | None, push_all: bool, dry_run: bool):
                 total_skipped += result.skipped
                 total_deleted += result.deleted
 
-        _clear_dirty(conn, pushed_ids)
         _clear_deletes(conn, pending_deletes)
+        # Two separate facts, deliberately not one key: last_push_at is when a
+        # push last ran (for humans), push_watermark is what the next push
+        # selects against. The watermark is the time recorded BEFORE selection,
+        # never wall-clock-now on completion: a large push is many round trips,
+        # and anything edited while it ran would otherwise land before the
+        # completion stamp and never be selected again.
+        _set_cloud_state(conn, "push_watermark", push_started_at)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         if not has_bootstrapped:
             _set_cloud_state(conn, "bootstrapped", "true")
@@ -497,8 +529,20 @@ def pull(full: bool, dry_run: bool):
     --full rebuilds local state: pulls everything from cursor=0 and removes
     local tasks that are absent from the remote.
     """
+    if full and os.environ.get("BLOON_ALLOW_FULL_PULL") != "1":
+        error_console.print(
+            "[red]'pull --full' deletes every local task absent from the "
+            "remote. Its guard for locally-changed tasks was inert until "
+            "schema v20, so this has been unsafe. Take a backup, then set "
+            "BLOON_ALLOW_FULL_PULL=1 to proceed.[/red]"
+        )
+        raise SystemExit(1)
+
     conn = get_db()
     _ensure_cloud_tables(conn)
+    # Python's sqlite3 leaves foreign keys OFF, so the ON DELETE CASCADE on
+    # child rows does not fire unless it is turned on for this connection.
+    conn.execute("PRAGMA foreign_keys = ON")
 
     cursor = 0
     if not full:
@@ -520,7 +564,8 @@ def pull(full: bool, dry_run: bool):
         if isinstance(e, ValtStaleCursorError):
             error_console.print(
                 "[yellow]Cursor is stale. "
-                "Run 'bloon cloud pull --full' to resync.[/yellow]"
+                "Re-sync with 'bloon cloud pull --full' (destructive; "
+                "see its warning).[/yellow]"
             )
             raise SystemExit(1)
         error_console.print(f"[red]Pull failed: {e}[/red]")
@@ -548,16 +593,23 @@ def pull(full: bool, dry_run: bool):
     deleted = 0
     skipped = 0
     conflicts = 0
-    remote_ids: set[str] = set()
+    remote_uuids: set[str] = set()
 
     for entry in entries:
-        task_id = entry.source_id
-        remote_ids.add(task_id)
+        # source_id is a UUID. Resolve identity by UUID only: the friendly id
+        # carried in the payload belongs to the machine that wrote it and may
+        # already name a different task here.
+        task_uuid = entry.source_id
+        remote_uuids.add(task_uuid)
+        local = conn.execute(
+            "SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)
+        ).fetchone()
 
         if entry.is_deleted:
-            existing = get_task(conn, task_id)
-            if existing:
-                conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+            if local:
+                conn.execute(
+                    "DELETE FROM tasks WHERE uuid = ?", (task_uuid,)
+                )
                 conn.commit()
                 deleted += 1
             continue
@@ -567,41 +619,45 @@ def pull(full: bool, dry_run: bool):
             skipped += 1
             continue
 
-        existing = get_task(conn, task_id)
-
-        if existing:
-            # Conflict: task is dirty locally AND changed remotely
-            if _is_dirty(conn, task_id):
+        if local:
+            task_id = local["id"]
+            # A remote row older than ours is not an update. Applying it
+            # anyway (the previous behaviour: remote always won, regardless of
+            # age) also rewrote updated_at backwards, after which the row read
+            # as unchanged and was never pushed again. That silently discarded
+            # the newer local edit.
+            if not _remote_is_newer(local, task_dict):
+                skipped += 1
+                continue
+            if _has_local_changes(conn, task_id):
                 conflicts += 1
-                # Log the conflict before overwriting
-                _log_conflict(conn, task_id, dict(existing), task_dict)
+                _log_conflict(conn, task_id, dict(local), task_dict)
                 error_console.print(
                     f"[yellow]Conflict on {task_id}: "
-                    f"server version wins (local saved to conflicts)[/yellow]"
+                    f"server version wins (local saved to conflicts, "
+                    f"see 'bloon cloud conflicts')[/yellow]"
                 )
-
             _apply_remote_task(conn, task_id, task_dict)
-            # Clear dirty flag since we accepted the remote version
-            _clear_dirty(conn, [task_id])
+            applied += 1
+        elif _insert_remote_task(conn, task_dict, task_uuid):
             applied += 1
         else:
-            _insert_remote_task(conn, task_dict)
-            applied += 1
+            skipped += 1
 
-    # Full rebuild: remove local tasks absent from remote
-    # Dirty local-only tasks are preserved to conflict storage first
-    if full and remote_ids:
-        local_rows = conn.execute(
-            "SELECT * FROM tasks"
-        ).fetchall()
-        local_ids = {r["id"] for r in local_rows}
-        orphans = local_ids - remote_ids
+    # Full rebuild: remove local tasks absent from remote. Locally-changed
+    # orphans are preserved to the conflict log first. This guard was inert
+    # under the old design because it keyed off a table nothing wrote to, so
+    # --full would have deleted every local-only task without a trace.
+    if full and remote_uuids:
+        local_rows = conn.execute("SELECT * FROM tasks").fetchall()
+        orphans = [
+            r["id"] for r in local_rows if r["uuid"] not in remote_uuids
+        ]
         if orphans:
-            # Preserve dirty orphans to conflict log before deletion
-            dirty_orphans = [
-                oid for oid in orphans if _is_dirty(conn, oid)
+            changed_orphans = [
+                oid for oid in orphans if _has_local_changes(conn, oid)
             ]
-            for oid in dirty_orphans:
+            for oid in changed_orphans:
                 task = get_task(conn, oid)
                 if task:
                     _log_conflict(
@@ -609,7 +665,7 @@ def pull(full: bool, dry_run: bool):
                         {"_reason": "local-only task removed by --full"},
                     )
                     error_console.print(
-                        f"[yellow]Preserving dirty local task "
+                        f"[yellow]Preserving locally-changed task "
                         f"{oid} to conflict log[/yellow]"
                     )
 
@@ -619,13 +675,13 @@ def pull(full: bool, dry_run: bool):
                 list(orphans),
             )
             conn.commit()
-            safe = len(orphans) - len(dirty_orphans)
+            safe = len(orphans) - len(changed_orphans)
             msg_parts = []
             if safe:
-                msg_parts.append(f"{safe} clean")
-            if dirty_orphans:
+                msg_parts.append(f"{safe} unchanged")
+            if changed_orphans:
                 msg_parts.append(
-                    f"{len(dirty_orphans)} dirty (saved to conflicts)"
+                    f"{len(changed_orphans)} changed (saved to conflicts)"
                 )
             console.print(
                 f"[dim]Removed {len(orphans)} local-only tasks: "
@@ -683,16 +739,46 @@ def _apply_remote_task(
     conn.commit()
 
 
-def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
-    """Insert a new task from remote data."""
+def _insert_remote_task(
+    conn: sqlite3.Connection, task_dict: dict, task_uuid: str
+) -> bool:
+    """Insert a task arriving from a remote machine. Returns True if inserted.
+
+    The incoming friendly id is kept as-is. It is tempting to remint it locally
+    when it is already taken, but parent_id, blocked_by and free-text bodies all
+    reference friendly ids: renaming the task here would leave those pointing at
+    whatever happens to hold that id locally, which is a real but unrelated task.
+    That fails open, producing a plausible wrong edge rather than an error.
+
+    Machines are therefore given disjoint friendly-id ranges so an imported id
+    cannot collide. If one does anyway, that invariant is broken and the right
+    response is to refuse the row loudly, not to paper over it.
+    """
+    incoming_id = task_dict["id"]
+    taken = conn.execute(
+        "SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)
+    ).fetchone()
+    if taken and taken["uuid"] != task_uuid:
+        error_console.print(
+            f"[red]Refusing {incoming_id}: that id already names a different "
+            f"task here (local uuid {taken['uuid']}, incoming {task_uuid}). "
+            f"The machines' id ranges have overlapped; reconcile before "
+            f"syncing further.[/red]"
+        )
+        return False
+
     conn.execute(
         """INSERT OR IGNORE INTO tasks
-           (id, title, project, status, priority, due, defer, owner,
+           (id, uuid, title, project, status, priority, due, defer, owner,
             tags, blocked_by, parent_id, description, done_when,
-            created_in_session, created_at, updated_at, completed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            session_id, session_source, state_reason, expectations,
+            created_in_session, created_at, updated_at, completed_at,
+            started_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?)""",
         (
-            task_dict["id"],
+            incoming_id,
+            task_uuid,
             task_dict["title"],
             task_dict["project"],
             task_dict.get("status", "open"),
@@ -700,11 +786,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
             task_dict.get("due"),
             task_dict.get("defer"),
             task_dict.get("owner"),
-            (
-                ",".join(task_dict["tags"])
-                if task_dict.get("tags")
-                else None
-            ),
+            ",".join(task_dict["tags"]) if task_dict.get("tags") else None,
             (
                 ",".join(task_dict["blocked_by"])
                 if task_dict.get("blocked_by")
@@ -713,13 +795,23 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict) -> None:
             task_dict.get("parent_id"),
             task_dict.get("description"),
             task_dict.get("done_when"),
+            task_dict.get("session_id"),
+            task_dict.get("session_source"),
+            task_dict.get("state_reason"),
+            (
+                json.dumps(task_dict["expectations"])
+                if isinstance(task_dict.get("expectations"), (dict, list))
+                else task_dict.get("expectations")
+            ),
             task_dict.get("created_in_session"),
             task_dict.get("created_at", datetime.now().isoformat()),
             task_dict.get("updated_at", datetime.now().isoformat()),
             task_dict.get("completed_at"),
+            task_dict.get("started_at"),
         ),
     )
     conn.commit()
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -748,9 +840,14 @@ def status():
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
     ).fetchone()["cnt"]
 
-    dirty_count = conn.execute(
-        "SELECT COUNT(*) as cnt FROM cloud_dirty"
-    ).fetchone()["cnt"]
+    watermark = _get_cloud_state(conn, "push_watermark")
+    if watermark:
+        pending_count = conn.execute(
+            "SELECT COUNT(*) as cnt FROM tasks WHERE updated_at > ?",
+            (watermark,),
+        ).fetchone()["cnt"]
+    else:
+        pending_count = local_count
 
     conflict_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM cloud_conflicts"
@@ -765,7 +862,7 @@ def status():
     table.add_row("Last Push", last_push)
     table.add_row("Last Pull", last_pull)
     table.add_row("Local Tasks", str(local_count))
-    table.add_row("Dirty (unpushed)", str(dirty_count))
+    table.add_row("Pending (unpushed)", str(pending_count))
     table.add_row("Conflicts Logged", str(conflict_count))
 
     console.print(table)
@@ -800,9 +897,9 @@ def status():
                 f"\n[yellow]Behind by {behind} change(s). "
                 f"Run 'bloon cloud pull' to sync.[/yellow]"
             )
-        elif dirty_count > 0:
+        elif pending_count > 0:
             console.print(
-                f"\n[yellow]{dirty_count} unpushed change(s). "
+                f"\n[yellow]{pending_count} unpushed change(s). "
                 f"Run 'bloon cloud push' to sync.[/yellow]"
             )
         else:
@@ -810,3 +907,59 @@ def status():
 
     except Exception as e:
         error_console.print(f"\n[dim]Could not reach remote: {e}[/dim]")
+
+
+# ---------------------------------------------------------------------------
+# bloon cloud conflicts
+# ---------------------------------------------------------------------------
+
+
+@cloud.command()
+@click.option("-n", "--limit", default=20, help="How many to show")
+@click.option("--full", "show_full", is_flag=True, help="Show both snapshots")
+def conflicts(limit: int, show_full: bool):
+    """Show conflicts where a remote version overwrote a local edit."""
+    conn = get_db()
+    _ensure_cloud_tables(conn)
+
+    rows = conn.execute(
+        "SELECT * FROM cloud_conflicts ORDER BY resolved_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    if not rows:
+        console.print("[dim]No conflicts recorded.[/dim]")
+        return
+
+    total = conn.execute(
+        "SELECT COUNT(*) as cnt FROM cloud_conflicts"
+    ).fetchone()["cnt"]
+
+    table = Table(title=f"Sync Conflicts (showing {len(rows)} of {total})")
+    table.add_column("Task", style="bold")
+    table.add_column("When")
+    table.add_column("Resolution")
+    table.add_column("Local title that was overwritten")
+    for r in rows:
+        try:
+            local = json.loads(r["local_snapshot"])
+        except (json.JSONDecodeError, TypeError):
+            local = {}
+        table.add_row(
+            r["task_id"],
+            str(r["resolved_at"]),
+            r["resolution"] or "server_wins",
+            str(local.get("title", "?"))[:60],
+        )
+    console.print(table)
+
+    if show_full:
+        for r in rows:
+            console.print(f"\n[bold]{r['task_id']}[/bold] @ {r['resolved_at']}")
+            console.print("[dim]local:[/dim]")
+            console.print(r["local_snapshot"])
+            console.print("[dim]remote (applied):[/dim]")
+            console.print(r["remote_snapshot"])
+    else:
+        console.print(
+            "\n[dim]Use --full to see the overwritten local versions.[/dim]"
+        )
