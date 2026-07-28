@@ -717,8 +717,16 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         # Push selection now derives from updated_at, which the ordinary write
         # path already maintains, so there is no separate call to forget.
         conn.execute("DROP TABLE IF EXISTS cloud_dirty")
-        conn.executescript(UPDATED_AT_TRIGGER)
         conn.execute("UPDATE schema_version SET version = 20")
+
+    # Deliberately outside the version gate. The trigger is a standing
+    # invariant, not a one-time step, and CREATE TRIGGER IF NOT EXISTS is
+    # idempotent. Gating it means a database that reached this version from an
+    # intermediate build without the trigger can never acquire it: the gate is
+    # already satisfied, so the migration is skipped forever and push silently
+    # stops seeing edits from write paths that forget updated_at. Running it
+    # every time also self-heals such a database on the next command.
+    conn.executescript(UPDATED_AT_TRIGGER)
 
     conn.commit()
 
