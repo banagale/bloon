@@ -699,14 +699,6 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         columns = {row[1] for row in cursor.fetchall()}
         if "uuid" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN uuid TEXT")
-        rows = conn.execute(
-            "SELECT id FROM tasks WHERE uuid IS NULL OR uuid = ''"
-        ).fetchall()
-        for row in rows:
-            conn.execute(
-                "UPDATE tasks SET uuid = ? WHERE id = ?",
-                (str(uuid_module.uuid4()), row[0]),
-            )
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_uuid ON tasks(uuid)"
         )
@@ -718,6 +710,22 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         # path already maintains, so there is no separate call to forget.
         conn.execute("DROP TABLE IF EXISTS cloud_dirty")
         conn.execute("UPDATE schema_version SET version = 20")
+
+    # Also outside the gate, and for the same reason as the trigger: a row
+    # written by a build that predates the uuid column has no sync identity, so
+    # it would be silently invisible to push. Three rows on this machine reached
+    # exactly that state. The probe is a cheap LIMIT 1 that finds nothing on the
+    # overwhelmingly common path.
+    if conn.execute(
+        "SELECT 1 FROM tasks WHERE uuid IS NULL OR uuid = '' LIMIT 1"
+    ).fetchone():
+        for row in conn.execute(
+            "SELECT id FROM tasks WHERE uuid IS NULL OR uuid = ''"
+        ).fetchall():
+            conn.execute(
+                "UPDATE tasks SET uuid = ? WHERE id = ?",
+                (str(uuid_module.uuid4()), row[0]),
+            )
 
     # Deliberately outside the version gate. The trigger is a standing
     # invariant, not a one-time step, and CREATE TRIGGER IF NOT EXISTS is
