@@ -21,10 +21,10 @@ Priority, by contrast, is a clean domain: exactly ``0,1,2,3``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class StatusBucket(str, Enum):
+class StatusBucket(StrEnum):
     """Display bucket a raw status value normalizes into."""
 
     OPEN = "open"
