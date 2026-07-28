@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,11 @@ def _require_valt(symbol: str = "Valt"):
 CLOUD_CONFIG_PATH = Path.home() / ".config" / "bloon" / "cloud.json"
 
 SCHEMA_VERSION = 1
+# Mirrors the server's push token bucket: 60 burst, then one per second.
+_PUSH_BURST = 55
+_PUSH_INTERVAL = 1.1
+_PUSH_MAX_RETRIES = 5
+
 PRODUCER = "bloon"
 KIND = "task"
 
@@ -502,11 +508,36 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     try:
         Entry = _require_valt("Entry")
         all_entries = entries + delete_entries
+        batches = [
+            all_entries[i : i + batch_size]
+            for i in range(0, len(all_entries), batch_size)
+        ]
         with client:
-            for i in range(0, len(all_entries), batch_size):
-                batch = all_entries[i : i + batch_size]
+            for n, batch in enumerate(batches):
+                # The server allows a burst of 60 push requests and then refills
+                # one per second. A full push is far more batches than that, so
+                # firing them back to back trips the limiter partway through.
+                # Worse, the server raises its 429 inside a TaskGroup, so it
+                # escapes as a 500 and the push looks like an unexplained server
+                # fault rather than throttling. Pace to the refill rate after the
+                # burst, and back off rather than hammering.
+                if n >= _PUSH_BURST:
+                    time.sleep(_PUSH_INTERVAL)
                 entry_objects = [Entry(**e) for e in batch]
-                result = client.sync.push(entries=entry_objects)
+                for attempt in range(_PUSH_MAX_RETRIES):
+                    try:
+                        result = client.sync.push(entries=entry_objects)
+                        break
+                    except Exception as exc:
+                        throttled = "429" in str(exc) or "500" in str(exc)
+                        if not throttled or attempt == _PUSH_MAX_RETRIES - 1:
+                            raise
+                        backoff = _PUSH_INTERVAL * (2 ** (attempt + 1))
+                        console.print(
+                            f"[dim]batch {n + 1}/{len(batches)} throttled; "
+                            f"retrying in {backoff:.0f}s[/dim]"
+                        )
+                        time.sleep(backoff)
                 total_created += result.created
                 total_updated += result.updated
                 total_skipped += result.skipped
@@ -720,6 +751,11 @@ def pull(full: bool, dry_run: bool):
 
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
     _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
+    # Adopting the remote state IS being bootstrapped. Without this the push
+    # guard deadlocks: it refuses to push while remote data exists and tells you
+    # to pull first, but only a successful push cleared the flag, so pulling
+    # changed nothing and the machine could never push again.
+    _set_cloud_state(conn, "bootstrapped", "true")
 
     parts = [f"{applied} applied"]
     if deleted:
