@@ -124,6 +124,36 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             snapshot TEXT
         );
     """)
+    _migrate_cloud_deletes(conn)
+
+
+def _migrate_cloud_deletes(conn: sqlite3.Connection) -> None:
+    """Re-key an existing cloud_deletes journal from friendly id to uuid.
+
+    CREATE TABLE IF NOT EXISTS silently leaves an existing table alone, so a
+    database created before tombstones moved to uuid keys keeps the old shape
+    and every push dies on a missing column. Rows are carried over by joining
+    tasks on the friendly id; any whose task no longer exists are dropped,
+    since a tombstone for an unknown task cannot be addressed to the remote.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(cloud_deletes)")}
+    if not cols or "task_uuid" in cols:
+        return
+    conn.executescript("""
+        CREATE TABLE cloud_deletes_new (
+            task_uuid TEXT PRIMARY KEY,
+            task_id TEXT,
+            deleted_at TEXT DEFAULT (datetime('now')),
+            snapshot TEXT
+        );
+        INSERT OR IGNORE INTO cloud_deletes_new (task_uuid, task_id, deleted_at, snapshot)
+        SELECT t.uuid, d.task_id, d.deleted_at, d.snapshot
+          FROM cloud_deletes d JOIN tasks t ON t.id = d.task_id
+         WHERE t.uuid IS NOT NULL AND t.uuid != '';
+        DROP TABLE cloud_deletes;
+        ALTER TABLE cloud_deletes_new RENAME TO cloud_deletes;
+    """)
+    conn.commit()
 
 
 def _get_cloud_state(conn: sqlite3.Connection, key: str) -> str | None:
