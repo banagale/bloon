@@ -62,22 +62,24 @@ The shadow is created in the bloon project that matches the work, per the AGENTS
 
 | Work domain | bloon project (`-p`) | Prefix |
 |-------------|----------------------|--------|
-| PRODUCT example-app/ExampleWatch and other PRODUCT product work (PROJ issues) | `product` | `px-` |
+| Example product work (PROJ issues) | `product` | `pd-` |
 | Cross-team architecture, tooling, shared infra (OPS issues) | `architecture` | `ex-` |
-| Operations, parent-repo tooling, skills, agents, hooks, scripts | `client` | `pd-` |
-| Historical product product work (PROJ issues, only if explicitly revisited) | `product` | `pd-` |
+| Operations, parent-repo tooling, skills, agents, hooks, scripts | `orchestrator` | `or-` |
+| Historical example work (only if explicitly revisited) | `example` | `ex-` |
 
-Pick the project from the work's domain, not from the tracker team alone. PROJ product work → `product`; OPS architecture/tooling → `architecture`; operations and skill/agent/script work → `client`. When the domain is genuinely ambiguous, state the chosen project and why in the return so the user can redirect.
+Pick the project from the work's domain, not from the tracker team alone. PROJ product work → `product`; OPS architecture/tooling → `architecture`; operations and skill/agent/script work → `orchestrator`. When the domain is genuinely ambiguous, state the chosen project and why in the return so the user can redirect.
 
 ## Verification-mode classifier (done_when derivation)
 
 `/shadow` derives the `done_when` from the brief's `## Behavior list`, where each bullet already carries exactly one verification-mode tag. The canonical taxonomy and routing live in `skills/shadow/references/verification-modes.md` - that file is the single source of truth; do not redefine the modes here.
 
-The six modes and their gates:
+The modes and their gates:
 
 | Tag | Gate | Routes to `/tdd`? |
 |-----|------|-------------------|
-| `[behavioral]` | `/tdd` red/green/refactor (a runnable test demonstrates the behavior) | **Yes** |
+| `[behavioral:new]` | `/tdd` red/green/refactor (a runnable test demonstrates the new behavior) | **Yes** |
+| `[behavioral:update]` | `/tdd` red/green/refactor (the red step edits the existing contract test) | **Yes** |
+| `[behavioral:preserve]` | impl-agent plus green gate; existing tests/assertions are preserved | No |
 | `[static]` | grep / lint / knip / typecheck over the diff | No |
 | `[manual]` | interactive-qa-script run + LLM inspection of the live surface | No |
 | `[recon]` | brief artifact / recorded decision | No |
@@ -87,14 +89,14 @@ The six modes and their gates:
 Rules `/shadow` applies when deriving the `done_when`:
 
 - **Carry the tags through verbatim.** The brief's behavior-list bullets already classify each outcome; the shadow's `done_when` is the same tagged block. Do not strip the tags - `/execute` reads them to route.
-- **Only `[behavioral]` bullets are marked for `/tdd`.** The other five modes route to their own gates and never produce a red test. A shadow with zero `[behavioral]` bullets is valid and will not invoke `/tdd` at execute time.
+- **Only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`.** `[behavioral:preserve]` routes to the green gate, and the other five modes route to their own gates. A shadow with zero new/update behavioral bullets is valid and will not invoke `/tdd` at execute time.
 - **`/shadow` derives, it does not run `/tdd`.** No code exists at shadow time; the tags are a plan, and `/tdd` writes the runnable red tests later (D1: behavior PLAN at brief time, runnable red tests at execute time).
 - **Exactly one tag per bullet, no exceptions.** Conditional-scope outcomes use the SPLIT-bullet convention rather than a dual-tag single bullet (Section 5 of `verification-modes.md`):
   ```
-  - [behavioral] Each in-scope visible action is implemented.
+  - [behavioral:new] Each in-scope visible action is implemented.
   - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
   ```
-  The `[behavioral]` bullet routes to `/tdd`; the `[governance]` bullet routes to the evidence/closure gate. Never write a single bullet carrying two tags.
+  The `[behavioral:new]` bullet routes to `/tdd`; the `[governance]` bullet routes to the evidence/closure gate. Never write a single bullet carrying two tags.
 - If the brief's behavior list is missing tags (e.g. an older brief), classify each bullet against the taxonomy before writing the `done_when`; never write an untagged `done_when`.
 
 The criterion-vs-evidence and discovery-pivot semantics in `verification-modes.md` apply: bullets are observable behavior (stable), tests are evidence (revisable). Write each bullet as a criterion, not as a specific test or hook name.
@@ -122,33 +124,43 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
 2. **Recon the subject.**
    - **Mode B:** read the referenced Linear issue via the `linear-integration` skill (read-only) for title, description, comments, and state. Also read the current conversation for context. Do not mutate the issue.
    - **Mode A:** distill the problem from the current conversation. Create no Linear issue.
-   - In both modes, derive a kebab-case `<slug>` for the brief (from the issue id or a short problem summary, e.g. `proj-9017-logs-toolbar`, `metric-seed-crash`).
+   - In both modes, derive a kebab-case `<slug>` for the brief (from the issue id or a short problem summary, e.g. `proj-123-logs-toolbar`, `metric-seed-crash`).
 3. **Author the brief - call `/tech-briefing`.** Hand it the resolved problem and (Mode B) the issue ref. `/tech-briefing` writes `/tmp/<slug>-briefing.md` with the seven sections plus the tagged `## Behavior list`, and returns the brief path and the `done_when`-ready bullet block. Do not author the brief inline; `/tech-briefing` owns it.
 4. **Conditional review gate (D2).** Apply the review-worthiness heuristic above. If review-worthy, run `/review-loop` on the brief and fold findings back in. If simple, skip and record that it was skipped.
-5. **Check for an existing shadow (Mode B), before creating one.** Run `bloon search --ref linear:PROJ-XXXX`. If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it and ask whether to enrich or start fresh. (Mode A has no `--ref`, so this check is skipped.)
+5. **Check for an existing shadow (Mode B), before creating one.** Run `bloon search --ref linear:PROJ-XXXX` (use `bloon search --ref`, NOT `bloon list --ref` — `list` has no `--ref` flag). If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it and ask whether to enrich or start fresh. See "Finding an existing shadow" for the full rule. (Mode A has no `--ref`, so this check is skipped.)
 6. **Create the bloon shadow.** Choose the project from the AGENTS routing table.
    - **Mode B:** `bloon add -p <project> "Shadow: PROJ-XXXX <short title>" --ref linear:PROJ-XXXX`
    - **Mode A:** `bloon add -p <project> "<short problem title>"`  (no `--ref`)
    Capture the new task id from the command output.
 7. **Attach the brief as primary.** `bloon attachment add <task-id> /tmp/<slug>-briefing.md --primary`. The `--primary` label elevates the brief so `/execute`'s context loader keeps it (32KB budget for a primary attachment).
-8. **Derive and set the `done_when`.** Take the brief's tagged behavior-list block (the `### done_when (ready to paste)` block), confirm every bullet carries exactly one verification-mode tag (classify any untagged bullet against `verification-modes.md`), then set it. Prefer writing the tagged block to a file and setting it with the file form so multi-line bullets survive intact:
+8. **Derive and set the `done_when`.** Take the brief's tagged behavior-list block (the `### done_when (ready to paste)` block), confirm every bullet carries exactly one verification-mode tag (classify any untagged bullet against `verification-modes.md`, including behavioral `:new` / `:update` / `:preserve` intent), then set it. Prefer writing the tagged block to a file and setting it with the file form so multi-line bullets survive intact:
    ```bash
    # write the tagged bullets to /tmp/<slug>-done-when.md, then:
    bloon edit <task-id> --done-when @/tmp/<slug>-done-when.md
    ```
-   Only `[behavioral]` bullets are marked for `/tdd`; do not run `/tdd`.
+   Only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`; do not run `/tdd`.
 9. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
-10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the count of `[behavioral]` vs other-mode bullets, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
+10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the counts for each behavioral intent submode and the other modes, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
+
+## Finding an existing shadow
+
+Before creating a new shadow in Mode B, check whether one already exists for the issue:
+
+```bash
+bloon search --ref linear:PROJ-XXXX
+```
+
+Use `bloon search --ref`, **not** `bloon list --ref` (the `list` command has no `--ref` flag). If a shadow already exists, do not create a duplicate: enrich the existing one (attach the brief, update the `done_when`) and return its id, or surface it to the user and ask whether to enrich it or start fresh.
 
 ## Output budget
 
 Return to the caller with:
 
-- The shadow id and its project (e.g. `px-1840` in `product`).
+- The shadow id and its project (e.g. `pd-1` in `product`).
 - The mode that was detected (A or B) and, for Mode B, the linked Linear ref.
 - The brief path (`/tmp/<slug>-briefing.md`).
 - Whether the review gate ran or was skipped, and why.
-- The count of `[behavioral]` bullets vs other-mode bullets in the `done_when`.
+- The count of `[behavioral:new]`, `[behavioral:update]`, `[behavioral:preserve]`, and other-mode bullets in the `done_when`.
 - A one-line offer to run `/execute <shadow-id>`.
 
 Do not dump the full brief or the full `done_when` inline; the shadow id, the brief path, and the behavior-count summary are the load-bearing return.
@@ -159,8 +171,9 @@ Do not dump the full brief or the full `done_when` inline; the shadow id, the br
 2. **Linear stays read-only.** Mode B never mutates the referenced issue without an explicit user request; Mode A never creates a Linear issue.
 3. **`/tech-briefing` authors the brief.** `/shadow` orchestrates; it does not re-author the seven sections or the behavior list itself.
 4. **The brief is attached `--primary`.** The shadow's canonical reasoning artifact is the primary attachment.
-5. **`done_when` is derived from the behavior list and verification-mode tagged.** Carry the tags through; classify any untagged bullet against `verification-modes.md`; only `[behavioral]` bullets are marked for `/tdd`.
+5. **`done_when` is derived from the behavior list and verification-mode tagged.** Carry the tags through; classify any untagged bullet against `verification-modes.md`; only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`.
 6. **`/shadow` does not run `/tdd`.** No code exists at shadow time. The tags are a plan; `/tdd` writes the red tests later, invoked by `/execute`.
 7. **Conditional review gate.** Run `/review-loop` on the brief only for complex/ambiguous/high-risk briefs; simple briefs skip it (D2).
 8. **Verify before returning.** `bloon attachment dump <task-id>` must confirm the primary brief and a non-empty tagged `done_when`.
-9. **Project routing follows the AGENTS table.** PRODUCT → `product`, architecture/tooling → `architecture`, ops/skills/scripts → `client`, historical product → `product`.
+9. **Use `bloon search --ref` to find existing shadows**, never `bloon list --ref`. Do not create duplicate shadows for the same Linear issue.
+10. **Project routing follows the AGENTS table.** Product → `product`, architecture/tooling → `architecture`, ops/skills/scripts → `orchestrator`, historical examples → `example`.

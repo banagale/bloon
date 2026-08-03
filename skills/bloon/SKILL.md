@@ -494,7 +494,7 @@ bloon add "Task title" --priority high             # also valid
 
 **Complete example with project, priority, and note:**
 ```bash
-bloon add "Fix login button alignment" -p client --priority p1 --description "Noticed during QA review"
+bloon add "Fix login button alignment" -p orchestrator --priority p1 --description "Noticed during QA review"
 ```
 
 ## Reading a Task: read / view / serve
@@ -1157,8 +1157,8 @@ projects:
   contextify:
     path: ~/code/projects/contextify
     description: macOS SwiftUI HUD
-  client:
-    path: ~/code/example
+  orchestrator:
+    path: /path/to/orchestrator
     description: Consulting project
 
 defaults:
