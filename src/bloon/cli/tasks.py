@@ -3379,8 +3379,11 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
     conn = get_db()
 
-    # Auto-detect project from cwd unless --global or -p specified
-    if not project and not show_global:
+    # Auto-detect project from cwd unless --global or -p specified.
+    # Reference lookups are cross-project identifiers by default: shadow
+    # resolution often runs from an orchestration repo whose cwd project is not
+    # the shadow's project.
+    if not project and not show_global and not ref_pattern:
         project = get_project_from_cwd()
 
     # Validate that either query or --ref is provided, but not both

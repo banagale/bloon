@@ -514,7 +514,7 @@ def test_search_by_ref_json():
         result = runner.invoke(main, [
             "add", "JSON Ref Task", "-p", "test",
             "--prefix", "te",
-            "--ref", "github:banagale/bloon#42"
+            "--ref", "github:example/bloon#42"
         ])
         assert result.exit_code == 0
 
@@ -788,7 +788,7 @@ def test_search_by_ref_db():
         add_ref(conn, "te-1", "linear", "PROJ-9008")
 
         create_task(conn, "te-2", "Task with GitHub ref", "test")
-        add_ref(conn, "te-2", "github", "banagale/bloon#42")
+        add_ref(conn, "te-2", "github", "example/bloon#42")
 
         create_task(conn, "ot-1", "Other project task", "other")
         add_ref(conn, "ot-1", "linear", "PROJ-3000")
@@ -817,6 +817,47 @@ def test_search_by_ref_db():
         # Search for non-existent ref
         results = search_by_ref(conn, "jira:")
         assert len(results) == 0
+
+
+def test_search_ref_cli_is_global_by_default():
+    """Ref search should not be constrained by cwd project auto-detection."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        project_dir = Path(tmpdir) / "orchestrator"
+        project_dir.mkdir()
+        (project_dir / "project-config.yaml").write_text("repo: orchestrator\n")
+        env = {"BLOON_DB_PATH": str(db_path)}
+
+        runner.invoke(main, ["project", "add", "orchestrator", "--prefix", "or"], env=env)
+        runner.invoke(main, ["project", "add", "product", "--prefix", "pd"], env=env)
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "-p",
+                "product",
+                "Shadow: PROJ-624 Split large page tests",
+                "--ref",
+                "linear:PROJ-624",
+            ],
+            env=env,
+        )
+        assert result.exit_code == 0
+
+        old_cwd = os.getcwd()
+        os.chdir(project_dir)
+        try:
+            result = runner.invoke(
+                main,
+                ["search", "--ref", "linear:PROJ-624", "--json"],
+                env=env,
+            )
+        finally:
+            os.chdir(old_cwd)
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert [task["id"] for task in data] == ["pd-1"]
 
 
 def test_add_and_get_events():
@@ -1671,7 +1712,7 @@ def test_cli_shadow_with_title():
             "shadow", "PROJ-9008",
             "--create",
             "-p", "product",
-            "--prefix", "gh",
+            "--prefix", "pd",
             "-t", "Shadow: Test Linear Issue"
         ])
         assert result.exit_code == 0
@@ -1696,8 +1737,8 @@ def test_cli_shadow_with_note():
         result = runner.invoke(main, [
             "shadow", "PROJ-9999",
             "--create",
-            "-p", "client",
-            "--prefix", "op",
+            "-p", "orchestrator",
+            "--prefix", "or",
             "-t", "Shadow: Description Test",
             "--description", "This is my shadow description"
         ])
@@ -4134,7 +4175,7 @@ def test_project_rename_basic():
         # Rename the project
         result = runner.invoke(
             main,
-            ["project", "rename", "oldname", "newname", "--prefix", "nw", "--force"],
+            ["project", "rename", "oldname", "newname", "--prefix", "pd", "--force"],
         )
         assert result.exit_code == 0
         assert "Renamed project" in result.output
@@ -4143,17 +4184,17 @@ def test_project_rename_basic():
         assert "Migrated" in result.output
 
         # Verify tasks have new IDs
-        result = runner.invoke(main, ["show", "px-1", "--json"])
+        result = runner.invoke(main, ["show", "pd-1", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["id"] == "px-1"
+        assert data["id"] == "pd-1"
         assert data["title"] == "Task 1"
         assert data["project"] == "newname"
 
-        result = runner.invoke(main, ["show", "px-2", "--json"])
+        result = runner.invoke(main, ["show", "pd-2", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert data["id"] == "px-2"
+        assert data["id"] == "pd-2"
         assert data["title"] == "Task 2"
 
         # Old IDs should not exist
