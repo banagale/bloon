@@ -37,12 +37,14 @@ def _require_valt(symbol: str = "Valt"):
     """Import and return a symbol from valt.client, or exit with install hint."""
     try:
         from valt import client
+
         return getattr(client, symbol)
     except ImportError:
         raise SystemExit(
             "The 'valt' package is required for cloud commands.\n"
             "Install it with: uv pip install bloon[cloud]"
         )
+
 
 # ---------------------------------------------------------------------------
 # Cloud config helpers
@@ -73,9 +75,7 @@ def _load_cloud_config() -> dict | None:
 def _save_cloud_config(config: dict) -> None:
     """Save cloud config atomically with restricted permissions."""
     CLOUD_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=CLOUD_CONFIG_PATH.parent, prefix=".cloud-", suffix=".tmp"
-    )
+    fd, tmp = tempfile.mkstemp(dir=CLOUD_CONFIG_PATH.parent, prefix=".cloud-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(config, f, indent=2)
@@ -94,9 +94,7 @@ def _get_valt_client():
     """Create a Valt client from cloud config. Exits on failure."""
     config = _load_cloud_config()
     if not config:
-        error_console.print(
-            "[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]"
-        )
+        error_console.print("[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]")
         raise SystemExit(1)
 
     api_key = config.get("api_key")
@@ -153,6 +151,10 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             deleted_at TEXT DEFAULT (datetime('now')),
             snapshot TEXT
         );
+        CREATE TABLE IF NOT EXISTS cloud_pending_parents (
+            task_uuid TEXT PRIMARY KEY,
+            parent_id TEXT NOT NULL
+        );
     """)
     _migrate_cloud_deletes(conn)
 
@@ -189,9 +191,7 @@ def _migrate_cloud_deletes(conn: sqlite3.Connection) -> None:
 def _get_cloud_state(conn: sqlite3.Connection, key: str) -> str | None:
     """Get a cloud state value."""
     _ensure_cloud_tables(conn)
-    row = conn.execute(
-        "SELECT value FROM cloud_state WHERE key = ?", (key,)
-    ).fetchone()
+    row = conn.execute("SELECT value FROM cloud_state WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else None
 
 
@@ -246,8 +246,7 @@ def _log_conflict(
 ) -> None:
     """Log a conflict for audit purposes."""
     conn.execute(
-        "INSERT INTO cloud_conflicts (task_id, local_snapshot, remote_snapshot)"
-        " VALUES (?, ?, ?)",
+        "INSERT INTO cloud_conflicts (task_id, local_snapshot, remote_snapshot) VALUES (?, ?, ?)",
         (
             task_id,
             json.dumps(local_snapshot, default=str),
@@ -269,8 +268,7 @@ def _journal_delete(
     is kept only so the journal is legible to a human.
     """
     conn.execute(
-        "INSERT OR REPLACE INTO cloud_deletes (task_uuid, task_id, snapshot)"
-        " VALUES (?, ?, ?)",
+        "INSERT OR REPLACE INTO cloud_deletes (task_uuid, task_id, snapshot) VALUES (?, ?, ?)",
         (
             task_uuid,
             task_id,
@@ -355,6 +353,75 @@ def _entry_to_task_dict(entry) -> dict | None:
         return json.loads(entry.content)
     except (json.JSONDecodeError, TypeError):
         return None
+
+
+def _parent_link_for_remote_task(
+    conn: sqlite3.Connection, task_dict: dict
+) -> tuple[str | None, str | None]:
+    """Return the immediately safe parent and any link that must be deferred.
+
+    Valt orders changes by server sequence, not task hierarchy. A child can
+    therefore arrive in an earlier page than a parent created in the same
+    remote backlog. Keep foreign-key enforcement enabled and insert the child
+    temporarily at the root; the intended link is journaled by the caller and
+    restored once the parent appears.
+    """
+    parent_id = task_dict.get("parent_id")
+    if not parent_id:
+        return None, None
+    parent = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (parent_id,)).fetchone()
+    if parent:
+        return parent_id, None
+    return None, parent_id
+
+
+def _set_pending_parent(conn: sqlite3.Connection, task_uuid: str, parent_id: str | None) -> None:
+    """Record or clear a remote parent link as part of the current write."""
+    if parent_id:
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_pending_parents (task_uuid, parent_id) VALUES (?, ?)",
+            (task_uuid, parent_id),
+        )
+    else:
+        conn.execute(
+            "DELETE FROM cloud_pending_parents WHERE task_uuid = ?",
+            (task_uuid,),
+        )
+
+
+def _resolve_pending_parent_links(conn: sqlite3.Connection) -> int:
+    """Restore deferred links whose parent rows have reached this machine."""
+    rows = conn.execute(
+        """SELECT pending.task_uuid, pending.parent_id, child.updated_at
+             FROM cloud_pending_parents pending
+             JOIN tasks child ON child.uuid = pending.task_uuid
+             JOIN tasks parent ON parent.id = pending.parent_id"""
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE tasks SET parent_id = ? WHERE uuid = ?",
+            (row["parent_id"], row["task_uuid"]),
+        )
+        # The database trigger stamps ordinary edits. This is remote replay,
+        # so restore the remote timestamp after changing only the deferred
+        # relationship; otherwise the row is mistaken for a new local edit.
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE uuid = ?",
+            (row["updated_at"], row["task_uuid"]),
+        )
+        conn.execute(
+            "DELETE FROM cloud_pending_parents WHERE task_uuid = ?",
+            (row["task_uuid"],),
+        )
+    conn.execute(
+        """DELETE FROM cloud_pending_parents
+            WHERE NOT EXISTS (
+                SELECT 1 FROM tasks
+                 WHERE tasks.uuid = cloud_pending_parents.task_uuid
+            )"""
+    )
+    conn.commit()
+    return len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -451,9 +518,7 @@ def _auto_lock_path() -> Path:
     """Use a per-database lock so unrelated isolated DBs do not contend."""
     from bloon.config import get_db_path
 
-    state_root = Path(
-        os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")
-    )
+    state_root = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
     lock_dir = state_root / "bloon"
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
@@ -504,9 +569,7 @@ def _auto_backoff_active(conn: sqlite3.Connection, phase: str) -> bool:
     return next_retry is not None and _auto_now() < next_retry
 
 
-def _record_auto_failure(
-    conn: sqlite3.Connection, phase: str, exc: BaseException
-) -> None:
+def _record_auto_failure(conn: sqlite3.Connection, phase: str, exc: BaseException) -> None:
     now = _auto_now()
     raw_count = _get_cloud_state(conn, f"auto_sync_{phase}_retry_count") or "0"
     try:
@@ -553,20 +616,17 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     applied = 0
     for entry in entries:
         task_uuid = entry.source_id
-        local = conn.execute(
-            "SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)
-        ).fetchone()
+        local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
         if entry.is_deleted:
             if local:
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
+                _set_pending_parent(conn, task_uuid, None)
                 conn.commit()
                 applied += 1
             continue
         task_dict = _entry_to_task_dict(entry)
         if not task_dict:
-            raise RuntimeError(
-                f"remote task {task_uuid} has invalid task content"
-            )
+            raise RuntimeError(f"remote task {task_uuid} has invalid task content")
         if local:
             task_id = local["id"]
             if not _remote_is_newer(local, task_dict):
@@ -578,9 +638,9 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         elif _insert_remote_task(conn, task_dict, task_uuid):
             applied += 1
         else:
-            raise RuntimeError(
-                f"remote task {task_uuid} could not be applied locally"
-            )
+            raise RuntimeError(f"remote task {task_uuid} could not be applied locally")
+
+    _resolve_pending_parent_links(conn)
 
     now = _auto_now().isoformat()
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
@@ -650,9 +710,7 @@ def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
     if not watermark:
         return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     return (
-        conn.execute(
-            "SELECT 1 FROM tasks WHERE updated_at >= ? LIMIT 1", (watermark,)
-        ).fetchone()
+        conn.execute("SELECT 1 FROM tasks WHERE updated_at >= ? LIMIT 1", (watermark,)).fetchone()
         is not None
     )
 
@@ -679,8 +737,7 @@ def _run_automatic_sync(phase: str) -> None:
                 last_pull = _auto_state_time(conn, "auto_sync_last_pull_at")
                 if (
                     last_pull is not None
-                    and (_auto_now() - last_pull).total_seconds()
-                    < _AUTO_PULL_INTERVAL_SECONDS
+                    and (_auto_now() - last_pull).total_seconds() < _AUTO_PULL_INTERVAL_SECONDS
                 ):
                     return
                 # Until this pull reaches a terminal page, pushing could
@@ -691,9 +748,7 @@ def _run_automatic_sync(phase: str) -> None:
                     return
                 if not _has_pending_auto_push(conn):
                     return
-            _set_cloud_state(
-                conn, "auto_sync_last_attempt_at", _auto_now().isoformat()
-            )
+            _set_cloud_state(conn, "auto_sync_last_attempt_at", _auto_now().isoformat())
             _set_cloud_state(
                 conn,
                 f"auto_sync_{phase}_last_attempt_at",
@@ -746,9 +801,7 @@ def cloud():
 
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
-@click.option(
-    "--api-key", prompt="API key", hide_input=True, help="Valt API key"
-)
+@click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
 def setup(server_url: str, api_key: str):
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
@@ -762,8 +815,7 @@ def setup(server_url: str, api_key: str):
             status = client.sync.status()
             ver = client.health().version
             console.print(
-                f"[green]Connected to Valt {ver} "
-                f"({status.total_entries} entries)[/green]"
+                f"[green]Connected to Valt {ver} ({status.total_entries} entries)[/green]"
             )
     except ValtError as e:
         error_console.print(f"[red]Connection failed: {e}[/red]")
@@ -780,12 +832,8 @@ def setup(server_url: str, api_key: str):
 
 @cloud.command()
 @click.option("-p", "--project", default=None, help="Filter by project")
-@click.option(
-    "--all", "push_all", is_flag=True, help="Push all tasks including done"
-)
-@click.option(
-    "--dry-run", is_flag=True, help="Show what would be pushed without pushing"
-)
+@click.option("--all", "push_all", is_flag=True, help="Push all tasks including done")
+@click.option("--dry-run", is_flag=True, help="Show what would be pushed without pushing")
 def push(project: str | None, push_all: bool, dry_run: bool):
     """Push local tasks to Valt."""
     conn = get_db()
@@ -804,8 +852,10 @@ def push(project: str | None, push_all: bool, dry_run: bool):
             client = _get_valt_client()
             with client:
                 probe = client.sync.pull(
-                    cursor=0, limit=1,
-                    producers=[PRODUCER], kinds=[KIND],
+                    cursor=0,
+                    limit=1,
+                    producers=[PRODUCER],
+                    kinds=[KIND],
                 )
             if probe.entries:
                 error_console.print(
@@ -817,23 +867,15 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         except SystemExit:
             raise
         except Exception as e:
-            error_console.print(
-                f"[red]Cannot verify remote state: {e}[/red]"
-            )
+            error_console.print(f"[red]Cannot verify remote state: {e}[/red]")
             raise SystemExit(1)
 
         # Initial sync: push ALL tasks (including done/archived)
-        tasks = list_tasks(
-            conn, project=project, include_done=True, include_archived=True
-        )
+        tasks = list_tasks(conn, project=project, include_done=True, include_archived=True)
         if tasks:
-            console.print(
-                f"[dim]Initial sync: pushing all {len(tasks)} tasks[/dim]"
-            )
+            console.print(f"[dim]Initial sync: pushing all {len(tasks)} tasks[/dim]")
     elif push_all:
-        tasks = list_tasks(
-            conn, project=project, include_done=True, include_archived=True
-        )
+        tasks = list_tasks(conn, project=project, include_done=True, include_archived=True)
     else:
         # Everything touched since the last successful push, whatever its
         # status. Selecting only open tasks (the old behaviour) meant closing
@@ -848,9 +890,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
             ).fetchall()
         else:
             rows = conn.execute("SELECT * FROM tasks").fetchall()
-        tasks = [
-            r for r in rows if not project or r["project"] == project
-        ]
+        tasks = [r for r in rows if not project or r["project"] == project]
 
     # Tombstones are independent work. A delete-only database still needs a
     # push even when there are no updated task rows.
@@ -883,10 +923,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         total = len(entries) + len(delete_entries)
         console.print(f"[dim]Would push {total} entries[/dim]")
         for e in entries[:10]:
-            console.print(
-                f"  {e['source_id']}: "
-                f"{json.loads(e['content']).get('title', '?')}"
-            )
+            console.print(f"  {e['source_id']}: {json.loads(e['content']).get('title', '?')}")
         for de in delete_entries[:5]:
             console.print(f"  [DELETE] {de['source_id']}")
         remaining = total - min(len(entries), 10) - min(len(delete_entries), 5)
@@ -905,10 +942,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     try:
         Entry = _require_valt("Entry")
         all_entries = entries + delete_entries
-        batches = [
-            all_entries[i : i + batch_size]
-            for i in range(0, len(all_entries), batch_size)
-        ]
+        batches = [all_entries[i : i + batch_size] for i in range(0, len(all_entries), batch_size)]
         with client:
             for n, batch in enumerate(batches):
                 # The server allows a burst of 60 push requests and then refills
@@ -956,10 +990,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         parts.append(f"{total_skipped} unchanged")
         if total_deleted:
             parts.append(f"{total_deleted} deleted")
-        console.print(
-            f"[green]Pushed {len(all_entries)} entries: "
-            f"{', '.join(parts)}[/green]"
-        )
+        console.print(f"[green]Pushed {len(all_entries)} entries: {', '.join(parts)}[/green]")
     except Exception as e:
         error_console.print(f"[red]Push failed: {e}[/red]")
         raise SystemExit(1)
@@ -1069,15 +1100,12 @@ def pull(full: bool, dry_run: bool):
         # already name a different task here.
         task_uuid = entry.source_id
         remote_uuids.add(task_uuid)
-        local = conn.execute(
-            "SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)
-        ).fetchone()
+        local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
 
         if entry.is_deleted:
             if local:
-                conn.execute(
-                    "DELETE FROM tasks WHERE uuid = ?", (task_uuid,)
-                )
+                conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
+                _set_pending_parent(conn, task_uuid, None)
                 conn.commit()
                 deleted += 1
             continue
@@ -1112,29 +1140,28 @@ def pull(full: bool, dry_run: bool):
         else:
             skipped += 1
 
+    _resolve_pending_parent_links(conn)
+
     # Full rebuild: remove local tasks absent from remote. Locally-changed
     # orphans are preserved to the conflict log first. This guard was inert
     # under the old design because it keyed off a table nothing wrote to, so
     # --full would have deleted every local-only task without a trace.
     if full and remote_uuids:
         local_rows = conn.execute("SELECT * FROM tasks").fetchall()
-        orphans = [
-            r["id"] for r in local_rows if r["uuid"] not in remote_uuids
-        ]
+        orphans = [r["id"] for r in local_rows if r["uuid"] not in remote_uuids]
         if orphans:
-            changed_orphans = [
-                oid for oid in orphans if _has_local_changes(conn, oid)
-            ]
+            changed_orphans = [oid for oid in orphans if _has_local_changes(conn, oid)]
             for oid in changed_orphans:
                 task = get_task(conn, oid)
                 if task:
                     _log_conflict(
-                        conn, oid, dict(task),
+                        conn,
+                        oid,
+                        dict(task),
                         {"_reason": "local-only task removed by --full"},
                     )
                     error_console.print(
-                        f"[yellow]Preserving locally-changed task "
-                        f"{oid} to conflict log[/yellow]"
+                        f"[yellow]Preserving locally-changed task {oid} to conflict log[/yellow]"
                     )
 
             placeholders = ",".join("?" for _ in orphans)
@@ -1148,12 +1175,9 @@ def pull(full: bool, dry_run: bool):
             if safe:
                 msg_parts.append(f"{safe} unchanged")
             if changed_orphans:
-                msg_parts.append(
-                    f"{len(changed_orphans)} changed (saved to conflicts)"
-                )
+                msg_parts.append(f"{len(changed_orphans)} changed (saved to conflicts)")
             console.print(
-                f"[dim]Removed {len(orphans)} local-only tasks: "
-                f"{', '.join(msg_parts)}[/dim]"
+                f"[dim]Removed {len(orphans)} local-only tasks: {', '.join(msg_parts)}[/dim]"
             )
 
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
@@ -1173,15 +1197,16 @@ def pull(full: bool, dry_run: bool):
     if conflicts:
         parts.append(f"{conflicts} conflicts (server wins)")
 
-    console.print(
-        f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]"
-    )
+    console.print(f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]")
 
 
-def _apply_remote_task(
-    conn: sqlite3.Connection, task_id: str, task_dict: dict
-) -> None:
+def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) -> None:
     """Update a local task with remote data."""
+    local = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not local:
+        raise RuntimeError(f"local task {task_id} disappeared during sync")
+    task_uuid = local["uuid"]
+    parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
     fields = {
         "title": task_dict.get("title"),
         "project": task_dict.get("project"),
@@ -1190,32 +1215,23 @@ def _apply_remote_task(
         "due": task_dict.get("due"),
         "defer": task_dict.get("defer"),
         "owner": task_dict.get("owner"),
-        "tags": (
-            ",".join(task_dict["tags"]) if task_dict.get("tags") else None
-        ),
-        "blocked_by": (
-            ",".join(task_dict["blocked_by"])
-            if task_dict.get("blocked_by")
-            else None
-        ),
-        "parent_id": task_dict.get("parent_id"),
+        "tags": (",".join(task_dict["tags"]) if task_dict.get("tags") else None),
+        "blocked_by": (",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None),
+        "parent_id": parent_id,
         "description": task_dict.get("description"),
         "done_when": task_dict.get("done_when"),
-        "updated_at": task_dict.get(
-            "updated_at", datetime.now().isoformat()
-        ),
+        "updated_at": task_dict.get("updated_at", datetime.now().isoformat()),
         "completed_at": task_dict.get("completed_at"),
     }
 
     set_clause = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+    _set_pending_parent(conn, task_uuid, pending_parent_id)
     conn.commit()
 
 
-def _insert_remote_task(
-    conn: sqlite3.Connection, task_dict: dict, task_uuid: str
-) -> bool:
+def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: str) -> bool:
     """Insert a task arriving from a remote machine. Returns True if inserted.
 
     The incoming friendly id is kept as-is. It is tempting to remint it locally
@@ -1229,9 +1245,7 @@ def _insert_remote_task(
     response is to refuse the row loudly, not to paper over it.
     """
     incoming_id = task_dict["id"]
-    taken = conn.execute(
-        "SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)
-    ).fetchone()
+    taken = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
     if taken and taken["uuid"] != task_uuid:
         error_console.print(
             f"[red]Refusing {incoming_id}: that id already names a different "
@@ -1240,6 +1254,8 @@ def _insert_remote_task(
             f"syncing further.[/red]"
         )
         return False
+
+    parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
 
     conn.execute(
         """INSERT OR IGNORE INTO tasks
@@ -1261,12 +1277,8 @@ def _insert_remote_task(
             task_dict.get("defer"),
             task_dict.get("owner"),
             ",".join(task_dict["tags"]) if task_dict.get("tags") else None,
-            (
-                ",".join(task_dict["blocked_by"])
-                if task_dict.get("blocked_by")
-                else None
-            ),
-            task_dict.get("parent_id"),
+            (",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None),
+            parent_id,
             task_dict.get("description"),
             task_dict.get("done_when"),
             task_dict.get("session_id"),
@@ -1284,6 +1296,7 @@ def _insert_remote_task(
             task_dict.get("started_at"),
         ),
     )
+    _set_pending_parent(conn, task_uuid, pending_parent_id)
     conn.commit()
     return True
 
@@ -1301,9 +1314,7 @@ def status():
 
     config = _load_cloud_config()
     if not config:
-        error_console.print(
-            "[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]"
-        )
+        error_console.print("[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]")
         raise SystemExit(1)
 
     sync_cursor = _get_cloud_state(conn, "sync_cursor") or "0"
@@ -1313,18 +1324,12 @@ def status():
     auto_attempt = _get_cloud_state(conn, "auto_sync_last_attempt_at") or "never"
     auto_success = _get_cloud_state(conn, "auto_sync_last_success_at") or "never"
     auto_failure = _get_cloud_state(conn, "auto_sync_last_failure_at") or "never"
-    auto_failure_phase = (
-        _get_cloud_state(conn, "auto_sync_last_failure_phase") or "none"
-    )
+    auto_failure_phase = _get_cloud_state(conn, "auto_sync_last_failure_phase") or "none"
     auto_error = _get_cloud_state(conn, "auto_sync_last_error") or "none"
     pull_retries = _get_cloud_state(conn, "auto_sync_pull_retry_count") or "0"
     push_retries = _get_cloud_state(conn, "auto_sync_push_retry_count") or "0"
-    pull_next_retry = (
-        _get_cloud_state(conn, "auto_sync_pull_next_retry_at") or "none"
-    )
-    push_next_retry = (
-        _get_cloud_state(conn, "auto_sync_push_next_retry_at") or "none"
-    )
+    pull_next_retry = _get_cloud_state(conn, "auto_sync_pull_next_retry_at") or "none"
+    push_next_retry = _get_cloud_state(conn, "auto_sync_push_next_retry_at") or "none"
     push_blocked = _get_cloud_state(conn, "auto_sync_push_blocked") == "true"
     status_now = _auto_now()
 
@@ -1344,9 +1349,7 @@ def status():
     pending_deletes = len(_get_pending_deletes(conn))
     pending_total = pending_count + pending_deletes
 
-    conflict_count = conn.execute(
-        "SELECT COUNT(*) as cnt FROM cloud_conflicts"
-    ).fetchone()["cnt"]
+    conflict_count = conn.execute("SELECT COUNT(*) as cnt FROM cloud_conflicts").fetchone()["cnt"]
 
     table = Table(title="Cloud Sync Status")
     table.add_column("Property", style="bold")
@@ -1360,26 +1363,18 @@ def status():
         "Automatic Sync",
         f"{'enabled' if auto_enabled else 'disabled'} ({auto_reason})",
     )
-    table.add_row(
-        "Last Auto Attempt", _format_relative_datetime(auto_attempt, status_now)
-    )
-    table.add_row(
-        "Last Auto Success", _format_relative_datetime(auto_success, status_now)
-    )
-    table.add_row(
-        "Last Auto Failure", _format_relative_datetime(auto_failure, status_now)
-    )
+    table.add_row("Last Auto Attempt", _format_relative_datetime(auto_attempt, status_now))
+    table.add_row("Last Auto Success", _format_relative_datetime(auto_success, status_now))
+    table.add_row("Last Auto Failure", _format_relative_datetime(auto_failure, status_now))
     table.add_row("Last Failure Phase", auto_failure_phase)
     table.add_row("Last Auto Error", auto_error)
     table.add_row(
         "Pull Retry",
-        f"{pull_retries} (next: "
-        f"{_format_relative_datetime(pull_next_retry, status_now)})",
+        f"{pull_retries} (next: {_format_relative_datetime(pull_next_retry, status_now)})",
     )
     table.add_row(
         "Push Retry",
-        f"{push_retries} (next: "
-        f"{_format_relative_datetime(push_next_retry, status_now)})",
+        f"{push_retries} (next: {_format_relative_datetime(push_next_retry, status_now)})",
     )
     table.add_row(
         "Automatic Push Safety",
@@ -1406,9 +1401,7 @@ def status():
         bloon_entries = remote_status.entries_by_producer.get("bloon", 0)
         remote_table.add_row("Bloon Entries", str(bloon_entries))
         remote_table.add_row("Total Entries", str(remote_status.total_entries))
-        remote_table.add_row(
-            "Highest Seq", str(remote_status.highest_change_seq)
-        )
+        remote_table.add_row("Highest Seq", str(remote_status.highest_change_seq))
 
         if remote_status.devices:
             devices = ", ".join(d.name for d in remote_status.devices)
@@ -1420,8 +1413,7 @@ def status():
         behind = remote_status.highest_change_seq - int(sync_cursor)
         if behind > 0:
             console.print(
-                f"\n[yellow]Behind by {behind} change(s). "
-                f"Run 'bloon cloud pull' to sync.[/yellow]"
+                f"\n[yellow]Behind by {behind} change(s). Run 'bloon cloud pull' to sync.[/yellow]"
             )
         elif pending_total > 0:
             console.print(
@@ -1456,9 +1448,7 @@ def conflicts(limit: int, show_full: bool):
         console.print("[dim]No conflicts recorded.[/dim]")
         return
 
-    total = conn.execute(
-        "SELECT COUNT(*) as cnt FROM cloud_conflicts"
-    ).fetchone()["cnt"]
+    total = conn.execute("SELECT COUNT(*) as cnt FROM cloud_conflicts").fetchone()["cnt"]
 
     table = Table(title=f"Sync Conflicts (showing {len(rows)} of {total})")
     table.add_column("Task", style="bold")
@@ -1486,6 +1476,4 @@ def conflicts(limit: int, show_full: bool):
             console.print("[dim]remote (applied):[/dim]")
             console.print(r["remote_snapshot"])
     else:
-        console.print(
-            "\n[dim]Use --full to see the overwritten local versions.[/dim]"
-        )
+        console.print("\n[dim]Use --full to see the overwritten local versions.[/dim]")

@@ -85,9 +85,7 @@ AutoEnv = tuple[Path, dict[str, str], FakeSync]
 def auto_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AutoEnv:
     db_path = tmp_path / "bloon.db"
     config_path = tmp_path / "cloud.json"
-    config_path.write_text(
-        json.dumps({"server_url": "http://valt.test", "api_key": "secret"})
-    )
+    config_path.write_text(json.dumps({"server_url": "http://valt.test", "api_key": "secret"}))
     monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", config_path)
 
     conn = get_connection(db_path)
@@ -173,9 +171,7 @@ def test_fresh_noop_does_not_create_a_client(auto_env: AutoEnv) -> None:
     conn = get_connection(db_path)
     now = datetime.now()
     cloud._set_cloud_state(conn, "auto_sync_last_pull_at", now.isoformat())
-    cloud._set_cloud_state(
-        conn, "push_watermark", (now + timedelta(days=1)).isoformat()
-    )
+    cloud._set_cloud_state(conn, "push_watermark", (now + timedelta(days=1)).isoformat())
     conn.close()
 
     calls = 0
@@ -265,9 +261,7 @@ def test_equal_millisecond_watermark_is_retried(auto_env: AutoEnv) -> None:
     conn = get_connection(db_path)
     task = create_task_with_next_id(conn, "Boundary edit", "proj")
     boundary = "2026-08-03T01:14:21.123"
-    conn.execute(
-        "UPDATE tasks SET updated_at = ? WHERE id = ?", (boundary, task["id"])
-    )
+    conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (boundary, task["id"]))
     conn.commit()
     cloud._set_cloud_state(conn, "push_watermark", boundary)
 
@@ -287,9 +281,7 @@ def test_equal_millisecond_watermark_is_retried(auto_env: AutoEnv) -> None:
 
 
 @pytest.mark.parametrize("failure", ["invalid-json", "id-collision"])
-def test_unapplicable_pull_does_not_advance_cursor(
-    auto_env: AutoEnv, failure: str
-) -> None:
+def test_unapplicable_pull_does_not_advance_cursor(auto_env: AutoEnv, failure: str) -> None:
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "sync_cursor", "7")
@@ -397,9 +389,7 @@ def test_delete_tree_is_selected_while_holding_write_lock(tmp_path: Path) -> Non
     contender = get_connection(db_path)
     contender.execute("PRAGMA busy_timeout = 100")
     with pytest.raises(sqlite3.OperationalError, match="locked"):
-        contender.execute(
-            "UPDATE tasks SET parent_id = NULL WHERE id = ?", (child["id"],)
-        )
+        contender.execute("UPDATE tasks SET parent_id = NULL WHERE id = ?", (child["id"],))
         contender.commit()
     contender.close()
     release_delete.set()
@@ -467,9 +457,7 @@ def test_installed_valt_accepts_automatic_timeout(
     from valt.client import PullResponse
 
     config_path = tmp_path / "cloud.json"
-    config_path.write_text(
-        json.dumps({"server_url": "http://valt.test", "api_key": "secret"})
-    )
+    config_path.write_text(json.dumps({"server_url": "http://valt.test", "api_key": "secret"}))
     monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", config_path)
     client = cloud._get_automatic_valt_client()
     with client:
@@ -487,9 +475,7 @@ def test_partial_pull_blocks_push_until_remote_tail_is_reconciled(
     local = create_task_with_next_id(conn, "Stale local title", "proj")
     remote_payload = dict(local)
     remote_payload["title"] = "Newer remote title"
-    remote_payload["updated_at"] = (
-        datetime.now() + timedelta(seconds=2)
-    ).isoformat()
+    remote_payload["updated_at"] = (datetime.now() + timedelta(seconds=2)).isoformat()
     conn.close()
 
     first_page = [
@@ -536,6 +522,80 @@ def test_partial_pull_blocks_push_until_remote_tail_is_reconciled(
     conn.close()
 
 
+def test_pull_defers_child_link_until_parent_arrives_on_later_page(
+    auto_env: AutoEnv,
+) -> None:
+    db_path, env, sync = auto_env
+    now = datetime.now().isoformat()
+    parent = {
+        "id": "pr-20",
+        "uuid": "00000000-0000-0000-0000-000000000020",
+        "title": "Remote parent",
+        "project": "proj",
+        "status": "open",
+        "priority": 2,
+        "created_at": now,
+        "updated_at": now,
+    }
+    child = {
+        "id": "pr-21",
+        "uuid": "00000000-0000-0000-0000-000000000021",
+        "title": "Remote child",
+        "project": "proj",
+        "status": "open",
+        "priority": 2,
+        "parent_id": parent["id"],
+        "created_at": now,
+        "updated_at": now,
+    }
+    sync.pages = [
+        SimpleNamespace(
+            entries=[
+                SimpleNamespace(
+                    source_id=child["uuid"],
+                    content=json.dumps(child),
+                    is_deleted=False,
+                )
+            ],
+            next_cursor=1,
+            has_more=True,
+        ),
+        SimpleNamespace(
+            entries=[
+                SimpleNamespace(
+                    source_id=parent["uuid"],
+                    content=json.dumps(parent),
+                    is_deleted=False,
+                )
+            ],
+            next_cursor=2,
+            has_more=False,
+        ),
+    ]
+
+    first = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert first.exit_code == 0, first.output
+    conn = get_connection(db_path)
+    assert get_task(conn, child["id"])["parent_id"] is None
+    pending = conn.execute(
+        "SELECT parent_id FROM cloud_pending_parents WHERE task_uuid = ?",
+        (child["uuid"],),
+    ).fetchone()
+    assert pending["parent_id"] == parent["id"]
+    conn.close()
+
+    second = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert second.exit_code == 0, second.output
+    conn = get_connection(db_path)
+    pulled_child = get_task(conn, child["id"])
+    assert pulled_child["parent_id"] == parent["id"]
+    assert pulled_child["updated_at"] == child["updated_at"]
+    assert conn.execute("SELECT * FROM cloud_pending_parents").fetchall() == []
+    conn.close()
+
+
 def test_failed_pull_blocks_post_command_push_until_pull_recovers(
     auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -544,9 +604,7 @@ def test_failed_pull_blocks_post_command_push_until_pull_recovers(
     monkeypatch.setattr(cloud, "_auto_now", lambda: clock[0])
     sync.fail_pull = True
 
-    created = CliRunner().invoke(
-        main, ["add", "Created while pull is down", "-p", "proj"], env=env
-    )
+    created = CliRunner().invoke(main, ["add", "Created while pull is down", "-p", "proj"], env=env)
 
     assert created.exit_code == 0, created.output
     assert sync.push_calls == []
@@ -594,12 +652,8 @@ def test_cloud_status_displays_relative_activity_and_retry_times(
     db_path, env, sync = auto_env
     now = datetime(2026, 8, 3, 13, 49, 15)
     conn = get_connection(db_path)
-    cloud._set_cloud_state(
-        conn, "last_push_at", (now - timedelta(seconds=3)).isoformat()
-    )
-    cloud._set_cloud_state(
-        conn, "last_pull_at", (now - timedelta(minutes=2)).isoformat()
-    )
+    cloud._set_cloud_state(conn, "last_push_at", (now - timedelta(seconds=3)).isoformat())
+    cloud._set_cloud_state(conn, "last_pull_at", (now - timedelta(minutes=2)).isoformat())
     cloud._set_cloud_state(
         conn, "auto_sync_last_attempt_at", (now - timedelta(seconds=1)).isoformat()
     )
