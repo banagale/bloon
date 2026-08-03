@@ -354,6 +354,14 @@ uv run pytest -x              # Stop on first failure
 uv run pytest -k "test_add"   # Run specific tests
 ```
 
+### Fixture and Content Hygiene (REQUIRED)
+
+Committed tests, fixtures, examples, docs, comments, snapshots, and sample output must use abstract placeholder data only. Do not embed real organization names, product names, project names, repository owners, tracker team keys, issue IDs, task IDs from live work, personal names, email addresses, account IDs, URLs, branch names, paths, or internal tool names.
+
+Use neutral placeholders that describe the role of the value: `product`, `orchestrator`, `example`, `project`, `TEAM-123`, `pd-1`, `user@example.test`, `example/repo`, `/tmp/example`, and similar synthetic values. If a fixture needs multiple projects or people, name them by role or ordinal, not by a real-world brand or person.
+
+Before committing, scan changed text files for accidental real branding or personal data. If the exact value came from a live task, repo, customer, employee, local machine, browser history, or private workflow, replace it with an abstract fixture value.
+
 ### Test Isolation (REQUIRED)
 
 **All tests MUST use an isolated temporary database.** Tests that don't isolate will pollute the user's real database with test data.
@@ -366,7 +374,7 @@ def test_example():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Your test code here...
-        result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["add", "Test task", "-p", "product", "--prefix", "pd"])
         assert result.exit_code == 0
 ```
 

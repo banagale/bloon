@@ -67,8 +67,8 @@ while [ $# -gt 0 ]; do
 done
 
 # Resolve bloon project name from --project argument.
-# The caller may pass a repo name (e.g., "client-contract") that differs from
-# the bloon project name (e.g., "client"). Resolve by:
+# The caller may pass a repo name (e.g., "orchestrator-repo") that differs from
+# the bloon project name (e.g., "orchestrator"). Resolve by:
 #   1. Check if --project matches an existing bloon project name exactly
 #   2. If not, try matching via the current-task file prefix
 #   3. If still no match, use the value as-is (best effort)
@@ -81,7 +81,7 @@ if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
         if [ -f "$REPO_ROOT/.claude/current-task" ]; then
             task_id=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null | tr -d '[:space:]')
             if [ -n "$task_id" ]; then
-                # Extract prefix (e.g., "oa" from "pd-134")
+                # Extract prefix (e.g., "or" from "or-134")
                 prefix=$(echo "$task_id" | sed 's/-[0-9]*$//')
                 if [ -n "$prefix" ]; then
                     # Look up project by prefix

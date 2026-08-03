@@ -89,7 +89,7 @@ Developers working across multiple projects face:
 ### Client
 **Role:** Mirror Linear + private tasks
 
-- Linear tickets assigned to alex are mirrored in bloon
+- Linear tickets assigned to the user are mirrored in bloon
 - Private prep work (research, PM questions) lives only in bloon
 - Parking lot docs (`notes/*-parking-lot.md`) stay as planning artifacts
 - Bloon refs point to Linear tickets and parking lot docs
@@ -108,7 +108,7 @@ Shadow tickets allow Bloon to act as a private companion to client-visible issue
 │                     External Issue Tracker                          │
 │                     (Linear, GitHub, etc.)                          │
 │                                                                     │
-│   PROJ-9008: Implement widget endpoint                        │
+│   PROJ-9008: Implement reference-capture endpoint                   │
 │   - Public description                                              │
 │   - Client-visible comments                                         │
 └──────────────────────────────┬──────────────────────────────────────┘
@@ -118,7 +118,7 @@ Shadow tickets allow Bloon to act as a private companion to client-visible issue
 ┌─────────────────────────────────────────────────────────────────────┐
 │                         Bloon Shadow                                │
 │                                                                     │
-│   pd-1: PROJ-9008 shadow                                          │
+│   pd-1: PROJ-9008 shadow                                            │
 │   - Private research notes                                          │
 │   - Investigation comments                                          │
 │   - Questions for self                                              │
@@ -134,7 +134,7 @@ bloon shadow PROJ-9008 -p product
 # Created pd-1: PROJ-9008 shadow [product]
 
 # Add private research notes
-bloon comment pd-1 "Research: widget approach looks promising"
+bloon comment pd-1 "Research: reference-capture approach looks promising"
 bloon comment pd-1 "Rate limit concern: check batch endpoint limits"
 bloon comment pd-1 "Ask PM: is 500ms latency acceptable?"
 
@@ -237,7 +237,7 @@ bloon shadow PROJ-XXX --force   # Create even if shadow exists (duplicate)
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,           -- Short hash: bl-a1b2
     title TEXT NOT NULL,
-    project TEXT NOT NULL,         -- contextify, admin, client
+    project TEXT NOT NULL,         -- contextify, admin, orchestrator
     status TEXT DEFAULT 'open',    -- open, in_progress, done, archived
     priority INTEGER DEFAULT 2,    -- 0=P0 (critical), 1=P1, 2=P2, 3=P3
     due DATE,                      -- Optional due date
@@ -298,9 +298,9 @@ projects:
   admin:
     path: /path/to/admin
     description: Household admin
-  client:
-    path: ~/code/example
-    description: Client contract work via Agency
+  orchestrator:
+    path: /path/to/orchestrator
+    description: Client contract work via consulting
 
 # Default settings
 defaults:
@@ -547,7 +547,7 @@ bloon add admin "Renew car registration" \
     --note "Fee is on the renewal notice, confirm the amount"
 
 # With parent (subtask)
-bloon add client "Report route skeleton" --parent bl-a1b2 --ref linear:PROJ-101
+bloon add orchestrator "Report route skeleton" --parent bl-a1b2 --ref linear:PROJ-101
 ```
 
 ### Querying Tasks
@@ -581,7 +581,7 @@ bloon list --sort title            # Alphabetical by title
 
 # Search
 bloon search "taxes"               # Search title and notes
-bloon search "PROJ" -p client     # Search within project
+bloon search "PROJ" -p orchestrator # Search within project
 bloon search --has-attachments     # All tasks with attachments
 
 # Show task details
@@ -667,7 +667,7 @@ bloon ref bl-a1b2 --add "linear:PROJ-100|Parent epic for auth refactor"
 
 # Add reference without description
 bloon ref bl-a1b2 --add markdown:~/notes/design.md
-bloon ref bl-a1b2 --add github:banagale/contextify#42
+bloon ref bl-a1b2 --add github:example/contextify#42
 
 # Remove reference
 bloon ref bl-a1b2 --rm url:https://old-link.com
@@ -713,7 +713,7 @@ $ bloon ready
 PROJECT      ID        TITLE                              DUE         TAGS
 admin        bl-a1b2   Renew car registration             Jan 15      deadline,finance
 admin        bl-c3d4   Renew library card                 Jan 9       deadline,errand
-client       bl-e5f6   PROJ-101 route skeleton          -           -
+orchestrator bl-e5f6   PROJ-101 route skeleton          -           -
 contextify   bl-g7h8   Fix timeline scroll bug            -           quick-win
 
 $ bloon ready --due-within 7d
@@ -728,7 +728,7 @@ Main work is blocked, have spare AI quota to use productively.
 ```bash
 $ bloon ready --tags token-burn
 PROJECT      ID        TITLE                              DUE         TAGS
-client       bl-o5p6   Audit memory files for relevance   -           token-burn,housekeeping
+orchestrator bl-o5p6   Audit memory files for relevance   -           token-burn,housekeeping
 contextify   bl-q7r8   Update README with new features    -           token-burn,docs
 admin        bl-s9t0   Research savings plan options      -           token-burn,finance
 
@@ -780,22 +780,22 @@ Managing a Linear epic with multiple tickets across worktrees.
 
 ```bash
 # Create epic
-$ bloon add client "PROJ-100 Export Report" --tags epic --ref linear:PROJ-100
-Created bl-epic: PROJ-100 Export Report [client]
+$ bloon add orchestrator "PROJ-100 Export Report" --tags epic --ref linear:PROJ-100
+Created bl-epic: PROJ-100 Export Report [orchestrator]
 
 # Add subtasks (Linear tickets)
-$ bloon add client "Report route skeleton" --parent bl-epic --ref linear:PROJ-101
-$ bloon add client "Report layout" --parent bl-epic --ref linear:PROJ-102
-$ bloon add client "Wire export redirect" --parent bl-epic --ref linear:PROJ-103
+$ bloon add orchestrator "Report route skeleton" --parent bl-epic --ref linear:PROJ-101
+$ bloon add orchestrator "Report layout" --parent bl-epic --ref linear:PROJ-102
+$ bloon add orchestrator "Wire export redirect" --parent bl-epic --ref linear:PROJ-103
 
 # Add private prep task (not in Linear)
-$ bloon add client "Research: does the API support bulk export?" --parent bl-epic --tags private
+$ bloon add orchestrator "Research: does the API support bulk export?" --parent bl-epic --tags private
 
 # View epic with subtasks
 $ bloon show bl-epic
 ID:       bl-epic
 Title:    PROJ-100 Export Report
-Project:  client
+Project:  orchestrator
 Status:   open
 Tags:     epic
 Refs:     [linear] PROJ-100
@@ -807,12 +807,12 @@ Subtasks (4):
   [ ] bl-priv  Research: does the API support bulk export?  [private]
 
 # Ready shows leaf tasks, not the epic
-$ bloon ready -p client
+$ bloon ready -p orchestrator
 PROJECT      ID        TITLE                              TAGS
-client       bl-101   Report route skeleton        -
-client       bl-102   Report layout                -
-client       bl-103   Wire export redirect                -
-client       bl-priv   Research: does the API support bulk export?  private
+orchestrator bl-101   Report route skeleton        -
+orchestrator bl-102   Report layout                -
+orchestrator bl-103   Wire export redirect                -
+orchestrator bl-priv   Research: does the API support bulk export?  private
 ```
 
 ### Workflow 6: Mobile Document Intake (via Admin App)

@@ -6,8 +6,8 @@ Bloon uses a single SQLite database synced via Dropbox between machines. SQLite 
 
 ```
 bloon.db                                          <-- canonical
-bloon (User's conflicted copy).db                <-- snapshot from machine A
-bloon (User's laptop's conflicted copy).db    <-- snapshot from machine B
+bloon (User A's conflicted copy).db                <-- snapshot from machine A
+bloon (User's MacBook Air's conflicted copy).db    <-- snapshot from machine B
 ```
 
 Each conflict copy is a valid, self-contained SQLite database representing the state of `bloon.db` at the moment that machine last wrote to it. The canonical `bloon.db` is whichever version Dropbox "won" the race with.
@@ -153,7 +153,7 @@ import os, sqlite3
 from datetime import datetime
 
 CANON = os.path.expanduser("~/Dropbox/bloon/bloon.db")
-LOCAL = os.path.expanduser("~/Dropbox/bloon/bloon (User's conflicted copy 2026-XX-XX).db")
+LOCAL = os.path.expanduser("~/Dropbox/bloon/bloon (User A's conflicted copy 2026-XX-XX).db")
 CANON_PRE_MERGE = os.path.expanduser("~/bloon-recon-backups/bloon.canonical-pre-merge-2026-XX-XX.db")
 
 conn = sqlite3.connect(CANON)
@@ -300,7 +300,7 @@ import os, sqlite3
 from datetime import datetime
 
 CANON = os.path.expanduser("~/Dropbox/bloon/bloon.db")
-LOCAL = os.path.expanduser("~/Dropbox/bloon/bloon (User's conflicted copy ...).db")
+LOCAL = os.path.expanduser("~/Dropbox/bloon/bloon (User A's conflicted copy ...).db")
 OVERRIDES = {"ex-12"}  # tasks Total Recall says keep canon
 PROVENANCE = "reconciled from Apr 29 conflict copy (latest-wins)"
 

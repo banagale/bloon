@@ -4,7 +4,7 @@
 
 When an AI agent completes a focused task via `bloon done`, focus clears and the agent stops working. If the queue has a next item, the agent should advance to it automatically rather than asking the user "want me to continue?"
 
-This was discovered during a search audit execution (session 00000000-0000-4000-8000-000000000001) where `/execute pd-171` completed all 5 subtasks successfully, then cleared focus instead of advancing to the queued sibling `pd-172`. The user had explicitly said "continue autonomously" and had queued pd-172 before execution began.
+This was discovered during a search audit execution where `/execute or-11` completed all 5 subtasks successfully, then cleared focus instead of advancing to the queued sibling `or-12`. The user had explicitly said "continue autonomously" and had queued or-12 before execution began.
 
 ## Root Cause
 
@@ -19,10 +19,10 @@ else:
 ```
 
 In the failing case:
-- pd-171 was the focused task (a parent with subtasks)
-- pd-171 was NOT in the queue (its subtasks and sibling pd-172 were)
+- or-11 was the focused task (a parent with subtasks)
+- or-11 was NOT in the queue (its subtasks and sibling or-12 were)
 - `was_in_queue` was False, so queue was never consulted
-- pd-171 had subtasks, so `is_leaf` was False, so sibling logic was skipped
+- or-11 had subtasks, so `is_leaf` was False, so sibling logic was skipped
 - Result: focus cleared, agent stopped
 
 ## Fix
@@ -60,9 +60,9 @@ We analyzed 65 single-task-ID user messages from conversation history:
 | Reference/question (auto-focus wrong) | 22 | 34% |
 
 **The hook misfires 1 in 3 times.** Common false-positive categories:
-- Questions: "what is pd-60?", "is pd-47 closed?", "can pd-1 be closed?"
-- References to other worktrees: "wb2 is working on pd-47"
-- Admin/meta operations: "move pd-42 to product project"
+- Questions: "what is or-60?", "is or-47 closed?", "can or-1 be closed?"
+- References to other worktrees: "wb2 is working on or-47"
+- Admin/meta operations: "move or-42 to product project"
 - Pasted system output containing task IDs
 - Task listings and status reports
 
@@ -71,12 +71,12 @@ We analyzed 65 single-task-ID user messages from conversation history:
 We considered changing the hook from calling `bloon focus` directly to emitting detection context via `additionalContext`, letting the AI decide:
 
 ```
-Detected bloon task: pd-172 (Validate audit outputs) [status: open]
+Detected bloon task: or-12 (Validate audit outputs) [status: open]
 ```
 
-**Key insight:** For the 43 work-intent cases, most have explicit instructions (/execute, /resume, "read pd-55") that would cause the AI to set focus regardless of the hook. The hook is redundant for these. For the 22 reference cases, the hook is actively harmful.
+**Key insight:** For the 43 work-intent cases, most have explicit instructions (/execute, /resume, "read or-55") that would cause the AI to set focus regardless of the hook. The hook is redundant for these. For the 22 reference cases, the hook is actively harmful.
 
-**Conclusion on prompt design:** A minimal factual prompt is sufficient. The AI's semantic understanding already distinguishes "execute pd-123" from "what is pd-60?" The hook's main value becomes providing task title and status so the AI doesn't need to run `bloon show`.
+**Conclusion on prompt design:** A minimal factual prompt is sufficient. The AI's semantic understanding already distinguishes "execute or-123" from "what is or-60?" The hook's main value becomes providing task title and status so the AI doesn't need to run `bloon show`.
 
 ### Status: Hook change deferred
 
@@ -94,7 +94,7 @@ The hook change was not implemented in this session. The `bloon done` fix addres
 
 ## Open Questions
 
-- **Queue ordering vs context:** The queue advances to the globally-next item, not necessarily a contextually-related sibling. In the pd-171 case this was fine (pd-172 was both next-in-queue and the relevant sibling). In other cases, the queue's global ordering might skip to unrelated work. Is this desirable?
+- **Queue ordering vs context:** The queue advances to the globally-next item, not necessarily a contextually-related sibling. In the or-11 case this was fine (or-12 was both next-in-queue and the relevant sibling). In other cases, the queue's global ordering might skip to unrelated work. Is this desirable?
 
 - **Session start with no focus:** When a session starts with no focus and items exist in the queue, should bloon auto-set focus? Current thinking: no, this is a discovery/prompt moment for the user. The `/start` skill handles this.
 
@@ -102,6 +102,6 @@ The hook change was not implemented in this session. The `bloon done` fix addres
 
 ## Session Reference
 
-- **Discovery session:** <session-id> (wb2)
+- **Discovery session:** example session (`orchestrator-wb2`)
 - **Date:** 2026-02-26
-- **Task context:** pd-170 (PROJ-46 search audit), pd-171 (execute audit), pd-172 (validate outputs)
+- **Task context:** or-10 (TEAM-123 search audit), or-11 (execute audit), or-12 (validate outputs)

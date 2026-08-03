@@ -138,7 +138,7 @@ class TestSingleConflictWithOrphans:
             # Conflict has tp-1 (dupe) + tp-3, tp-4 (orphans)
             _create_conflict_db(
                 tmpdir,
-                "bloon (User's conflicted copy 2026-03-30).db",
+                "bloon (User A's conflicted copy 2026-03-30).db",
                 [
                     {"id": "tp-1", "title": "Task 1", "project": "test-project"},
                     {"id": "tp-3", "title": "Orphan task 3", "project": "test-project"},
@@ -170,7 +170,7 @@ class TestSingleConflictWithOrphans:
 
             _create_conflict_db(
                 tmpdir,
-                "bloon (User's conflicted copy 2026-03-30).db",
+                "bloon (User A's conflicted copy 2026-03-30).db",
                 [
                     {"id": "tp-1", "title": "Task 1", "project": "test-project"},
                     {"id": "tp-5", "title": "New task", "project": "test-project"},
@@ -241,7 +241,7 @@ class TestMixedConflicts:
 
             _create_conflict_db(
                 tmpdir,
-                "bloon (User's conflicted copy 2026-03-30).db",
+                "bloon (User A's conflicted copy 2026-03-30).db",
                 [
                     # Dupe of tp-1 (not an orphan)
                     {"id": "tp-1", "title": "Task 1", "project": "test-project"},
@@ -402,7 +402,7 @@ class TestArchiveAndCleanup:
 
             _create_conflict_log(
                 tmpdir,
-                "errors (User's conflicted copy 2026-03-30).log",
+                "errors (User A's conflicted copy 2026-03-30).log",
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -541,7 +541,7 @@ class TestMultipleConflictDBs:
             # Conflict 1: older version of tp-100
             _create_conflict_db(
                 tmpdir,
-                "bloon (alex's conflicted copy 2026-03-28).db",
+                "bloon (User's conflicted copy 2026-03-28).db",
                 [
                     {
                         "id": "tp-100",
@@ -555,7 +555,7 @@ class TestMultipleConflictDBs:
             # Conflict 2: newer version of tp-100
             _create_conflict_db(
                 tmpdir,
-                "bloon (alex's conflicted copy 2026-03-30).db",
+                "bloon (User's conflicted copy 2026-03-30).db",
                 [
                     {
                         "id": "tp-100",
@@ -957,8 +957,8 @@ class TestMissingSessions:
 
             # Both conflicts have the same missing session
             for name in [
-                "bloon (alex's conflicted copy 2026-03-28).db",
-                "bloon (alex's conflicted copy 2026-03-30).db",
+                "bloon (User's conflicted copy 2026-03-28).db",
+                "bloon (User's conflicted copy 2026-03-30).db",
             ]:
                 conflict_path = _create_conflict_db(
                     tmpdir, name,

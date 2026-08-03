@@ -162,10 +162,10 @@ class TestSubagentFrontmatterInjection:
         """
         The default exclude list (``*-done-when.md``, ``*-done_when.md``)
         must prevent the hook from contaminating done_when staging files
-        under /tmp (bl-394).
+        under `/tmp`.
         """
         file_path = integration_env.write_artifact(
-            "px-164-done-when.md",
+            "pd-164-done-when.md",
             "- Bullet one\n- Bullet two\n",
         )
 
@@ -190,7 +190,7 @@ class TestSubagentFrontmatterInjection:
     def test_default_exclude_skips_done_when_underscore_variant(self, integration_env):
         """``*-done_when.md`` (underscore) is also excluded by default."""
         file_path = integration_env.write_artifact(
-            "px-164-done_when.md",
+            "pd-164-done_when.md",
             "- Bullet\n",
         )
 
@@ -213,7 +213,7 @@ class TestSubagentFrontmatterInjection:
 
         # Default-excluded name should now be processed (override replaces default).
         default_path = integration_env.write_artifact(
-            "px-164-done-when.md",
+            "pd-164-done-when.md",
             "# Will get frontmatter now\n",
         )
         # Custom-excluded name should be skipped.

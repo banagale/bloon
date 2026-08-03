@@ -346,11 +346,11 @@ bloon hooks install
 
 **Proposed:**
 ```bash
-bloon sync linear -p client
+bloon sync linear -p orchestrator
 # Creates bloon tasks from Linear issues
 # Updates refs bidirectionally
 
-bloon sync github -p contextify --repo banagale/contextify
+bloon sync github -p contextify --repo example/contextify
 # Syncs with GitHub issues
 ```
 
