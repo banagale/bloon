@@ -8,6 +8,7 @@ import json
 import sqlite3
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,10 +36,16 @@ class FakeSync:
         self.pull_calls = 0
         self.push_calls: list[list[FakeEntry]] = []
         self.fail_push = False
+        self.fail_pull = False
         self.next_cursor = 0
+        self.pages: list[SimpleNamespace] = []
 
     def pull(self, **_kwargs: object) -> SimpleNamespace:
         self.pull_calls += 1
+        if self.fail_pull:
+            raise RuntimeError("pull offline")
+        if self.pages:
+            return self.pages.pop(0)
         return SimpleNamespace(
             entries=list(self.remote_entries),
             next_cursor=self.next_cursor or len(self.remote_entries),
@@ -63,8 +70,11 @@ class FakeClient:
         return False
 
 
+AutoEnv = tuple[Path, dict[str, str], FakeSync]
+
+
 @pytest.fixture
-def auto_env(tmp_path, monkeypatch):
+def auto_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AutoEnv:
     db_path = tmp_path / "bloon.db"
     config_path = tmp_path / "cloud.json"
     config_path.write_text(
@@ -92,7 +102,7 @@ def auto_env(tmp_path, monkeypatch):
     return db_path, env, sync
 
 
-def _state(db_path, key):
+def _state(db_path: Path, key: str) -> str | None:
     conn = get_connection(db_path)
     cloud._ensure_cloud_tables(conn)
     value = cloud._get_cloud_state(conn, key)
@@ -100,7 +110,9 @@ def _state(db_path, key):
     return value
 
 
-def test_unconfigured_client_is_network_free(tmp_path, monkeypatch):
+def test_unconfigured_client_is_network_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path = tmp_path / "isolated.db"
     monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", tmp_path / "missing.json")
     monkeypatch.setattr(
@@ -118,7 +130,7 @@ def test_unconfigured_client_is_network_free(tmp_path, monkeypatch):
     assert result.exit_code == 0
 
 
-def test_pull_happens_before_ordinary_command_output(auto_env):
+def test_pull_happens_before_ordinary_command_output(auto_env: AutoEnv) -> None:
     db_path, env, sync = auto_env
     payload = {
         "id": "pr-7",
@@ -148,7 +160,7 @@ def test_pull_happens_before_ordinary_command_output(auto_env):
     conn.close()
 
 
-def test_fresh_noop_does_not_create_a_client(auto_env):
+def test_fresh_noop_does_not_create_a_client(auto_env: AutoEnv) -> None:
     db_path, env, _sync = auto_env
     conn = get_connection(db_path)
     now = datetime.now()
@@ -160,7 +172,7 @@ def test_fresh_noop_does_not_create_a_client(auto_env):
 
     calls = 0
 
-    def unexpected_client():
+    def unexpected_client() -> FakeClient:
         nonlocal calls
         calls += 1
         return FakeClient(FakeSync())
@@ -174,8 +186,8 @@ def test_fresh_noop_does_not_create_a_client(auto_env):
 
 
 def test_offline_push_preserves_local_success_and_retries_later(
-    auto_env, monkeypatch
-):
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path, env, sync = auto_env
     clock = [datetime.now()]
     monkeypatch.setattr(cloud, "_auto_now", lambda: clock[0])
@@ -204,7 +216,7 @@ def test_offline_push_preserves_local_success_and_retries_later(
     assert _state(db_path, "auto_sync_last_error") == ""
 
 
-def test_delete_only_change_pushes_a_tombstone(auto_env):
+def test_delete_only_change_pushes_a_tombstone(auto_env: AutoEnv) -> None:
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "auto_sync_last_pull_at", datetime.now().isoformat())
@@ -226,7 +238,9 @@ def test_delete_only_change_pushes_a_tombstone(auto_env):
     conn.close()
 
 
-def test_cloud_commands_are_excluded_from_automatic_hooks(auto_env, monkeypatch):
+def test_cloud_commands_are_excluded_from_automatic_hooks(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _db_path, env, _sync = auto_env
     calls = []
     monkeypatch.setattr(cloud, "auto_sync_before", lambda command: calls.append(command))
@@ -238,7 +252,7 @@ def test_cloud_commands_are_excluded_from_automatic_hooks(auto_env, monkeypatch)
     assert calls == []
 
 
-def test_equal_millisecond_watermark_is_retried(auto_env):
+def test_equal_millisecond_watermark_is_retried(auto_env: AutoEnv) -> None:
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     task = create_task_with_next_id(conn, "Boundary edit", "proj")
@@ -266,8 +280,8 @@ def test_equal_millisecond_watermark_is_retried(auto_env):
 
 @pytest.mark.parametrize("failure", ["invalid-json", "id-collision"])
 def test_unapplicable_pull_does_not_advance_cursor(
-    auto_env, failure
-):
+    auto_env: AutoEnv, failure: str
+) -> None:
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "sync_cursor", "7")
@@ -301,7 +315,9 @@ def test_unapplicable_pull_does_not_advance_cursor(
     assert _state(db_path, "auto_sync_pull_retry_count") == "1"
 
 
-def test_local_only_delete_does_not_create_or_retain_cloud_state(tmp_path):
+def test_local_only_delete_does_not_create_or_retain_cloud_state(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "local.db"
     conn = get_connection(db_path)
     init_db(conn)
@@ -317,7 +333,9 @@ def test_local_only_delete_does_not_create_or_retain_cloud_state(tmp_path):
     conn.close()
 
 
-def test_cloud_delete_journal_retains_identifiers_not_content(tmp_path):
+def test_cloud_delete_journal_retains_identifiers_not_content(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "cloud.db"
     conn = get_connection(db_path)
     init_db(conn)
@@ -334,7 +352,7 @@ def test_cloud_delete_journal_retains_identifiers_not_content(tmp_path):
     conn.close()
 
 
-def test_delete_tree_is_selected_while_holding_write_lock(tmp_path):
+def test_delete_tree_is_selected_while_holding_write_lock(tmp_path: Path) -> None:
     db_path = tmp_path / "concurrent.db"
     conn = get_connection(db_path)
     init_db(conn)
@@ -346,12 +364,12 @@ def test_delete_tree_is_selected_while_holding_write_lock(tmp_path):
 
     selecting_tree = threading.Event()
     release_delete = threading.Event()
-    worker_errors = []
+    worker_errors: list[Exception] = []
 
-    def delete_in_thread():
+    def delete_in_thread() -> None:
         worker_conn = get_connection(db_path)
 
-        def trace(statement):
+        def trace(statement: str) -> None:
             if statement.lstrip().upper().startswith("WITH RECURSIVE"):
                 selecting_tree.set()
                 release_delete.wait(2)
@@ -388,7 +406,7 @@ def test_delete_tree_is_selected_while_holding_write_lock(tmp_path):
     conn.close()
 
 
-def test_pull_success_does_not_reset_push_backoff(auto_env):
+def test_pull_success_does_not_reset_push_backoff(auto_env: AutoEnv) -> None:
     db_path, _env, _sync = auto_env
     conn = get_connection(db_path)
     cloud._record_auto_failure(conn, "push", RuntimeError("outbound down"))
@@ -400,7 +418,7 @@ def test_pull_success_does_not_reset_push_backoff(auto_env):
     conn.close()
 
 
-def test_automatic_push_is_limited_to_one_request(auto_env):
+def test_automatic_push_is_limited_to_one_request(auto_env: AutoEnv) -> None:
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "auto_sync_last_pull_at", datetime.now().isoformat())
@@ -416,7 +434,9 @@ def test_automatic_push_is_limited_to_one_request(auto_env):
     assert "bloon cloud push" in _state(db_path, "auto_sync_last_error")
 
 
-def test_status_reports_unsupported_lock_platform(auto_env, monkeypatch):
+def test_status_reports_unsupported_lock_platform(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path, _env, _sync = auto_env
     original_find_spec = cloud.importlib.util.find_spec
     monkeypatch.setattr(
@@ -433,7 +453,11 @@ def test_status_reports_unsupported_lock_platform(auto_env, monkeypatch):
     conn.close()
 
 
-def test_installed_valt_accepts_automatic_timeout(tmp_path, monkeypatch):
+def test_installed_valt_accepts_automatic_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from valt.client import PullResponse
+
     config_path = tmp_path / "cloud.json"
     config_path.write_text(
         json.dumps({"server_url": "http://valt.test", "api_key": "secret"})
@@ -442,3 +466,89 @@ def test_installed_valt_accepts_automatic_timeout(tmp_path, monkeypatch):
     client = cloud._get_automatic_valt_client()
     with client:
         pass
+    page = PullResponse(entries=[], next_cursor=7, has_more=True)
+    assert page.next_cursor == 7
+    assert page.has_more is True
+
+
+def test_partial_pull_blocks_push_until_remote_tail_is_reconciled(
+    auto_env: AutoEnv,
+) -> None:
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    local = create_task_with_next_id(conn, "Stale local title", "proj")
+    remote_payload = dict(local)
+    remote_payload["title"] = "Newer remote title"
+    remote_payload["updated_at"] = (
+        datetime.now() + timedelta(seconds=2)
+    ).isoformat()
+    conn.close()
+
+    first_page = [
+        SimpleNamespace(
+            source_id=f"00000000-0000-0000-0000-{index:012d}",
+            content="{}",
+            is_deleted=True,
+        )
+        for index in range(100)
+    ]
+    sync.pages = [
+        SimpleNamespace(entries=first_page, next_cursor=100, has_more=True),
+        SimpleNamespace(
+            entries=[
+                SimpleNamespace(
+                    source_id=local["uuid"],
+                    content=json.dumps(remote_payload),
+                    is_deleted=False,
+                )
+            ],
+            next_cursor=101,
+            has_more=False,
+        ),
+    ]
+
+    first = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert first.exit_code == 0, first.output
+    assert sync.pull_calls == 1
+    assert sync.push_calls == []
+    assert _state(db_path, "sync_cursor") == "100"
+    assert _state(db_path, "auto_sync_push_blocked") == "true"
+    assert _state(db_path, "auto_sync_last_pull_at") is None
+
+    second = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert second.exit_code == 0, second.output
+    assert sync.pull_calls == 2
+    assert sync.push_calls
+    assert _state(db_path, "sync_cursor") == "101"
+    assert _state(db_path, "auto_sync_push_blocked") == "false"
+    conn = get_connection(db_path)
+    assert get_task(conn, local["id"])["title"] == "Newer remote title"
+    conn.close()
+
+
+def test_failed_pull_blocks_post_command_push_until_pull_recovers(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path, env, sync = auto_env
+    clock = [datetime.now()]
+    monkeypatch.setattr(cloud, "_auto_now", lambda: clock[0])
+    sync.fail_pull = True
+
+    created = CliRunner().invoke(
+        main, ["add", "Created while pull is down", "-p", "proj"], env=env
+    )
+
+    assert created.exit_code == 0, created.output
+    assert sync.push_calls == []
+    assert _state(db_path, "auto_sync_push_blocked") == "true"
+
+    sync.fail_pull = False
+    clock[0] += timedelta(seconds=6)
+    recovered = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert recovered.exit_code == 0, recovered.output
+    assert sync.pull_calls == 2
+    assert sync.push_calls
+    assert _state(db_path, "auto_sync_push_blocked") == "false"

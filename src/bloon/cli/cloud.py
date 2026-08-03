@@ -496,8 +496,8 @@ def _record_auto_success(conn: sqlite3.Connection, phase: str) -> None:
         _set_cloud_state(conn, "auto_sync_last_failure_phase", "")
 
 
-def _automatic_pull_once(conn: sqlite3.Connection) -> int:
-    """Pull and apply incremental task rows once, with no Click exits/output."""
+def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
+    """Pull one page; return (applied rows, reconciliation complete)."""
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
     client = _get_automatic_valt_client()
     with client:
@@ -546,9 +546,12 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> int:
     now = _auto_now().isoformat()
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
     _set_cloud_state(conn, "last_pull_at", now)
-    _set_cloud_state(conn, "auto_sync_last_pull_at", now)
     _set_cloud_state(conn, "bootstrapped", "true")
-    return applied
+    complete = not page.has_more
+    if complete:
+        _set_cloud_state(conn, "auto_sync_last_pull_at", now)
+        _set_cloud_state(conn, "auto_sync_push_blocked", "false")
+    return applied, complete
 
 
 def _automatic_push_once(conn: sqlite3.Connection) -> int:
@@ -641,8 +644,14 @@ def _run_automatic_sync(phase: str) -> None:
                     < _AUTO_PULL_INTERVAL_SECONDS
                 ):
                     return
-            elif not _has_pending_auto_push(conn):
-                return
+                # Until this pull reaches a terminal page, pushing could
+                # overwrite a newer version that is still in the remote tail.
+                _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+            else:
+                if _get_cloud_state(conn, "auto_sync_push_blocked") == "true":
+                    return
+                if not _has_pending_auto_push(conn):
+                    return
             _set_cloud_state(
                 conn, "auto_sync_last_attempt_at", _auto_now().isoformat()
             )
@@ -960,6 +969,9 @@ def pull(full: bool, dry_run: bool):
         if saved_cursor:
             cursor = int(saved_cursor)
 
+    if not dry_run:
+        _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+
     client = _get_valt_client()
 
     try:
@@ -990,6 +1002,7 @@ def pull(full: bool, dry_run: bool):
         # skipping this leaves the push guard shut for exactly the machines
         # that are already in sync.
         _set_cloud_state(conn, "bootstrapped", "true")
+        _set_cloud_state(conn, "auto_sync_push_blocked", "false")
         return
 
     if dry_run:
@@ -1111,6 +1124,7 @@ def pull(full: bool, dry_run: bool):
     # to pull first, but only a successful push cleared the flag, so pulling
     # changed nothing and the machine could never push again.
     _set_cloud_state(conn, "bootstrapped", "true")
+    _set_cloud_state(conn, "auto_sync_push_blocked", "false")
 
     parts = [f"{applied} applied"]
     if deleted:
@@ -1272,6 +1286,7 @@ def status():
     push_next_retry = (
         _get_cloud_state(conn, "auto_sync_push_next_retry_at") or "none"
     )
+    push_blocked = _get_cloud_state(conn, "auto_sync_push_blocked") == "true"
 
     local_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
@@ -1312,6 +1327,10 @@ def status():
     table.add_row("Last Auto Error", auto_error)
     table.add_row("Pull Retry", f"{pull_retries} (next: {pull_next_retry})")
     table.add_row("Push Retry", f"{push_retries} (next: {push_next_retry})")
+    table.add_row(
+        "Automatic Push Safety",
+        "blocked until pull completes" if push_blocked else "ready",
+    )
     table.add_row("Local Tasks", str(local_count))
     table.add_row("Pending Rows", str(pending_count))
     table.add_row("Pending Deletes", str(pending_deletes))

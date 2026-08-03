@@ -1318,13 +1318,13 @@ def _cloud_delete_journal_available(conn: sqlite3.Connection) -> bool:
 
 def delete_task(conn: sqlite3.Connection, id: str) -> bool:
     """Atomically delete a task tree and journal tombstones when configured."""
-    journal_enabled = _cloud_delete_journal_available(conn)
     started_transaction = False
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
         started_transaction = True
 
     try:
+        journal_enabled = _cloud_delete_journal_available(conn)
         rows = conn.execute(
             """WITH RECURSIVE deleted_tree(id) AS (
                    SELECT id FROM tasks WHERE id = ?

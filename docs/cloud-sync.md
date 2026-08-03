@@ -55,6 +55,10 @@ rows). A larger accumulated outbound backlog is left intact with an actionable
 status error; use the paced manual push once to drain it, after which normal
 command-boundary pushes keep up with new work.
 
+When a pull has another page remaining or fails, Bloon durably blocks automatic
+pushes until a later invocation completes remote reconciliation. This keeps a
+stale local row from overtaking a newer remote row that has not been read yet.
+
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
 remote cursor status.
