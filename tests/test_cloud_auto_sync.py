@@ -5,6 +5,8 @@ operator's real cloud configuration and database can never be contacted.
 """
 
 import json
+import sqlite3
+import threading
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -12,26 +14,38 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import cloud, main
-from bloon.db import create_project, get_connection, get_task, init_db
+from bloon.db import (
+    create_project,
+    create_task_with_next_id,
+    delete_task,
+    get_connection,
+    get_task,
+    init_db,
+)
 
 
 class FakeEntry:
-    def __init__(self, **values):
+    def __init__(self, **values: object) -> None:
         self.__dict__.update(values)
 
 
 class FakeSync:
-    def __init__(self):
-        self.remote_entries = []
+    def __init__(self) -> None:
+        self.remote_entries: list[object] = []
         self.pull_calls = 0
-        self.push_calls = []
+        self.push_calls: list[list[FakeEntry]] = []
         self.fail_push = False
+        self.next_cursor = 0
 
-    def pull_all(self, **_kwargs):
+    def pull(self, **_kwargs: object) -> SimpleNamespace:
         self.pull_calls += 1
-        return list(self.remote_entries), len(self.remote_entries)
+        return SimpleNamespace(
+            entries=list(self.remote_entries),
+            next_cursor=self.next_cursor or len(self.remote_entries),
+            has_more=False,
+        )
 
-    def push(self, entries):
+    def push(self, entries: list[FakeEntry]) -> SimpleNamespace:
         self.push_calls.append(entries)
         if self.fail_push:
             raise RuntimeError("server offline")
@@ -39,13 +53,13 @@ class FakeSync:
 
 
 class FakeClient:
-    def __init__(self, sync):
+    def __init__(self, sync: FakeSync) -> None:
         self.sync = sync
 
-    def __enter__(self):
+    def __enter__(self) -> "FakeClient":
         return self
 
-    def __exit__(self, *_args):
+    def __exit__(self, *_args: object) -> bool:
         return False
 
 
@@ -178,7 +192,7 @@ def test_offline_push_preserves_local_success_and_retries_later(
     task = conn.execute("SELECT * FROM tasks WHERE title = 'Offline work'").fetchone()
     assert task is not None
     conn.close()
-    assert _state(db_path, "auto_sync_retry_count") == "1"
+    assert _state(db_path, "auto_sync_push_retry_count") == "1"
 
     sync.fail_push = False
     clock[0] += timedelta(seconds=6)
@@ -186,7 +200,7 @@ def test_offline_push_preserves_local_success_and_retries_later(
 
     assert retried.exit_code == 0, retried.output
     assert sync.push_calls
-    assert _state(db_path, "auto_sync_retry_count") == "0"
+    assert _state(db_path, "auto_sync_push_retry_count") == "0"
     assert _state(db_path, "auto_sync_last_error") == ""
 
 
@@ -206,7 +220,7 @@ def test_delete_only_change_pushes_a_tombstone(auto_env):
     pushed = [entry for batch in sync.push_calls for entry in batch]
     assert len(pushed) == 1
     assert pushed[0].is_deleted is True
-    assert _state(db_path, "auto_sync_retry_count") in (None, "0")
+    assert _state(db_path, "auto_sync_push_retry_count") in (None, "0")
     conn = get_connection(db_path)
     assert conn.execute("SELECT COUNT(*) FROM cloud_deletes").fetchone()[0] == 0
     conn.close()
@@ -222,3 +236,209 @@ def test_cloud_commands_are_excluded_from_automatic_hooks(auto_env, monkeypatch)
 
     assert result.exit_code == 0
     assert calls == []
+
+
+def test_equal_millisecond_watermark_is_retried(auto_env):
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    task = create_task_with_next_id(conn, "Boundary edit", "proj")
+    boundary = "2026-08-03T01:14:21.123"
+    conn.execute(
+        "UPDATE tasks SET updated_at = ? WHERE id = ?", (boundary, task["id"])
+    )
+    conn.commit()
+    cloud._set_cloud_state(conn, "push_watermark", boundary)
+
+    assert cloud._has_local_changes(conn, task["id"]) is True
+    assert cloud._has_pending_auto_push(conn) is True
+    conn.close()
+
+    dry_run = CliRunner().invoke(main, ["cloud", "push", "--dry-run"], env=env)
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "Boundary edit" in dry_run.output
+
+    conn = get_connection(db_path)
+    cloud._automatic_push_once(conn)
+    conn.close()
+    pushed = [entry for batch in sync.push_calls for entry in batch]
+    assert any(json.loads(entry.content)["title"] == "Boundary edit" for entry in pushed)
+
+
+@pytest.mark.parametrize("failure", ["invalid-json", "id-collision"])
+def test_unapplicable_pull_does_not_advance_cursor(
+    auto_env, failure
+):
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    cloud._set_cloud_state(conn, "sync_cursor", "7")
+    if failure == "id-collision":
+        create_task_with_next_id(conn, "Local identity", "proj")
+        payload = {
+            "id": "pr-1",
+            "uuid": "d0f4d83f-e335-45f6-a622-fb24c777bf43",
+            "title": "Conflicting remote identity",
+            "project": "proj",
+            "updated_at": (datetime.now() + timedelta(seconds=1)).isoformat(),
+        }
+        content = json.dumps(payload)
+    else:
+        content = "{not-json"
+    conn.close()
+    sync.next_cursor = 8
+    sync.remote_entries = [
+        SimpleNamespace(
+            source_id="d0f4d83f-e335-45f6-a622-fb24c777bf43",
+            content=content,
+            is_deleted=False,
+        )
+    ]
+
+    result = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert "automatic Valt sync failed" in result.output
+    assert _state(db_path, "sync_cursor") == "7"
+    assert _state(db_path, "auto_sync_pull_retry_count") == "1"
+
+
+def test_local_only_delete_does_not_create_or_retain_cloud_state(tmp_path):
+    db_path = tmp_path / "local.db"
+    conn = get_connection(db_path)
+    init_db(conn)
+    create_project(conn, "proj", "pr")
+    task = create_task_with_next_id(conn, "Truly delete me", "proj")
+
+    assert delete_task(conn, task["id"]) is True
+
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_deletes'"
+    ).fetchone()
+    assert table is None
+    conn.close()
+
+
+def test_cloud_delete_journal_retains_identifiers_not_content(tmp_path):
+    db_path = tmp_path / "cloud.db"
+    conn = get_connection(db_path)
+    init_db(conn)
+    create_project(conn, "proj", "pr")
+    task = create_task_with_next_id(conn, "Sensitive deleted body", "proj")
+    cloud._ensure_cloud_tables(conn)
+
+    assert delete_task(conn, task["id"]) is True
+
+    journal = conn.execute("SELECT * FROM cloud_deletes").fetchone()
+    assert journal["task_uuid"] == task["uuid"]
+    assert journal["task_id"] == task["id"]
+    assert journal["snapshot"] is None
+    conn.close()
+
+
+def test_delete_tree_is_selected_while_holding_write_lock(tmp_path):
+    db_path = tmp_path / "concurrent.db"
+    conn = get_connection(db_path)
+    init_db(conn)
+    create_project(conn, "proj", "pr")
+    parent = create_task_with_next_id(conn, "Parent", "proj")
+    child = create_task_with_next_id(conn, "Child", "proj", parent_id=parent["id"])
+    cloud._ensure_cloud_tables(conn)
+    conn.close()
+
+    selecting_tree = threading.Event()
+    release_delete = threading.Event()
+    worker_errors = []
+
+    def delete_in_thread():
+        worker_conn = get_connection(db_path)
+
+        def trace(statement):
+            if statement.lstrip().upper().startswith("WITH RECURSIVE"):
+                selecting_tree.set()
+                release_delete.wait(2)
+
+        worker_conn.set_trace_callback(trace)
+        try:
+            delete_task(worker_conn, parent["id"])
+        except Exception as exc:  # pragma: no cover - assertion reports detail
+            worker_errors.append(exc)
+        finally:
+            worker_conn.close()
+
+    thread = threading.Thread(target=delete_in_thread)
+    thread.start()
+    assert selecting_tree.wait(2)
+
+    contender = get_connection(db_path)
+    contender.execute("PRAGMA busy_timeout = 100")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        contender.execute(
+            "UPDATE tasks SET parent_id = NULL WHERE id = ?", (child["id"],)
+        )
+        contender.commit()
+    contender.close()
+    release_delete.set()
+    thread.join(2)
+
+    assert not thread.is_alive()
+    assert worker_errors == []
+    conn = get_connection(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    tombstones = conn.execute("SELECT task_id FROM cloud_deletes").fetchall()
+    assert {row["task_id"] for row in tombstones} == {parent["id"], child["id"]}
+    conn.close()
+
+
+def test_pull_success_does_not_reset_push_backoff(auto_env):
+    db_path, _env, _sync = auto_env
+    conn = get_connection(db_path)
+    cloud._record_auto_failure(conn, "push", RuntimeError("outbound down"))
+    cloud._record_auto_success(conn, "pull")
+
+    assert cloud._get_cloud_state(conn, "auto_sync_push_retry_count") == "1"
+    assert cloud._get_cloud_state(conn, "auto_sync_last_failure_phase") == "push"
+    assert cloud._get_cloud_state(conn, "auto_sync_last_error") == "outbound down"
+    conn.close()
+
+
+def test_automatic_push_is_limited_to_one_request(auto_env):
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    cloud._set_cloud_state(conn, "auto_sync_last_pull_at", datetime.now().isoformat())
+    for index in range(101):
+        create_task_with_next_id(conn, f"Backlog {index}", "proj")
+    conn.close()
+
+    result = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert result.exit_code == 0
+    assert sync.push_calls == []
+    assert _state(db_path, "auto_sync_push_retry_count") == "1"
+    assert "bloon cloud push" in _state(db_path, "auto_sync_last_error")
+
+
+def test_status_reports_unsupported_lock_platform(auto_env, monkeypatch):
+    db_path, _env, _sync = auto_env
+    original_find_spec = cloud.importlib.util.find_spec
+    monkeypatch.setattr(
+        cloud.importlib.util,
+        "find_spec",
+        lambda name: None if name == "fcntl" else original_find_spec(name),
+    )
+    conn = get_connection(db_path)
+
+    assert cloud.automatic_sync_status(conn) == (
+        False,
+        "automatic sync is unsupported on this platform",
+    )
+    conn.close()
+
+
+def test_installed_valt_accepts_automatic_timeout(tmp_path, monkeypatch):
+    config_path = tmp_path / "cloud.json"
+    config_path.write_text(
+        json.dumps({"server_url": "http://valt.test", "api_key": "secret"})
+    )
+    monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", config_path)
+    client = cloud._get_automatic_valt_client()
+    with client:
+        pass

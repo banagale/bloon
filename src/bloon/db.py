@@ -1,6 +1,5 @@
 """Database layer for bloon task management."""
 
-import json
 import logging
 import os
 import sqlite3
@@ -58,7 +57,7 @@ ANNOTATION_EVENT_TYPES = {
 # All known event types
 KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
 
-# Push selection is `updated_at > watermark`, so updated_at has to be true for
+# Push selection is `updated_at >= watermark`, so updated_at has to be true for
 # every write path, not just the well-behaved ones. It was not: merge_conflicts
 # copies a source row's old updated_at verbatim, its status-rollback repair and
 # move_task update rows without touching it at all. Those edits would be
@@ -1302,43 +1301,62 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
     return get_task(conn, id)
 
 
-def delete_task(conn: sqlite3.Connection, id: str) -> bool:
-    """Delete a task and journal its UUID for a later Valt tombstone."""
-    rows = conn.execute(
-        """WITH RECURSIVE deleted_tree(id) AS (
-               SELECT id FROM tasks WHERE id = ?
-               UNION ALL
-               SELECT tasks.id
-                 FROM tasks JOIN deleted_tree ON tasks.parent_id = deleted_tree.id
-           )
-           SELECT tasks.* FROM tasks JOIN deleted_tree USING (id)""",
-        (id,),
-    ).fetchall()
-    if not rows:
+def _cloud_delete_journal_available(conn: sqlite3.Connection) -> bool:
+    """Whether this database already has a compatible Valt delete journal."""
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(cloud_deletes)")
+    }
+    if not columns:
         return False
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS cloud_deletes (
-               task_uuid TEXT PRIMARY KEY,
-               task_id TEXT,
-               deleted_at TEXT DEFAULT (datetime('now')),
-               snapshot TEXT
-           )"""
-    )
-    for row in rows:
-        if row["uuid"]:
-            conn.execute(
-                """INSERT OR REPLACE INTO cloud_deletes
-                       (task_uuid, task_id, snapshot)
-                   VALUES (?, ?, ?)""",
-                (
-                    row["uuid"],
-                    row["id"],
-                    json.dumps(dict(row), default=str),
-                ),
-            )
-    cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
-    conn.commit()
-    return cursor.rowcount > 0
+    if "task_uuid" not in columns:
+        raise RuntimeError(
+            "cloud delete journal requires migration; run "
+            "'bloon cloud status' before deleting tasks"
+        )
+    return True
+
+
+def delete_task(conn: sqlite3.Connection, id: str) -> bool:
+    """Atomically delete a task tree and journal tombstones when configured."""
+    journal_enabled = _cloud_delete_journal_available(conn)
+    started_transaction = False
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+        started_transaction = True
+
+    try:
+        rows = conn.execute(
+            """WITH RECURSIVE deleted_tree(id) AS (
+                   SELECT id FROM tasks WHERE id = ?
+                   UNION ALL
+                   SELECT tasks.id
+                     FROM tasks
+                     JOIN deleted_tree ON tasks.parent_id = deleted_tree.id
+               )
+               SELECT tasks.* FROM tasks JOIN deleted_tree USING (id)""",
+            (id,),
+        ).fetchall()
+        if not rows:
+            if started_transaction:
+                conn.rollback()
+            return False
+
+        if journal_enabled:
+            for row in rows:
+                if row["uuid"]:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO cloud_deletes
+                               (task_uuid, task_id, snapshot)
+                           VALUES (?, ?, NULL)""",
+                        (row["uuid"], row["id"]),
+                    )
+        cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        if started_transaction:
+            conn.rollback()
+        raise
 
 
 def get_expectations(conn: sqlite3.Connection, task_id: str) -> dict | None:

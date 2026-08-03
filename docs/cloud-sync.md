@@ -50,6 +50,11 @@ Automatic network calls use a short timeout and a non-blocking per-database
 lock. If another Bloon process is already syncing, the current invocation skips
 the cycle rather than waiting or issuing duplicate requests.
 
+Each automatic phase is limited to one network page or push batch (100 task
+rows). A larger accumulated outbound backlog is left intact with an actionable
+status error; use the paced manual push once to drain it, after which normal
+command-boundary pushes keep up with new work.
+
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
 remote cursor status.

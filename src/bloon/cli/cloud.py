@@ -4,6 +4,7 @@ Requires the 'cloud' extra: pip install bloon[cloud]
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import sqlite3
@@ -14,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import click
 from rich.table import Table
@@ -26,6 +28,9 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.db import get_task, list_tasks
+
+if TYPE_CHECKING:
+    from valt.client import Valt
 
 
 def _require_valt(symbol: str = "Valt"):
@@ -106,7 +111,7 @@ def _get_valt_client():
     return Valt(api_key=api_key, base_url=server_url)
 
 
-def _get_automatic_valt_client():
+def _get_automatic_valt_client() -> "Valt":
     """Create a short-timeout client without exiting the calling command."""
     config = _load_cloud_config()
     if not config or not config.get("api_key") or not config.get("server_url"):
@@ -212,7 +217,7 @@ def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
     if not watermark:
         return True
     row = conn.execute(
-        "SELECT 1 FROM tasks WHERE id = ? AND updated_at > ?",
+        "SELECT 1 FROM tasks WHERE id = ? AND updated_at >= ?",
         (task_id, watermark),
     ).fetchone()
     return row is not None
@@ -359,11 +364,17 @@ def _entry_to_task_dict(entry) -> dict | None:
 _AUTO_SYNC_ACTIVE = False
 _AUTO_PULL_INTERVAL_SECONDS = 60
 _AUTO_BACKOFF_MAX_SECONDS = 300
+_AUTO_PUSH_MAX_ENTRIES = 100
 
 
 def _auto_now() -> datetime:
     """Clock seam for deterministic automatic-sync tests."""
     return datetime.now()
+
+
+def _push_watermark_boundary(now: datetime) -> str:
+    """Match the millisecond precision of the updated_at database trigger."""
+    return now.isoformat(timespec="milliseconds")
 
 
 def automatic_sync_status(
@@ -380,6 +391,8 @@ def automatic_sync_status(
         return False, "cloud is not configured"
     if not config.get("api_key") or not config.get("server_url"):
         return False, "cloud configuration is invalid"
+    if importlib.util.find_spec("fcntl") is None:
+        return False, "automatic sync is unsupported on this platform"
     if conn is not None and _get_cloud_state(conn, "bootstrapped") != "true":
         return False, "awaiting initial 'bloon cloud pull'"
     return True, "configured"
@@ -415,7 +428,11 @@ def _auto_lock_path() -> Path:
 @contextmanager
 def _automatic_sync_lock() -> Iterator[bool]:
     """Acquire the interprocess sync lock without ever waiting."""
-    import fcntl
+    try:
+        import fcntl
+    except ImportError:
+        yield False
+        return
 
     handle = None
     acquired = False
@@ -443,14 +460,16 @@ def _automatic_sync_lock() -> Iterator[bool]:
             handle.close()
 
 
-def _auto_backoff_active(conn: sqlite3.Connection) -> bool:
-    next_retry = _auto_state_time(conn, "auto_sync_next_retry_at")
+def _auto_backoff_active(conn: sqlite3.Connection, phase: str) -> bool:
+    next_retry = _auto_state_time(conn, f"auto_sync_{phase}_next_retry_at")
     return next_retry is not None and _auto_now() < next_retry
 
 
-def _record_auto_failure(conn: sqlite3.Connection, exc: BaseException) -> None:
+def _record_auto_failure(
+    conn: sqlite3.Connection, phase: str, exc: BaseException
+) -> None:
     now = _auto_now()
-    raw_count = _get_cloud_state(conn, "auto_sync_retry_count") or "0"
+    raw_count = _get_cloud_state(conn, f"auto_sync_{phase}_retry_count") or "0"
     try:
         retry_count = int(raw_count) + 1
     except ValueError:
@@ -458,20 +477,23 @@ def _record_auto_failure(conn: sqlite3.Connection, exc: BaseException) -> None:
     delay = min(_AUTO_BACKOFF_MAX_SECONDS, 5 * (2 ** (retry_count - 1)))
     message = " ".join(str(exc).split())[:500] or type(exc).__name__
     _set_cloud_state(conn, "auto_sync_last_failure_at", now.isoformat())
+    _set_cloud_state(conn, "auto_sync_last_failure_phase", phase)
     _set_cloud_state(conn, "auto_sync_last_error", message)
-    _set_cloud_state(conn, "auto_sync_retry_count", str(retry_count))
+    _set_cloud_state(conn, f"auto_sync_{phase}_retry_count", str(retry_count))
     _set_cloud_state(
         conn,
-        "auto_sync_next_retry_at",
+        f"auto_sync_{phase}_next_retry_at",
         (now + timedelta(seconds=delay)).isoformat(),
     )
 
 
-def _record_auto_success(conn: sqlite3.Connection) -> None:
+def _record_auto_success(conn: sqlite3.Connection, phase: str) -> None:
     _set_cloud_state(conn, "auto_sync_last_success_at", _auto_now().isoformat())
-    _set_cloud_state(conn, "auto_sync_last_error", "")
-    _set_cloud_state(conn, "auto_sync_retry_count", "0")
-    _set_cloud_state(conn, "auto_sync_next_retry_at", "")
+    _set_cloud_state(conn, f"auto_sync_{phase}_retry_count", "0")
+    _set_cloud_state(conn, f"auto_sync_{phase}_next_retry_at", "")
+    if _get_cloud_state(conn, "auto_sync_last_failure_phase") == phase:
+        _set_cloud_state(conn, "auto_sync_last_error", "")
+        _set_cloud_state(conn, "auto_sync_last_failure_phase", "")
 
 
 def _automatic_pull_once(conn: sqlite3.Connection) -> int:
@@ -479,11 +501,14 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> int:
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
     client = _get_automatic_valt_client()
     with client:
-        entries, final_cursor = client.sync.pull_all(
+        page = client.sync.pull(
             cursor=cursor,
+            limit=100,
             producers=[PRODUCER],
             kinds=[KIND],
         )
+    entries = page.entries
+    final_cursor = page.next_cursor
 
     conn.execute("PRAGMA foreign_keys = ON")
     applied = 0
@@ -500,7 +525,9 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> int:
             continue
         task_dict = _entry_to_task_dict(entry)
         if not task_dict:
-            continue
+            raise RuntimeError(
+                f"remote task {task_uuid} has invalid task content"
+            )
         if local:
             task_id = local["id"]
             if not _remote_is_newer(local, task_dict):
@@ -511,6 +538,10 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> int:
             applied += 1
         elif _insert_remote_task(conn, task_dict, task_uuid):
             applied += 1
+        else:
+            raise RuntimeError(
+                f"remote task {task_uuid} could not be applied locally"
+            )
 
     now = _auto_now().isoformat()
     _set_cloud_state(conn, "sync_cursor", str(final_cursor))
@@ -525,7 +556,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     watermark = _get_cloud_state(conn, "push_watermark")
     if watermark:
         tasks = conn.execute(
-            "SELECT * FROM tasks WHERE updated_at > ? ORDER BY updated_at",
+            "SELECT * FROM tasks WHERE updated_at >= ? ORDER BY updated_at",
             (watermark,),
         ).fetchall()
     else:
@@ -536,7 +567,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     if not tasks and not pending_deletes:
         return 0
 
-    push_started_at = _auto_now().isoformat()
+    push_started_at = _push_watermark_boundary(_auto_now())
     entries = [_task_to_entry(dict(task), conn) for task in tasks]
     entries.extend(
         {
@@ -551,8 +582,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
         for task_uuid in pending_deletes
     )
 
-    max_automatic_entries = _PUSH_BURST * 100
-    if len(entries) > max_automatic_entries:
+    if len(entries) > _AUTO_PUSH_MAX_ENTRIES:
         raise RuntimeError(
             f"automatic backlog is {len(entries)} entries; run "
             "'bloon cloud push' for paced recovery"
@@ -579,7 +609,7 @@ def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
         return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     return (
         conn.execute(
-            "SELECT 1 FROM tasks WHERE updated_at > ? LIMIT 1", (watermark,)
+            "SELECT 1 FROM tasks WHERE updated_at >= ? LIMIT 1", (watermark,)
         ).fetchone()
         is not None
     )
@@ -601,7 +631,7 @@ def _run_automatic_sync(phase: str) -> None:
             _ensure_cloud_tables(conn)
             if _get_cloud_state(conn, "bootstrapped") != "true":
                 return
-            if _auto_backoff_active(conn):
+            if _auto_backoff_active(conn, phase):
                 return
             if phase == "pull":
                 last_pull = _auto_state_time(conn, "auto_sync_last_pull_at")
@@ -616,14 +646,19 @@ def _run_automatic_sync(phase: str) -> None:
             _set_cloud_state(
                 conn, "auto_sync_last_attempt_at", _auto_now().isoformat()
             )
+            _set_cloud_state(
+                conn,
+                f"auto_sync_{phase}_last_attempt_at",
+                _auto_now().isoformat(),
+            )
             try:
                 if phase == "pull":
                     _automatic_pull_once(conn)
-                    _record_auto_success(conn)
+                    _record_auto_success(conn, phase)
                 elif _automatic_push_once(conn):
-                    _record_auto_success(conn)
+                    _record_auto_success(conn, phase)
             except (Exception, SystemExit) as exc:
-                _record_auto_failure(conn, exc)
+                _record_auto_failure(conn, phase, exc)
                 click.secho(
                     "Warning: automatic Valt sync failed; local Bloon work "
                     f"was preserved ({' '.join(str(exc).split())[:160]}). "
@@ -710,7 +745,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
 
     # Recorded before selection so a concurrent edit cannot slip between the
     # query and the completion stamp. See where it is committed below.
-    push_started_at = datetime.now().isoformat()
+    push_started_at = _push_watermark_boundary(datetime.now())
 
     has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
 
@@ -760,7 +795,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         watermark = _get_cloud_state(conn, "push_watermark")
         if watermark:
             rows = conn.execute(
-                "SELECT * FROM tasks WHERE updated_at > ? ORDER BY updated_at",
+                "SELECT * FROM tasks WHERE updated_at >= ? ORDER BY updated_at",
                 (watermark,),
             ).fetchall()
         else:
@@ -1225,8 +1260,18 @@ def status():
     auto_attempt = _get_cloud_state(conn, "auto_sync_last_attempt_at") or "never"
     auto_success = _get_cloud_state(conn, "auto_sync_last_success_at") or "never"
     auto_failure = _get_cloud_state(conn, "auto_sync_last_failure_at") or "never"
+    auto_failure_phase = (
+        _get_cloud_state(conn, "auto_sync_last_failure_phase") or "none"
+    )
     auto_error = _get_cloud_state(conn, "auto_sync_last_error") or "none"
-    auto_next_retry = _get_cloud_state(conn, "auto_sync_next_retry_at") or "none"
+    pull_retries = _get_cloud_state(conn, "auto_sync_pull_retry_count") or "0"
+    push_retries = _get_cloud_state(conn, "auto_sync_push_retry_count") or "0"
+    pull_next_retry = (
+        _get_cloud_state(conn, "auto_sync_pull_next_retry_at") or "none"
+    )
+    push_next_retry = (
+        _get_cloud_state(conn, "auto_sync_push_next_retry_at") or "none"
+    )
 
     local_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
@@ -1235,7 +1280,7 @@ def status():
     watermark = _get_cloud_state(conn, "push_watermark")
     if watermark:
         pending_count = conn.execute(
-            "SELECT COUNT(*) as cnt FROM tasks WHERE updated_at > ?",
+            "SELECT COUNT(*) as cnt FROM tasks WHERE updated_at >= ?",
             (watermark,),
         ).fetchone()["cnt"]
     else:
@@ -1263,8 +1308,10 @@ def status():
     table.add_row("Last Auto Attempt", auto_attempt)
     table.add_row("Last Auto Success", auto_success)
     table.add_row("Last Auto Failure", auto_failure)
+    table.add_row("Last Failure Phase", auto_failure_phase)
     table.add_row("Last Auto Error", auto_error)
-    table.add_row("Next Auto Retry", auto_next_retry)
+    table.add_row("Pull Retry", f"{pull_retries} (next: {pull_next_retry})")
+    table.add_row("Push Retry", f"{push_retries} (next: {push_next_retry})")
     table.add_row("Local Tasks", str(local_count))
     table.add_row("Pending Rows", str(pending_count))
     table.add_row("Pending Deletes", str(pending_deletes))
