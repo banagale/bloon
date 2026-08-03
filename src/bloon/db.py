@@ -1,5 +1,6 @@
 """Database layer for bloon task management."""
 
+import json
 import logging
 import os
 import sqlite3
@@ -1302,7 +1303,39 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
 
 
 def delete_task(conn: sqlite3.Connection, id: str) -> bool:
-    """Delete a task."""
+    """Delete a task and journal its UUID for a later Valt tombstone."""
+    rows = conn.execute(
+        """WITH RECURSIVE deleted_tree(id) AS (
+               SELECT id FROM tasks WHERE id = ?
+               UNION ALL
+               SELECT tasks.id
+                 FROM tasks JOIN deleted_tree ON tasks.parent_id = deleted_tree.id
+           )
+           SELECT tasks.* FROM tasks JOIN deleted_tree USING (id)""",
+        (id,),
+    ).fetchall()
+    if not rows:
+        return False
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS cloud_deletes (
+               task_uuid TEXT PRIMARY KEY,
+               task_id TEXT,
+               deleted_at TEXT DEFAULT (datetime('now')),
+               snapshot TEXT
+           )"""
+    )
+    for row in rows:
+        if row["uuid"]:
+            conn.execute(
+                """INSERT OR REPLACE INTO cloud_deletes
+                       (task_uuid, task_id, snapshot)
+                   VALUES (?, ?, ?)""",
+                (
+                    row["uuid"],
+                    row["id"],
+                    json.dumps(dict(row), default=str),
+                ),
+            )
     cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
     conn.commit()
     return cursor.rowcount > 0

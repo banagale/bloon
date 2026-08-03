@@ -124,6 +124,21 @@ class AliasedGroup(click.Group):
         "cat": "read",
     }
 
+    _AUTO_SYNC_EXCLUDED = {
+        "cloud",
+        "read",
+        "view",
+        "serve",
+        "cat",
+        "open",
+        "web",
+        "browse",
+        "preview",
+        "--help",
+        "-h",
+        "--version",
+    }
+
     def get_command(self, ctx, cmd_name):
         # Check for direct command first
         cmd = click.Group.get_command(self, ctx, cmd_name)
@@ -225,8 +240,28 @@ class AliasedGroup(click.Group):
         - Normal exits (SystemExit(0), click.exceptions.Exit)
         - Keyboard interrupts (click.Abort)
         """
+        args = self._get_cli_args(ctx)
+        command = args[0] if args else "unknown"
+        auto_sync = command not in self._AUTO_SYNC_EXCLUDED
         try:
-            return super().invoke(ctx)
+            if auto_sync:
+                # Import lazily: cloud registers this root group and importing
+                # it at module load time would create a circular import.
+                try:
+                    from bloon.cli.cloud import auto_sync_before
+
+                    auto_sync_before(command)
+                except (Exception, SystemExit):
+                    pass
+            result = super().invoke(ctx)
+            if auto_sync:
+                try:
+                    from bloon.cli.cloud import auto_sync_after
+
+                    auto_sync_after(command)
+                except (Exception, SystemExit):
+                    pass
+            return result
         except click.UsageError as e:
             args = self._get_cli_args(ctx)
             _log_cli_error(args, str(e.format_message()), exit_code=2,

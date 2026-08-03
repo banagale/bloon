@@ -3,13 +3,16 @@
 Requires the 'cloud' extra: pip install bloon[cloud]
 """
 
+import hashlib
 import json
 import os
 import sqlite3
 import tempfile
 import time
 import uuid
-from datetime import datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import click
@@ -101,6 +104,22 @@ def _get_valt_client():
 
     Valt = _require_valt("Valt")
     return Valt(api_key=api_key, base_url=server_url)
+
+
+def _get_automatic_valt_client():
+    """Create a short-timeout client without exiting the calling command."""
+    config = _load_cloud_config()
+    if not config or not config.get("api_key") or not config.get("server_url"):
+        raise RuntimeError("cloud configuration is missing or invalid")
+    try:
+        from valt.client import Valt
+    except ImportError as exc:
+        raise RuntimeError("the 'valt' package is not installed") from exc
+    return Valt(
+        api_key=config["api_key"],
+        base_url=config["server_url"],
+        timeout=3.0,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +353,299 @@ def _entry_to_task_dict(entry) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
+# Automatic command-boundary sync
+# ---------------------------------------------------------------------------
+
+_AUTO_SYNC_ACTIVE = False
+_AUTO_PULL_INTERVAL_SECONDS = 60
+_AUTO_BACKOFF_MAX_SECONDS = 300
+
+
+def _auto_now() -> datetime:
+    """Clock seam for deterministic automatic-sync tests."""
+    return datetime.now()
+
+
+def automatic_sync_status(
+    conn: sqlite3.Connection | None = None,
+) -> tuple[bool, str]:
+    """Return whether this invocation may auto-sync, and why."""
+    override = os.environ.get("BLOON_AUTO_SYNC")
+    if override == "0":
+        return False, "disabled by BLOON_AUTO_SYNC=0"
+    if os.environ.get("BLOON_DB_PATH") and override != "1":
+        return False, "disabled for overridden database"
+    config = _load_cloud_config()
+    if not config:
+        return False, "cloud is not configured"
+    if not config.get("api_key") or not config.get("server_url"):
+        return False, "cloud configuration is invalid"
+    if conn is not None and _get_cloud_state(conn, "bootstrapped") != "true":
+        return False, "awaiting initial 'bloon cloud pull'"
+    return True, "configured"
+
+
+def _auto_state_time(conn: sqlite3.Connection, key: str) -> datetime | None:
+    value = _get_cloud_state(conn, key)
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _auto_lock_path() -> Path:
+    """Use a per-database lock so unrelated isolated DBs do not contend."""
+    from bloon.config import get_db_path
+
+    state_root = Path(
+        os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")
+    )
+    lock_dir = state_root / "bloon"
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(lock_dir, 0o700)
+    except OSError:
+        pass
+    digest = hashlib.sha256(str(get_db_path().resolve()).encode()).hexdigest()[:16]
+    return lock_dir / f"cloud-sync-{digest}.lock"
+
+
+@contextmanager
+def _automatic_sync_lock() -> Iterator[bool]:
+    """Acquire the interprocess sync lock without ever waiting."""
+    import fcntl
+
+    handle = None
+    acquired = False
+    try:
+        path = _auto_lock_path()
+        handle = path.open("a+")
+        os.chmod(path, 0o600)
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+        except BlockingIOError:
+            pass
+    except OSError:
+        yield False
+        return
+    try:
+        yield acquired
+    finally:
+        if acquired and handle is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        if handle is not None:
+            handle.close()
+
+
+def _auto_backoff_active(conn: sqlite3.Connection) -> bool:
+    next_retry = _auto_state_time(conn, "auto_sync_next_retry_at")
+    return next_retry is not None and _auto_now() < next_retry
+
+
+def _record_auto_failure(conn: sqlite3.Connection, exc: BaseException) -> None:
+    now = _auto_now()
+    raw_count = _get_cloud_state(conn, "auto_sync_retry_count") or "0"
+    try:
+        retry_count = int(raw_count) + 1
+    except ValueError:
+        retry_count = 1
+    delay = min(_AUTO_BACKOFF_MAX_SECONDS, 5 * (2 ** (retry_count - 1)))
+    message = " ".join(str(exc).split())[:500] or type(exc).__name__
+    _set_cloud_state(conn, "auto_sync_last_failure_at", now.isoformat())
+    _set_cloud_state(conn, "auto_sync_last_error", message)
+    _set_cloud_state(conn, "auto_sync_retry_count", str(retry_count))
+    _set_cloud_state(
+        conn,
+        "auto_sync_next_retry_at",
+        (now + timedelta(seconds=delay)).isoformat(),
+    )
+
+
+def _record_auto_success(conn: sqlite3.Connection) -> None:
+    _set_cloud_state(conn, "auto_sync_last_success_at", _auto_now().isoformat())
+    _set_cloud_state(conn, "auto_sync_last_error", "")
+    _set_cloud_state(conn, "auto_sync_retry_count", "0")
+    _set_cloud_state(conn, "auto_sync_next_retry_at", "")
+
+
+def _automatic_pull_once(conn: sqlite3.Connection) -> int:
+    """Pull and apply incremental task rows once, with no Click exits/output."""
+    cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
+    client = _get_automatic_valt_client()
+    with client:
+        entries, final_cursor = client.sync.pull_all(
+            cursor=cursor,
+            producers=[PRODUCER],
+            kinds=[KIND],
+        )
+
+    conn.execute("PRAGMA foreign_keys = ON")
+    applied = 0
+    for entry in entries:
+        task_uuid = entry.source_id
+        local = conn.execute(
+            "SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)
+        ).fetchone()
+        if entry.is_deleted:
+            if local:
+                conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
+                conn.commit()
+                applied += 1
+            continue
+        task_dict = _entry_to_task_dict(entry)
+        if not task_dict:
+            continue
+        if local:
+            task_id = local["id"]
+            if not _remote_is_newer(local, task_dict):
+                continue
+            if _has_local_changes(conn, task_id):
+                _log_conflict(conn, task_id, dict(local), task_dict)
+            _apply_remote_task(conn, task_id, task_dict)
+            applied += 1
+        elif _insert_remote_task(conn, task_dict, task_uuid):
+            applied += 1
+
+    now = _auto_now().isoformat()
+    _set_cloud_state(conn, "sync_cursor", str(final_cursor))
+    _set_cloud_state(conn, "last_pull_at", now)
+    _set_cloud_state(conn, "auto_sync_last_pull_at", now)
+    _set_cloud_state(conn, "bootstrapped", "true")
+    return applied
+
+
+def _automatic_push_once(conn: sqlite3.Connection) -> int:
+    """Push all pending task rows/tombstones once, without sleeps or retries."""
+    watermark = _get_cloud_state(conn, "push_watermark")
+    if watermark:
+        tasks = conn.execute(
+            "SELECT * FROM tasks WHERE updated_at > ? ORDER BY updated_at",
+            (watermark,),
+        ).fetchall()
+    else:
+        tasks = conn.execute("SELECT * FROM tasks ORDER BY updated_at").fetchall()
+    pending_deletes = _get_pending_deletes(conn)
+    delete_set = set(pending_deletes)
+    tasks = [task for task in tasks if task["uuid"] not in delete_set]
+    if not tasks and not pending_deletes:
+        return 0
+
+    push_started_at = _auto_now().isoformat()
+    entries = [_task_to_entry(dict(task), conn) for task in tasks]
+    entries.extend(
+        {
+            "producer": PRODUCER,
+            "kind": KIND,
+            "source_id": task_uuid,
+            "schema_version": SCHEMA_VERSION,
+            "content": "{}",
+            "metadata": None,
+            "is_deleted": True,
+        }
+        for task_uuid in pending_deletes
+    )
+
+    max_automatic_entries = _PUSH_BURST * 100
+    if len(entries) > max_automatic_entries:
+        raise RuntimeError(
+            f"automatic backlog is {len(entries)} entries; run "
+            "'bloon cloud push' for paced recovery"
+        )
+
+    Entry = _require_valt("Entry")
+    client = _get_automatic_valt_client()
+    with client:
+        for offset in range(0, len(entries), 100):
+            client.sync.push(entries=[Entry(**e) for e in entries[offset : offset + 100]])
+
+    _clear_deletes(conn, pending_deletes)
+    _set_cloud_state(conn, "push_watermark", push_started_at)
+    _set_cloud_state(conn, "last_push_at", _auto_now().isoformat())
+    return len(entries)
+
+
+def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
+    """Check pending work locally without creating a Valt client."""
+    if _get_pending_deletes(conn):
+        return True
+    watermark = _get_cloud_state(conn, "push_watermark")
+    if not watermark:
+        return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
+    return (
+        conn.execute(
+            "SELECT 1 FROM tasks WHERE updated_at > ? LIMIT 1", (watermark,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _run_automatic_sync(phase: str) -> None:
+    """Run one fail-open automatic phase at an ordinary command boundary."""
+    global _AUTO_SYNC_ACTIVE
+
+    enabled, _ = automatic_sync_status()
+    if not enabled or _AUTO_SYNC_ACTIVE:
+        return
+    _AUTO_SYNC_ACTIVE = True
+    try:
+        with _automatic_sync_lock() as acquired:
+            if not acquired:
+                return
+            conn = get_db()
+            _ensure_cloud_tables(conn)
+            if _get_cloud_state(conn, "bootstrapped") != "true":
+                return
+            if _auto_backoff_active(conn):
+                return
+            if phase == "pull":
+                last_pull = _auto_state_time(conn, "auto_sync_last_pull_at")
+                if (
+                    last_pull is not None
+                    and (_auto_now() - last_pull).total_seconds()
+                    < _AUTO_PULL_INTERVAL_SECONDS
+                ):
+                    return
+            elif not _has_pending_auto_push(conn):
+                return
+            _set_cloud_state(
+                conn, "auto_sync_last_attempt_at", _auto_now().isoformat()
+            )
+            try:
+                if phase == "pull":
+                    _automatic_pull_once(conn)
+                    _record_auto_success(conn)
+                elif _automatic_push_once(conn):
+                    _record_auto_success(conn)
+            except (Exception, SystemExit) as exc:
+                _record_auto_failure(conn, exc)
+                click.secho(
+                    "Warning: automatic Valt sync failed; local Bloon work "
+                    f"was preserved ({' '.join(str(exc).split())[:160]}). "
+                    "Use 'bloon cloud status' for recovery details.",
+                    fg="yellow",
+                    err=True,
+                )
+    finally:
+        _AUTO_SYNC_ACTIVE = False
+
+
+def auto_sync_before(command: str) -> None:
+    """Best-effort pre-command pull for an eligible ordinary command."""
+    _run_automatic_sync("pull")
+
+
+def auto_sync_after(command: str) -> None:
+    """Best-effort post-success push for an eligible ordinary command."""
+    _run_automatic_sync("push")
+
+
+# ---------------------------------------------------------------------------
 # Command group
 # ---------------------------------------------------------------------------
 
@@ -457,13 +769,15 @@ def push(project: str | None, push_all: bool, dry_run: bool):
             r for r in rows if not project or r["project"] == project
         ]
 
-    if not tasks:
+    # Tombstones are independent work. A delete-only database still needs a
+    # push even when there are no updated task rows.
+    pending_deletes = _get_pending_deletes(conn)
+    if not tasks and not pending_deletes:
         console.print("[dim]No tasks to push.[/dim]")
         return
 
     # Collect pending delete tombstones first to enforce exclusivity:
     # a task must not appear as both a regular entry and a tombstone
-    pending_deletes = _get_pending_deletes(conn)
     delete_set = set(pending_deletes)
 
     # Exclude deleted tasks from regular entries
@@ -635,6 +949,7 @@ def pull(full: bool, dry_run: bool):
     if not entries:
         console.print("[dim]No new changes.[/dim]")
         _set_cloud_state(conn, "sync_cursor", str(final_cursor))
+        _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
         # Also on the nothing-to-do path: a machine already level with the
         # remote is just as bootstrapped as one that applied entries, and
         # skipping this leaves the push guard shut for exactly the machines
@@ -906,6 +1221,12 @@ def status():
     sync_cursor = _get_cloud_state(conn, "sync_cursor") or "0"
     last_push = _get_cloud_state(conn, "last_push_at") or "never"
     last_pull = _get_cloud_state(conn, "last_pull_at") or "never"
+    auto_enabled, auto_reason = automatic_sync_status(conn)
+    auto_attempt = _get_cloud_state(conn, "auto_sync_last_attempt_at") or "never"
+    auto_success = _get_cloud_state(conn, "auto_sync_last_success_at") or "never"
+    auto_failure = _get_cloud_state(conn, "auto_sync_last_failure_at") or "never"
+    auto_error = _get_cloud_state(conn, "auto_sync_last_error") or "none"
+    auto_next_retry = _get_cloud_state(conn, "auto_sync_next_retry_at") or "none"
 
     local_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
@@ -920,6 +1241,9 @@ def status():
     else:
         pending_count = local_count
 
+    pending_deletes = len(_get_pending_deletes(conn))
+    pending_total = pending_count + pending_deletes
+
     conflict_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM cloud_conflicts"
     ).fetchone()["cnt"]
@@ -932,8 +1256,19 @@ def status():
     table.add_row("Sync Cursor", sync_cursor)
     table.add_row("Last Push", last_push)
     table.add_row("Last Pull", last_pull)
+    table.add_row(
+        "Automatic Sync",
+        f"{'enabled' if auto_enabled else 'disabled'} ({auto_reason})",
+    )
+    table.add_row("Last Auto Attempt", auto_attempt)
+    table.add_row("Last Auto Success", auto_success)
+    table.add_row("Last Auto Failure", auto_failure)
+    table.add_row("Last Auto Error", auto_error)
+    table.add_row("Next Auto Retry", auto_next_retry)
     table.add_row("Local Tasks", str(local_count))
-    table.add_row("Pending (unpushed)", str(pending_count))
+    table.add_row("Pending Rows", str(pending_count))
+    table.add_row("Pending Deletes", str(pending_deletes))
+    table.add_row("Pending (unpushed)", str(pending_total))
     table.add_row("Conflicts Logged", str(conflict_count))
 
     console.print(table)
@@ -968,9 +1303,9 @@ def status():
                 f"\n[yellow]Behind by {behind} change(s). "
                 f"Run 'bloon cloud pull' to sync.[/yellow]"
             )
-        elif pending_count > 0:
+        elif pending_total > 0:
             console.print(
-                f"\n[yellow]{pending_count} unpushed change(s). "
+                f"\n[yellow]{pending_total} unpushed change(s). "
                 f"Run 'bloon cloud push' to sync.[/yellow]"
             )
         else:

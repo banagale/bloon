@@ -41,6 +41,7 @@ Features for AI-assisted workflows:
 - **Task relationships** - Link related, blocking, or duplicate tasks
 - **JSON output** - Every command supports `--json` for scripting
 - **Shadow tickets** - Private notes layer for external issue trackers
+- **Valt cloud sync** - Automatic offline-first task-row sync during ordinary CLI use
 
 ```
                               +------------------+
@@ -102,6 +103,12 @@ Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. Tha
 If slash commands don't appear, run `bloon skills status` to verify the symlinks.
 
 Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
+
+Optional multi-machine task sync is available through Valt. After
+`bloon cloud setup` and the safety-gated initial `bloon cloud pull`, configured
+clients pull periodically at command boundaries and push local task changes
+after successful commands. See [Valt cloud sync](docs/cloud-sync.md) for offline
+semantics, status, recovery commands, and the current task-row-only scope.
 
 > **Worktree users:** install bloon from your canonical checkout, not a disposable worktree. `uv tool install -e .` remembers the path it was run from.
 
@@ -508,4 +515,3 @@ uv run ruff check --fix src/  # Auto-fix what's possible
 ## License
 
 MIT
-
