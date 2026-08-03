@@ -61,7 +61,8 @@ stale local row from overtaking a newer remote row that has not been read yet.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
-remote cursor status.
+remote cursor status. Times are shown as relative ages such as `3 seconds ago`
+or `in 2 minutes` so recent activity and retry timing are easy to scan.
 
 ## Manual recovery controls
 

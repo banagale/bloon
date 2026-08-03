@@ -377,6 +377,45 @@ def _push_watermark_boundary(now: datetime) -> str:
     return now.isoformat(timespec="milliseconds")
 
 
+def _format_relative_datetime(value: str, now: datetime | None = None) -> str:
+    """Render an ISO timestamp as a compact human-readable age."""
+    if value in {"never", "none", ""}:
+        return value
+    try:
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+
+    if now is None:
+        now = datetime.now(timestamp.tzinfo) if timestamp.tzinfo else datetime.now()
+    elif timestamp.tzinfo and not now.tzinfo:
+        now = now.replace(tzinfo=timestamp.tzinfo)
+    elif now.tzinfo and not timestamp.tzinfo:
+        timestamp = timestamp.replace(tzinfo=now.tzinfo)
+
+    delta_seconds = (timestamp - now).total_seconds()
+    future = delta_seconds > 0
+    seconds = int(abs(delta_seconds))
+    if seconds < 1:
+        return "just now"
+
+    units = (
+        (365 * 24 * 60 * 60, "year"),
+        (30 * 24 * 60 * 60, "month"),
+        (7 * 24 * 60 * 60, "week"),
+        (24 * 60 * 60, "day"),
+        (60 * 60, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    )
+    for unit_seconds, label in units:
+        if seconds >= unit_seconds:
+            count = seconds // unit_seconds
+            phrase = f"{count} {label}{'' if count == 1 else 's'}"
+            return f"in {phrase}" if future else f"{phrase} ago"
+    return "just now"
+
+
 def automatic_sync_status(
     conn: sqlite3.Connection | None = None,
 ) -> tuple[bool, str]:
@@ -1287,6 +1326,7 @@ def status():
         _get_cloud_state(conn, "auto_sync_push_next_retry_at") or "none"
     )
     push_blocked = _get_cloud_state(conn, "auto_sync_push_blocked") == "true"
+    status_now = _auto_now()
 
     local_count = conn.execute(
         "SELECT COUNT(*) as cnt FROM tasks WHERE status != 'archived'"
@@ -1314,19 +1354,33 @@ def status():
 
     table.add_row("Server", config.get("server_url", "?"))
     table.add_row("Sync Cursor", sync_cursor)
-    table.add_row("Last Push", last_push)
-    table.add_row("Last Pull", last_pull)
+    table.add_row("Last Push", _format_relative_datetime(last_push, status_now))
+    table.add_row("Last Pull", _format_relative_datetime(last_pull, status_now))
     table.add_row(
         "Automatic Sync",
         f"{'enabled' if auto_enabled else 'disabled'} ({auto_reason})",
     )
-    table.add_row("Last Auto Attempt", auto_attempt)
-    table.add_row("Last Auto Success", auto_success)
-    table.add_row("Last Auto Failure", auto_failure)
+    table.add_row(
+        "Last Auto Attempt", _format_relative_datetime(auto_attempt, status_now)
+    )
+    table.add_row(
+        "Last Auto Success", _format_relative_datetime(auto_success, status_now)
+    )
+    table.add_row(
+        "Last Auto Failure", _format_relative_datetime(auto_failure, status_now)
+    )
     table.add_row("Last Failure Phase", auto_failure_phase)
     table.add_row("Last Auto Error", auto_error)
-    table.add_row("Pull Retry", f"{pull_retries} (next: {pull_next_retry})")
-    table.add_row("Push Retry", f"{push_retries} (next: {push_next_retry})")
+    table.add_row(
+        "Pull Retry",
+        f"{pull_retries} (next: "
+        f"{_format_relative_datetime(pull_next_retry, status_now)})",
+    )
+    table.add_row(
+        "Push Retry",
+        f"{push_retries} (next: "
+        f"{_format_relative_datetime(push_next_retry, status_now)})",
+    )
     table.add_row(
         "Automatic Push Safety",
         "blocked until pull completes" if push_blocked else "ready",

@@ -58,6 +58,14 @@ class FakeSync:
             raise RuntimeError("server offline")
         return SimpleNamespace(created=len(entries), updated=0, skipped=0, deleted=0)
 
+    def status(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            entries_by_producer={"bloon": 0},
+            total_entries=0,
+            highest_change_seq=self.next_cursor,
+            devices=[],
+        )
+
 
 class FakeClient:
     def __init__(self, sync: FakeSync) -> None:
@@ -552,3 +560,65 @@ def test_failed_pull_blocks_post_command_push_until_pull_recovers(
     assert sync.pull_calls == 2
     assert sync.push_calls
     assert _state(db_path, "auto_sync_push_blocked") == "false"
+
+
+@pytest.mark.parametrize(
+    ("offset", "expected"),
+    [
+        (timedelta(0), "just now"),
+        (-timedelta(seconds=1), "1 second ago"),
+        (-timedelta(seconds=3), "3 seconds ago"),
+        (-timedelta(minutes=2), "2 minutes ago"),
+        (-timedelta(hours=1), "1 hour ago"),
+        (-timedelta(days=8), "1 week ago"),
+        (timedelta(seconds=5), "in 5 seconds"),
+        (timedelta(minutes=2), "in 2 minutes"),
+    ],
+)
+def test_format_relative_datetime(offset: timedelta, expected: str) -> None:
+    now = datetime(2026, 8, 3, 13, 49, 15)
+    value = (now + offset).isoformat()
+
+    assert cloud._format_relative_datetime(value, now) == expected
+
+
+def test_format_relative_datetime_preserves_sentinels_and_invalid_values() -> None:
+    assert cloud._format_relative_datetime("never") == "never"
+    assert cloud._format_relative_datetime("none") == "none"
+    assert cloud._format_relative_datetime("not-a-time") == "not-a-time"
+
+
+def test_cloud_status_displays_relative_activity_and_retry_times(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path, env, sync = auto_env
+    now = datetime(2026, 8, 3, 13, 49, 15)
+    conn = get_connection(db_path)
+    cloud._set_cloud_state(
+        conn, "last_push_at", (now - timedelta(seconds=3)).isoformat()
+    )
+    cloud._set_cloud_state(
+        conn, "last_pull_at", (now - timedelta(minutes=2)).isoformat()
+    )
+    cloud._set_cloud_state(
+        conn, "auto_sync_last_attempt_at", (now - timedelta(seconds=1)).isoformat()
+    )
+    cloud._set_cloud_state(
+        conn, "auto_sync_last_success_at", (now - timedelta(seconds=3)).isoformat()
+    )
+    cloud._set_cloud_state(conn, "auto_sync_pull_retry_count", "1")
+    cloud._set_cloud_state(
+        conn, "auto_sync_pull_next_retry_at", (now + timedelta(seconds=5)).isoformat()
+    )
+    conn.close()
+    monkeypatch.setattr(cloud, "_auto_now", lambda: now)
+    monkeypatch.setattr(cloud, "_get_valt_client", lambda: FakeClient(sync))
+
+    result = CliRunner().invoke(main, ["cloud", "status"], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert "3 seconds ago" in result.output
+    assert "2 minutes ago" in result.output
+    assert "1 second ago" in result.output
+    assert "in 5 seconds" in result.output
+    assert "2026-08-03T13:49" not in result.output
