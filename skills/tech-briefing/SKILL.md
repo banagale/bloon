@@ -93,7 +93,7 @@ Give it the problem statement and the file inventory as its query seed. Fold its
 
 ## Behavior list (hand-off artifact)
 
-After the seven sections, the brief carries a `## Behavior list` section. This is the single hand-off artifact to `/tdd` and `/execute`. It contains one observable behavior per bullet, each tagged with exactly one verification mode as its first token, per resolution A5.
+After the seven sections, the brief carries a `## Behavior list` section. This is the single hand-off artifact to `/execute` and, when the user explicitly opts in, `/tdd`. It contains one observable behavior per bullet, each tagged with exactly one verification mode as its first token, per resolution A5.
 
 The canonical mode taxonomy and tag syntax are defined in `skills/shadow/references/verification-modes.md`. Use it as the source of truth; do not redefine the modes here. Behavioral bullets must include an intent submode:
 
@@ -124,7 +124,7 @@ Rules for writing the behavior list:
   - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
   ```
 - Write each bullet as a **criterion** (observable behavior, stable across an implementation pivot), not as **evidence** (a specific test, hook name, or file). "Applied values change the query payload" is a criterion; "useRangePicker returns the applied value" is evidence masquerading as a criterion.
-- The `[behavioral:new]` and `[behavioral:update]` bullets are what `/tdd` later turns into runnable red evidence. `[behavioral:preserve]` routes to an impl-agent plus a green gate. The other five modes route to their own gates (grep/lint, interactive QA + LLM inspection, recon artifact, naming scan, evidence check) and never produce a red test.
+- The `[behavioral:new]` and `[behavioral:update]` bullets require runnable test evidence. They use `/execute`'s normal impl-agent test gate by default; `/tdd` turns them into red-first evidence only when the user explicitly requests TDD. `[behavioral:preserve]` routes to an impl-agent plus a green gate. The other five modes route to their own gates (grep/lint, interactive QA + LLM inspection, recon artifact, naming scan, evidence check).
 
 ### done_when-ready bullet block
 
@@ -132,9 +132,9 @@ Immediately after the `## Behavior list`, emit a `### done_when (ready to paste)
 
 ## Tests are referenced, not specified here
 
-This skill produces the behavior list and stops. It does **not** specify test mechanics, test layers, framework choice, file placement, or red/green/refactor procedure. Test authoring is the job of `/tdd`, invoked at implementation time (per D1: behavior PLAN at brief time, runnable red tests at execute time).
+This skill produces the behavior list and stops. It does **not** specify test mechanics, test layers, framework choice, file placement, or red/green/refactor procedure. Test authoring happens at implementation time through `/execute`'s default impl-agent path or the explicitly requested `/tdd` path.
 
-When the brief needs to point at how the behavioral bullets get proven, **call for proper invocation of `/tdd`** for `[behavioral:new]` and `[behavioral:update]` bullets rather than describing tests inline. For `[behavioral:preserve]`, state that `/execute` should preserve the existing tests and run the named green gate. Testing standards themselves come from the kept `/test` skill and `rules/test-quality.md`; do not restate them here.
+When the brief needs to point at how behavioral bullets get proven, call for scoped behavioral tests without forcing a workflow. Mention `/tdd` only when the user explicitly requested TDD for the eventual implementation. For `[behavioral:preserve]`, state that `/execute` should preserve the existing tests and run the named green gate. Testing standards themselves come from the kept `/test` skill and `rules/test-quality.md`; do not restate them here.
 
 ## Subagent and model plan
 

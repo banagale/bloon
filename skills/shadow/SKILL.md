@@ -49,8 +49,8 @@ This matches cross-cutting decision 5: Linear stays read-only by default; bloon 
 ## Relationship to `/tech-briefing`, `/tdd`, and `/execute`
 
 - `/shadow` **calls** `/tech-briefing` to author the brief. It does not re-author the brief itself; `/tech-briefing` owns the seven-section format, the file inventory, the Total Recall history pass, and the `## Behavior list`.
-- `/shadow` **derives** the `done_when` from the brief's behavior list and **tags** each bullet with its verification mode, but it does **not run `/tdd`** - there is no code at shadow time. `/tdd` runs later, at implementation time, invoked by `/execute`.
-- `/execute` consumes the shadow this skill produces. `/execute` reads the verification-mode tags and routes the `[behavioral]` bullets to `/tdd`. The auto-shadow handoff (when `/execute` runs against a Linear ref with no existing shadow) lives in `/execute`; `/shadow` keeps a clean seam by returning a shadow id the caller can pass straight into `/execute`.
+- `/shadow` **derives** the `done_when` from the brief's behavior list and **tags** each bullet with its verification mode, but it does **not run `/tdd`** - there is no code at shadow time. The tags remain useful whether implementation uses the default behavioral gate or user-requested TDD.
+- `/execute` consumes the shadow this skill produces. `/execute` reads the verification-mode tags and routes each bullet to its evidence gate. Behavioral bullets use the normal impl-agent test gate by default and route to `/tdd` only when the user explicitly requests TDD for that run. The auto-shadow handoff lives in `/execute`; `/shadow` keeps a clean seam by returning a shadow id the caller can pass straight into `/execute`.
 
 ## Model policy
 
@@ -75,10 +75,10 @@ Pick the project from the work's domain, not from the tracker team alone. PROJ p
 
 The modes and their gates:
 
-| Tag | Gate | Routes to `/tdd`? |
+| Tag | Default gate | TDD-eligible when requested? |
 |-----|------|-------------------|
-| `[behavioral:new]` | `/tdd` red/green/refactor (a runnable test demonstrates the new behavior) | **Yes** |
-| `[behavioral:update]` | `/tdd` red/green/refactor (the red step edits the existing contract test) | **Yes** |
+| `[behavioral:new]` | impl-agent plus scoped behavioral test | **Yes** |
+| `[behavioral:update]` | impl-agent plus scoped updated-contract test | **Yes** |
 | `[behavioral:preserve]` | impl-agent plus green gate; existing tests/assertions are preserved | No |
 | `[static]` | grep / lint / knip / typecheck over the diff | No |
 | `[manual]` | interactive-qa-script run + LLM inspection of the live surface | No |
@@ -89,14 +89,14 @@ The modes and their gates:
 Rules `/shadow` applies when deriving the `done_when`:
 
 - **Carry the tags through verbatim.** The brief's behavior-list bullets already classify each outcome; the shadow's `done_when` is the same tagged block. Do not strip the tags - `/execute` reads them to route.
-- **Only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`.** `[behavioral:preserve]` routes to the green gate, and the other five modes route to their own gates. A shadow with zero new/update behavioral bullets is valid and will not invoke `/tdd` at execute time.
-- **`/shadow` derives, it does not run `/tdd`.** No code exists at shadow time; the tags are a plan, and `/tdd` writes the runnable red tests later (D1: behavior PLAN at brief time, runnable red tests at execute time).
+- **Only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible.** They use the normal impl-agent behavioral test gate by default and route to `/tdd` only after explicit user opt-in. `[behavioral:preserve]` routes to the green gate, and the other five modes route to their own gates.
+- **`/shadow` derives, it does not choose TDD.** No code exists at shadow time; the current user request at execute time decides whether eligible behavioral bullets use `/tdd`.
 - **Exactly one tag per bullet, no exceptions.** Conditional-scope outcomes use the SPLIT-bullet convention rather than a dual-tag single bullet (Section 5 of `verification-modes.md`):
   ```
   - [behavioral:new] Each in-scope visible action is implemented.
   - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
   ```
-  The `[behavioral:new]` bullet routes to `/tdd`; the `[governance]` bullet routes to the evidence/closure gate. Never write a single bullet carrying two tags.
+  The `[behavioral:new]` bullet routes to the default behavioral test gate (or `/tdd` when explicitly requested); the `[governance]` bullet routes to the evidence/closure gate. Never write a single bullet carrying two tags.
 - If the brief's behavior list is missing tags (e.g. an older brief), classify each bullet against the taxonomy before writing the `done_when`; never write an untagged `done_when`.
 
 The criterion-vs-evidence and discovery-pivot semantics in `verification-modes.md` apply: bullets are observable behavior (stable), tests are evidence (revisable). Write each bullet as a criterion, not as a specific test or hook name.
@@ -138,7 +138,7 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
    # write the tagged bullets to /tmp/<slug>-done-when.md, then:
    bloon edit <task-id> --done-when @/tmp/<slug>-done-when.md
    ```
-   Only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`; do not run `/tdd`.
+   Only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible, but the tags do not request TDD; do not run `/tdd`.
 9. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
 10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the counts for each behavioral intent submode and the other modes, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
 
@@ -171,8 +171,8 @@ Do not dump the full brief or the full `done_when` inline; the shadow id, the br
 2. **Linear stays read-only.** Mode B never mutates the referenced issue without an explicit user request; Mode A never creates a Linear issue.
 3. **`/tech-briefing` authors the brief.** `/shadow` orchestrates; it does not re-author the seven sections or the behavior list itself.
 4. **The brief is attached `--primary`.** The shadow's canonical reasoning artifact is the primary attachment.
-5. **`done_when` is derived from the behavior list and verification-mode tagged.** Carry the tags through; classify any untagged bullet against `verification-modes.md`; only `[behavioral:new]` and `[behavioral:update]` bullets are marked for `/tdd`.
-6. **`/shadow` does not run `/tdd`.** No code exists at shadow time. The tags are a plan; `/tdd` writes the red tests later, invoked by `/execute`.
+5. **`done_when` is derived from the behavior list and verification-mode tagged.** Carry the tags through; classify any untagged bullet against `verification-modes.md`; only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible.
+6. **`/shadow` does not run or request `/tdd`.** No code exists at shadow time. The user must explicitly opt in at implementation time.
 7. **Conditional review gate.** Run `/review-loop` on the brief only for complex/ambiguous/high-risk briefs; simple briefs skip it (D2).
 8. **Verify before returning.** `bloon attachment dump <task-id>` must confirm the primary brief and a non-empty tagged `done_when`.
 9. **Use `bloon search --ref` to find existing shadows**, never `bloon list --ref`. Do not create duplicate shadows for the same Linear issue.
