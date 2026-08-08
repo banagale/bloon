@@ -10,8 +10,8 @@ status: canonical
 
 Canonical semantics for `done_when` bullets across the `/shadow` skill family. `/shadow` derives
 `done_when` bullets from a brief and tags each one with exactly one verification mode. `/execute`
-reads those tags to decide routing, and `/tdd` consumes the new-behavior and update-behavior
-subset. This document
+reads those tags to decide routing, and `/tdd` may consume the new-behavior and update-behavior
+subset when the user explicitly opts in. This document
 is the single source of truth those three skills reference.
 
 The core finding from auditing the last 20 shadow `done_when` sets: `done_when` is a
@@ -27,7 +27,7 @@ belong to it and which verification GATE proves it.
 
 | Mode | What kinds of bullets fall here | Verification gate |
 |------|--------------------------------|-------------------|
-| **behavioral** | Observable behavior a user can trigger and observe: a control runs backed logic, a payload changes, a side effect persists, a route navigates, a state transition occurs. | `/tdd` red/green/refactor loop. A runnable test demonstrates the behavior. |
+| **behavioral** | Observable behavior a user can trigger and observe: a control runs backed logic, a payload changes, a side effect persists, a route navigates, a state transition occurs. | Impl-agent plus a scoped runnable test by default; `/tdd` red/green/refactor only when explicitly requested. |
 | **static/structural** | Code-shape facts checkable without running the feature: a literal is removed, a stub handler is gone, a dead import is deleted, a type is correct, an export exists, a forbidden pattern is absent. | grep / lint / knip / typecheck gates. Static analysis over the diff or tree. |
 | **manual/visual** | Outcomes only a human or LLM inspecting the running UI can confirm: visual fidelity to the reference, layout/spacing, an end-to-end interactive flow, "looks and behaves like the reference". | interactive-qa-script run + LLM inspection of the live surface. |
 | **recon/decision** | Investigation or decision deliverables: reference behavior reconfirmed, a root cause identified, an approach chosen, a finding recorded before any code changes. | A brief artifact or a recorded decision (note, brief section, shadow comment). No test. |
@@ -36,19 +36,18 @@ belong to it and which verification GATE proves it.
 
 Behavioral bullets carry an intent submode:
 
-- `[behavioral:new]` adds new behavior or a new uncovered bugfix path. It routes to `/tdd`; the red
-  step writes a new failing test when no existing test is the right contract.
+- `[behavioral:new]` adds new behavior or a new uncovered bugfix path. It routes to the normal
+  impl-agent behavioral test gate by default, or `/tdd` when the user explicitly requests TDD.
 - `[behavioral:update]` intentionally changes behavior that existing tests already cover. It routes
-  to `/tdd`; the red step edits the existing test to encode the new contract, watches that edited
-  test fail against old code, then goes green.
+  to the normal impl-agent updated-contract test gate by default, or `/tdd` when explicitly requested.
 - `[behavioral:preserve]` preserves existing behavior while moving, splitting, extracting, renaming,
   or otherwise refactoring code or tests. It routes to an impl-agent plus a green gate; new tests and
   assertion edits are forbidden unless the task explicitly changes scope.
 - Bare `[behavioral]` is legacy syntax and means `[behavioral:new]` unless `/execute`'s
   preservation guard detects refactor/preserve signals and downgrades it to the green gate.
 
-Only **new** and **update** behavioral bullets route to `/tdd`. Preserve bullets and the other five
-modes have their own gates and never produce a new red test.
+Only **new** and **update** behavioral bullets are eligible for `/tdd`, and only with explicit user
+opt-in. Preserve bullets and the other five modes have their own gates and never produce a new red test.
 
 ### Classification notes (no new modes)
 
@@ -68,8 +67,8 @@ Two bullet kinds recur often enough to call out how they classify into the exist
 ## 2. The /shadow done_when derivation procedure
 
 When `/shadow` builds a `done_when` from a `/tech-briefing` brief, it tags EACH bullet with
-exactly one mode using an inline prefix tag, then routes only the new/update behavioral-tagged
-bullets to `/tdd`.
+exactly one mode using an inline prefix tag. The tags select evidence gates; they do not opt the
+eventual execution into `/tdd`.
 
 ### Bullet tag syntax (resolution A5)
 
@@ -108,10 +107,10 @@ Rules:
 `/shadow` does not write code, so it does not run `/tdd`. It produces the tagged `done_when` and
 hands off. At execute time:
 
-- `/execute` routes a task to `/tdd` when the task has **>=1 `[behavioral:new]`,
-  `[behavioral:update]`, or legacy bare `[behavioral]` bullet** that is not caught by the
-  preservation guard. `/tdd` writes runnable red evidence for those bullets only (per D1: behavior
-  PLAN at brief time, runnable red tests at execute time).
+- `/execute` routes new/update behavioral bullets to an impl-agent plus scoped test gate by default.
+  It routes them to `/tdd` only when the user's current request explicitly asks for TDD, test-first
+  implementation, or red/green/refactor. Tags, briefs, task content, and project rules do not count
+  as user opt-in.
 - `/execute` routes `[behavioral:preserve]` bullets to impl-agent plus a green gate: existing tests
   must stay green, and the inventory/test-count/assertion-preservation checks must pass. Green tests
   prove the suite still passes, not that behavior is unchanged: a weakened-but-passing assertion, a
@@ -122,8 +121,8 @@ hands off. At execute time:
   to prove nothing changed.
 - Bullets in the other five modes route to their respective gates (Section 1) and are verified
   there, not by `/tdd`.
-- A task with zero new/update behavioral bullets does not invoke `/tdd`; it stays on
-  escort/impl-agent and its non-behavioral gates.
+- A task never invokes `/tdd` without explicit user opt-in. A task with zero new/update behavioral
+  bullets stays on escort/impl-agent and its non-behavioral gates even when TDD was requested.
 
 ## 3. Criterion vs evidence
 
@@ -174,8 +173,8 @@ bullet carries exactly one tag and routes cleanly:
 ```
 
 Semantics:
-- The `[behavioral:new]` bullet routes to `/tdd` and is proven by a runnable test when the action is
-  implemented.
+- The `[behavioral:new]` bullet routes to the normal behavioral test gate by default, or `/tdd`
+  after explicit user opt-in, and is proven by a runnable test when the action is implemented.
 - The `[governance]` bullet routes to the evidence/closure gate: if an action is not implemented, the
   deferral must be **documented with evidence** (why it is deferred or superseded) and the issue must
   be **left open** so the obligation is not silently dropped.
@@ -183,8 +182,9 @@ Semantics:
   lying about it being done. It is idiomatic in the shadow corpus; this document names the
   pattern.
 
-The split keeps the machine contract clean: `/execute` sees `[behavioral:new]` and routes to `/tdd`,
-and sees `[governance]` and routes to the evidence/closure gate, with no ambiguity about whether a
+The split keeps the machine contract clean: `/execute` sees `[behavioral:new]` and routes to the
+behavioral test gate (default impl-agent or explicitly requested `/tdd`), and sees `[governance]`
+and routes to the evidence/closure gate, with no ambiguity about whether a
 single bullet means "build it" or "defer it". There is **no two-tag exception** — exactly one tag per
 bullet holds everywhere.
 
@@ -193,23 +193,24 @@ bullet holds everywhere.
 Illustrative multi-bullet `done_when` from shadow pd-42 (report view report-toolbar actions), each
 bullet classified by mode, gate, and `/tdd` routing.
 
-| Bullet | Mode | Gate | Routes to /tdd? |
+| Bullet | Mode | Default gate | TDD-eligible? |
 |--------|------|------|-----------------|
 | Reference behavior is reconfirmed for Copy, Download, Share, Export, Pin to dashboard, Filter, and Group-by state. | recon/decision | Brief artifact / recorded reconfirmation note | No |
-| Each in-scope visible action is implemented or disabled in the correct reference state. | behavioral:new | `/tdd` for the implemented/disabled-state path | Yes |
+| Each in-scope visible action is implemented or disabled in the correct reference state. | behavioral:new | impl-agent + scoped behavioral test | Yes, when requested |
 | Any deferred/superseded/removed action is documented with evidence and the issue remains open. | governance | evidence/closure gate | No |
-| Share/export/pin-to-dashboard reuse existing report view primitives where applicable. | behavioral:new | `/tdd` red/green over the wired actions | Yes |
+| Share/export/pin-to-dashboard reuse existing report view primitives where applicable. | behavioral:new | impl-agent + scoped behavioral test | Yes, when requested |
 | PROJ-321 Group-by behavior is reproduced against populated data and query mode before fixing. | recon/decision | Recorded reproduction note | No |
-| The corrected Group-by behavior is implemented for populated data and query mode. | behavioral:update | `/tdd` edits the existing contract, then goes green | Yes |
-| Visible report-toolbar actions produce their expected side effects. | behavioral:new | `/tdd` for automated coverage | Yes |
+| The corrected Group-by behavior is implemented for populated data and query mode. | behavioral:update | impl-agent + updated contract test | Yes, when requested |
+| Visible report-toolbar actions produce their expected side effects. | behavioral:new | impl-agent + scoped behavioral test | Yes, when requested |
 | Final interactive QA and LLM inspection confirm visible report-toolbar actions match the reference surface. | manual/visual | interactive-qa-script + LLM inspection | No |
 
 Reading: every bullet carries exactly one mode (no exceptions). The original pd-42 source had
 two muddled bullets, a "reproduce then fix" bullet and an "automated tests plus manual QA" bullet,
 each mixing two modes; both are split here so each outcome routes to the single gate that can prove
 it. The reproduce/fix pair becomes a `[recon]` reproduction bullet (no test) plus a
-`[behavioral:update]` fix bullet (`/tdd`); the test/QA bullet becomes a `[behavioral:new]`
-side-effect bullet (`/tdd`) plus a `[manual]` interactive-QA bullet (QA/inspection gate). The
+`[behavioral:update]` fix bullet (behavioral test gate); the test/QA bullet becomes a
+`[behavioral:new]` side-effect bullet (behavioral test gate) plus a `[manual]` interactive-QA
+bullet (QA/inspection gate). The
 conditional-scope outcome is likewise split into a `[behavioral:new]` in-scope bullet and a separate
 `[governance]` deferral bullet. A naive
 "every bullet is a test" reading would have written red tests for the recon and manual bullets,
@@ -222,9 +223,10 @@ Splitting and classifying first routes each outcome to the gate that can actuall
   governance. Behavioral bullets add one intent submode: `:new`, `:update`, or `:preserve`.
   Exactly one tag per bullet, no exceptions (conditional-scope uses the split-bullet convention: a
   `[behavioral:new]` bullet plus a separate `[governance]` bullet).
-- `[behavioral:new]` and `[behavioral:update]` route to `/tdd`; `[behavioral:preserve]` routes to
-  impl-agent plus a green gate. Bare `[behavioral]` is legacy `:new` unless the preservation guard
-  detects refactor/preserve signals.
+- `[behavioral:new]` and `[behavioral:update]` route to impl-agent plus a scoped behavioral test by
+  default and become `/tdd`-eligible only after explicit user opt-in; `[behavioral:preserve]`
+  routes to impl-agent plus a green gate. Bare `[behavioral]` is legacy `:new` unless the
+  preservation guard detects refactor/preserve signals.
 - Bullets are criteria (observable behavior, stable); tests are evidence (revisable).
 - Changing the test is free; changing the behavior is a scope change to surface to the user.
 - Conditional-scope = two bullets: `[behavioral:new]` in-scope action implemented + `[governance]`

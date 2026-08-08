@@ -86,7 +86,7 @@ Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 # 1. Install the CLI
-git clone https://github.com/banagale/bloon.git ~/code/bloon
+git clone https://github.com/example/bloon.git ~/code/bloon
 cd ~/code/bloon && uv tool install -e . --python 3.13
 
 # 2. Install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex)
@@ -135,7 +135,7 @@ How bloon is actually used. The CLI commands shown are what the AI runs; what yo
 
 ### Drive substantial work end-to-end
 
-For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`. The `/shadow` skill now automates exactly this sequence (brief -> shadow -> done_when): it calls `/tech-briefing` to author the brief, creates the shadow, attaches the brief as primary, and derives a verification-mode-tagged `done_when`. `/execute` then drives the shadow, routing the `[behavioral]` bullets to `/tdd` for red/green/refactor at implementation time. The manual steps below remain valid; `/shadow` is the one-shot path.
+For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`. The `/shadow` skill automates exactly this sequence (brief -> shadow -> done_when): it calls `/tech-briefing` to author the brief, creates the shadow, attaches the brief as primary, and derives a verification-mode-tagged `done_when`. `/execute` then drives the shadow, using normal implementation and verification gates by default. Invoke `/tdd` directly or explicitly ask `/execute` to include TDD when the heavier red/green/refactor loop is worth the cost. The manual steps below remain valid; `/shadow` is the one-shot path.
 
 ```
 You:  write a tech brief for adding rate limiting on /search to /tmp/
@@ -325,8 +325,8 @@ The bundled skills and their roles:
 | `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
 | `/shadow` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon shadow ready for `/execute`: authors the brief, attaches it, and derives a verification-mode-tagged `done_when`. |
 | `/tech-briefing` | Author an engineering deep-technical brief (file inventory, plan, history pass, behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
-| `/tdd` | Run a multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets; invoked by `/execute`. |
-| `/execute` | Drive a bloon task from definition through completion via specialized agents, auto-`/shadow` for a tracker ref with no shadow, and route behavioral work to `/tdd`. |
+| `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
+| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/shadow` for a tracker ref with no shadow; TDD is opt-in. |
 | `/triage` | Review and clean stale tasks; rebalance priorities. |
 | `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 
@@ -478,7 +478,7 @@ Bloon can serve as a private notes layer for external issue trackers like Linear
 bloon shadow PROJ-9008 -p product
 
 # Add private notes that stay local
-bloon comment pd-1 "Research: consider widget approach"
+bloon comment pd-1 "Research: consider reference-capture approach"
 bloon comment pd-1 "TODO: check if rate limiting applies to batch endpoint"
 
 # Get combined context for AI handoff
@@ -494,7 +494,7 @@ The shadow ticket maintains a `linear:PROJ-9008` reference, so you can always tr
 ## Development
 
 ```bash
-git clone https://github.com/banagale/bloon.git
+git clone https://github.com/example/bloon.git
 cd bloon
 uv sync
 

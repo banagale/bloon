@@ -26,8 +26,8 @@ projects:
   contextify:
     path: ~/code/projects/contextify
     description: macOS SwiftUI HUD for AI sessions
-  client:
-    path: ~/code/example
+  orchestrator:
+    path: /path/to/orchestrator
     description: Client consulting project
 ```
 
@@ -108,8 +108,8 @@ The decision was made to:
 │    contextify:                                                   │
 │      path: ~/code/projects/contextify                           │
 │      description: macOS SwiftUI HUD                             │
-│    client:                                                       │
-│      path: ~/code/example                             │
+│    orchestrator:                                                │
+│      path: /path/to/orchestrator                                │
 │      description: Consulting project                            │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -152,7 +152,7 @@ The decision was made to:
 │  # Or explicit list:                                             │
 │  project_paths:                                                  │
 │    - ~/code/projects/contextify                                  │
-│    - ~/code/example                                    │
+│    - /path/to/orchestrator                                      │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               │ Bloon reads settings from each repo
@@ -213,7 +213,7 @@ scan_paths:
 # Option B: Explicit project paths
 project_paths:
   - ~/code/projects/contextify
-  - ~/code/example
+  - /path/to/orchestrator
 
 # Global Bloon settings (not project-specific)
 defaults:

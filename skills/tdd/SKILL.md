@@ -1,6 +1,6 @@
 ---
 name: tdd
-description: Run a multi-agent red/green/refactor TDD loop at implementation time with strict write-scope isolation between roles. Consumes a verification-mode-tagged new/update behavior list and writes or updates runnable red tests, then green code, then a refactor pass, gated by a red verifier, a reviewer, and a risk-review. Use when user says "/tdd", "run tdd", "tdd this", "red green refactor", "write the failing test first", or when /execute routes a task with new/update behavioral done_when bullets.
+description: Run an explicitly requested multi-agent red/green/refactor TDD loop at implementation time with strict write-scope isolation between roles. Consumes a verification-mode-tagged new/update behavior list and writes or updates runnable red tests, then green code, then a refactor pass, gated by a red verifier, a reviewer, and a risk-review. Use when user says "/tdd", "run tdd", "tdd this", "red green refactor", "write the failing test first", or explicitly asks /execute to include TDD.
 ---
 
 # TDD Skill
@@ -9,7 +9,7 @@ Run a multi-agent **red/green/refactor** loop at implementation time. `/tdd` tak
 
 The loop is built from six roles with **strict write-scope isolation**: no two active roles share file ownership. The red agent owns only test files. The green agent owns only implementation files and may not touch tests. The verifier, reviewer, refactor gate, and risk-review read and decide but do not author feature behavior. This isolation is the core safety property: it makes it impossible for the same actor to both write a test and weaken it to pass.
 
-This skill is invoked by `/execute` (when a task carries `>=1 [behavioral:new]`, `[behavioral:update]`, or unguarded legacy `[behavioral]` `done_when` bullet) or directly by the user. It runs at IMPLEMENTATION time, not at brief time. The behavior PLAN arrives from brief time; `/tdd` writes or updates the runnable RED tests here (resolution D1).
+This skill is invoked directly by the user, or by `/execute` only when the user's current request explicitly asks that run to include TDD. Verification-mode tags identify eligible behavior but never opt a run into TDD by themselves. It runs at IMPLEMENTATION time, not at brief time. The behavior PLAN arrives from brief time; `/tdd` writes or updates the runnable RED tests here (resolution D1).
 
 ## When to use
 
@@ -25,7 +25,7 @@ This skill is the multi-agent successor to the single-agent Product `commands/td
 - "run tdd" / "tdd this"
 - "red green refactor"
 - "write the failing test first"
-- Invoked by `/execute` when the task has `>=1 [behavioral:new]`, `[behavioral:update]`, or unguarded legacy `[behavioral]` `done_when` bullet
+- Invoked by `/execute` only when the user explicitly requests TDD for the run and the task has `>=1 [behavioral:new]`, `[behavioral:update]`, or unguarded legacy `[behavioral]` `done_when` bullet
 
 ## Working stance
 

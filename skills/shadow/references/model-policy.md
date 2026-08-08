@@ -22,7 +22,7 @@ work). Writing is where model quality pays off; reading and checking do not need
 | `/tech-briefing` | synthesizer (writes the brief) | codebase recon (sonnet), inventory formatter (haiku); history sweep via `query:contextify-researcher` |
 | `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
 | `/shadow` | orchestrator (main thread); delegates writing to `/tech-briefing` | recon reads; no separate writer seat of its own |
-| `/execute` | impl-agent, design-agent (opus, pre-existing); routes behavioral work to `/tdd` | research-agent, audit-agent (sonnet, pre-existing) |
+| `/execute` | impl-agent, design-agent (opus, pre-existing); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
 
 Each of those skills states its own model plan in its `SKILL.md`; this file is the shared
 rationale they point to.

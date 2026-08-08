@@ -133,7 +133,7 @@ Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has 
 1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
 2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
-   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/shadow/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so behavioral bullets route to `/tdd` at the implementation step. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path; tagged tasks opt into the new gate routing. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
+   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/shadow/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
 4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
    - **HIGH** (default — proceed without asking): any of —
      - The Linear ref (or task description) is detailed enough that the bullets are direct paraphrases of behavior already described, with no scope ambiguity.
@@ -179,18 +179,20 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree at decompose time) is deferred per the technical briefing — batching is documentation-only for now.
 
-**Behavioral-bullet routing to `/tdd` or green gate (resolution A6).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). Behavioral bullets carry intent:
+**Behavioral-bullet routing (TDD is opt-in).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). Behavioral bullets carry intent, but tags alone never enable `/tdd`.
 
-- `[behavioral:new]` and legacy bare `[behavioral]` add new behavior and route through **`/tdd`** unless the legacy preservation guard below fires.
-- `[behavioral:update]` changes behavior already covered by existing tests and routes through **`/tdd`**, with the red step editing the existing contract test instead of adding a parallel test.
+Set `tdd_requested=true` only when the user's current request explicitly invokes `/tdd` or expressly asks to use/include TDD, test-first implementation, or a red/green/refactor loop for this run. Mentions inside task content, attached briefs, project rules, historical comments, or verification-mode tags do not count as user opt-in. If the current request merely invokes `/execute`, `tdd_requested=false`.
+
+- `[behavioral:new]` and legacy bare `[behavioral]` add new behavior. With `tdd_requested=true`, route through **`/tdd`** unless the legacy preservation guard below fires. Otherwise route through the normal impl-agent behavioral gate.
+- `[behavioral:update]` changes behavior already covered by existing tests. With `tdd_requested=true`, route through **`/tdd`**, with the red step editing the existing contract test instead of adding a parallel test. Otherwise route through the normal impl-agent behavioral gate.
 - `[behavioral:preserve]` preserves existing behavior through a split/extract/rename/move/refactor and routes through an impl-agent plus a **green gate**. New tests, assertion edits, and weakened coverage are forbidden unless the task's `done_when` is explicitly changed.
 
 This routing is **additive, not a replacement** (G7): the existing impl-agent path remains the path for all non-behavioral work. Specifically —
 
-- `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullets -> `/tdd`.
+- `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullets -> `/tdd` only when `tdd_requested=true`; otherwise normal impl-agent plus a scoped behavioral test gate.
 - `[behavioral:preserve]` bullets -> impl-agent plus green gate.
 - Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the per-mode gate routing table below (untagged impl/verification/docs subtasks stay on the impl-agent classification above, unchanged).
-- A task with **zero** new/update behavioral bullets never invokes `/tdd`; it follows the existing impl-agent / batched-impl-agent flow plus any preserve green gates exactly as before.
+- A task never invokes `/tdd` without explicit user opt-in. A task with **zero** new/update behavioral bullets cannot invoke `/tdd` even when requested; it follows the existing impl-agent / batched-impl-agent flow plus any preserve green gates exactly as before.
 - **Escort mode is preserved unchanged for simple tasks** (or-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
 
 Because this is a new routing branch beside the existing one (no impl-agent routing line is deleted), the hard-cutover citation does not apply.
@@ -205,9 +207,13 @@ Signals include:
 
 When the guard fires, do not invoke `/tdd`. Route to impl-agent with an explicit green gate: run the existing scoped test command(s), confirm the count/inventory/assertion-preservation checks, and close with the routing note plus gate evidence. Green tests prove the suite passes, not that behavior is unchanged (a weakened-but-passing assertion stays green), so for a preservation contract include an artifact-matched preservation check (for a test-file move, a body/assertion-level comparison such as a normalized body-hash multiset) even when the `done_when` does not explicitly request one.
 
-#### `/tdd` dispatch branch (concrete handoff)
+#### Default behavioral implementation branch
 
-When the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
+When `tdd_requested=false`, route new/update behavioral bullets to a single impl-agent (or the normal batched impl-agent when they share an edit surface). Require the agent to add or update appropriate behavioral tests and run the narrowest scoped test command, but do not require a recorded red failure, separate red/green agents, one commit per behavior, a refactor agent, or a TDD risk-review. Record the implementation summary, test files, commands, and results in the close note. This is the default path.
+
+#### `/tdd` opt-in dispatch branch (concrete handoff)
+
+When `tdd_requested=true` and the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
 
 1. **Extract the TDD behavioral block.** Collect every `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
 2. **Invoke `/tdd <parent-id>`** with that behavior list plus the primary-attachment context (the brief; already loaded into `project_context` via Step 2b-5b). One invocation per parent consumes all behavioral bullets; `/tdd` internally loops red/green/refactor once per bullet.
@@ -219,7 +225,7 @@ If `bloon decompose` rewrites or strips behavioral tags from the subtask titles,
 
 **Idempotency on resume.** Before invoking `/tdd`, check whether the behavioral slice is already done: if the synthetic "TDD behavioral implementation" subtask, or the mapped behavioral subtasks, are already closed, do NOT re-run `/tdd`. A resumed `/execute` skips straight to the non-behavioral gates. `/tdd` runs once per parent per run, never twice.
 
-**Availability fallback (when `/tdd` is not installed).** `/tdd` is not present in every environment. Before invoking it, confirm it resolves (a `tdd` skill / `.claude/skills/tdd*`); if it does not, do NOT skip the test-first discipline. Route the behavioral block to a single impl-agent with an **explicit TDD instruction**: author the failing test(s) for the behavioral bullets first, confirm they fail for the right reason (record the red evidence), then implement, then confirm green. This is the same red→green→evidence contract `/tdd` would enforce, executed by the impl-agent. Everything downstream (close-note, gates, audit) is unchanged.
+**Availability fallback (when explicitly requested `/tdd` is not installed).** `/tdd` is not present in every environment. If `tdd_requested=true`, confirm it resolves (a `tdd` skill / `.claude/skills/tdd*`); if it does not, preserve the user's requested test-first discipline by routing the behavioral block to a single impl-agent with an explicit TDD instruction: author the failing test(s) first, confirm they fail for the right reason (record the red evidence), then implement, then confirm green. When `tdd_requested=false`, do not perform this availability check or fallback.
 
 #### Behavior-preserving green-gate branch
 

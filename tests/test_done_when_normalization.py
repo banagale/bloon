@@ -1,15 +1,14 @@
 """Tests for ``normalize_done_when`` and the bullet-validation path in
-``bloon edit --done-when`` (bl-391..bl-395).
+``bloon edit --done-when``.
 
 The normalization function defends every done_when intake path against
 YAML frontmatter contamination from ``bloon-frontmatter-inject.sh``.
-See docs/specs/done-when-normalization.md (and the approved briefing at
-/tmp/execute-flow-technical-briefing.md) for the behavior contract.
+See docs/specs/done-when-normalization.md (and the example briefing at
+/tmp/example-briefing.md) for the behavior contract.
 
-Evidence cases E1/E2/E3 come from real prior sessions where the hook's
-frontmatter flowed through ``bloon edit --done-when`` into ``bloon
-decompose`` and produced garbage subtasks (Contextify entries 44103981,
-1f0a114b, 9fc7b723).
+Evidence cases E1/E2/E3 model prior failures where the hook's frontmatter
+flowed through ``bloon edit --done-when`` into ``bloon decompose`` and
+produced garbage subtasks.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from bloon.cli.tasks import normalize_done_when
 # Evidence-based fixtures
 # ---------------------------------------------------------------------------
 
-# E1 / entry:00000000 — wb1 Apr 21.
+# E1: frontmatter with an agent id.
 E1_BODY = (
     "- Research drafted\n"
     "- Impl-agent dispatched\n"
@@ -37,38 +36,38 @@ E1_BODY = (
 )
 E1_INPUT = (
     "---\n"
-    "session_id: 00000000-0000-4000-8000-000000000013\n"
+    "session_id: 11111111-1111-1111-1111-111111111111\n"
     "agent_id: main\n"
-    "date: 2026-04-21\n"
-    "task_id: px-164\n"
+    "date: 2026-01-01\n"
+    "task_id: pd-1\n"
     "---\n"
     "\n"
     + E1_BODY
 )
 
-# E2 / entry:00000000 — wb4 Apr 17. Frontmatter without agent_id.
+# E2: frontmatter without an agent id.
 E2_BODY = (
     "- Lint fix merged\n"
     "- Docs updated\n"
 )
 E2_INPUT = (
     "---\n"
-    "session_id: 77777777-aaaa-bbbb-cccc-dddddddddddd\n"
-    "date: 2026-04-17\n"
-    "task_id: px-90\n"
+    "session_id: 22222222-2222-2222-2222-222222222222\n"
+    "date: 2026-01-02\n"
+    "task_id: pd-2\n"
     "---\n"
     + E2_BODY
 )
 
-# E3 / entry:00000000 — wb1 Apr 19. Long body (>20 bullets) to
+# E3: long body (>20 bullets) to
 # confirm we never touch the body even when it's large.
 E3_BODY_LINES = [f"- Criterion {i}" for i in range(1, 29)]
 E3_BODY = "\n".join(E3_BODY_LINES) + "\n"
 E3_INPUT = (
     "---\n"
-    "session_id: 99999999-aaaa-bbbb-cccc-dddddddddddd\n"
-    "date: 2026-04-19\n"
-    "task_id: px-42\n"
+    "session_id: 33333333-3333-3333-3333-333333333333\n"
+    "date: 2026-01-03\n"
+    "task_id: pd-3\n"
     "---\n"
     "\n"
     + E3_BODY
@@ -83,13 +82,13 @@ E3_INPUT = (
 @pytest.mark.parametrize(
     "label,raw,expected",
     [
-        ("E1_contextify_44103981", E1_INPUT, E1_BODY),
-        ("E2_contextify_1f0a114b", E2_INPUT, E2_BODY),
-        ("E3_contextify_9fc7b723", E3_INPUT, E3_BODY),
+        ("example_case_1", E1_INPUT, E1_BODY),
+        ("example_case_2", E2_INPUT, E2_BODY),
+        ("example_case_3", E3_INPUT, E3_BODY),
     ],
 )
-def test_strips_hook_frontmatter_from_real_failure_cases(label, raw, expected):
-    """Real Contextify-documented failure cases are normalized cleanly."""
+def test_strips_hook_frontmatter_from_documented_failure_cases(label, raw, expected):
+    """Documented failure shapes are normalized cleanly."""
     assert normalize_done_when(raw) == expected
 
 

@@ -1,6 +1,6 @@
 """Tests for the large-changeset review threshold used by `/execute`.
 
-Covers pd-465: project-config.yaml `task.review.large_changeset_threshold_lines`
+The project-config.yaml `task.review.large_changeset_threshold_lines` setting
 controls whether /execute runs a second fresh-conversation /review-prep +
 /review-loop pass after round 1 ships. Default 1500; 0 disables; negative or
 malformed values fall back to the default.
@@ -149,8 +149,8 @@ class TestShouldRunSecondReviewPass:
         """Threshold=0 means no round 2 even for a multi-thousand-line diff."""
         assert should_run_second_review_pass(0, 50_000) is False
 
-    def test_default_threshold_catches_proj_3543_motivating_size(self):
-        """The ~1700-line PROJ-9016 changeset must trigger round 2 by default."""
+    def test_default_threshold_catches_motivating_size(self):
+        """An approximately 1,700-line changeset triggers round 2 by default."""
         assert should_run_second_review_pass(
             DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES, 1700
         ) is True
