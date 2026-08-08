@@ -324,7 +324,7 @@ The bundled skills and their roles:
 | `/bloon` | Natural-language access to the full bloon CLI (add, query, comment, attach, etc.). |
 | `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
 | `/shadow` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon shadow ready for `/execute`: authors the brief, attaches it, and derives a verification-mode-tagged `done_when`. |
-| `/tech-briefing` | Author an engineering deep-technical brief (file inventory, plan, history pass, behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
+| `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
 | `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
 | `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/shadow` for a tracker ref with no shadow; TDD is opt-in. |
 | `/triage` | Review and clean stale tasks; rebalance priorities. |

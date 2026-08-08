@@ -1,21 +1,15 @@
 ---
 name: tech-briefing
-description: Author an engineering deep-technical brief to /tmp/<slug>-briefing.md for a problem apparent from conversation or a tracker issue. Produces a full file inventory, an implementation plan, a Total Recall history pass, and a verification-mode-tagged behavior list ready to become a bloon done_when. Use when user says "/tech-briefing", "write a technical brief", "brief this", "deep-dive this problem", "scope this engineering work", or when /shadow needs a brief.
+description: Author a bounded, code-grounded engineering brief to /tmp/<slug>-briefing.md for a problem apparent from conversation or a tracker issue. Produces a scoped file inventory, an implementation or diagnostic plan, and one verification-mode-tagged behavior list ready to become a bloon done_when. Use when user says "/tech-briefing", "write a technical brief", "brief this", "deep-dive this problem", "scope this engineering work", or when /shadow needs a brief.
 ---
 
 # Tech Briefing Skill
 
-Author an engineering deep-technical brief for a problem that is apparent from the current conversation or a referenced tracker issue. The brief is the canonical reasoning artifact a bloon shadow attaches `--primary`, and the `done_when` derives from its behavior list.
+Author the minimum sufficient engineering brief for the problem the operator actually presented. The brief is the canonical reasoning artifact a bloon shadow attaches `--primary`; its single `## Behavior list` is the source for the shadow's `done_when`.
 
-This skill is **standalone**: invoke it directly, or `/shadow` invokes it as the authoring step in its orchestration. It does not create a bloon shadow, does not write code, and does not run tests. It writes one artifact and returns its path plus a `done_when`-ready bullet block.
+This skill is standalone: invoke it directly, or `/shadow` invokes it as its authoring step. It does not create a bloon shadow, write implementation code, run implementation tests, or mutate an external tracker. It writes one artifact and returns its path plus the artifact's tagged behavior bullets.
 
-## What this skill is (and is not)
-
-`/tech-briefing` produces an **engineering diagnostic and solution brief**: problem, root cause, proposed solution, the exact files involved, and a plan to prove the work. It is the reasoning that precedes implementation.
-
-It is not a product-requirements or spec-writing tool.
-
-## Trigger Phrases
+## Trigger phrases
 
 - "/tech-briefing" or "/tech-briefing PROJ-XXXX"
 - "write a technical brief"
@@ -24,156 +18,96 @@ It is not a product-requirements or spec-writing tool.
 - "scope this engineering work"
 - Invoked by `/shadow` as its authoring step
 
-## Working stance
+## Scope contract
 
-Work as a principal software engineer authoring a brief a panel of senior engineers will read before they touch any code. Read the relevant code before describing it. Name real files with full paths, not vague areas. State root cause explicitly, not symptoms. The brief is a contract for the implementation that follows, so be precise about what changes and how it will be verified, and resist padding it with hypothetical future work.
+Start by writing one sentence that identifies who benefits, what they do or see, and how they notice the result. Record the operator's explicit outcome and constraints, then argue against doing or broadening the work. A tracker item, reviewer suggestion, neighboring defect, or plausible future need is evidence to assess, not authorization to add scope.
 
-bloon is internal tooling, so real tool, repo, and file names are used directly in the brief and in this skill. The reference-app-naming and client-facing rules still apply to anything that later lands in a product repo or a client-facing surface, but the brief itself lives in `/tmp/` and is an internal artifact.
+Every proposed change and every behavior-list criterion must trace to at least one of:
+
+- the user story or requested outcome;
+- an explicit constraint; or
+- a prerequisite demonstrated by inspected code, a direct contract, or a reproduced failure.
+
+Keep that traceability visible in the prose. Put adjacent ideas in a short out-of-scope statement when mentioning them prevents ambiguity; otherwise omit them. Do not convert speculative risks, cleanup opportunities, or reviewer preferences into implementation work.
+
+Read the relevant code before making code claims. Cite repository-relative paths and line numbers for root-cause, contract, and caller claims. Distinguish observed facts, supported inferences, and unknowns.
 
 ## Preconditions
 
 Before authoring, verify:
 
-1. There is a problem to brief: either a referenced tracker issue (e.g. `PROJ-XXXX`, `--ref linear:PROJ-XXXX`) or a problem distilled from the current conversation.
-2. The relevant codebase is reachable (a registered bloon project path, a worktree, or cwd).
-3. A slug for the brief can be derived from the issue ID or a short kebab-case summary of the problem (e.g. `proj-123-logs-toolbar`, `metric-seed-crash`).
+1. There is a problem to brief, from a referenced tracker issue or the current conversation.
+2. The relevant codebase is reachable.
+3. A short kebab-case slug can be derived from the issue ID or problem.
+
+If an external tracker is referenced, read it without modifying it. Working notes belong in the brief or eventual bloon shadow unless the current user explicitly requests a tracker write.
+
+## Investigation depth
+
+Use the main author for routine work. Inspect code, contracts, callers, tests, and configuration inline when that is sufficient. Delegate read-only recon only when independent investigation can materially change the brief or when parallel isolation is useful. Do not create a seat merely to format an inventory or prose.
+
+Use Total Recall when prior work or decisions plausibly affect the requested slice. Delegate to the existing history-research agent only when the search benefits from breadth or isolation; otherwise perform the focused history check directly. If history cannot affect the answer, skip it. Record material findings or decision constraints in `Related Documents`; do not add a ceremonial "no results" entry.
+
+When the root cause or solution is not established, produce an honest diagnostic brief. Bound each unknown, explain why it matters to the requested outcome, name the cheapest observation that would settle it, and stop the plan at the resulting decision point. Do not invent a root cause or complete design to fill a template.
 
 ## Output
 
-One file: `/tmp/<slug>-briefing.md`.
+Write one file: `/tmp/<slug>-briefing.md`. Use these sections in order:
 
-The brief has exactly these seven sections, in this order:
+1. **Executive Summary** - two to four sentences covering the user-visible problem, the bounded implementation direction or diagnostic objective, and expected blast radius.
+2. **Problem Statement** - the user story, observable problem, explicit constraints, and evidence. State a root cause only when established; otherwise state bounded unknowns and the observations needed to resolve them.
+3. **Proposed Slice** - the minimum changes justified by the scope contract, or the bounded diagnostic steps and decision point. Include a counter-argument and any adjacent work that must be explicitly excluded.
+4. **File Inventory** - expected changed/created files and only the direct contracts, callers, configuration, and verification seams needed for this slice.
+5. **Implementation Plan** - ordered, file-specific implementation steps, or ordered recon steps followed by the decision the evidence enables.
+6. **Dependencies / Risks** - real coupling, sequencing constraints, blast radius, meaningful uncertainty, and blocking dependencies. Do not pad with generic risks.
+7. **Related Documents** - only prior briefs, issues, decisions, and history findings that materially constrain or explain the slice.
+8. **Behavior list** - the sole canonical hand-off block described below.
 
-1. **Executive Summary** - two to four sentences: what the problem is, the proposed fix in one line, and the expected blast radius.
-2. **Problem Statement** - the observable problem and its root cause(s). Symptoms, the conditions that trigger them, and the underlying defect or gap. Cite specific code where the root cause lives.
-3. **Proposed Solution** - the approach, the key decisions, and why this approach over alternatives. Keep it surgical; note anything deliberately out of scope.
-4. **File Inventory** - see the dedicated section below. This is the most-emphasized requirement.
-5. **Implementation Plan** - ordered steps to implement the solution. Each step names the file(s) it touches and the change it makes. This is the plan, not the tests; test authoring is referenced out to `/tdd`.
-6. **Dependencies / Risks** - upstream/downstream coupling, migrations, sequencing constraints, blast radius, and known risks. Note any blocking dependency that must land first.
-7. **Related Documents** - prior briefs, tracker issues, design docs, and the Total Recall history findings (see below). Link by path or ID.
-
-After the seven sections, the brief ends with the `## Behavior list` section (below), which is the hand-off artifact.
-
-## File Inventory (most-emphasized requirement)
-
-The File Inventory lists **every file related to the work**, each as a **full absolute or repo-relative path followed by a one-to-two-sentence role description**. This is non-negotiable: a brief without a complete file inventory is incomplete.
+## File Inventory
 
 Include:
 
-- Files that will be modified.
-- Files that will be created.
-- Files that will be read or depended on but not changed (callers, types, schemas, tests, config).
-- Test files that cover the affected surface (their existence informs the behavior list and the `/tdd` hand-off).
+- every file expected to be modified or created;
+- direct contracts, types, schemas, or configuration governing those changes;
+- direct callers or dependencies whose behavior constrains the slice; and
+- existing or expected verification surfaces needed to prove the criteria.
+
+Do not list every file read during exploration, broad neighboring directories, transitive consumers, or speculative future touchpoints. A file belongs only when its role in changing, constraining, calling, or verifying the selected slice can be stated directly.
 
 Format each entry as:
 
-```
-- `<full/path/to/file.ext>` - <1-2 sentence role: what it does and why it is in scope>
-```
-
-Example:
-
-```
-- `repos/example-product/services/example-app/example-view.tsx` - The metrics view surface that renders the toolbar; the dead-click handler lives here.
-- `repos/example-product/services/example-app/example-view.test.ts` - Existing coverage for the metrics view; new behavioral tests for the wired toolbar actions extend this file.
+```text
+- `<repo-relative/path>` - <why this file changes or directly constrains/calls/verifies the slice>
 ```
 
-Do not summarize the inventory as "the files in the example-app directory". Enumerate each path explicitly. The inventory is what lets a fresh implementer and the `/tdd` loop locate every seam without re-deriving the map.
+## Behavior list (canonical hand-off)
 
-**Scope the inventory; do not over-collect.** Inventory every file required to **understand, modify, or verify the slice** — and stop there. Do NOT include broad neighboring files just because they sit in the same directory or import the same module. A neighboring file belongs in the inventory only when it is a **direct caller, a contract (type/schema/interface), config, a test covering the affected surface, or a direct dependency** of the changed code. "Every related file" means every file in the slice's blast radius, not every file in the area.
+End the artifact with exactly one `## Behavior list`. Its bullets are the criteria handed to `/shadow` and `/execute`; do not duplicate them in a second `done_when` subsection or fenced block. Return these same bullets verbatim to the caller as the paste-ready `done_when` text.
 
-## Total Recall history pass
+Use [`../shadow/references/verification-modes.md`](../shadow/references/verification-modes.md) as the source of truth for tag syntax, criterion-versus-evidence semantics, behavioral intent submodes, conditional-scope splitting, and downstream routing. Do not restate its taxonomy here.
 
-Before finalizing the brief, run a history sweep for prior occurrences of this problem, prior fixes, prior regressions, and prior decisions about the affected surface. **Delegate this to the existing history-research agent. Do not define a new history-search agent.**
+Each bullet must:
 
-- On Claude: invoke `query:contextify-researcher`.
-- On Codex: invoke `contextify_researcher`.
+- contain one observable outcome or closure obligation and exactly one canonical verification tag;
+- be stable across an implementation pivot rather than naming a particular test or technique;
+- trace to the user story, an explicit constraint, or a demonstrated prerequisite; and
+- preserve uncertainty as a bounded `[recon]` criterion when discovery is the actual deliverable.
 
-Give it the problem statement and the file inventory as its query seed. Fold its findings into the Problem Statement (prior root-cause context) and the Related Documents section (prior briefs, issues, and conversations it surfaces). If it finds a prior fix that regressed, that is a first-class Problem Statement detail. If the sweep returns nothing relevant, record that explicitly in Related Documents ("History sweep: no prior occurrences found") so the absence is a deliberate finding rather than a skipped step.
-
-## Behavior list (hand-off artifact)
-
-After the seven sections, the brief carries a `## Behavior list` section. This is the single hand-off artifact to `/execute` and, when the user explicitly opts in, `/tdd`. It contains one observable behavior per bullet, each tagged with exactly one verification mode as its first token, per resolution A5.
-
-The canonical mode taxonomy and tag syntax are defined in `skills/shadow/references/verification-modes.md`. Use it as the source of truth; do not redefine the modes here. Behavioral bullets must include an intent submode:
-
-```
-- [behavioral:new] <new observable behavior the user can trigger and observe>
-- [behavioral:update] <changed observable behavior already covered by existing tests>
-- [behavioral:preserve] <existing behavior that must remain unchanged through a refactor/move>
-- [static] <code-shape fact checkable by grep/lint/knip/type>
-- [manual] <outcome confirmable only by inspecting the running surface>
-- [recon] <investigation or decision deliverable, no code>
-- [hygiene] <naming/leak discipline on a client-facing artifact>
-- [governance] <evidence/closure/follow-up obligation>
-```
-
-Example bullet:
-
-```
-- [behavioral:new] Custom range opens a picker and applied values change the query payload
-```
-
-Rules for writing the behavior list:
-
-- One observable outcome per bullet, exactly one tag per bullet, no exceptions. If a bullet seems to need two tags, it is two outcomes; split it.
-- Use `[behavioral:new]` for new uncovered behavior, `[behavioral:update]` when existing tests must be edited to encode a changed contract, and `[behavioral:preserve]` for behavior-preserving split/extract/rename/move/refactor work where existing tests are the gate and new tests/assertion edits are forbidden.
-- Conditional-scope outcomes use the SPLIT-bullet convention, not a dual-tag bullet (Section 5 of `verification-modes.md`): emit a `[behavioral:new]` bullet for the in-scope action and a separate `[governance]` bullet for the deferral path, e.g.
-  ```
-  - [behavioral:new] Each in-scope visible action is implemented.
-  - [governance] Any deferred/superseded action is documented with evidence and the issue remains open.
-  ```
-- Write each bullet as a **criterion** (observable behavior, stable across an implementation pivot), not as **evidence** (a specific test, hook name, or file). "Applied values change the query payload" is a criterion; "useRangePicker returns the applied value" is evidence masquerading as a criterion.
-- The `[behavioral:new]` and `[behavioral:update]` bullets require runnable test evidence. They use `/execute`'s normal impl-agent test gate by default; `/tdd` turns them into red-first evidence only when the user explicitly requests TDD. `[behavioral:preserve]` routes to an impl-agent plus a green gate. The other five modes route to their own gates (grep/lint, interactive QA + LLM inspection, recon artifact, naming scan, evidence check).
-
-### done_when-ready bullet block
-
-Immediately after the `## Behavior list`, emit a `### done_when (ready to paste)` fenced block containing the same tagged bullets, formatted so `/shadow` (or a human) can paste them directly into `bloon edit <task> --done-when "..."`. This block is the literal text the shadow's `done_when` will carry; keep it identical to the behavior-list bullets so the tags survive into routing.
+The list must cover the requested outcome and implementation-critical preservation, structural, manual, hygiene, recon, or governance obligations. It must not absorb adjacent reviewer ideas or hypothetical improvements.
 
 ## Tests are referenced, not specified here
 
-This skill produces the behavior list and stops. It does **not** specify test mechanics, test layers, framework choice, file placement, or red/green/refactor procedure. Test authoring happens at implementation time through `/execute`'s default impl-agent path or the explicitly requested `/tdd` path.
-
-When the brief needs to point at how behavioral bullets get proven, call for scoped behavioral tests without forcing a workflow. Mention `/tdd` only when the user explicitly requested TDD for the eventual implementation. For `[behavioral:preserve]`, state that `/execute` should preserve the existing tests and run the named green gate. Testing standards themselves come from the kept `/test` skill and `rules/test-quality.md`; do not restate them here.
-
-## Subagent and model plan
-
-This skill splits work across seats and routes each seat to the cheapest model that fits its job, per the family model policy (writers = opus; readers, verifiers, classifiers, recon = cheaper). Split only when work is genuinely parallel or isolatable, since native subagents re-inject the system prompt and MCP schemas (roughly 10x token cost per `agent-behavior.md`).
-
-| Seat | Job | Model |
-|------|-----|-------|
-| Codebase recon fan-out | Read the affected code paths in parallel, locate the root cause and seams, gather inputs for the inventory. Read-only. | sonnet |
-| File-inventory formatter | Turn the recon findings into the formatted File Inventory (full path + 1-2 sentence role per file). Mechanical formatting. | haiku |
-| History sweep | Total Recall pass on prior occurrences. | `query:contextify-researcher` (Claude) / `contextify_researcher` (Codex) |
-| Synthesizer | Write the brief: all seven sections plus the behavior list. This seat WRITES the artifact. | opus |
-
-The synthesizer is the only seat that authors prose and is therefore opus. The recon and inventory seats only read and format, so they run on cheaper models. The history seat is the existing shared agent and is not re-implemented.
+Name the direct verification seams and applicable project gates, but do not prescribe test mechanics, framework choice, or red/green/refactor procedure. Test authoring happens through `/execute`'s normal implementation path or `/tdd` only when the user explicitly requests TDD. Preserve existing coverage and state meaningful regression risk without manufacturing new test scope.
 
 ## Algorithm
 
-1. **Resolve the subject.** From the invocation argument or the conversation, determine the problem and derive `<slug>`. If a tracker ref is present (`PROJ-XXXX` / `--ref linear:XXX`), read that issue (via the `linear-integration` skill) read-only for context. **Use only READ operations** on `linear-integration`: do not call any comment / update / status-transition / assign / create API, even for governance or process notes. Working notes go on the bloon shadow (once one exists) or the brief, never on the Linear issue, unless the current user turn explicitly requests a Linear write.
-2. **Codebase recon (sonnet, read-only).** Fan out over the affected paths. Identify the root cause and every related file. Gather the raw inputs for the File Inventory.
-3. **History sweep (`query:contextify-researcher` / `contextify_researcher`).** Run the Total Recall pass on prior occurrences. Seed it with the problem statement and recon findings.
-4. **Format the inventory (haiku).** Turn recon output into the File Inventory: every related file as `\`full/path\` - role`.
-5. **Synthesize the brief (opus).** Write `/tmp/<slug>-briefing.md` with the seven sections, folding in the history findings, then append the `## Behavior list` and the `### done_when (ready to paste)` block. Tag every behavior bullet with its verification mode.
-6. **Return.** Print the brief path and the `done_when`-ready bullet block to the caller. If invoked by `/shadow`, that is the hand-off; if invoked directly, the user can pass the path to `/shadow` to create and enrich a shadow.
+1. **Resolve the subject.** Read the request or referenced issue read-only. Write the user story, requested outcome, constraints, and counter-argument before exploring solutions.
+2. **Inspect the direct slice.** Read the likely changed files and follow only the contracts, callers, and verification seams needed to establish behavior, root cause, and blast radius. Cite the decisive code.
+3. **Resolve material unknowns.** Use focused recon and, when prior decisions can affect the result, focused history. Delegate only when doing so materially improves breadth, isolation, or latency.
+4. **Choose the honest brief type.** If evidence establishes a bounded solution, propose it. Otherwise write bounded diagnostic steps and a decision point.
+5. **Draft and scope-check.** Write the eight sections. For each proposed change, inventory entry, and criterion, identify its trace to the story, constraint, or demonstrated prerequisite; remove anything that lacks one.
+6. **Return.** Print the artifact path, its single behavior-list block verbatim as paste-ready `done_when` text, and a concise summary of the selected slice, file count, material unknowns or risks, blocking dependencies, and any history finding that changed the result.
 
 ## Output budget
 
-Return to the caller with:
-
-- The brief path (`/tmp/<slug>-briefing.md`).
-- The `done_when`-ready tagged bullet block (the behavior list).
-- A 5-8 bullet summary: problem, proposed solution, file count in the inventory, count of `[behavioral]` vs other-mode bullets, any blocking dependency, and whether the history sweep found prior occurrences.
-
-Do not dump the full brief inline; the path and the bullet block are the load-bearing return.
-
-## Critical invariants
-
-1. **Seven sections, in order.** Executive Summary, Problem Statement, Proposed Solution, File Inventory, Implementation Plan, Dependencies/Risks, Related Documents. Then the `## Behavior list`.
-2. **File Inventory is complete.** Every related file, full path, 1-2 sentence role. No summarizing by directory.
-3. **Reuse the history agent.** Total Recall delegates to `query:contextify-researcher` / `contextify_researcher`; never define a new history-search agent.
-4. **Tag every behavior bullet.** Exactly one verification-mode tag per bullet, per `skills/shadow/references/verification-modes.md`. The tagged block is the `done_when` hand-off.
-5. **Reference `/tdd`, do not specify tests.** This skill plans behavior; `/tdd` writes the tests at execute time.
-6. **Writers are opus.** The synthesizer (the only seat that authors the brief) is opus; recon and inventory formatting use cheaper read/format models.
-7. **No code, no shadow, no Linear writes.** This skill writes one `/tmp/` artifact and returns. It does not implement, does not create a bloon shadow, and does not mutate a tracker issue.
+Do not dump the full brief inline. Return only the path, the behavior-list bullets, and a short summary sufficient for the operator to judge scope and uncertainty.

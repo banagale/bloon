@@ -1,13 +1,17 @@
 # Model and subagent policy (shadow skill family)
 
-Canonical model-routing policy for the `/shadow`, `/tech-briefing`, `/tdd`, and `/execute`
-skills. Dated 2026-06-03.
+Canonical model-routing policy for delegated seats in the `/shadow`, `/tech-briefing`, `/tdd`,
+and `/execute` skills. Dated 2026-08-08.
 
 ## Policy
 
-Any subagent seat that WRITES code or product artifacts uses **opus**. Seats that only read,
-verify, classify, or recon use a **cheaper model** (sonnet, or haiku for the most mechanical
-work). Writing is where model quality pays off; reading and checking do not need the top tier.
+The main author handles work by default. Create a subagent seat only when parallelism, context
+isolation, or independent review can materially affect the result. When a skill does delegate, use
+the following routing policy; it is not a requirement to create each listed kind of seat.
+
+Any delegated seat that writes code or product artifacts uses **opus**. Delegated seats that only
+read, verify, classify, or recon use a cheaper model (sonnet, or haiku for the most mechanical
+work).
 
 | Work the seat does | Model |
 |---|---|
@@ -19,13 +23,13 @@ work). Writing is where model quality pays off; reading and checking do not need
 
 | Skill | opus seats (writers) | cheaper seats (readers/verifiers) |
 |---|---|---|
-| `/tech-briefing` | synthesizer (writes the brief) | codebase recon (sonnet), inventory formatter (haiku); history sweep via `query:contextify-researcher` |
+| `/tech-briefing` | none required; the main author writes the brief | optional codebase recon; optional history research when prior decisions can materially affect the result |
 | `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
 | `/shadow` | orchestrator (main thread); delegates writing to `/tech-briefing` | recon reads; no separate writer seat of its own |
 | `/execute` | impl-agent, design-agent (opus, pre-existing); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
 
-Each of those skills states its own model plan in its `SKILL.md`; this file is the shared
-rationale they point to.
+Skills that delegate use this file as their shared routing rationale. A skill may impose stronger
+write-isolation requirements for correctness, but it must not turn this table into fixed ceremony.
 
 ## The split caveat (from agent-behavior.md)
 
