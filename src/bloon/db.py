@@ -1262,51 +1262,56 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
         conn.execute("BEGIN IMMEDIATE")
         _started_tx = True  # noqa: F841 - used implicitly; commit() below closes it
 
-    # Fetch current status for audit comparison (inside write-locked transaction)
-    old_status = None
-    if new_status:
-        cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
-        row = cursor.fetchone()
-        old_status = row["status"] if row else None
+    try:
+        # Fetch current status for audit comparison (inside write-locked transaction)
+        old_status = None
+        if new_status:
+            cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
+            row = cursor.fetchone()
+            old_status = row["status"] if row else None
 
-    # Build SET clause; started_at uses SQL CASE to avoid read-then-write race
-    set_parts = []
-    set_values = []
-    for k, v in fields.items():
-        if k == "started_at":
-            set_parts.append(
-                "started_at = CASE WHEN started_at IS NULL THEN ? ELSE started_at END"
+        # Build SET clause; started_at uses SQL CASE to avoid read-then-write race
+        set_parts = []
+        set_values = []
+        for k, v in fields.items():
+            if k == "started_at":
+                set_parts.append(
+                    "started_at = CASE WHEN started_at IS NULL THEN ? ELSE started_at END"
+                )
+                set_values.append(v)
+            else:
+                set_parts.append(f"{k} = ?")
+                set_values.append(v)
+
+        set_clause = ", ".join(set_parts)
+        values = set_values + [id]
+
+        conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
+
+        # A resolved completion releases outgoing dependents while preserving the
+        # historical association as a related link.  Require an explicit reason
+        # so status-only edits and non-resolved closures do not rewrite edges.
+        if (
+            new_status == "done"
+            and old_status != "done"
+            and fields.get("state_reason") == "completed"
+        ):
+            convert_completed_blockers(conn, id)
+
+        # Log actual status transitions only (skip re-saves of the same status)
+        if new_status and old_status is not None and new_status != old_status:
+            add_activity(
+                conn,
+                task_id=id,
+                event_type="status_changed",
+                metadata={"from": old_status, "to": new_status},
             )
-            set_values.append(v)
-        else:
-            set_parts.append(f"{k} = ?")
-            set_values.append(v)
 
-    set_clause = ", ".join(set_parts)
-    values = set_values + [id]
-
-    conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
-
-    # A resolved completion releases outgoing dependents while preserving the
-    # historical association as a related link.  Require an explicit reason
-    # so status-only edits and non-resolved closures do not rewrite edges.
-    if (
-        new_status == "done"
-        and old_status != "done"
-        and fields.get("state_reason") == "completed"
-    ):
-        convert_completed_blockers(conn, id)
-
-    # Log actual status transitions only (skip re-saves of the same status)
-    if new_status and old_status is not None and new_status != old_status:
-        add_activity(
-            conn,
-            task_id=id,
-            event_type="status_changed",
-            metadata={"from": old_status, "to": new_status},
-        )
-
-    conn.commit()
+        conn.commit()
+    except Exception:
+        if _started_tx:
+            conn.rollback()
+        raise
 
     return get_task(conn, id)
 
@@ -2631,7 +2636,7 @@ def convert_completed_blockers(conn: sqlite3.Connection, task_id: str) -> int:
 
         add_activity(
             conn,
-            task_id=task_id,
+            task_id=source_id,
             event_type="link_removed",
             metadata={
                 "link_type": "blocks",
@@ -2641,7 +2646,7 @@ def convert_completed_blockers(conn: sqlite3.Connection, task_id: str) -> int:
         )
         add_activity(
             conn,
-            task_id=task_id,
+            task_id=canonical_source,
             event_type="link_added",
             metadata={
                 "link_type": "relates_to",

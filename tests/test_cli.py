@@ -19,6 +19,7 @@ from bloon.db import (
     add_ref,
     create_project,
     create_task,
+    get_activity,
     get_comments,
     get_connection,
     get_events,
@@ -1048,6 +1049,80 @@ def test_completed_blocker_keeps_existing_related_collision():
         assert [(row["link_type"], row["count"]) for row in links] == [
             ("relates_to", 1)
         ]
+
+
+def test_completed_blocker_audit_uses_canonical_related_endpoints():
+    """Related-link audit activity follows canonical endpoint ordering."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = get_connection(Path(tmpdir) / "test.db")
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Dependent", "test")
+        create_task(conn, "te-2", "Blocker", "test")
+        add_link(conn, "te-2", "blocks", "te-1")
+
+        update_task(conn, "te-2", status="done", state_reason="completed")
+
+        removed = [
+            event
+            for event in get_activity(conn, "te-2")
+            if event["event_type"] == "link_removed"
+            and event["metadata"]["conversion"] == "completed_to_related"
+        ]
+        added = [
+            event
+            for event in get_activity(conn, "te-1")
+            if event["event_type"] == "link_added"
+            and event["metadata"]["conversion"] == "completed_to_related"
+        ]
+
+        assert removed[0]["metadata"]["target_id"] == "te-1"
+        assert added[0]["metadata"]["target_id"] == "te-2"
+
+
+def test_completed_blocker_rolls_back_when_conversion_activity_fails(monkeypatch):
+    """A conversion failure rolls back status, links, and activity together."""
+    import bloon.db as db
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = get_connection(Path(tmpdir) / "test.db")
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Blocker", "test")
+        create_task(conn, "te-2", "Dependent", "test")
+        add_link(conn, "te-1", "blocks", "te-2")
+
+        original_add_activity = db.add_activity
+
+        def fail_on_conversion_activity(conn_arg, task_id, event_type, **kwargs):
+            metadata = kwargs.get("metadata") or {}
+            if (
+                event_type == "link_added"
+                and metadata.get("conversion") == "completed_to_related"
+            ):
+                raise RuntimeError("injected conversion failure")
+            return original_add_activity(conn_arg, task_id, event_type, **kwargs)
+
+        monkeypatch.setattr(db, "add_activity", fail_on_conversion_activity)
+
+        try:
+            update_task(conn, "te-1", status="done", state_reason="completed")
+        except RuntimeError as exc:
+            assert str(exc) == "injected conversion failure"
+        else:
+            raise AssertionError("conversion failure should be raised")
+
+        assert conn.in_transaction is False
+        assert get_task(conn, "te-1")["status"] == "open"
+        assert conn.execute(
+            "SELECT link_type FROM task_links WHERE source_task_id = 'te-1'"
+        ).fetchone()[0] == "blocks"
+        assert not [
+            event
+            for event in get_activity(conn, "te-1")
+            if event["metadata"] and event["metadata"].get("conversion")
+        ]
+
 
 def test_invalid_link_type():
     """Test that invalid link types raise an error."""
