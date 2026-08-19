@@ -984,6 +984,71 @@ def test_is_blocked_by_task():
         assert is_blocked_by_task(conn, "te-2") is False
 
 
+def test_completed_blocker_converts_outgoing_blocks_to_related_once():
+    """Resolved completion preserves outgoing dependencies as related links."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = get_connection(Path(tmpdir) / "test.db")
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Blocker", "test")
+        create_task(conn, "te-2", "Dependent", "test")
+        create_task(conn, "te-3", "Other dependent", "test")
+        add_link(conn, "te-1", "blocks", "te-2")
+        add_link(conn, "te-1", "blocks", "te-3")
+
+        update_task(conn, "te-1", status="done", state_reason="completed")
+
+        links = conn.execute(
+            "SELECT source_task_id, target_task_id, link_type "
+            "FROM task_links ORDER BY target_task_id"
+        ).fetchall()
+        assert [(r["source_task_id"], r["target_task_id"], r["link_type"]) for r in links] == [
+            ("te-1", "te-2", "relates_to"),
+            ("te-1", "te-3", "relates_to"),
+        ]
+        update_task(conn, "te-1", status="done", state_reason="completed")
+        assert conn.execute("SELECT COUNT(*) FROM task_links").fetchone()[0] == 2
+
+
+def test_non_resolved_completion_does_not_convert_blockers():
+    """Canceled, duplicate, and status-only closures retain blocks links."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = get_connection(Path(tmpdir) / "test.db")
+        init_db(conn)
+        create_project(conn, "test", "te")
+        for task_id in ("te-1", "te-2", "te-3", "te-4"):
+            create_task(conn, task_id, task_id, "test")
+        add_link(conn, "te-1", "blocks", "te-2")
+        add_link(conn, "te-3", "blocks", "te-4")
+
+        update_task(conn, "te-1", status="done", state_reason="not_planned")
+        update_task(conn, "te-3", status="done")
+
+        assert conn.execute(
+            "SELECT COUNT(*) FROM task_links WHERE link_type = 'blocks'"
+        ).fetchone()[0] == 2
+
+
+def test_completed_blocker_keeps_existing_related_collision():
+    """An existing related edge wins while the blocks edge is removed."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn = get_connection(Path(tmpdir) / "test.db")
+        init_db(conn)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Blocker", "test")
+        create_task(conn, "te-2", "Dependent", "test")
+        add_link(conn, "te-1", "relates_to", "te-2")
+        add_link(conn, "te-1", "blocks", "te-2")
+
+        update_task(conn, "te-1", status="done", state_reason="completed")
+
+        links = conn.execute(
+            "SELECT link_type, COUNT(*) AS count FROM task_links GROUP BY link_type"
+        ).fetchall()
+        assert [(row["link_type"], row["count"]) for row in links] == [
+            ("relates_to", 1)
+        ]
+
 def test_invalid_link_type():
     """Test that invalid link types raise an error."""
     with tempfile.TemporaryDirectory() as tmpdir:

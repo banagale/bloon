@@ -1287,6 +1287,16 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
 
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
 
+    # A resolved completion releases outgoing dependents while preserving the
+    # historical association as a related link.  Require an explicit reason
+    # so status-only edits and non-resolved closures do not rewrite edges.
+    if (
+        new_status == "done"
+        and old_status != "done"
+        and fields.get("state_reason") == "completed"
+    ):
+        convert_completed_blockers(conn, id)
+
     # Log actual status transitions only (skip re-saves of the same status)
     if new_status and old_status is not None and new_status != old_status:
         add_activity(
@@ -2576,6 +2586,73 @@ def get_events(
 # Link CRUD operations
 
 VALID_LINK_TYPES = {"blocks", "duplicates", "relates_to", "spawned_from"}
+
+
+def convert_completed_blockers(conn: sqlite3.Connection, task_id: str) -> int:
+    """Convert a completed task's outgoing blocks links to relates_to.
+
+    The caller owns the transaction.  Existing canonical related links win;
+    otherwise the original row is rewritten so its ID and creation time stay
+    stable.  Returns the number of blocks links converted or removed.
+    """
+    rows = conn.execute(
+        """
+        SELECT id, source_task_id, target_task_id
+        FROM task_links
+        WHERE source_task_id = ? AND link_type = 'blocks'
+        ORDER BY id
+        """,
+        (task_id,),
+    ).fetchall()
+    converted = 0
+    for row in rows:
+        source_id, target_id = row["source_task_id"], row["target_task_id"]
+        canonical_source, canonical_target = sorted((source_id, target_id))
+        collision = conn.execute(
+            """
+            SELECT id FROM task_links
+            WHERE source_task_id = ? AND target_task_id = ?
+              AND link_type = 'relates_to'
+            """,
+            (canonical_source, canonical_target),
+        ).fetchone()
+
+        if collision:
+            conn.execute("DELETE FROM task_links WHERE id = ?", (row["id"],))
+        else:
+            conn.execute(
+                """
+                UPDATE task_links
+                SET source_task_id = ?, target_task_id = ?, link_type = 'relates_to'
+                WHERE id = ?
+                """,
+                (canonical_source, canonical_target, row["id"]),
+            )
+
+        add_activity(
+            conn,
+            task_id=task_id,
+            event_type="link_removed",
+            metadata={
+                "link_type": "blocks",
+                "target_id": target_id,
+                "conversion": "completed_to_related",
+            },
+        )
+        add_activity(
+            conn,
+            task_id=task_id,
+            event_type="link_added",
+            metadata={
+                "link_type": "relates_to",
+                "target_id": canonical_target,
+                "conversion": "completed_to_related",
+                "collision": bool(collision),
+            },
+        )
+        converted += 1
+
+    return converted
 
 
 def add_link(
