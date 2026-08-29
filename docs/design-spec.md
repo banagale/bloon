@@ -580,8 +580,10 @@ bloon list --sort status           # By workflow state (open -> in_progress -> d
 bloon list --sort title            # Alphabetical by title
 
 # Search
-bloon search "taxes"               # Search title and notes
-bloon search "PROJ" -p orchestrator # Search within project
+bloon search "registration"               # Search titles, descriptions, and comments
+bloon search pd-123                 # Find an exact internal task ID (case-insensitive)
+bloon search "keyword" -p orchestrator # Search text within a project
+bloon search --ref linear:TEAM-123  # Search external references
 bloon search --has-attachments     # All tasks with attachments
 
 # Show task details

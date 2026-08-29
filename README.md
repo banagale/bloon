@@ -203,9 +203,10 @@ bloon list --status done            # Completed tasks
 bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon blocked                       # Tasks with blockers
-bloon search "keyword"              # Search titles and notes
+bloon search "keyword"              # Search titles, descriptions, and comments
+bloon search pd-123                 # Find an exact internal task ID (case-insensitive)
 bloon search "--primary"            # Unknown option-looking queries are auto-treated as text
-bloon search --ref "linear:*"       # Search by reference pattern
+bloon search --ref "linear:TEAM-123" # Search by external reference pattern
 bloon tree -p PROJECT               # Hierarchical view
 bloon stats -p PROJECT              # Project health metrics
 ```
