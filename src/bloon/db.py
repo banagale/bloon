@@ -1644,12 +1644,12 @@ def search_tasks(
     project: str | None = None,
     has_attachments: bool = False,
 ) -> list[dict]:
-    """Search tasks by title, description, and comments."""
+    """Search tasks by exact ID, title, description, and comments."""
     conditions = [
-        "(title LIKE ? OR description LIKE ? OR EXISTS "
+        "(id = ? COLLATE NOCASE OR title LIKE ? OR description LIKE ? OR EXISTS "
         "(SELECT 1 FROM task_comments WHERE task_id = tasks.id AND body LIKE ?))",
     ]
-    params = [f"%{query}%", f"%{query}%", f"%{query}%"]
+    params = [query, f"%{query}%", f"%{query}%", f"%{query}%"]
 
     if project:
         conditions.append("project = ?")
@@ -1661,8 +1661,10 @@ def search_tasks(
     where = " AND ".join(conditions)
 
     cursor = conn.execute(
-        f"SELECT * FROM tasks WHERE {where} ORDER BY priority ASC, created_at DESC",
-        params,
+        f"SELECT * FROM tasks WHERE {where} "
+        "ORDER BY CASE WHEN id = ? COLLATE NOCASE THEN 0 ELSE 1 END, "
+        "priority ASC, created_at DESC",
+        [*params, query],
     )
     return [dict(row) for row in cursor.fetchall()]
 

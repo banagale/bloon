@@ -3351,13 +3351,16 @@ def unlink(source_id, link_type, target_id):
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 def search(query, project, show_global, ref_pattern, has_attachments, json_output, quiet, limit):
-    """Search tasks by title, description, and comments, or by ref pattern.
+    """Search tasks by exact internal ID, text, or external ref pattern.
 
     By default, auto-detects project from cwd.
     Use --global to search all projects, or -p to specify one.
 
-    Use --ref to find tasks by their external references (e.g., 'linear:PROJ-9008').
-    Partial matching is supported (e.g., 'linear:PROJ' matches 'linear:PROJ-9008').
+    QUERY accepts an exact internal task ID (e.g., 'pd-123') as well as text
+    from task titles, descriptions, and comments. Exact ID matches appear first.
+
+    Use --ref for external references (e.g., 'linear:TEAM-123'). Partial
+    matching is supported (e.g., 'linear:TEAM' matches 'linear:TEAM-123').
 
     Use --has-attachments alone to list all tasks with attached files, or combine
     with QUERY/--ref to filter results to only tasks with attachments.
