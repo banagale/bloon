@@ -15,12 +15,15 @@ def _add_task(
     project: str,
     *,
     prefix: str | None = None,
+    priority: int | None = None,
     description: str | None = None,
     ref: str | None = None,
 ) -> str:
     args = ["add", title, "-p", project]
     if prefix:
         args.extend(["--prefix", prefix])
+    if priority is not None:
+        args.extend(["--priority", str(priority)])
     if description:
         args.extend(["--description", description])
     if ref:
@@ -44,7 +47,12 @@ def test_exact_id_search_is_case_insensitive_and_ranked_first() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
         task_id = _add_task(runner, "Canonical task", "product", prefix="pd")
-        _add_task(runner, f"Notes mentioning {task_id}", "product")
+        _add_task(
+            runner,
+            f"Notes mentioning {task_id}",
+            "product",
+            priority=0,
+        )
 
         results = _search_json(runner, task_id.upper(), "--global")
 
