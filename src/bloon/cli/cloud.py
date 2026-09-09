@@ -1421,6 +1421,226 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
 # ---------------------------------------------------------------------------
 
 
+def _load_id_collision_records(conn: sqlite3.Connection) -> list[dict]:
+    """Parse the recorded display-id collisions from cloud_state."""
+    raw = _get_cloud_state(conn, "id_collisions")
+    try:
+        items = json.loads(raw) if raw else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [it for it in items if isinstance(it, dict)]
+
+
+def _detect_id_collisions(conn: sqlite3.Connection) -> list[dict]:
+    """Return live display-id collisions, validated against current local state.
+
+    Sourced from the records that resilient pulls write (see
+    _record_id_collision). Each is confirmed still-live: the contested friendly
+    id must still name a local task whose uuid differs from the incoming one.
+    Stale records (row deleted, already renumbered, or since resolved) are
+    dropped. Both sides' uuid and title are returned so the operator can decide.
+    """
+    live: list[dict] = []
+    seen: set[tuple] = set()
+    for rec in _load_id_collision_records(conn):
+        incoming_id = rec.get("id")
+        incoming_uuid = rec.get("incoming_uuid")
+        if not incoming_id or not incoming_uuid:
+            continue
+        key = (incoming_id, incoming_uuid)
+        if key in seen:
+            continue
+        local = conn.execute(
+            "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
+        ).fetchone()
+        if local is None or local["uuid"] == incoming_uuid:
+            continue  # stale: nothing local holds this id, or it is the same task
+        seen.add(key)
+        live.append(
+            {
+                "id": incoming_id,
+                "local_uuid": local["uuid"],
+                "local_title": local["title"],
+                "incoming_uuid": incoming_uuid,
+                "incoming_title": rec.get("incoming_title"),
+            }
+        )
+    return live
+
+
+def _next_free_in_band(
+    conn: sqlite3.Connection, prefix: str, offset: int, reserved: set[str]
+) -> str:
+    """Lowest free ``{prefix}-{seq}`` in this machine's band, skipping reserved.
+
+    ``reserved`` holds ids already planned this run plus every incoming
+    contested id, so a renumber never lands on an id another collision is about
+    to claim.
+    """
+    from bloon.db import _MACHINE_BAND
+
+    band_hi = offset + _MACHINE_BAND
+    digit_start = len(prefix) + 2
+    seq_expr = f"CAST(SUBSTR(id, {digit_start}) AS INTEGER)"
+    row = conn.execute(
+        f"SELECT MAX({seq_expr}) FROM tasks "
+        f"WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*' "
+        f"AND {seq_expr} >= ? AND {seq_expr} < ?",
+        (f"{prefix}-%", digit_start, offset, band_hi),
+    ).fetchone()
+    base = row[0] if row[0] is not None else offset
+    seq = base + 1
+    while True:
+        candidate = f"{prefix}-{seq}"
+        if candidate not in reserved and (
+            conn.execute("SELECT 1 FROM tasks WHERE id = ?", (candidate,)).fetchone() is None
+        ):
+            return candidate
+        seq += 1
+
+
+def _plan_reconcile(conn: sqlite3.Connection) -> list[dict]:
+    """Pair each live collision with a free in-band id to move the local side to."""
+    from bloon.config import get_machine_offset
+
+    offset = get_machine_offset()
+    collisions = _detect_id_collisions(conn)
+    reserved: set[str] = {c["id"] for c in collisions}  # never reuse a contested id
+    plan: list[dict] = []
+    for c in collisions:
+        prefix = c["id"].rsplit("-", 1)[0]
+        new_id = _next_free_in_band(conn, prefix, offset, reserved)
+        reserved.add(new_id)
+        plan.append({**c, "new_id": new_id})
+    return plan
+
+
+def _remove_id_collision_record(
+    conn: sqlite3.Connection, incoming_id: str, incoming_uuid: str
+) -> None:
+    """Drop a resolved collision from the recorded list."""
+    items = _load_id_collision_records(conn)
+    items = [
+        it
+        for it in items
+        if (it.get("id"), it.get("incoming_uuid")) != (incoming_id, incoming_uuid)
+    ]
+    _set_cloud_state(conn, "id_collisions", json.dumps(items))
+
+
+def _backup_db_before_reconcile() -> "Path":
+    """Snapshot the shared bloon DB before any reconcile write (governance gate).
+
+    Uses the SQLite backup API so the copy is consistent even against a live
+    database. Returns the backup path for the operator record.
+    """
+    from bloon.config import get_db_path
+
+    src = get_db_path()
+    backups = src.parent / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = backups / f"{src.stem}-pre-reconcile-{ts}{src.suffix or '.db'}"
+    with sqlite3.connect(src) as source, sqlite3.connect(dest) as target:
+        source.backup(target)
+    return dest
+
+
+@cloud.command()
+@click.option("--apply", "apply_changes", is_flag=True, help="Write changes (default: dry-run).")
+@click.option(
+    "--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply)."
+)
+@click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
+def reconcile(apply_changes: bool, yes: bool, as_json: bool):
+    """List and heal cross-machine display-id collisions.
+
+    A display-id collision is one friendly id naming a different task on two
+    machines (different uuids). This lists each collision with both sides' uuid
+    and title, then, with --apply, renumbers the LOCAL side to a free id in this
+    machine's band so the incoming task can take the contested id. The uuid is
+    kept canonical and all references (parent_id, blocked_by, free-text) are
+    rewritten atomically. Dry-run by default; --apply backs up the shared DB and
+    prompts before writing.
+    """
+    conn = get_db()
+    _ensure_cloud_tables(conn)
+
+    plan = _plan_reconcile(conn)
+
+    if as_json and not apply_changes:
+        console.print(json.dumps({"collisions": plan, "applied": False}, indent=2))
+        return
+
+    if not plan:
+        if not as_json:
+            console.print("[green]No display-id collisions to reconcile.[/green]")
+        else:
+            console.print(json.dumps({"collisions": [], "applied": False}, indent=2))
+        return
+
+    if not as_json:
+        table = Table(title=f"Display-ID Collisions ({len(plan)})")
+        table.add_column("Contested ID", style="bold")
+        table.add_column("Local (uuid / title)")
+        table.add_column("Incoming (uuid / title)")
+        table.add_column("Local renumbers to", style="cyan")
+        for item in plan:
+            table.add_row(
+                item["id"],
+                f"{item['local_uuid'][:8]} / {item['local_title'] or '?'}",
+                f"{item['incoming_uuid'][:8]} / {item['incoming_title'] or '?'}",
+                item["new_id"],
+            )
+        console.print(table)
+
+    if not apply_changes:
+        console.print(
+            "[dim]Dry run. Re-run with --apply to renumber the local side "
+            "(a DB backup is taken first). uuid stays canonical.[/dim]"
+        )
+        return
+
+    if not yes:
+        if as_json:
+            error_console.print(
+                "[red]--apply with --json requires --yes (cannot prompt).[/red]"
+            )
+            raise SystemExit(1)
+        if not click.confirm(
+            f"Renumber {len(plan)} local task(s) in the shared fleet DB?", default=False
+        ):
+            console.print("Aborted. No changes written.")
+            return
+
+    backup_path = _backup_db_before_reconcile()
+    if not as_json:
+        console.print(f"[green]Backup written: {backup_path}[/green]")
+
+    from bloon.db import renumber_task_atomic
+
+    results = []
+    for item in plan:
+        renumber_task_atomic(conn, item["id"], item["new_id"])
+        _remove_id_collision_record(conn, item["id"], item["incoming_uuid"])
+        conn.commit()
+        results.append({"old_id": item["id"], "new_id": item["new_id"]})
+
+    if as_json:
+        console.print(
+            json.dumps(
+                {"collisions": plan, "applied": True, "backup": str(backup_path)},
+                indent=2,
+            )
+        )
+    else:
+        console.print(f"[green]Renumbered {len(results)} local task(s).[/green]")
+        console.print(
+            "[dim]Run 'bloon cloud pull' to bring in the incoming rows, then "
+            "'bloon cloud push' to propagate the renumbers to the fleet.[/dim]"
+        )
+
+
 @cloud.command()
 def status():
     """Show cloud sync status."""

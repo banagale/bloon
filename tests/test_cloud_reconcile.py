@@ -1,0 +1,211 @@
+"""Tests for `bloon cloud reconcile` and the atomic renumber primitive.
+
+Covers bl-582:
+- [behavioral:new] reconcile lists collisions and renumbers one side to a free
+  id, keeping uuid canonical and rewriting parent_id, blocked_by, and free-text.
+- [behavioral:preserve] reconcile is dry-run by default; writes only on --apply.
+- [governance] a DB backup is captured before any reconcile write.
+"""
+
+import json
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+from click.testing import CliRunner
+
+from bloon.cli import cloud
+from bloon.cli.main import main
+from bloon.db import (
+    create_project,
+    create_task,
+    get_connection,
+    init_db,
+    renumber_task_atomic,
+    resolve_task_alias,
+)
+
+INCOMING_UUID = "d0f4d83f-e335-45f6-a622-fb24c777bf43"
+
+
+def _seed_comment(conn, task_id: str, body: str) -> None:
+    conn.execute(
+        "INSERT INTO task_comments (task_id, body) VALUES (?, ?)", (task_id, body)
+    )
+    conn.commit()
+
+
+def test_renumber_task_atomic_rewrites_all_reference_kinds() -> None:
+    """Structured and free-text references all follow the renumber; uuid holds;
+    no old->new alias is created (the freed id will be reassigned)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Parent", "test")
+            create_task(conn, "te-2", "Child", "test", parent_id="te-1")
+            conn.execute("UPDATE tasks SET blocked_by = 'te-1' WHERE id = 'te-2'")
+            create_task(
+                conn,
+                "te-3",
+                "Refers to te-1 and te-10",
+                "test",
+                description="blocked on te-1 but not te-10",
+                done_when="- after te-1\n- unrelated te-100",
+            )
+            _seed_comment(conn, "te-3", "see te-1 and also te-15 here")
+            conn.commit()
+
+            original_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id = 'te-1'"
+            ).fetchone()["uuid"]
+
+            renumber_task_atomic(conn, "te-1", "te-500")
+
+            # Task itself moved, uuid preserved, old id freed.
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'te-1'").fetchone() is None
+            moved = conn.execute("SELECT uuid FROM tasks WHERE id = 'te-500'").fetchone()
+            assert moved is not None
+            assert moved["uuid"] == original_uuid
+
+            # Structured references.
+            child = conn.execute(
+                "SELECT parent_id, blocked_by FROM tasks WHERE id = 'te-2'"
+            ).fetchone()
+            assert child["parent_id"] == "te-500"
+            assert child["blocked_by"] == "te-500"
+
+            # Free-text references, word-boundary aware (te-10 / te-100 / te-15 kept).
+            row = conn.execute(
+                "SELECT description, done_when FROM tasks WHERE id = 'te-3'"
+            ).fetchone()
+            assert row["description"] == "blocked on te-500 but not te-10"
+            assert row["done_when"] == "- after te-500\n- unrelated te-100"
+            body = conn.execute(
+                "SELECT body FROM task_comments WHERE task_id = 'te-3'"
+            ).fetchone()["body"]
+            assert body == "see te-500 and also te-15 here"
+
+            # No alias hijack: te-1 does not resolve to the renumbered task.
+            assert resolve_task_alias(conn, "te-1") is None
+
+
+def _seed_collision_db(db_path: Path) -> str:
+    """Create a local te-5 and record an incoming collision on that id."""
+    with closing(get_connection(db_path)) as conn:
+        init_db(conn)
+        cloud._ensure_cloud_tables(conn)
+        create_project(conn, "test", "te")
+        for n in range(1, 6):
+            create_task(conn, f"te-{n}", f"Local task {n}", "test")
+        local_uuid = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()[
+            "uuid"
+        ]
+        cloud._set_cloud_state(
+            conn,
+            "id_collisions",
+            json.dumps(
+                [
+                    {
+                        "id": "te-5",
+                        "incoming_uuid": INCOMING_UUID,
+                        "local_uuid": local_uuid,
+                        "incoming_title": "Different remote task",
+                    }
+                ]
+            ),
+        )
+        conn.commit()
+        return local_uuid
+
+
+def test_reconcile_dry_run_lists_but_writes_nothing() -> None:
+    """[behavioral:preserve] Default reconcile is a dry run: it reports the
+    collision and leaves the shared DB untouched."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        local_uuid = _seed_collision_db(db_path)
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        result = CliRunner().invoke(main, ["cloud", "reconcile", "--json"], env=env)
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["applied"] is False
+        assert len(payload["collisions"]) == 1
+        c = payload["collisions"][0]
+        assert c["id"] == "te-5"
+        assert c["incoming_uuid"] == INCOMING_UUID
+        assert c["new_id"] == "te-6"
+
+        # Nothing was written.
+        with closing(get_connection(db_path)) as conn:
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid
+        assert not (db_path.parent / "backups").exists()
+
+
+def test_reconcile_apply_renumbers_backs_up_and_clears_record() -> None:
+    """[behavioral:new]+[governance] --apply --yes renumbers the local side into
+    a free in-band id, keeps uuid canonical, snapshots the DB first, and clears
+    the resolved collision record."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        local_uuid = _seed_collision_db(db_path)
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        result = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Backup written" in result.output
+        assert "Renumbered 1" in result.output
+
+        with closing(get_connection(db_path)) as conn:
+            # Local side moved off the contested id; uuid unchanged; te-5 freed.
+            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
+            moved = conn.execute("SELECT uuid FROM tasks WHERE id='te-6'").fetchone()
+            assert moved is not None and moved["uuid"] == local_uuid
+            # Collision record cleared.
+            assert cloud._detect_id_collisions(conn) == []
+
+        # Governance: a backup snapshot exists and is a real SQLite file.
+        backups = list((db_path.parent / "backups").glob("*pre-reconcile*"))
+        assert len(backups) == 1
+        assert backups[0].stat().st_size > 0
+
+
+def test_reconcile_apply_json_requires_yes() -> None:
+    """--apply --json without --yes refuses rather than writing unconfirmed."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        _seed_collision_db(db_path)
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        result = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--json"], env=env
+        )
+
+        assert result.exit_code == 1
+        with closing(get_connection(db_path)) as conn:
+            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is not None
+
+
+def test_reconcile_reports_nothing_when_clean() -> None:
+    """No recorded collisions -> a clean, no-op report."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-1", "Only task", "test")
+            conn.commit()
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        result = CliRunner().invoke(main, ["cloud", "reconcile"], env=env)
+
+        assert result.exit_code == 0, result.output
+        assert "No display-id collisions" in result.output

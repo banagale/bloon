@@ -2460,6 +2460,95 @@ def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: 
     conn.commit()
 
 
+def _rewrite_freetext_task_id_refs(
+    conn: sqlite3.Connection, old_id: str, new_id: str
+) -> int:
+    """Rewrite exact friendly-id tokens in free text, returning rows changed.
+
+    Covers task descriptions, done_when, and comment bodies. Matching is
+    word-boundary aware so ``pr-1`` does not rewrite the ``pr-1`` inside
+    ``pr-10`` or a longer token: the match must not be preceded by an
+    alphanumeric or followed by a digit. This is the "3,173 comment collisions"
+    hazard from the July reconciliation, where structured columns were rewritten
+    but free-text references were left pointing at the wrong task.
+    """
+    import re as _re
+
+    token = _re.compile(r"(?<![0-9A-Za-z])" + _re.escape(old_id) + r"(?![0-9])")
+    like = f"%{_escape_like(old_id)}%"
+    changed = 0
+
+    for col in ("description", "done_when"):
+        q_col = _quote_ident(col)
+        rows = conn.execute(
+            f"SELECT id, {q_col} AS val FROM tasks WHERE {q_col} LIKE ? ESCAPE '\\'",
+            (like,),
+        ).fetchall()
+        for row in rows:
+            val = row["val"]
+            if not val:
+                continue
+            new_val = token.sub(new_id, val)
+            if new_val != val:
+                conn.execute(
+                    f"UPDATE tasks SET {q_col} = ? WHERE id = ?", (new_val, row["id"])
+                )
+                changed += 1
+
+    rows = conn.execute(
+        "SELECT id, body FROM task_comments WHERE body LIKE ? ESCAPE '\\'", (like,)
+    ).fetchall()
+    for row in rows:
+        body = row["body"]
+        if not body:
+            continue
+        new_val = token.sub(new_id, body)
+        if new_val != body:
+            conn.execute(
+                "UPDATE task_comments SET body = ? WHERE id = ?", (new_val, row["id"])
+            )
+            changed += 1
+
+    return changed
+
+
+def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+    """Renumber a task's friendly id, rewriting every reference in one commit.
+
+    Used by ``bloon cloud reconcile`` to heal a cross-machine display-id
+    collision by moving the local side off a contested id. Unlike ``move_task``
+    this creates NO ``old_id -> new_id`` alias: reconcile frees ``old_id`` so the
+    colliding remote task (a different uuid) can take it, and an alias would make
+    ``old_id`` lookups resolve to the renumbered local task instead of the remote
+    one that now legitimately holds the id.
+
+    Rewrites structured references (parent_id, comma-separated blocked_by, every
+    registered task-id column, and existing aliases that point at the task) plus
+    free-text references (descriptions, done_when, comment bodies). The task's
+    uuid is untouched and stays the canonical identity throughout.
+    """
+    if old_id == new_id:
+        raise ValueError("old_id and new_id are the same")
+    if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (old_id,)).fetchone() is None:
+        raise ValueError(f"task {old_id} does not exist")
+    if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,)).fetchone() is not None:
+        raise ValueError(f"target id {new_id} is already in use")
+
+    # PRAGMA foreign_keys only takes effect outside a transaction; disabling it
+    # avoids a transient self-referential violation while parent_id and the row
+    # id are rewritten (mirrors update_task_id's proven approach).
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        _update_task_id_refs(conn, old_id, new_id)
+        _rewrite_freetext_task_id_refs(conn, old_id, new_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
 def move_task(
     conn: sqlite3.Connection,
     task_id: str,
