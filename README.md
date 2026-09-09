@@ -86,7 +86,7 @@ Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 # 1. Install the CLI
-git clone https://github.com/example/bloon.git ~/code/bloon
+git clone https://github.com/banagale/bloon.git ~/code/bloon
 cd ~/code/bloon && uv tool install -e . --python 3.13
 
 # 2. Install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex)
@@ -495,7 +495,7 @@ The shadow ticket maintains a `linear:PROJ-9008` reference, so you can always tr
 ## Development
 
 ```bash
-git clone https://github.com/example/bloon.git
+git clone https://github.com/banagale/bloon.git
 cd bloon
 uv sync
 
