@@ -732,6 +732,10 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         task_uuid = entry.source_id
         local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
         if entry.is_deleted:
+            # A tombstone supersedes any stored collision snapshot for this uuid,
+            # even when the task is absent locally, so a deleted task can never be
+            # resurrected by a later replay/reconcile of a pre-deletion snapshot.
+            _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
@@ -1310,6 +1314,10 @@ def pull(full: bool, dry_run: bool):
         local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
 
         if entry.is_deleted:
+            # A tombstone supersedes any stored collision snapshot for this uuid
+            # (see _remove_id_collision_records_for_uuid) so a deleted task is
+            # never resurrected by a later replay/reconcile.
+            _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
@@ -1803,6 +1811,24 @@ def _remove_id_collision_record(
         if (it.get("id"), it.get("incoming_uuid")) != (incoming_id, incoming_uuid)
     ]
     _set_cloud_state(conn, "id_collisions", json.dumps(items))
+
+
+def _remove_id_collision_records_for_uuid(
+    conn: sqlite3.Connection, incoming_uuid: str
+) -> None:
+    """Invalidate every stored collision snapshot for a uuid, on any tombstone.
+
+    A collision record durably retains the remote payload for replay after the
+    cursor advances. If that uuid is later deleted remotely, its tombstone can
+    arrive while the task is absent locally; without this the pre-deletion
+    snapshot would linger and reconcile/replay could reinsert it, resurrecting a
+    task the fleet deleted. A tombstone therefore supersedes the snapshot
+    regardless of whether the task currently exists locally.
+    """
+    items = _load_id_collision_records(conn)
+    kept = [it for it in items if it.get("incoming_uuid") != incoming_uuid]
+    if len(kept) != len(items):
+        _set_cloud_state(conn, "id_collisions", json.dumps(kept))
 
 
 def _backup_db_before_reconcile() -> Path:

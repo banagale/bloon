@@ -727,3 +727,53 @@ def test_cloud_status_displays_relative_activity_and_retry_times(
     assert "1 second ago" in result.output
     assert "in 5 seconds" in result.output
     assert "2026-08-03T13:49" not in result.output
+
+
+def test_tombstone_invalidates_stored_collision_record(auto_env: AutoEnv) -> None:
+    """A remote tombstone supersedes a stored collision snapshot for that uuid,
+    even while the task is absent locally, so a deleted task cannot be
+    resurrected later by replay/reconcile."""
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    cloud._set_cloud_state(conn, "sync_cursor", "0")
+    # Local A owns pr-1; a stored collision snapshot exists for remote B on pr-1.
+    local_a = create_task_with_next_id(conn, "Local A", "proj")
+    cloud._set_cloud_state(
+        conn,
+        "id_collisions",
+        json.dumps(
+            [
+                {
+                    "id": local_a["id"],
+                    "incoming_uuid": "B-UUID",
+                    "local_uuid": "a-uuid",
+                    "incoming_title": "Remote B",
+                    "incoming_task": {
+                        "id": local_a["id"],
+                        "uuid": "B-UUID",
+                        "title": "Remote B",
+                        "project": "proj",
+                    },
+                }
+            ]
+        ),
+    )
+    conn.close()
+
+    # B is deleted remotely while absent locally.
+    sync.next_cursor = 1
+    sync.remote_entries = [
+        SimpleNamespace(source_id="B-UUID", content="", is_deleted=True)
+    ]
+
+    result = CliRunner().invoke(main, ["list", "--global"], env=env)
+    assert result.exit_code == 0, result.output
+
+    verify = get_connection(db_path)
+    try:
+        # The tombstone removed the stored snapshot: nothing left to resurrect.
+        assert cloud._load_id_collision_records(verify) == []
+        # Local A untouched.
+        assert get_task(verify, local_a["id"]) is not None
+    finally:
+        verify.close()
