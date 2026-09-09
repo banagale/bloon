@@ -1,7 +1,6 @@
 """Tests for hooks CLI commands."""
 
 import json
-import os
 import tempfile
 from pathlib import Path
 
@@ -597,9 +596,9 @@ def test_daemon_plist_uses_source_dir():
 
     source_dir = get_hooks_source_dir()
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory():
         # Install daemon with source_dir as hooks_dir (the BL-208 fix)
-        result = install_artifact_daemon(source_dir, source_dir, force=True)
+        install_artifact_daemon(source_dir, source_dir, force=True)
 
         # The plist should have been created pointing to source_dir
         plist_path = Path.home() / "Library" / "LaunchAgents" / "com.bloon.artifact-watcher.plist"

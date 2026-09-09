@@ -6,7 +6,6 @@ detects session_id from environment variables when running in Task subagent
 context, where the JSON input may not include session_id.
 """
 
-import pytest
 
 
 class TestSubagentFrontmatterInjection:

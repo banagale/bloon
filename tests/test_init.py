@@ -126,7 +126,7 @@ task:
 def test_init_creates_project_config_yes(runner):
     """Test new project flow creates config file with --yes."""
     with runner.isolated_filesystem():
-        result = runner.invoke(
+        runner.invoke(
             main,
             ["init", "--yes"],
         )
@@ -248,7 +248,7 @@ repo: test-project
 
 def test_init_new_project_detects_directory_name(runner):
     """Test new project detection uses directory name."""
-    with runner.isolated_filesystem() as fs:
+    with runner.isolated_filesystem():
         # Create a subdirectory and run from there
         subdir = Path("my-cool-project")
         subdir.mkdir()

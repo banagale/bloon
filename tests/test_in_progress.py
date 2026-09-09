@@ -1,10 +1,8 @@
 """Tests for in_progress status tracking: started_at and status_changed activity."""
 
 import json
-import tempfile
 from pathlib import Path
 
-import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main

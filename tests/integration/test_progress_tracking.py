@@ -17,7 +17,6 @@ class TestSubtaskProgress:
 
         Format: "Subtasks (N): X/Y complete (Z%)"
         """
-        from bloon.db import update_task
 
         # Create parent task
         parent_id = integration_env.create_task("Parent epic")
@@ -100,7 +99,7 @@ class TestCheckpointCommand:
 
         # Verify work_log entry
         logs = integration_env.get_work_log(task_id)
-        checkpoint_logs = [l for l in logs if l["event_type"] == "checkpoint"]
+        checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
         assert len(checkpoint_logs) >= 1, "Should create checkpoint entry"
         assert "phase 1" in checkpoint_logs[0]["note"].lower()
 
@@ -168,7 +167,7 @@ class TestGitCommitLogging:
         assert exit_code == 0
 
         # Should create comment (current mechanism)
-        comments = integration_env.get_comments(task_id)
+        integration_env.get_comments(task_id)
         # Note: May or may not create comment depending on hook logic
         # This test verifies the hook runs without error
 
@@ -253,5 +252,5 @@ class TestPreCompactCheckpointing:
 
         # Should create checkpoint entry
         logs = integration_env.get_work_log(task_id)
-        checkpoint_logs = [l for l in logs if l["event_type"] == "checkpoint"]
+        checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
         assert len(checkpoint_logs) >= 1, "Should checkpoint before compaction"

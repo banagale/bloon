@@ -2,11 +2,12 @@
 
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import patch
 
 from bloon.external_pm import (
+    STALE_CHECK_BUDGET_SECONDS,
+    STALE_CHECK_CAP,
+    STALE_STATUS_TIMEOUT_SECONDS,
     ExternalIssue,
     ExternalPMConfig,
     FetchResult,
@@ -15,9 +16,6 @@ from bloon.external_pm import (
     get_external_pm_config,
     get_unshadowed_issues,
     normalize_status,
-    STALE_CHECK_CAP,
-    STALE_CHECK_BUDGET_SECONDS,
-    STALE_STATUS_TIMEOUT_SECONDS,
 )
 
 
@@ -108,7 +106,7 @@ class TestFindShadowForExternalId:
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
-            from bloon.db import init_db, create_task, add_ref
+            from bloon.db import add_ref, create_task, init_db
 
             conn = get_db()
             init_db(conn)
@@ -161,7 +159,7 @@ class TestGetUnshadowedIssues:
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
-            from bloon.db import init_db, create_task, add_ref
+            from bloon.db import add_ref, create_task, init_db
 
             conn = get_db()
             init_db(conn)
@@ -233,7 +231,7 @@ class TestFindStaleShadows:
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
-            from bloon.db import init_db, create_task, add_ref
+            from bloon.db import add_ref, create_task, init_db
 
             conn = get_db()
             init_db(conn)
@@ -291,7 +289,7 @@ class TestFindStaleShadows:
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
-            from bloon.db import init_db, create_task, add_ref
+            from bloon.db import add_ref, create_task, init_db
 
             conn = get_db()
             init_db(conn)

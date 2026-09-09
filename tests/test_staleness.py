@@ -4,7 +4,6 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from bloon.staleness import (
-    PRIORITY_STALENESS_HOURS,
     WORKTREE_STALENESS_HOURS,
     is_stale,
     is_worktree_stale,

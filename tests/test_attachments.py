@@ -18,7 +18,6 @@ from bloon.db import (
     compute_file_hash,
     create_project,
     create_task,
-    delete_attachment,
     gc_attachments,
     get_attachment,
     get_attachment_content,

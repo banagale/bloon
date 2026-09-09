@@ -8,7 +8,11 @@ from click.testing import CliRunner
 
 from bloon.cli import main
 from bloon.db import (
+    KNOWN_EVENT_TYPES,
     SCHEMA_VERSION,
+    STATE_EVENT_TYPES,
+    WORK_EVENT_TYPES,
+    WORK_LOG_EVENT_TYPES,
     add_activity,
     add_work_log,
     create_project,
@@ -18,20 +22,15 @@ from bloon.db import (
     get_active_session_for_task,
     get_activity,
     get_connection,
-    get_interrupted_sessions,
     get_next_task_id,
     get_recent_activity,
+    get_recent_work_log,
     get_session,
     get_total_session_time,
     get_work_log,
-    get_recent_work_log,
     init_db,
     list_sessions,
     update_session,
-    KNOWN_EVENT_TYPES,
-    STATE_EVENT_TYPES,
-    WORK_EVENT_TYPES,
-    WORK_LOG_EVENT_TYPES,
 )
 
 
@@ -1211,7 +1210,7 @@ def test_add_activity_note_event():
         task_id = get_next_task_id(conn, "test")
         create_task(conn, task_id, "Test task", "test")
 
-        activity_id = add_activity(
+        add_activity(
             conn,
             task_id,
             "note",
@@ -1256,7 +1255,7 @@ def test_add_activity_unknown_type_warns():
         task_id = get_next_task_id(conn, "test")
         create_task(conn, task_id, "Test task", "test")
 
-        with warnings.catch_warnings(record=True) as w:
+        with warnings.catch_warnings(record=True):
             warnings.simplefilter("always")
             activity_id = add_activity(
                 conn,
@@ -1309,7 +1308,6 @@ def test_get_activity_filters():
 
 def test_get_activity_ordering():
     """Test that activity is ordered by created_at DESC, id DESC."""
-    import time
 
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"

@@ -4,7 +4,6 @@ Integration tests for artifact flow: file creation → detection → attachment.
 These tests validate bl-112 and the artifact watcher functionality.
 """
 
-import pytest
 
 
 class TestArtifactDetectionByFilename:
@@ -20,7 +19,7 @@ class TestArtifactDetectionByFilename:
         task_id = integration_env.create_task("Test task")  # te-1
 
         # Write artifact with task ID in filename
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             f"{task_id}-research-notes.md",
             "# Research Notes\n\nSome important findings.",
         )
@@ -43,7 +42,7 @@ class TestArtifactDetectionByFilename:
         integration_env.create_session(session_id, task_id)
 
         # Write artifact with session ID in filename
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             f"research-{session_id}.md",
             "# Session Research\n\nFindings from this session.",
         )
@@ -53,7 +52,7 @@ class TestArtifactDetectionByFilename:
 
         # Verify attachment via session lookup
         attachments = integration_env.get_attachments(task_id)
-        assert len(attachments) == 1, f"Expected 1 attachment via session lookup"
+        assert len(attachments) == 1, "Expected 1 attachment via session lookup"
 
     def test_task_id_must_be_at_start(self, integration_env):
         """
@@ -65,7 +64,7 @@ class TestArtifactDetectionByFilename:
         task_id = integration_env.create_task("Test task")
 
         # Write artifact with task ID NOT at start
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             f"report-for-{task_id}-final.md",
             "# Report\n\nContent.",
         )
@@ -91,7 +90,7 @@ class TestArtifactDetectionByFrontmatter:
         integration_env.create_session(session_id, task_id)
 
         # Write artifact with session_id in frontmatter
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             "analysis-report.md",
             "# Analysis\n\nDetailed analysis.",
             frontmatter={"session_id": session_id, "date": "2026-02-01"},
@@ -115,7 +114,7 @@ class TestArtifactDetectionByFrontmatter:
         task_id = integration_env.create_task("Direct task ID test")
 
         # Write artifact with task_id in frontmatter
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             "plan-document.md",
             "# Plan\n\nImplementation plan.",
             frontmatter={"task_id": task_id, "status": "draft"},
@@ -137,7 +136,7 @@ class TestArtifactDetectionByFrontmatter:
         task_id = integration_env.create_task("Placeholder test task")
 
         # Write artifact with placeholder session_id
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             "research-output.md",
             "# Research\n\nOutput.",
             frontmatter={"session_id": "ongoing", "project": "test"},
@@ -168,7 +167,7 @@ class TestArtifactWatcherBehavior:
         task_id = integration_env.create_task("Dedup test task")
 
         # Write artifact
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             f"{task_id}-report.md",
             "# Report\n\nContent.",
         )
@@ -213,7 +212,7 @@ class TestArtifactWatcherBehavior:
         integration_env.create_session(session_id, task_id)
 
         # Write file with existing frontmatter
-        artifact_path = integration_env.write_artifact(
+        integration_env.write_artifact(
             "existing-frontmatter.md",
             "# Document\n\nContent.",
             frontmatter={"session_id": session_id, "title": "Existing"},
@@ -325,7 +324,7 @@ class TestFrontmatterInjection:
             frontmatter={"title": "Existing", "date": "2026-01-01"},
         )
 
-        original_content = file_path.read_text()
+        file_path.read_text()
 
         # Simulate hook
         hook_input = integration_env.simulate_hook_input(

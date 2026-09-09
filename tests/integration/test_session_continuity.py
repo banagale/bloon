@@ -4,7 +4,6 @@ Integration tests for session lifecycle and continuity.
 Tests session start/end hooks and interrupted session detection.
 """
 
-import pytest
 
 
 class TestSessionLifecycle:
@@ -159,7 +158,6 @@ class TestInterruptedSessionDetection:
         the task has been completed (status=done). The stale .claude/current-task
         file should be silently cleared.
         """
-        import json
         from bloon.db import update_task
 
         # Create a task and an interrupted session for it

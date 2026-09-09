@@ -9,8 +9,7 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
-from bloon.cli.common import resolve_file_reference, file_reference_callback
-
+from bloon.cli.common import resolve_file_reference
 
 # =============================================================================
 # Unit tests for resolve_file_reference

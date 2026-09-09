@@ -24,7 +24,6 @@ from bloon.db import (
     get_connection,
     get_events,
     get_links,
-    get_refs,
     get_task,
     get_task_aliases,
     get_task_attachments,
@@ -37,7 +36,6 @@ from bloon.db import (
     search_by_ref,
     update_task,
     update_task_id,
-    VALID_LINK_TYPES,
 )
 
 
@@ -483,7 +481,7 @@ def test_search_by_ref():
             "--ref", "linear:PROJ-9008"
         ])
         assert result.exit_code == 0
-        task_id = _extract_task_id(result.output)
+        _extract_task_id(result.output)
 
         # Create another task without ref
         result = runner.invoke(main, ["add", "Other task", "-p", "test"])
@@ -721,7 +719,7 @@ def test_filter_by_ref_type():
         task_with_branch = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["add", "Task no ref", "-p", "test"])
-        task_no_ref = _extract_task_id(result.output)
+        _extract_task_id(result.output)
 
         # Add refs
         runner.invoke(main, ["ref", task_with_pr, "--add", "pr:https://github.com/org/repo/pull/1"])
@@ -759,7 +757,7 @@ def test_add_and_get_comments():
 
         # Create a project and task
         create_project(conn, "test", "te")
-        task = create_task(conn, "te-1", "Test task", "test")
+        create_task(conn, "te-1", "Test task", "test")
 
         # Add comments
         comment1_id = add_comment(conn, "te-1", "First comment")
@@ -872,11 +870,11 @@ def test_add_and_get_events():
 
         # Create a project and task
         create_project(conn, "test", "te")
-        task = create_task(conn, "te-1", "Test task", "test")
+        create_task(conn, "te-1", "Test task", "test")
 
         # Add events
-        event1_id = add_event(conn, "te-1", "status_changed", {"from": "open", "to": "done"})
-        event2_id = add_event(conn, "te-1", "priority_changed", {"from": 2, "to": 0})
+        add_event(conn, "te-1", "status_changed", {"from": "open", "to": "done"})
+        add_event(conn, "te-1", "priority_changed", {"from": 2, "to": 0})
         conn.commit()
 
         # Get events (most recent first by ID since timestamps may be same)
@@ -1304,7 +1302,7 @@ def test_cli_comment_add():
         # Add a comment
         result = runner.invoke(main, ["comment", task_id, "This is my comment"])
         assert result.exit_code == 0
-        assert f"Added comment" in result.output
+        assert "Added comment" in result.output
         assert task_id in result.output
 
 
@@ -1725,7 +1723,7 @@ def test_cli_done_wontfix():
 
         # Check state_reason via show --json
         result = runner.invoke(main, ["show", task_id, "--json"])
-        data = json.loads(result.output)
+        json.loads(result.output)
         # state_reason should be in the task dict but not directly accessible through task_to_dict
         # We need to verify through the database
         conn = get_connection(Path(tmpdir) / "test.db")
@@ -1963,7 +1961,6 @@ def test_cli_shadow_no_title_no_linearis():
 
 def test_cli_shadow_auto_detect_project():
     """Test shadow command auto-detects project from Linear team mapping."""
-    import os
     import yaml
 
     runner = CliRunner()
@@ -2167,7 +2164,7 @@ def test_cli_shadow_lookup_focus():
             "-t", "Shadow: Focus Test"
         ])
         assert result.exit_code == 0
-        task_id = _extract_task_id(result.output)
+        _extract_task_id(result.output)
 
         # Lookup with --focus (in the tmpdir where .claude exists)
         import os
@@ -2322,7 +2319,6 @@ def test_cli_context_with_linear_ref_no_linearis():
 
 def test_cli_project_list_json_includes_linear_config():
     """Test project list --json includes linear configuration from project-config.yaml."""
-    import os
     import yaml
 
     runner = CliRunner()
@@ -2472,6 +2468,7 @@ def test_check_hooks_installed_function():
 def test_get_project_for_linear_team():
     """Test get_project_for_linear_team function directly."""
     import os
+
     import yaml
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -3773,8 +3770,8 @@ def test_export_empty_result():
         assert data == []
 
 
-def test_markdown_special_chars_in_title():
-    """Markdown handles # and other special chars in title."""
+def test_markdown_special_chars_in_title_with_ampersand():
+    """Markdown handles # and & and other special chars in title."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -4135,7 +4132,6 @@ def test_status_json():
 
 def test_status_with_umbrella_task():
     """Test status command shows progress for umbrella tasks."""
-    import os
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -4149,7 +4145,7 @@ def test_status_with_umbrella_task():
         sub1_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["add", "Subtask 2", "-p", "test", "--parent", parent_id])
-        sub2_id = _extract_task_id(result.output)
+        _extract_task_id(result.output)
 
         # Complete one subtask
         runner.invoke(main, ["done", sub1_id])
@@ -4407,7 +4403,7 @@ def test_project_rename_with_links():
 
         # Rename project
         from bloon.db import rename_project
-        id_mapping = rename_project(conn, "proj", "newproj", "np")
+        rename_project(conn, "proj", "newproj", "np")
 
         # Verify link was updated
         links = get_links(conn, "np-1")
@@ -4866,7 +4862,6 @@ def test_rename_no_leftover_ids_in_any_table():
         add_link(conn, "pr-1", "blocks", "pr-2")
 
         from bloon.db import (
-            _TASK_ID_COLUMNS,
             create_session,
             queue_add,
             rename_project,

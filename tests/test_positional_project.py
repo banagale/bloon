@@ -5,7 +5,6 @@ Verifies that `bloon <cmd> PROJECT ...` works as an alternative to
 """
 
 import json
-import tempfile
 from pathlib import Path
 
 from click.testing import CliRunner

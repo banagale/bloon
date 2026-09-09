@@ -4,7 +4,6 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
@@ -85,7 +84,7 @@ class IntegrationEnv:
         create_task(self.conn, task_id, title, project)
         return task_id
 
-    def create_session(self, session_id: str, task_id: Optional[str] = None) -> dict:
+    def create_session(self, session_id: str, task_id: str | None = None) -> dict:
         """Create a session in the database."""
         from bloon.db import create_session
         return create_session(self.conn, session_id, task_id)
@@ -102,7 +101,7 @@ class IntegrationEnv:
         if task_file.exists():
             task_file.unlink()
 
-    def read_current_task(self) -> Optional[str]:
+    def read_current_task(self) -> str | None:
         """Read .claude/current-task file."""
         task_file = self.tmp_path / ".claude" / "current-task"
         if task_file.exists():

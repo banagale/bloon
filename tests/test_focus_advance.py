@@ -5,7 +5,6 @@ import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import pytest
 from click.testing import CliRunner
 
 from bloon.cli.main import main
@@ -16,10 +15,7 @@ from bloon.db import (
     find_next_focus_task,
     get_connection,
     get_next_task_id,
-    get_task,
     init_db,
-    queue_add,
-    queue_list,
     update_task,
 )
 
@@ -49,7 +45,7 @@ class TestFindNextFocusTask:
             parent_id = _create_task(conn, "Parent task", "test")
             child1_id = _create_task(conn, "Child 1", "test", parent_id=parent_id)
             child2_id = _create_task(conn, "Child 2", "test", parent_id=parent_id)
-            child3_id = _create_task(conn, "Child 3", "test", parent_id=parent_id)
+            _create_task(conn, "Child 3", "test", parent_id=parent_id)
             conn.commit()
 
             # Complete child1 and check next focus
@@ -71,8 +67,8 @@ class TestFindNextFocusTask:
 
             parent_id = _create_task(conn, "Parent", "test")
             # Create children with different priorities (lower = higher priority)
-            child_low = _create_task(conn, "Low priority", "test", parent_id=parent_id, priority=3)
-            child_high = _create_task(conn, "High priority", "test", parent_id=parent_id, priority=1)
+            _create_task(conn, "Low priority", "test", parent_id=parent_id, priority=3)
+            _create_task(conn, "High priority", "test", parent_id=parent_id, priority=1)
             child_urgent = _create_task(conn, "Urgent", "test", parent_id=parent_id, priority=0)
             completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=2)
             conn.commit()
@@ -262,7 +258,7 @@ class TestFindNextFocusTask:
             # Create task in proj1 (no siblings in same project)
             task_proj1 = _create_task(conn, "Task in proj1", "proj1")
             # Create task in proj2 (different project)
-            task_proj2 = _create_task(conn, "Task in proj2", "proj2")
+            _create_task(conn, "Task in proj2", "proj2")
             conn.commit()
 
             update_task(conn, task_proj1, status="done")

@@ -19,9 +19,9 @@ import pytest
 from bloon.db import (
     SCHEMA,
     UPDATED_AT_TRIGGER,
+    create_project,
     create_task_with_next_id,
     get_task,
-    create_project,
 )
 
 

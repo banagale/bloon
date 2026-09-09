@@ -164,7 +164,7 @@ class TestExpectationsHelpers:
 
     def test_get_set_expectations(self):
         """Test getting and setting expectations."""
-        from bloon.db import create_task, get_expectations, set_expectations, create_project
+        from bloon.db import create_project, create_task, get_expectations, set_expectations
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
@@ -194,7 +194,7 @@ class TestExpectationsHelpers:
 
     def test_create_task_with_expectations(self):
         """Test creating task with expectations parameter."""
-        from bloon.db import create_task, get_expectations, create_project
+        from bloon.db import create_project, create_task, get_expectations
 
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
@@ -270,7 +270,7 @@ class TestTreeCommandOptions:
             result = runner.invoke(
                 main, ["add", "Child task", "-p", "test", "--parent", parent_id]
             )
-            child_id = _extract_task_id(result.output)
+            _extract_task_id(result.output)
 
             # Run tree from parent
             result = runner.invoke(main, ["tree", "--from", parent_id])
@@ -383,7 +383,7 @@ class TestTreeCommandOptions:
                 ["add", "Test task", "-p", "test", "--needs-linear", "--needs-pr"],
             )
             assert result.exit_code == 0
-            task_id = _extract_task_id(result.output)
+            _extract_task_id(result.output)
 
             # Verify in tree - should show NEEDED
             result = runner.invoke(main, ["tree", "-p", "test"])
