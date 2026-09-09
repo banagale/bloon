@@ -765,10 +765,28 @@ except ImportError:
     HAS_FCNTL = False
 
 
+def get_session_state_dir() -> Path:
+    """Directory that holds ``session-state.json``.
+
+    Resolution order (first match wins):
+
+    1. ``BLOON_STATE_DIR`` used verbatim. This is the explicit override the test
+       suite sets so the full run never touches the operator's real state.
+    2. ``$XDG_STATE_HOME/bloon`` when ``XDG_STATE_HOME`` is set.
+    3. ``~/.bloon`` (historical default).
+    """
+    override = os.environ.get("BLOON_STATE_DIR")
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        return Path(xdg) / "bloon"
+    return Path.home() / ".bloon"
+
+
 def get_session_state_file() -> Path:
-    """Get path to ~/.bloon/session-state.json file."""
-    bloon_dir = Path.home() / ".bloon"
-    return bloon_dir / "session-state.json"
+    """Get path to the session-state.json file (see :func:`get_session_state_dir`)."""
+    return get_session_state_dir() / "session-state.json"
 
 
 def get_session_state() -> dict | None:
@@ -1143,6 +1161,7 @@ __all__ = [
     "set_current_task",
     "clear_current_task",
     # Session state file
+    "get_session_state_dir",
     "get_session_state_file",
     "get_session_state",
     "update_session_state",
