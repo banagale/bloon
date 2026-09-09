@@ -334,7 +334,8 @@ def test_remove_project_local_bloon_hooks():
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh',
+                                "command": '"$CLAUDE_PROJECT_DIR"'
+                                "/.claude/hooks/bloon-session-start.sh",
                             },
                             {
                                 "type": "command",
@@ -348,7 +349,8 @@ def test_remove_project_local_bloon_hooks():
                         "hooks": [
                             {
                                 "type": "command",
-                                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-end.sh',
+                                "command": '"$CLAUDE_PROJECT_DIR"'
+                                "/.claude/hooks/bloon-session-end.sh",
                             }
                         ]
                     }

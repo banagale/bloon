@@ -588,13 +588,8 @@ def project_rename(old_name, new_name, prefix, force, json_output):
             for p in list_projects(conn):
                 if p["prefix"] == prefix:
                     if json_output:
-                        click.echo(
-                            json.dumps(
-                                {
-                                    "error": f"Prefix '{prefix}' already used by project '{p['name']}'"
-                                }
-                            )
-                        )
+                        msg = f"Prefix '{prefix}' already used by project '{p['name']}'"
+                        click.echo(json.dumps({"error": msg}))
                     else:
                         console.print(
                             f"[red]Prefix '{prefix}' already used by project '{p['name']}'[/red]"

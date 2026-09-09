@@ -293,7 +293,7 @@ class TestDoneAutoAdvanceFocus:
         return None
 
     def test_done_depth1_presents_candidate(self):
-        """When completing a depth-1 task with siblings, candidate is presented but focus not set."""
+        """Completing a depth-1 task with siblings presents a candidate but leaves focus unset."""
         runner = CliRunner()
         with runner.isolated_filesystem() as tmpdir:
             db_path = Path(tmpdir) / "bloon.db"

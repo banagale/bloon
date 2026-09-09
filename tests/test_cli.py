@@ -2002,7 +2002,7 @@ def test_cli_shadow_json_output():
 
 
 def test_cli_shadow_no_project_no_mapping():
-    """Test that shadow command without -p fails with helpful message when no team mapping exists."""
+    """shadow without -p fails with a helpful message when no team mapping exists."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
