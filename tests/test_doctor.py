@@ -275,6 +275,7 @@ def test_doctor_json_schema_keys_are_stable(tmp_path, monkeypatch) -> None:
     expected_names = {
         "python",
         "uv",
+        "jq",
         "bloon_binary",
         "bloon_version",
         "source_dir",

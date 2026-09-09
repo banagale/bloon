@@ -131,6 +131,33 @@ def _check_uv() -> CheckResult:
     )
 
 
+def _check_jq() -> CheckResult:
+    path = shutil.which("jq")
+    if path is None:
+        return CheckResult(
+            section="environment",
+            name="jq",
+            status="warning",
+            detail="jq not on PATH (hook scripts parse JSON with it)",
+            fix="install jq (e.g. brew install jq / apt-get install jq)",
+        )
+    version = ""
+    try:
+        out = subprocess.check_output(
+            [path, "--version"], text=True, stderr=subprocess.DEVNULL, timeout=5
+        ).strip()
+        version = out
+    except (subprocess.SubprocessError, OSError):
+        version = ""
+    return CheckResult(
+        section="environment",
+        name="jq",
+        status="ok",
+        detail=version or path,
+        data={"path": path, "version": version},
+    )
+
+
 def _check_bloon_binary() -> CheckResult:
     path = shutil.which("bloon")
     if path is None:
@@ -853,6 +880,7 @@ def _to_json(
 SINGLE_CHECKS: list[tuple[str, str, str]] = [
     ("environment", "python", "_check_python"),
     ("environment", "uv", "_check_uv"),
+    ("environment", "jq", "_check_jq"),
     ("environment", "bloon_binary", "_check_bloon_binary"),
     ("environment", "bloon_version", "_check_bloon_version"),
     ("source", "source_dir", "_check_source_dir"),
