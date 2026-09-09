@@ -12,6 +12,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import cloud
@@ -182,6 +183,10 @@ def test_reconcile_apply_renumbers_backs_up_and_clears_record() -> None:
             assert conn.execute(
                 "SELECT next_seq FROM projects WHERE prefix='te'"
             ).fetchone()["next_seq"] >= 7
+            # Push stays BLOCKED after reconcile: the operator must pull first so
+            # any newer remote version is applied over the inserted snapshot
+            # before a push can send it (stale-overwrite guard).
+            assert cloud._get_cloud_state(conn, "auto_sync_push_blocked") == "true"
 
         # Governance: a backup snapshot exists and is a real SQLite file.
         backups = list((db_path.parent / "backups").glob("*pre-reconcile*"))
@@ -402,3 +407,62 @@ def test_collision_records_are_not_evicted_at_fifty() -> None:
             recs = cloud._load_id_collision_records(conn)
             assert len(recs) == 60
             assert any(r["id"] == "te-0" for r in recs)  # first not evicted
+
+
+def test_insert_remote_task_rejects_malformed_even_on_collision() -> None:
+    """A payload missing required fields is a hard failure, not a skippable
+    collision, even when its id collides locally. This keeps genuine invalid
+    content a pull failure rather than a recoverable collision record."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local", "test")  # id te-5 taken locally
+            conn.commit()
+
+            # Colliding id, but no title/project -> must raise, not return False.
+            with pytest.raises(ValueError):
+                cloud._insert_remote_task(conn, {"id": "te-5"}, "some-other-uuid")
+
+
+def test_reconcile_refuses_malformed_payload_before_write() -> None:
+    """A collision whose recorded payload is uninsertable fails closed before
+    any renumber, so the local side is never partially moved."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            cloud._set_cloud_state(
+                conn,
+                "id_collisions",
+                json.dumps(
+                    [
+                        {
+                            "id": "te-5",
+                            "incoming_uuid": INCOMING_UUID,
+                            "local_uuid": local_uuid,
+                            "incoming_title": "malformed",
+                            # Missing title/project: uninsertable.
+                            "incoming_task": {"id": "te-5", "uuid": INCOMING_UUID},
+                        }
+                    ]
+                ),
+            )
+            conn.commit()
+
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        result = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
+        )
+        assert result.exit_code != 0
+        with closing(get_connection(db_path)) as conn:
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid  # untouched
+        assert not (db_path.parent / "backups").exists()  # failed before backup
