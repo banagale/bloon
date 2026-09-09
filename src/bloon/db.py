@@ -1348,9 +1348,12 @@ def delete_task(conn: sqlite3.Connection, id: str) -> bool:
     try:
         journal_enabled = _cloud_delete_journal_available(conn)
         rows = conn.execute(
+            # UNION (not UNION ALL) deduplicates rows, so a pre-existing
+            # parent cycle terminates instead of looping forever while this
+            # holds the write lock.
             """WITH RECURSIVE deleted_tree(id) AS (
                    SELECT id FROM tasks WHERE id = ?
-                   UNION ALL
+                   UNION
                    SELECT tasks.id
                      FROM tasks
                      JOIN deleted_tree ON tasks.parent_id = deleted_tree.id

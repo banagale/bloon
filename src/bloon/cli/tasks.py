@@ -1605,6 +1605,23 @@ def edit(
             if parent == task_id:
                 console.print("[red]Task cannot be its own parent[/red]")
                 sys.exit(1)
+            # Prevent ancestor cycles: reject if task_id already appears in
+            # the proposed parent's ancestor chain (walking with a visited
+            # set so a pre-existing cycle can't loop forever).
+            visited = {task_id}
+            ancestor = parent_task
+            while ancestor and ancestor.get("parent_id"):
+                ancestor_id = ancestor["parent_id"]
+                if ancestor_id == task_id:
+                    console.print(
+                        f"[red]Cannot set parent to {parent}: this would place "
+                        f"{task_id} in its own ancestor chain (cycle)[/red]"
+                    )
+                    sys.exit(1)
+                if ancestor_id in visited:
+                    break
+                visited.add(ancestor_id)
+                ancestor = get_task(conn, ancestor_id)
             updates["parent_id"] = parent
 
     # Handle tags
@@ -2000,10 +2017,15 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
             if task.get("parent_id"):
                 console.print()
                 console.print("[dim]Updated roadmap:[/dim]")
-                # Find root of hierarchy
+                # Find root of hierarchy (visited set terminates on a cycle)
                 current = task
+                seen = {current["id"]}
                 while current and current.get("parent_id"):
-                    current = get_task(conn, current["parent_id"])
+                    next_id = current["parent_id"]
+                    if next_id in seen:
+                        break
+                    seen.add(next_id)
+                    current = get_task(conn, next_id)
                 root_id = current["id"] if current else task["parent_id"]
 
                 display_tree_from(conn, root_id, highlight=task_id)
