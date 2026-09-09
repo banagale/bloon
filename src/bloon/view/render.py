@@ -56,7 +56,13 @@ from bloon.view.resolver import (
     MetadataAttachmentPolicy,
     ResolvedAttachment,
 )
-from bloon.view.safety import Disposition, autolink_task_ids, escape_html, render_markdown
+from bloon.view.safety import (
+    CONTENT_SECURITY_POLICY,
+    Disposition,
+    autolink_task_ids,
+    escape_html,
+    render_markdown,
+)
 from bloon.view.status import StatusDisplay
 
 __all__ = [
@@ -1208,10 +1214,16 @@ def _document(*, title: str, body: str, root_attrs: str = "") -> str:
     ``theme-color`` values keep browser chrome in step with the page, so a
     dark-mode phone never flashes white.
     """
+    # Placed before the first inline <script> so it governs both of them. The
+    # static artifact has no response headers, so this <meta> is the only place
+    # a file:// page carries a CSP at all; the served page sends the identical
+    # policy as a header too.
+    csp = escape_html(CONTENT_SECURITY_POLICY)
     return (
         "<!DOCTYPE html>\n"
         f'<html lang="en"{root_attrs}>\n<head>\n'
         '<meta charset="utf-8">\n'
+        f'<meta http-equiv="Content-Security-Policy" content="{csp}">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1, '
         'viewport-fit=cover">\n'
         '<meta name="color-scheme" content="light dark">\n'

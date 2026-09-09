@@ -490,7 +490,11 @@ def test_every_response_carries_the_security_headers():
 
         for _status, headers, _body in responses:
             assert headers["X-Content-Type-Options"] == "nosniff"
-            assert "default-src 'none'" in headers["Content-Security-Policy"]
+            csp = headers["Content-Security-Policy"]
+            assert "default-src 'none'" in csp
+            # The served CSP admits the inline scripts by hash, never inline.
+            assert "'unsafe-inline'" not in csp
+            assert "script-src 'sha256-" in csp
             assert headers["Referrer-Policy"] == "no-referrer"
             assert headers["X-Frame-Options"] == "DENY"
             assert headers["Cache-Control"] == "no-store"

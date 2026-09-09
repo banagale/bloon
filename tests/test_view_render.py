@@ -1180,3 +1180,35 @@ def test_the_refresh_command_is_click_to_copy_not_a_dead_string():
     # The banner keeps its copyable command either way, since a page restored
     # from history is stale even when it was served.
     assert served.count('data-copy="bloon view vr-1"') == 1
+
+
+# --------------------------------------------------------------------------
+# Content-Security-Policy on the static artifact
+# --------------------------------------------------------------------------
+
+
+def test_static_document_carries_a_csp_meta_tag() -> None:
+    """A file:// page has no response headers, so the CSP rides in a <meta>."""
+    from bloon.view.safety import CONTENT_SECURITY_POLICY, escape_html
+
+    html = render(make_task())
+    assert 'http-equiv="Content-Security-Policy"' in html
+    assert escape_html(CONTENT_SECURITY_POLICY) in html
+    assert "'unsafe-inline'" not in html.split("</head>", 1)[0]
+
+
+def test_static_csp_meta_precedes_the_first_inline_script() -> None:
+    """A meta CSP governs only what follows it, so it must come first."""
+    html = render(make_task())
+    csp_at = html.index("Content-Security-Policy")
+    script_at = html.index("<script>")
+    assert csp_at < script_at
+
+
+def test_static_csp_admits_both_inline_scripts_by_hash() -> None:
+    from bloon.view.assets import PAGE_JS, THEME_BOOT_JS
+    from bloon.view.safety import csp_source_hash, escape_html
+
+    html = render(make_task())
+    for source in (THEME_BOOT_JS, PAGE_JS):
+        assert escape_html(csp_source_hash(source)) in html
