@@ -358,12 +358,12 @@ The `/execute` skill auto-closes "review" subtasks (and sometimes E2E test subta
 
 **Resolution:** keep canonical. The batch-close was for old uses of the IDs.
 
-##### Using `/total-recall`
+##### Searching conversation history
 
-For each ambiguous row, search past sessions for context:
+For each ambiguous row, search past sessions for context using your conversation-history search tool:
 
 ```bash
-contextify search '"<task-id-with-space>" OR (<distinctive-term> AND <distinctive-term>)' --days 60 --limit 10 --snippet-tokens 100
+conversation-history search '"<task-id-with-space>" OR (<distinctive-term> AND <distinctive-term>)' --days 60 --limit 10 --snippet-tokens 100
 ```
 
 Note `task-id-with-space` (e.g., `"ex 12"` not `"ex-12"`), FTS5 treats hyphens as token separators.
@@ -373,22 +373,22 @@ Look for:
 - Activity around the conflict's `updated_at` timestamp, was the task being worked on, or was it part of a batch close?
 - Whether the parent task was completed/closed/recycled around that time
 
-If the user is the operator, you can also fetch the surrounding conversation with `contextify context <entry-id> --before 8 --after 5` to read what was actually happening when the divergent timestamps were written.
+If the user is the operator, you can also fetch the surrounding conversation with `conversation-history context <entry-id> --before 8 --after 5` to read what was actually happening when the divergent timestamps were written.
 
 #### B5. Apply status flips
 
-Once you've decided per-task winners (most via latest-wins, a handful via Total Recall override):
+Once you've decided per-task winners (most via latest-wins, a handful via conversation-history override):
 
 ```python
 """Apply status flips to canonical bloon.db.
-Policy: latest-wins, with explicit overrides for tasks Total Recall flagged."""
+Policy: latest-wins, with explicit overrides for tasks the conversation-history search flagged."""
 
 import os, sqlite3
 from datetime import datetime
 
 CANON = os.path.expanduser("~/Dropbox/bloon/bloon.db")
 LOCAL = os.path.expanduser("~/Dropbox/bloon/bloon (User A's conflicted copy ...).db")
-OVERRIDES = {"ex-12"}  # tasks Total Recall says keep canon
+OVERRIDES = {"ex-12"}  # tasks conversation history says keep canon
 PROVENANCE = "reconciled from Apr 29 conflict copy (latest-wins)"
 
 conn = sqlite3.connect(CANON)
