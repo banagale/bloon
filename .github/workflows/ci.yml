@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          # Use the Python floor declared in pyproject (requires-python).
+          # The Python version story is owned by a separate task; do not
+          # change it here.
+          python-version: "3.13"
+
+      - name: Build wheel and sdist
+        run: uv build
+
+      - name: Install the built wheel into a throwaway environment
+        run: |
+          python -m venv /tmp/bloon-wheel-env
+          /tmp/bloon-wheel-env/bin/pip install dist/*.whl
+
+      - name: Smoke-test the installed wheel
+        env:
+          # Isolate from any real bloon config/database on the runner.
+          BLOON_CONFIG_PATH: /tmp/bloon-ci/config.yaml
+          BLOON_DB_PATH: /tmp/bloon-ci/bloon.db
+          BLOON_SUPPRESS_CLOUD_WARN: "1"
+        run: |
+          # Verifies hooks and skills resolve from site-packages in a
+          # non-editable install (regression guard for the wheel build).
+          /tmp/bloon-wheel-env/bin/bloon doctor
+          /tmp/bloon-wheel-env/bin/bloon hooks list
+          /tmp/bloon-wheel-env/bin/bloon skills list
+
+      - name: Run test suite
+        env:
+          BLOON_SUPPRESS_CLOUD_WARN: "1"
+        # --frozen installs from the lockfile without re-locking, so the
+        # optional `cloud` extra's path source (a private sibling checkout
+        # that is not present on the runner) is never resolved.
+        # The single valt-dependent test is deselected until the cloud extra
+        # is installable in CI; wiring that up is tracked separately.
+        run: >
+          uv run --frozen pytest
+          --deselect tests/test_cloud_auto_sync.py::test_installed_valt_accepts_automatic_timeout
