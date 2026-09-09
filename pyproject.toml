@@ -1,26 +1,35 @@
 [project]
 name = "bloon"
-version = "0.1.0"
+version = "0.2.0"
 description = "Cross-project task management CLI"
 readme = "README.md"
 requires-python = ">=3.13"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     {name = "Rob Banagale"}
 ]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+    "Topic :: Utilities",
+]
 dependencies = [
-    "click>=8.1.0",
-    "rich>=13.0.0",
+    "click>=8.3.3",
+    "rich>=14",
     "pyyaml>=6.0",
     "zstandard>=0.23.0",
-    "mistune>=3.0",
+    "mistune>=3.3.4",
 ]
 
-[project.optional-dependencies]
-cloud = ["valt>=0.1.0"]
-
-[tool.uv.sources]
-valt = { path = "../valt", editable = true }
+[project.urls]
+Homepage = "https://github.com/banagale/bloon"
+Repository = "https://github.com/banagale/bloon"
 
 [dependency-groups]
 dev = [
@@ -43,6 +52,16 @@ packages = ["src/bloon"]
 # force-including it again produces a duplicate-path error in hatchling.
 # skills/ lives outside the package tree, so it still needs a force-include.
 "skills" = "bloon/skills"
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    ".claude",
+    "settings.local.json",
+    "project-config.yaml",
+    "tests",
+    "scripts",
+    "assets/*.png",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
