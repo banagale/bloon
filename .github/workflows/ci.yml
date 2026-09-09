@@ -19,6 +19,12 @@ jobs:
           # change it here.
           python-version: "3.13"
 
+      - name: Lint (ruff check)
+        run: uv run --frozen ruff check src/ tests/
+
+      - name: Format check (ruff format)
+        run: uv run --frozen ruff format --check src/ tests/
+
       - name: Build wheel and sdist
         run: uv build
 
@@ -45,9 +51,7 @@ jobs:
           BLOON_SUPPRESS_CLOUD_WARN: "1"
         # --frozen installs from the lockfile without re-locking, so the
         # optional `cloud` extra's path source (a private sibling checkout
-        # that is not present on the runner) is never resolved.
-        # The single valt-dependent test is deselected until the cloud extra
-        # is installable in CI; wiring that up is tracked separately.
-        run: >
-          uv run --frozen pytest
-          --deselect tests/test_cloud_auto_sync.py::test_installed_valt_accepts_automatic_timeout
+        # that is not present on the runner) is never resolved. The single
+        # valt-dependent test uses pytest.importorskip, so it skips (not
+        # fails) when the cloud extra is absent.
+        run: uv run --frozen pytest
