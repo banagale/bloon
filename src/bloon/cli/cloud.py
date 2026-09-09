@@ -694,17 +694,16 @@ def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
         ).fetchone()
         if taken is not None and taken["uuid"] != incoming_uuid:
             continue  # id still held by a different local task; not yet resolved
-        # A malformed stored payload must NOT raise here: replay runs at the
-        # start of every automatic pull, so any exception would wedge pull (and
-        # thus push) indefinitely. Validate first, and defensively guard the
-        # insert too, so an unforeseen shape leaves the record for manual
-        # reconcile rather than stalling the fleet.
+        # A malformed stored payload must NOT wedge pull (replay runs at the
+        # start of every automatic pull). Skip it on a payload/validation error
+        # and leave it for manual reconcile. Operational errors (SQLite, disk)
+        # are NOT swallowed: they are genuine failures that should surface and
+        # retry, not be hidden.
         try:
             _validate_remote_task_payload(task_dict)
-            inserted = _insert_remote_task(conn, task_dict, incoming_uuid)
-        except Exception:
+        except ValueError:
             continue
-        if inserted:
+        if _insert_remote_task(conn, task_dict, incoming_uuid):
             _remove_id_collision_record(conn, incoming_id, incoming_uuid)
             replayed += 1
     return replayed
@@ -1445,6 +1444,28 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
 
 _REQUIRED_REMOTE_FIELDS = ("id", "title", "project")
 
+# Fields _insert_remote_task binds directly to a scalar SQLite column (so a
+# list/dict value would raise at bind time). Excludes the required string fields,
+# the CSV-joined list fields (tags/blocked_by), and expectations (json-encoded).
+_SCALAR_REMOTE_FIELDS = (
+    "status",
+    "priority",
+    "due",
+    "defer",
+    "owner",
+    "parent_id",
+    "description",
+    "done_when",
+    "session_id",
+    "session_source",
+    "state_reason",
+    "created_in_session",
+    "created_at",
+    "updated_at",
+    "completed_at",
+    "started_at",
+)
+
 
 def _validate_remote_task_payload(task_dict: object) -> None:
     """Raise ValueError unless a decoded remote task meets the FULL insertion
@@ -1477,13 +1498,13 @@ def _validate_remote_task_payload(task_dict: object) -> None:
             raise ValueError(
                 f"remote task payload field {field!r} must be a list of strings"
             )
-    # Every other field binds directly to a SQLite column, which rejects list or
-    # dict values. `expectations` is exempt (it is json-encoded on insert), and
-    # the fields already checked above are skipped.
-    exempt = {"tags", "blocked_by", "expectations", *_REQUIRED_REMOTE_FIELDS}
-    for field, val in task_dict.items():
-        if field in exempt:
-            continue
+    # The remaining fields _insert_remote_task consumes bind directly to a SQLite
+    # column, which rejects list/dict values. Validate exactly that fixed set
+    # (not every key): _insert_remote_task ignores unknown fields, so rejecting a
+    # future unknown list/dict field here would be a needless forward-compat
+    # break. `expectations` is intentionally absent (json-encoded on insert).
+    for field in _SCALAR_REMOTE_FIELDS:
+        val = task_dict.get(field)
         if isinstance(val, (list, dict)):
             raise ValueError(
                 f"remote task payload field {field!r} must be a scalar value, "
@@ -1660,6 +1681,15 @@ def _rescan_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
         incoming_id = task_dict.get("id")
         incoming_uuid = entry.source_id
         if not incoming_id or not incoming_uuid:
+            continue
+        # Already converged: the incoming task exists locally under its uuid
+        # (e.g. it was reconciled here to a new id and only the remote's old
+        # snapshot is awaiting the renumber push). Skip it so --rescan does not
+        # renumber the local task on a collision that is already resolved. Same
+        # rule as _detect_id_collisions.
+        if conn.execute(
+            "SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)
+        ).fetchone():
             continue
         local = conn.execute(
             "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)

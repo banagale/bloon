@@ -668,3 +668,49 @@ def test_replay_does_not_wedge_on_malformed_payload() -> None:
             assert replayed == 0
             assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
             assert len(cloud._load_id_collision_records(conn)) == 1  # kept
+
+
+def test_rescan_skips_collision_already_converged(monkeypatch) -> None:
+    """[P1] --rescan applies the same already-converged-uuid rule as record-based
+    detection: a remote row whose uuid is already local (reconciled here, only
+    the remote's old snapshot lingers) is not a live collision, so A is left."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local A", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            # B already reconciled locally to te-1000007 (its uuid present).
+            create_task(conn, "te-1000007", "Local B (converged)", "test")
+            conn.execute(
+                "UPDATE tasks SET uuid = ? WHERE id = 'te-1000007'", (INCOMING_UUID,)
+            )
+            conn.commit()
+
+        # Remote still carries B's stale te-5 snapshot, awaiting the renumber push.
+        remote = [
+            _FakeEntry(
+                source_id=INCOMING_UUID,
+                content=json.dumps({"id": "te-5", "title": "B", "project": "test"}),
+            )
+        ]
+        monkeypatch.setattr(cloud, "_get_valt_client", lambda: _FakeClient(remote))
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        listing = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--rescan", "--json"], env=env
+        )
+        assert listing.exit_code == 0, listing.output
+        assert json.loads(listing.output)["collisions"] == []
+
+        applied = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--rescan", "--apply", "--yes"], env=env
+        )
+        assert applied.exit_code == 0, applied.output
+        with closing(get_connection(db_path)) as conn:
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid  # A untouched
