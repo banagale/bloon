@@ -1468,6 +1468,55 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[dict]:
     return live
 
 
+def _rescan_id_collisions(conn: sqlite3.Connection) -> list[dict]:
+    """Authoritatively find collisions by scanning the full remote corpus.
+
+    Record-based detection only sees collisions a resilient pull has already
+    skipped-and-recorded, so it misses divergence that predates this code or has
+    not been re-encountered since. This pulls every remote task row (read-only:
+    it does not advance the sync cursor or apply anything) and reports each
+    incoming friendly id that a different local uuid already holds. Both sides'
+    uuid and title are returned.
+    """
+    client = _get_valt_client()
+    with client:
+        entries, _cursor = client.sync.pull_all(
+            cursor=0, producers=[PRODUCER], kinds=[KIND]
+        )
+
+    found: list[dict] = []
+    seen: set[tuple] = set()
+    for entry in entries:
+        if getattr(entry, "is_deleted", False):
+            continue
+        task_dict = _entry_to_task_dict(entry)
+        if not task_dict:
+            continue
+        incoming_id = task_dict.get("id")
+        incoming_uuid = entry.source_id
+        if not incoming_id or not incoming_uuid:
+            continue
+        local = conn.execute(
+            "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
+        ).fetchone()
+        if local is None or local["uuid"] == incoming_uuid:
+            continue
+        key = (incoming_id, incoming_uuid)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(
+            {
+                "id": incoming_id,
+                "local_uuid": local["uuid"],
+                "local_title": local["title"],
+                "incoming_uuid": incoming_uuid,
+                "incoming_title": task_dict.get("title"),
+            }
+        )
+    return found
+
+
 def _next_free_in_band(
     conn: sqlite3.Connection, prefix: str, offset: int, reserved: set[str]
 ) -> str:
@@ -1499,12 +1548,16 @@ def _next_free_in_band(
         seq += 1
 
 
-def _plan_reconcile(conn: sqlite3.Connection) -> list[dict]:
-    """Pair each live collision with a free in-band id to move the local side to."""
+def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[dict]:
+    """Pair each live collision with a free in-band id to move the local side to.
+
+    With ``rescan``, collisions come from an authoritative remote pull-scan;
+    otherwise from the records resilient pulls have written.
+    """
     from bloon.config import get_machine_offset
 
     offset = get_machine_offset()
-    collisions = _detect_id_collisions(conn)
+    collisions = _rescan_id_collisions(conn) if rescan else _detect_id_collisions(conn)
     reserved: set[str] = {c["id"] for c in collisions}  # never reuse a contested id
     plan: list[dict] = []
     for c in collisions:
@@ -1552,7 +1605,12 @@ def _backup_db_before_reconcile() -> "Path":
     "--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply)."
 )
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
-def reconcile(apply_changes: bool, yes: bool, as_json: bool):
+@click.option(
+    "--rescan",
+    is_flag=True,
+    help="Scan the full remote corpus for collisions (authoritative; needs network).",
+)
+def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool):
     """List and heal cross-machine display-id collisions.
 
     A display-id collision is one friendly id naming a different task on two
@@ -1562,11 +1620,15 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool):
     kept canonical and all references (parent_id, blocked_by, free-text) are
     rewritten atomically. Dry-run by default; --apply backs up the shared DB and
     prompts before writing.
+
+    By default collisions come from what resilient pulls have already recorded.
+    Use --rescan to pull the full remote corpus and find collisions that predate
+    that recording or have not been re-encountered since (read-only scan).
     """
     conn = get_db()
     _ensure_cloud_tables(conn)
 
-    plan = _plan_reconcile(conn)
+    plan = _plan_reconcile(conn, rescan=rescan)
 
     if as_json and not apply_changes:
         console.print(json.dumps({"collisions": plan, "applied": False}, indent=2))

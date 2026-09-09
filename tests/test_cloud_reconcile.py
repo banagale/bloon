@@ -209,3 +209,79 @@ def test_reconcile_reports_nothing_when_clean() -> None:
 
         assert result.exit_code == 0, result.output
         assert "No display-id collisions" in result.output
+
+
+class _FakeEntry:
+    def __init__(self, source_id, content, is_deleted=False):
+        self.source_id = source_id
+        self.content = content
+        self.is_deleted = is_deleted
+
+
+class _FakeSync:
+    def __init__(self, entries):
+        self._entries = entries
+
+    def pull_all(self, cursor=0, producers=None, kinds=None):
+        return list(self._entries), len(self._entries)
+
+
+class _FakeClient:
+    def __init__(self, entries):
+        self.sync = _FakeSync(entries)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def test_reconcile_rescan_finds_unrecorded_collision(monkeypatch) -> None:
+    """--rescan discovers a collision that was never recorded, by scanning the
+    full remote corpus, and can heal it."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            for n in range(1, 6):
+                create_task(conn, f"te-{n}", f"Local task {n}", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            conn.commit()
+
+        # Remote holds te-5 under a DIFFERENT uuid; nothing was ever recorded.
+        remote = [
+            _FakeEntry(
+                source_id=INCOMING_UUID,
+                content=json.dumps(
+                    {"id": "te-5", "title": "Remote te-5", "project": "test"}
+                ),
+            )
+        ]
+        monkeypatch.setattr(cloud, "_get_valt_client", lambda: _FakeClient(remote))
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        # Record-based (default) sees nothing; rescan finds it.
+        default_run = CliRunner().invoke(main, ["cloud", "reconcile"], env=env)
+        assert "No display-id collisions" in default_run.output
+
+        rescan = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--rescan", "--json"], env=env
+        )
+        assert rescan.exit_code == 0, rescan.output
+        payload = json.loads(rescan.output)
+        assert [c["id"] for c in payload["collisions"]] == ["te-5"]
+        assert payload["collisions"][0]["new_id"] == "te-6"
+
+        applied = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--rescan", "--apply", "--yes"], env=env
+        )
+        assert applied.exit_code == 0, applied.output
+        with closing(get_connection(db_path)) as conn:
+            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
+            moved = conn.execute("SELECT uuid FROM tasks WHERE id='te-6'").fetchone()
+            assert moved is not None and moved["uuid"] == local_uuid
