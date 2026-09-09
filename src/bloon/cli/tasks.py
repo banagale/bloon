@@ -2337,11 +2337,16 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
             console.print(f"[dim]No comments for {task_id}[/dim]")
             return
 
+        # Comment bodies are untrusted, agent-authored text; a raw ESC or an
+        # OSC 52 clipboard payload must not reach the terminal from a listing.
+        from bloon.view.safety import strip_terminal_sequences
+
         console.print(f"[bold]# Comments for {task_id}[/bold]")
         for i, c in enumerate(comments, 1):
             # Format date nicely
             created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
-            console.print(f"  [cyan]#{i}[/cyan] [dim][{created}][/dim] {c['body']}")
+            body = strip_terminal_sequences(c["body"])
+            console.print(f"  [cyan]#{i}[/cyan] [dim][{created}][/dim] {body}")
     else:
         # Add comment
         comment_id = add_comment(conn, task_id, message)

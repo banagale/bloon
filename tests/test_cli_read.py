@@ -413,3 +413,52 @@ def test_read_is_registered_on_the_main_group():
     assert result.exit_code == 0
     assert "--markdown" in result.output
     assert "--no-pager" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Security regression: terminal control sequences and read-only side effects
+# ---------------------------------------------------------------------------
+
+# An OSC 52 clipboard-write escape embedded in a comment body, plus a bare ESC.
+_OSC52 = "\x1b]52;c;ZXZpbA==\x07"
+
+
+def test_read_markdown_strips_terminal_escapes_from_comments():
+    with workspace() as (runner, _):
+        task_id = _add(runner, "A task")
+        _run(runner, "comment", task_id, f"harmless{_OSC52}tail")
+
+        result = _read(runner, task_id, "--markdown")
+        assert result.exit_code == 0, result.output
+        # The ESC that arms the sequence is gone; leftover literal text is inert.
+        assert "\x1b" not in result.output
+        assert "\x1b]52" not in result.output
+
+
+def test_read_rich_strips_terminal_escapes_from_comments():
+    with workspace() as (runner, _):
+        task_id = _add(runner, f"title{_OSC52}here")
+        _run(runner, "comment", task_id, f"body{_OSC52}text")
+
+        result = _read(runner, task_id, "--no-pager")
+        assert result.exit_code == 0, result.output
+        assert "\x1b]52" not in result.output
+
+
+def test_comment_list_strips_terminal_escapes():
+    with workspace() as (runner, _):
+        task_id = _add(runner, "A task")
+        _run(runner, "comment", task_id, f"visible{_OSC52}rest")
+
+        result = runner.invoke(main, ["comment", task_id, "--list"])
+        assert result.exit_code == 0, result.output
+        assert "\x1b]52" not in result.output
+
+
+def test_read_does_not_create_the_files_dir_beside_the_db():
+    """A read-only surface must not mkdir ``files/`` next to the database."""
+    with workspace() as (runner, db_path):
+        task_id = _add(runner, "A task")
+        result = _read(runner, task_id, "--markdown")
+        assert result.exit_code == 0, result.output
+        assert not (db_path.parent / "files").exists()

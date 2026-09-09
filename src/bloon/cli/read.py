@@ -53,6 +53,20 @@ def _fail(message: str) -> NoReturn:
     sys.exit(1)
 
 
+def _strip(text: str | None) -> str:
+    """Neutralize terminal control sequences in untrusted task content.
+
+    Imported lazily: :mod:`bloon.view.safety` pulls in mistune and the view
+    assets, and this command file is imported at every CLI startup. Comments,
+    titles, and attachment text are agent-authored and may carry a raw ESC or
+    an OSC 52 clipboard-write payload; this is the output boundary that removes
+    it before anything reaches the terminal.
+    """
+    from bloon.view.safety import strip_terminal_sequences
+
+    return strip_terminal_sequences(text)
+
+
 def _write(emit) -> None:
     """Run an output callable, tolerating a reader that closed the pipe.
 
@@ -71,17 +85,17 @@ def _write(emit) -> None:
 
 
 def _render_identity(console: Console, tv: TaskViewModel) -> None:
-    console.print(Text(tv.id, style="dim"))
-    console.print(Text(tv.title, style="bold"))
+    console.print(Text(_strip(tv.id), style="dim"))
+    console.print(Text(_strip(tv.title), style="bold"))
 
     line = Text()
     line.append(
-        f"{tv.status.glyph} {tv.status.text}",
+        f"{tv.status.glyph} {_strip(tv.status.text)}",
         style=STATUS_STYLES.get(tv.status.bucket.value, "bold yellow"),
     )
     line.append("   ")
-    line.append(tv.priority.label, style="bold")
-    line.append(f"   {tv.project}", style="dim")
+    line.append(_strip(tv.priority.label), style="bold")
+    line.append(f"   {_strip(tv.project)}", style="dim")
     console.print(line)
 
 
@@ -101,11 +115,11 @@ def _render_activity(console: Console, tv: TaskViewModel, section: Section) -> N
         if comment.is_checkpoint:
             # Bookkeeping is real history and is never dropped, but it must not
             # compete with prose, so it stays muted and unrendered.
-            console.print(Text(comment_label(comment), style="dim"))
-            console.print(Text(comment.body.strip(), style="dim"))
+            console.print(Text(_strip(comment_label(comment)), style="dim"))
+            console.print(Text(_strip(comment.body.strip()), style="dim"))
         else:
-            console.print(Text(comment_label(comment), style="bold cyan"))
-            body = comment.body.strip()
+            console.print(Text(_strip(comment_label(comment)), style="bold cyan"))
+            body = _strip(comment.body.strip())
             if body:
                 console.print(Markdown(body))
 
@@ -122,7 +136,7 @@ def _render_rich(console: Console, tv: TaskViewModel, sections: list[Section]) -
     for section in sections:
         if section.key == "identity":
             console.print()
-            console.print(Markdown(section.body))
+            console.print(Markdown(_strip(section.body)))
             console.rule(style="dim")
             continue
         if section.key == "activity":
@@ -130,9 +144,9 @@ def _render_rich(console: Console, tv: TaskViewModel, sections: list[Section]) -
             continue
 
         console.print()
-        console.print(Text(section.title or "", style="bold"))
+        console.print(Text(_strip(section.title or ""), style="bold"))
         console.print()
-        console.print(Markdown(section.body))
+        console.print(Markdown(_strip(section.body)))
 
     if tv.snapshot_at:
         console.print()
@@ -220,7 +234,12 @@ def read(
     # open for minutes, and a rollback-journal read transaction holds a SHARED
     # lock the whole time it is open, which would stall every writer.
     if as_markdown:
-        _write(lambda: click.echo(document, nl=False))
+        # Strip terminal control sequences even from the pipeable markdown: the
+        # common consumer is another terminal (`bloon read --markdown | less`,
+        # or pasting into an agent session that echoes it), so an OSC 52 payload
+        # must not survive the emit boundary.
+        safe_document = _strip(document)
+        _write(lambda: click.echo(safe_document, nl=False))
         return
 
     console = Console()
