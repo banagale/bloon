@@ -3010,13 +3010,19 @@ def find_next_focus_task(
 # =============================================================================
 
 
-def get_files_dir(db_path: Path) -> Path:
+def get_files_dir(db_path: Path, create: bool = True) -> Path:
     """Get the files directory for external attachment storage.
 
-    The files directory is relative to the database location.
+    The files directory is relative to the database location. Write paths pass
+    the default ``create=True`` so the directory exists before a blob lands in
+    it. Read-only surfaces (``bloon view``/``read``/``serve``) pass
+    ``create=False``: a reading surface must not mutate the filesystem beside
+    the database, and if the directory is absent there is nothing to read
+    anyway.
     """
     files_dir = db_path.parent / "files"
-    files_dir.mkdir(parents=True, exist_ok=True)
+    if create:
+        files_dir.mkdir(parents=True, exist_ok=True)
     return files_dir
 
 
@@ -3298,8 +3304,9 @@ def get_attachment_content(
             attachment.get("size"),
         )
 
-    # External file
-    files_dir = get_files_dir(db_path)
+    # External file. Read-only: never create the files/ directory as a side
+    # effect of reading. If it is absent the external blob is gone regardless.
+    files_dir = get_files_dir(db_path, create=False)
     file_path = files_dir / attachment["external_path"]
     if not file_path.exists():
         return None
