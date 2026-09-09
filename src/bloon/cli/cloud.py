@@ -694,14 +694,17 @@ def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
         ).fetchone()
         if taken is not None and taken["uuid"] != incoming_uuid:
             continue  # id still held by a different local task; not yet resolved
+        # A malformed stored payload must NOT raise here: replay runs at the
+        # start of every automatic pull, so any exception would wedge pull (and
+        # thus push) indefinitely. Validate first, and defensively guard the
+        # insert too, so an unforeseen shape leaves the record for manual
+        # reconcile rather than stalling the fleet.
         try:
             _validate_remote_task_payload(task_dict)
-        except ValueError:
-            # A malformed stored payload must NOT raise here: replay runs at the
-            # start of every automatic pull, so raising would wedge pull (and
-            # thus push) indefinitely. Leave it for manual reconcile to surface.
+            inserted = _insert_remote_task(conn, task_dict, incoming_uuid)
+        except Exception:
             continue
-        if _insert_remote_task(conn, task_dict, incoming_uuid):
+        if inserted:
             _remove_id_collision_record(conn, incoming_id, incoming_uuid)
             replayed += 1
     return replayed
@@ -1444,14 +1447,18 @@ _REQUIRED_REMOTE_FIELDS = ("id", "title", "project")
 
 
 def _validate_remote_task_payload(task_dict: object) -> None:
-    """Raise ValueError if a decoded remote task lacks the insertion contract.
+    """Raise ValueError unless a decoded remote task meets the FULL insertion
+    contract of _insert_remote_task.
 
     Called BEFORE the display-id collision short-circuit so malformed content is
-    a genuine pull failure, never mistaken for a recoverable display-id
-    collision. Without this, a payload like {"id": "te-5"} whose id happens to be
-    taken locally would be classified as a skippable collision, recorded, and
-    then fail deep inside reconcile/replay (after the local rename already
-    committed), wedging automatic push on every subsequent pull.
+    a genuine pull failure, never mistaken for a recoverable collision. It is not
+    enough to check the required fields: _insert_remote_task also CSV-joins
+    ``tags``/``blocked_by`` and binds every other column directly to SQLite, so a
+    payload like {"id","title","project","tags":123} would pass a required-only
+    check, be classified as a collision, then raise ``",".join(123)`` AFTER
+    reconcile has already committed the local rename (a partial reconcile), or
+    wedge every automatic pull via replay. Validating the whole shape up front
+    keeps such payloads genuine pull failures.
     """
     if not isinstance(task_dict, dict):
         raise ValueError("remote task payload is not an object")
@@ -1460,6 +1467,27 @@ def _validate_remote_task_payload(task_dict: object) -> None:
         if not isinstance(val, str) or not val:
             raise ValueError(
                 f"remote task payload missing required field {field!r}"
+            )
+    # tags / blocked_by are CSV-joined on insert: must be lists of strings.
+    for field in ("tags", "blocked_by"):
+        val = task_dict.get(field)
+        if val is not None and not (
+            isinstance(val, list) and all(isinstance(x, str) for x in val)
+        ):
+            raise ValueError(
+                f"remote task payload field {field!r} must be a list of strings"
+            )
+    # Every other field binds directly to a SQLite column, which rejects list or
+    # dict values. `expectations` is exempt (it is json-encoded on insert), and
+    # the fields already checked above are skipped.
+    exempt = {"tags", "blocked_by", "expectations", *_REQUIRED_REMOTE_FIELDS}
+    for field, val in task_dict.items():
+        if field in exempt:
+            continue
+        if isinstance(val, (list, dict)):
+            raise ValueError(
+                f"remote task payload field {field!r} must be a scalar value, "
+                f"got {type(val).__name__}"
             )
 
 

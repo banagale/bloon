@@ -568,3 +568,103 @@ def test_insert_remote_task_reports_uniqueness_ignore_as_not_inserted() -> None:
             )
             assert inserted is False
             assert conn.execute("SELECT 1 FROM tasks WHERE id='te-9'").fetchone() is None
+
+
+def test_insert_rejects_malformed_optional_field_before_collision() -> None:
+    """[P1] A colliding payload with a malformed optional field (tags: 123) is a
+    hard failure before the collision short-circuit, not a recoverable record."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local", "test")  # te-5 taken
+            conn.commit()
+            with pytest.raises(ValueError):
+                cloud._insert_remote_task(
+                    conn,
+                    {"id": "te-5", "title": "x", "project": "test", "tags": 123},
+                    "other-uuid",
+                )
+
+
+def test_reconcile_refuses_malformed_optional_field_before_write() -> None:
+    """[P1] reconcile fails closed on a stored payload with a malformed optional
+    field, before backup or any rename (no partial reconcile)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            cloud._set_cloud_state(
+                conn,
+                "id_collisions",
+                json.dumps(
+                    [
+                        {
+                            "id": "te-5",
+                            "incoming_uuid": INCOMING_UUID,
+                            "local_uuid": local_uuid,
+                            "incoming_title": "bad",
+                            "incoming_task": {
+                                "id": "te-5",
+                                "title": "bad",
+                                "project": "test",
+                                "tags": 123,  # malformed optional field
+                            },
+                        }
+                    ]
+                ),
+            )
+            conn.commit()
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        result = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
+        )
+        assert result.exit_code != 0
+        with closing(get_connection(db_path)) as conn:
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid
+        assert not (db_path.parent / "backups").exists()
+
+
+def test_replay_does_not_wedge_on_malformed_payload() -> None:
+    """[P1] A malformed stored payload (id free) does not raise during replay,
+    so it cannot wedge automatic pull; the record is left for manual handling."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")  # te-5 is FREE
+            cloud._set_cloud_state(
+                conn,
+                "id_collisions",
+                json.dumps(
+                    [
+                        {
+                            "id": "te-5",
+                            "incoming_uuid": INCOMING_UUID,
+                            "local_uuid": None,
+                            "incoming_title": "bad",
+                            "incoming_task": {
+                                "id": "te-5",
+                                "title": "bad",
+                                "project": "test",
+                                "tags": 123,
+                            },
+                        }
+                    ]
+                ),
+            )
+            conn.commit()
+
+            replayed = cloud._replay_resolved_id_collisions(conn)  # must not raise
+            assert replayed == 0
+            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
+            assert len(cloud._load_id_collision_records(conn)) == 1  # kept
