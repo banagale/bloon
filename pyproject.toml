@@ -32,14 +32,16 @@ dev = [
 bloon = "bloon.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bloon"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"src/bloon/hooks" = "bloon/hooks"
+# src/bloon/hooks is already shipped by packages = ["src/bloon"] above;
+# force-including it again produces a duplicate-path error in hatchling.
+# skills/ lives outside the package tree, so it still needs a force-include.
 "skills" = "bloon/skills"
 
 [tool.pytest.ini_options]
