@@ -267,9 +267,7 @@ class TestTreeCommandOptions:
             result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
             parent_id = _extract_task_id(result.output)
 
-            result = runner.invoke(
-                main, ["add", "Child task", "-p", "test", "--parent", parent_id]
-            )
+            result = runner.invoke(main, ["add", "Child task", "-p", "test", "--parent", parent_id])
             _extract_task_id(result.output)
 
             # Run tree from parent
@@ -290,14 +288,10 @@ class TestTreeCommandOptions:
             result = runner.invoke(main, ["add", "Level 0", "-p", "test"])
             l0_id = _extract_task_id(result.output)
 
-            result = runner.invoke(
-                main, ["add", "Level 1", "-p", "test", "--parent", l0_id]
-            )
+            result = runner.invoke(main, ["add", "Level 1", "-p", "test", "--parent", l0_id])
             l1_id = _extract_task_id(result.output)
 
-            result = runner.invoke(
-                main, ["add", "Level 2", "-p", "test", "--parent", l1_id]
-            )
+            result = runner.invoke(main, ["add", "Level 2", "-p", "test", "--parent", l1_id])
 
             # Run tree with depth 1 - should show Level 0 and Level 1, not Level 2
             result = runner.invoke(main, ["tree", "-p", "test", "--depth", "1"])
@@ -352,7 +346,10 @@ class TestTreeCommandOptions:
             result = runner.invoke(
                 main,
                 [
-                    "add", "Test task", "-p", "test",
+                    "add",
+                    "Test task",
+                    "-p",
+                    "test",
                     "--needs-linear",
                     "--ref",
                     "linear:PROJ-1234",
@@ -416,9 +413,7 @@ class TestTreeCommandOptions:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            result = runner.invoke(
-                main, ["add", "Test task", "-p", "test", "--needs-linear"]
-            )
+            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--needs-linear"])
             task_id = _extract_task_id(result.output)
 
             # Initially shows NEEDED

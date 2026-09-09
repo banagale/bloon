@@ -225,8 +225,18 @@ def test_logs_command_with_entries():
         # Write some entries directly
         log_path = Path(tmpdir) / "errors.log"
         entries = [
-            {"timestamp": "2026-02-14T10:00:00", "command": "show bl-1", "error": "Not found", "exit_code": 1},
-            {"timestamp": "2026-02-14T10:01:00", "command": "xyzfoo", "error": "No such command", "exit_code": 2},
+            {
+                "timestamp": "2026-02-14T10:00:00",
+                "command": "show bl-1",
+                "error": "Not found",
+                "exit_code": 1,
+            },
+            {
+                "timestamp": "2026-02-14T10:01:00",
+                "command": "xyzfoo",
+                "error": "No such command",
+                "exit_code": 2,
+            },
         ]
         with open(log_path, "w") as f:
             for entry in entries:
@@ -248,7 +258,12 @@ def test_logs_command_tail():
         log_path = Path(tmpdir) / "errors.log"
         with open(log_path, "w") as f:
             for i in range(10):
-                entry = {"timestamp": f"2026-02-14T10:{i:02d}:00", "command": f"cmd-{i}", "error": f"error-{i}", "exit_code": 1}
+                entry = {
+                    "timestamp": f"2026-02-14T10:{i:02d}:00",
+                    "command": f"cmd-{i}",
+                    "error": f"error-{i}",
+                    "exit_code": 1,
+                }
                 f.write(json.dumps(entry) + "\n")
 
         result = runner.invoke(main, ["logs", "--tail", "3"], env=env)
@@ -267,7 +282,12 @@ def test_logs_command_json():
         env = _make_env(tmpdir)
 
         log_path = Path(tmpdir) / "errors.log"
-        entry = {"timestamp": "2026-02-14T10:00:00", "command": "test", "error": "test error", "exit_code": 1}
+        entry = {
+            "timestamp": "2026-02-14T10:00:00",
+            "command": "test",
+            "error": "test error",
+            "exit_code": 1,
+        }
         with open(log_path, "w") as f:
             f.write(json.dumps(entry) + "\n")
 
@@ -287,7 +307,12 @@ def test_logs_command_clear():
 
         # Create a log file with an entry
         log_path = Path(tmpdir) / "errors.log"
-        entry = {"timestamp": "2026-02-14T10:00:00", "command": "test", "error": "test error", "exit_code": 1}
+        entry = {
+            "timestamp": "2026-02-14T10:00:00",
+            "command": "test",
+            "error": "test error",
+            "exit_code": 1,
+        }
         with open(log_path, "w") as f:
             f.write(json.dumps(entry) + "\n")
 
@@ -355,8 +380,7 @@ def test_error_logging_on_unknown_command():
         assert len(data) >= 1
         # The error message should mention the unknown command
         found = any(
-            "xyznotacommand" in e.get("error", "") or
-            "xyznotacommand" in e.get("command", "")
+            "xyznotacommand" in e.get("error", "") or "xyznotacommand" in e.get("command", "")
             for e in data
         )
         assert found, f"Expected 'xyznotacommand' in log entries, got: {data}"

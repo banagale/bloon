@@ -234,8 +234,7 @@ class ResolvedAttachment:
 class AttachmentPolicy(Protocol):
     """Decides what an attachment may show, and supplies the content if so."""
 
-    def resolve(self, attachment: AttachmentView) -> ResolvedAttachment:
-        ...
+    def resolve(self, attachment: AttachmentView) -> ResolvedAttachment: ...
 
 
 class MetadataAttachmentPolicy:

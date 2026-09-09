@@ -19,10 +19,7 @@ import yaml
 DEFAULT_CLOSING_SUBTASKS: list[dict] = [
     {
         "id": "review",
-        "title": (
-            "Review: /review-prep and /review-loop with no remaining "
-            "P0/P1 issues"
-        ),
+        "title": ("Review: /review-prep and /review-loop with no remaining P0/P1 issues"),
         "enabled": True,
     },
     {
@@ -377,8 +374,7 @@ def get_closing_subtasks(
             entry_id = entry.get("id", f"index {idx}")
             _warn_closing_config(
                 config_path,
-                f"closing_subtasks entry {entry_id!r} has missing or "
-                "non-string title; skipping",
+                f"closing_subtasks entry {entry_id!r} has missing or non-string title; skipping",
             )
             continue
 
@@ -397,8 +393,7 @@ def get_closing_subtasks(
         # which intentionally-disabled entries were skipped.
         _info_closing_config(
             config_path,
-            "closing_subtasks disabled and skipped: "
-            + ", ".join(skipped_disabled),
+            "closing_subtasks disabled and skipped: " + ", ".join(skipped_disabled),
         )
 
     return resolved
@@ -1048,7 +1043,7 @@ def create_project_config(path: Path, repo: str, description: str) -> Path:
         "task": {
             "default_priority": 2,
             "autofocus": True,
-        }
+        },
     }
 
     config_path = path / "project-config.yaml"
@@ -1113,4 +1108,5 @@ def suggest_project_prefix(project_name: str, existing_prefixes: list[str]) -> s
     # Fall back to random
     import random
     import string
-    return ''.join(random.choices(string.ascii_lowercase, k=2))
+
+    return "".join(random.choices(string.ascii_lowercase, k=2))

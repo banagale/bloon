@@ -115,11 +115,7 @@ def _find_advance_candidate(
 
     task_project = task.get("project")
     detected_project = get_project_from_cwd()
-    wt_id = (
-        get_worktree_from_cwd()
-        if task_project and task_project == detected_project
-        else None
-    )
+    wt_id = get_worktree_from_cwd() if task_project and task_project == detected_project else None
     if worktree_id is not None:
         wt_id = worktree_id
 
@@ -156,8 +152,11 @@ def _clear_focus_interactive(
     """Clear focus and log the transition as interactive_clear."""
     try:
         from bloon.focus_inference import log_focus_transition
+
         log_focus_transition(
-            completed_task_id, None, source="interactive_clear",
+            completed_task_id,
+            None,
+            source="interactive_clear",
         )
     except ImportError:
         pass
@@ -287,20 +286,31 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.option("--owner", help="Task owner")
 @click.option("--tags", "--tag", help="Comma-separated tags")
 @click.option(
-    "--ref", "--link", "refs", multiple=True,
+    "--ref",
+    "--link",
+    "refs",
+    multiple=True,
     help="Reference (type:value or just PROJ-123 for auto-detect)",
 )
 @click.option("--parent", type=TASK_ID, help="Parent task ID for subtasks")
 @click.option(
-    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    "--description",
+    "--desc",
+    callback=file_reference_callback,
+    is_eager=False,
     help="Task description (use @path to read from file)",
 )
 @click.option(
-    "--note", default=None, callback=file_reference_callback, is_eager=False,
+    "--note",
+    default=None,
+    callback=file_reference_callback,
+    is_eager=False,
     help="Add a note/comment to the task after creation (use @path to read from file)",
 )
 @click.option(
-    "--done-when", callback=file_reference_callback, is_eager=False,
+    "--done-when",
+    callback=file_reference_callback,
+    is_eager=False,
     help="Completion criteria (use @path to read from file)",
 )
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
@@ -406,9 +416,7 @@ def add(
         if not parent_task:
             fail(f"Error: Parent task {parent} not found", json_output=json_output)
         if parent_task["id"] != parent:
-            console.print(
-                f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}"
-            )
+            console.print(f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}")
             parent = parent_task["id"]
         # Auto-correct project to match parent
         if project != parent_task["project"]:
@@ -510,10 +518,7 @@ def bulk_add(project, prefix, json_output):
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print(
-                "[red]Error: No project specified and none "
-                "detected from cwd.[/red]"
-            )
+            console.print("[red]Error: No project specified and none detected from cwd.[/red]")
             console.print(
                 "[dim]Use -p/--project to specify, or run from a "
                 "directory with project-config.yaml.[/dim]"
@@ -646,7 +651,9 @@ def bulk_add(project, prefix, json_output):
 @click.option("--ref-type", help="Filter to tasks with refs of this type (e.g., pr, branch)")
 @click.option("--no-ref-type", help="Filter to tasks WITHOUT refs of this type")
 @click.option(
-    "--tag", "tags", multiple=True,
+    "--tag",
+    "tags",
+    multiple=True,
     help="Filter by tag (repeatable AND; comma-sep OK)",
 )
 @click.option(
@@ -789,8 +796,7 @@ def list_cmd(
         # Validate sort direction
         if sort_direction not in ("asc", "desc"):
             console.print(
-                f"[red]Error: Invalid sort direction '{sort_direction}'. "
-                "Use 'asc' or 'desc'[/red]"
+                f"[red]Error: Invalid sort direction '{sort_direction}'. Use 'asc' or 'desc'[/red]"
             )
             sys.exit(1)
 
@@ -837,8 +843,7 @@ def list_cmd(
     task_ids = [t["id"] for t in tasks]
     parents_with_children = get_tasks_with_children(conn, task_ids)
     task_phases = {
-        t["id"]: infer_phase(t, has_subtasks=t["id"] in parents_with_children)
-        for t in tasks
+        t["id"]: infer_phase(t, has_subtasks=t["id"] in parents_with_children) for t in tasks
     }
 
     # Filter by phase if requested
@@ -911,8 +916,17 @@ def list_cmd(
 @click.option("--limit", type=int, default=0, help="Limit number of results (0=no limit)")
 @click.option("--all-worktrees", is_flag=True, help="Include tasks focused in other worktrees")
 def ready(
-    project_arg, project, show_global, owner, tags, due_within,
-    json_output, quiet, count, limit, all_worktrees,
+    project_arg,
+    project,
+    show_global,
+    owner,
+    tags,
+    due_within,
+    json_output,
+    quiet,
+    count,
+    limit,
+    all_worktrees,
 ):
     """Show tasks ready to work on (unblocked, not deferred).
 
@@ -948,6 +962,7 @@ def ready(
     if not all_worktrees:
         try:
             from bloon.cli.status import get_tasks_focused_elsewhere
+
             focused_elsewhere = get_tasks_focused_elsewhere()
             if focused_elsewhere:
                 tasks = [t for t in tasks if t["id"] not in focused_elsewhere]
@@ -1035,6 +1050,7 @@ def suggest(project_arg, project, show_global, limit, json_output):
     focused_elsewhere = set()
     try:
         from bloon.cli.status import get_tasks_focused_elsewhere
+
         focused_elsewhere = get_tasks_focused_elsewhere() or set()
     except Exception:
         pass
@@ -1147,16 +1163,13 @@ def suggest(project_arg, project, show_global, limit, json_output):
 
     idx = 1
     if queue_candidates:
-        console.print(
-            f"[bold]Your work queue ({len(queue_candidates)}):[/bold]\n"
-        )
+        console.print(f"[bold]Your work queue ({len(queue_candidates)}):[/bold]\n")
         for c in queue_candidates:
             t = c["task"]
             priority_label = f"P{t['priority']}"
             project_label = f" [{t['project']}]" if show_global else ""
             console.print(
-                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
-                f"({priority_label}{project_label})"
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} ({priority_label}{project_label})"
             )
             console.print(f"     [dim]{c['reason']}[/dim]")
             idx += 1
@@ -1171,8 +1184,7 @@ def suggest(project_arg, project, show_global, limit, json_output):
             priority_label = f"P{t['priority']}"
             project_label = f" [{t['project']}]" if show_global else ""
             console.print(
-                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} "
-                f"({priority_label}{project_label})"
+                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} ({priority_label}{project_label})"
             )
             console.print(f"     [dim]{c['reason']}[/dim]")
             idx += 1
@@ -1181,10 +1193,7 @@ def suggest(project_arg, project, show_global, limit, json_output):
     if not queue_candidates:
         console.print()
         ids = " ".join(c["task"]["id"] for c in candidates[:3])
-        console.print(
-            f"[dim]Tip: Use `bloon queue set {ids}`"
-            " to lock in a work sequence[/dim]"
-        )
+        console.print(f"[dim]Tip: Use `bloon queue set {ids}` to lock in a work sequence[/dim]")
 
 
 @main.command()
@@ -1265,9 +1274,7 @@ def blocked(project_arg, project, show_global, json_output, quiet, limit):
                     continue  # already shown from blocked_by column
                 blocker_task = get_task(conn, source_id)
                 if blocker_task and blocker_task["status"] == "open":
-                    blocker_strs.append(
-                        f"{source_id} ({blocker_task['title'][:20]})"
-                    )
+                    blocker_strs.append(f"{source_id} ({blocker_task['title'][:20]})")
 
         table.add_row(
             task["project"],
@@ -1372,6 +1379,7 @@ def show(task_id, json_output, full):
     # Check if task is focused in another worktree
     try:
         from bloon.cli.status import get_worktree_focus_info
+
         wt_focus_info = get_worktree_focus_info(conn)
         if actual_id in wt_focus_info:
             info = wt_focus_info[actual_id]
@@ -1500,9 +1508,7 @@ def show(task_id, json_output, full):
 @click.option("--title", help="New title")
 @click.option(
     "--status",
-    type=click.Choice(
-        ["open", "in_progress", "done", "archived", "closed"], case_sensitive=False
-    ),
+    type=click.Choice(["open", "in_progress", "done", "archived", "closed"], case_sensitive=False),
     help="New status (open, in_progress, done, archived, closed)",
 )
 @click.option("--due", help="New due date")
@@ -1513,15 +1519,23 @@ def show(task_id, json_output, full):
 @click.option("--add-tag", help="Add a tag")
 @click.option("--rm-tag", help="Remove a tag")
 @click.option(
-    "--description", "--desc", callback=file_reference_callback, is_eager=False,
+    "--description",
+    "--desc",
+    callback=file_reference_callback,
+    is_eager=False,
     help="Set task description (use @path to read from file)",
 )
 @click.option(
-    "--note", hidden=True, expose_value=False,
-    callback=_note_not_an_option, is_eager=True,
+    "--note",
+    hidden=True,
+    expose_value=False,
+    callback=_note_not_an_option,
+    is_eager=True,
 )
 @click.option(
-    "--done-when", callback=file_reference_callback, is_eager=False,
+    "--done-when",
+    callback=file_reference_callback,
+    is_eager=False,
     help="Completion criteria (use @path to read from file)",
 )
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
@@ -1721,8 +1735,7 @@ def move(task_id, target_project, json_output, force, yes):
                 f"[green]bloon move {parent['id']} {target_project}[/green]"
             )
             console.print(
-                "Or use [bold]--force[/bold] to move just this task "
-                "(and its descendants)."
+                "Or use [bold]--force[/bold] to move just this task (and its descendants)."
             )
             sys.exit(1)
 
@@ -1730,14 +1743,11 @@ def move(task_id, target_project, json_output, force, yes):
     subtasks = get_subtasks(conn, task["id"])
     if subtasks and not json_output and not yes:
         console.print(
-            f"[yellow]{task_id}[/yellow] has {len(subtasks)} subtask(s) "
-            f"that will also move:"
+            f"[yellow]{task_id}[/yellow] has {len(subtasks)} subtask(s) that will also move:"
         )
         for st in subtasks:
             console.print(f"  {st['id']}: {st['title']}")
-        if not click.confirm(
-            f"Move all {len(subtasks) + 1} tasks to {target_project}?"
-        ):
+        if not click.confirm(f"Move all {len(subtasks) + 1} tasks to {target_project}?"):
             return
 
     # Get target project prefix
@@ -1773,7 +1783,8 @@ def move(task_id, target_project, json_output, force, yes):
 @click.option("--wontfix", is_flag=True, help="Mark as closed (won't fix)")
 @click.option("--duplicate-of", help="Mark as duplicate of another task")
 @click.option(
-    "--force", is_flag=True,
+    "--force",
+    is_flag=True,
     help="Close even if the task still has open child tasks",
 )
 def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, force):
@@ -1801,7 +1812,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
         open_children = []
         if not force:
             open_children = [
-                c for c in get_subtasks(conn, task_id)
+                c
+                for c in get_subtasks(conn, task_id)
                 if c["status"] not in ("done", "archived", "closed")
             ]
             if open_children and not dry_run and not json_output:
@@ -1814,13 +1826,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
         if dry_run:
             if json_output:
-                json_results.append(
-                    {"id": task_id, "title": task["title"], "would_complete": True}
-                )
+                json_results.append({"id": task_id, "title": task["title"], "would_complete": True})
             else:
-                console.print(
-                    f"Would mark [green]{task_id}[/green] as done: {task['title']}"
-                )
+                console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
             succeeded.append(task_id)
             continue
 
@@ -1896,6 +1904,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
                         try:
                             from bloon.focus_inference import log_focus_transition
+
                             log_focus_transition(
                                 task_id,
                                 candidate["id"],
@@ -1955,6 +1964,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
                     try:
                         from bloon.focus_inference import log_focus_transition
+
                         log_focus_transition(
                             task_id,
                             candidate["id"],
@@ -1973,13 +1983,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                     if not json_output:
                         src = f" ({candidate['source']})"
                         console.print(
-                            f"  Next candidate: {candidate['id']}"
-                            f" - {candidate['title']}{src}"
+                            f"  Next candidate: {candidate['id']} - {candidate['title']}{src}"
                         )
-                        console.print(
-                            f"  Confirm with: [bold]bloon focus"
-                            f" {candidate['id']}[/bold]"
-                        )
+                        console.print(f"  Confirm with: [bold]bloon focus {candidate['id']}[/bold]")
                 else:
                     # No candidate at depth 1, clear focus
                     _clear_focus_interactive(task_id)
@@ -1989,13 +1995,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                         "depth_class": "subissue",
                     }
                     if not json_output:
-                        console.print(
-                            "  Subissue completed. Focus cleared."
-                        )
-                        console.print(
-                            "  Run [bold]bloon suggest[/bold]"
-                            " for next task candidates."
-                        )
+                        console.print("  Subissue completed. Focus cleared.")
+                        console.print("  Run [bold]bloon suggest[/bold] for next task candidates.")
 
             else:
                 # TOP-LEVEL TASK (depth 0): always clear focus
@@ -2006,13 +2007,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                     "depth_class": "top_level",
                 }
                 if not json_output:
-                    console.print(
-                        "  Top-level task completed. Focus cleared."
-                    )
-                    console.print(
-                        "  Run [bold]bloon suggest[/bold]"
-                        " for next task candidates."
-                    )
+                    console.print("  Top-level task completed. Focus cleared.")
+                    console.print("  Run [bold]bloon suggest[/bold] for next task candidates.")
 
         if json_output:
             output = task_to_dict(updated)
@@ -2086,10 +2082,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
         # concatenated docs, and exits nonzero on any failure.
         aggregate = {
             "completed": json_results,
-            "failed": [
-                {"task_id": task_id, "error": reason}
-                for task_id, reason in failed
-            ],
+            "failed": [{"task_id": task_id, "error": reason} for task_id, reason in failed],
         }
         click.echo(json.dumps(aggregate, indent=2))
         if failed:
@@ -2396,8 +2389,7 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
     if edit is not None:
         if not message:
             console.print(
-                "[red]New text required: bloon comment <task>"
-                " --edit <num> 'new text'[/red]"
+                "[red]New text required: bloon comment <task> --edit <num> 'new text'[/red]"
             )
             sys.exit(1)
         global_id = _resolve_comment_number(edit)
@@ -2497,6 +2489,7 @@ def checkpoint(task_id, message, json_output):
     # Reset drift state - checkpoints signal active work
     try:
         from bloon.drift import log_checkpoint as drift_log_checkpoint
+
         drift_log_checkpoint(task_id)
     except ImportError:
         pass  # Drift module not available
@@ -2515,7 +2508,7 @@ def checkpoint(task_id, message, json_output):
     else:
         console.print(f"Checkpoint logged for [green]{task_id}[/green]: {message}")
         if session_missing:
-            env_session = os.environ.get('CLAUDE_SESSION_ID')
+            env_session = os.environ.get("CLAUDE_SESSION_ID")
             console.print(
                 f"[yellow]Warning: Session {env_session} not found in DB "
                 "(checkpoint not linked to session)[/yellow]"
@@ -2551,14 +2544,16 @@ def log(task_id, limit, show_all, since, json_output):
         # Convert to JSON-friendly output
         output = []
         for a in activities:
-            output.append({
-                "type": "activity",
-                "event_type": a["event_type"],
-                "created_at": a["created_at"],
-                "metadata": a.get("metadata", {}),
-                "note": a.get("note"),
-                "session_id": a.get("session_id"),
-            })
+            output.append(
+                {
+                    "type": "activity",
+                    "event_type": a["event_type"],
+                    "created_at": a["created_at"],
+                    "metadata": a.get("metadata", {}),
+                    "note": a.get("note"),
+                    "session_id": a.get("session_id"),
+                }
+            )
         click.echo(json.dumps(output, indent=2))
         return
 
@@ -2644,12 +2639,14 @@ def commits(task_id, limit, show_all, json_output):
         note = a.get("note", "")
         match = commit_pattern.match(note)
         if match:
-            commit_list.append({
-                "hash": match.group(1),
-                "message": match.group(2),
-                "timestamp": a.get("created_at"),
-                "session_id": a.get("session_id"),
-            })
+            commit_list.append(
+                {
+                    "hash": match.group(1),
+                    "message": match.group(2),
+                    "timestamp": a.get("created_at"),
+                    "session_id": a.get("session_id"),
+                }
+            )
 
     if json_output:
         click.echo(json.dumps(commit_list, indent=2))
@@ -2733,9 +2730,14 @@ _NORMALIZE_YAML_MAX_BYTES = 4096
 # Keys emitted by bloon-frontmatter-inject.sh. If the leading YAML block
 # parses to a mapping containing at least one of these keys, it's the
 # hook's output and safe to strip (strict mode).
-_HOOK_FRONTMATTER_KEYS = frozenset({
-    "session_id", "agent_id", "date", "task_id",
-})
+_HOOK_FRONTMATTER_KEYS = frozenset(
+    {
+        "session_id",
+        "agent_id",
+        "date",
+        "task_id",
+    }
+)
 
 
 def normalize_done_when(text: str, *, broad: bool = False) -> str:
@@ -2840,7 +2842,7 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
     # Everything after the closing '---' line is the body. Preserve
     # trailing newlines and internal structure; only trim leading blank
     # lines directly after the frontmatter so the body starts cleanly.
-    body_lines = lines[close_idx + 1:]
+    body_lines = lines[close_idx + 1 :]
     while body_lines and body_lines[0].strip() == "":
         body_lines.pop(0)
     return "\n".join(body_lines)
@@ -2849,9 +2851,7 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
 # Regex describing accepted done_when line prefixes. Checkbox bullets
 # (``- [ ]``, ``- [x]``) are a bullet variant and match the general
 # bullet prefix; ``parse_done_when`` handles the checkbox body.
-_DONE_WHEN_ITEM_PREFIX = re.compile(
-    r"^\s*(?:[-*]\s+|\d+[.)]\s+)"
-)
+_DONE_WHEN_ITEM_PREFIX = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)")
 
 
 def _has_accepted_done_when_lines(text: str) -> bool:
@@ -2900,9 +2900,7 @@ def parse_done_when(text: str) -> list[dict]:
                 r"(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)"
                 r"(?<!\betc)(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bSt)"
             )
-            sentences = re.split(
-                _abbrev + r"\.\s+(?=[A-Z])", text.strip()
-            )
+            sentences = re.split(_abbrev + r"\.\s+(?=[A-Z])", text.strip())
             if len(sentences) > 1:
                 # Strip trailing period from each sentence
                 cleaned = [s.rstrip(".").strip() for s in sentences if s.strip()]
@@ -2929,17 +2927,17 @@ def parse_done_when(text: str) -> list[dict]:
             continue
 
         # Check for top-level item (no leading whitespace)
-        top_level_match = re.match(
-            r"^[-*]\s+(.+)$|^(\d+)[.)]\s+(.+)$", line
-        )
+        top_level_match = re.match(r"^[-*]\s+(.+)$|^(\d+)[.)]\s+(.+)$", line)
         if top_level_match:
             # Save previous item
             if current_title:
                 desc = "\n".join(current_desc_lines).strip()
-                items.append({
-                    "title": current_title,
-                    "description": desc if desc else None,
-                })
+                items.append(
+                    {
+                        "title": current_title,
+                        "description": desc if desc else None,
+                    }
+                )
             # Start new item
             if top_level_match.group(1):
                 current_title = top_level_match.group(1).strip()
@@ -2956,10 +2954,12 @@ def parse_done_when(text: str) -> list[dict]:
     # Save last item
     if current_title:
         desc = "\n".join(current_desc_lines).strip()
-        items.append({
-            "title": current_title,
-            "description": desc if desc else None,
-        })
+        items.append(
+            {
+                "title": current_title,
+                "description": desc if desc else None,
+            }
+        )
 
     return items
 
@@ -3043,8 +3043,7 @@ def _decompose_guidance(conn, task: dict, task_id: str, json_output: bool):
         click.echo(json.dumps(guidance, indent=2))
     else:
         console.print(
-            f"\n[bold]{task_id}:[/bold] {task['title']}  "
-            f"[yellow]NEEDS DEFINITION[/yellow]"
+            f"\n[bold]{task_id}:[/bold] {task['title']}  [yellow]NEEDS DEFINITION[/yellow]"
         )
         console.print(f"[dim]Lifecycle phase: {phase}[/dim]\n")
 
@@ -3068,7 +3067,7 @@ def _build_guidance_text(phase: str, task_id: str) -> str:
         return (
             f"This task has no context yet. Before defining done_when criteria:\n"
             f"1. Research what this task involves\n"
-            f"2. Add findings: bloon comment {task_id} \"Research: ...\"\n"
+            f'2. Add findings: bloon comment {task_id} "Research: ..."\n'
             f"3. Define criteria: bloon decompose {task_id} "
             f"--define '- criterion 1\\n- criterion 2'"
         )
@@ -3085,21 +3084,27 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
     """Build structured suggested actions for JSON output."""
     actions = []
     if phase == "captured":
-        actions.append({
-            "action": "research",
-            "description": "Investigate what this task involves",
-            "command": f"bloon comment {task_id} \"Research: ...\"",
-        })
-    actions.append({
-        "action": "define",
-        "description": "Set done_when criteria and decompose",
-        "command": f"bloon decompose {task_id} --define '- criterion 1\\n- criterion 2'",
-    })
-    actions.append({
-        "action": "set_done_when",
-        "description": "Set done_when directly (without decomposing)",
-        "command": f"bloon edit {task_id} --done-when '- criterion 1\\n- criterion 2'",
-    })
+        actions.append(
+            {
+                "action": "research",
+                "description": "Investigate what this task involves",
+                "command": f'bloon comment {task_id} "Research: ..."',
+            }
+        )
+    actions.append(
+        {
+            "action": "define",
+            "description": "Set done_when criteria and decompose",
+            "command": f"bloon decompose {task_id} --define '- criterion 1\\n- criterion 2'",
+        }
+    )
+    actions.append(
+        {
+            "action": "set_done_when",
+            "description": "Set done_when directly (without decomposing)",
+            "command": f"bloon edit {task_id} --done-when '- criterion 1\\n- criterion 2'",
+        }
+    )
     return actions
 
 
@@ -3107,12 +3112,17 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 @click.argument("task_id", type=TASK_ID)
 @click.option("--execute", is_flag=True, help="Create subtasks (default: preview)")
 @click.option(
-    "--refresh", is_flag=True,
+    "--refresh",
+    is_flag=True,
     help="Regenerate: delete pending subtasks, preserve completed",
 )
 @click.option(
-    "--define", "define_criteria", default=None, type=str,
-    callback=file_reference_callback, is_eager=False,
+    "--define",
+    "define_criteria",
+    default=None,
+    type=str,
+    callback=file_reference_callback,
+    is_eager=False,
     help="Set done_when criteria then decompose (use @path to read from file)",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -3178,10 +3188,14 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
     items = parse_done_when(done_when)
     if not items:
         if json_output:
-            click.echo(json.dumps({
-                "error": "Could not parse any items from done_when",
-                "done_when": done_when,
-            }))
+            click.echo(
+                json.dumps(
+                    {
+                        "error": "Could not parse any items from done_when",
+                        "done_when": done_when,
+                    }
+                )
+            )
         else:
             console.print("[red]Could not parse any items from done_when[/red]")
             console.print(f"[dim]Raw text: {done_when}[/dim]")
@@ -3212,14 +3226,16 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
     if refresh and pending:
         if not execute:
             if json_output:
-                click.echo(json.dumps({
-                    "error": "--refresh requires --execute",
-                    "hint": "bloon decompose {task_id} --refresh --execute",
-                }))
-            else:
-                console.print(
-                    "[red]--refresh requires --execute to take effect[/red]"
+                click.echo(
+                    json.dumps(
+                        {
+                            "error": "--refresh requires --execute",
+                            "hint": "bloon decompose {task_id} --refresh --execute",
+                        }
+                    )
                 )
+            else:
+                console.print("[red]--refresh requires --execute to take effect[/red]")
             sys.exit(1)
 
     # Build output
@@ -3275,9 +3291,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         closing_subtasks = get_closing_subtasks()
         # Only check completed subtasks for dedup (pending were deleted during refresh)
         surviving = completed if refresh else (completed + pending)
-        existing_titles = {s["title"] for s in surviving} | {
-            item["title"] for item in items
-        }
+        existing_titles = {s["title"] for s in surviving} | {item["title"] for item in items}
         for closing in closing_subtasks:
             title = closing["title"]
             # Skip if a subtask with matching prefix already exists.
@@ -3309,43 +3323,33 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
 
     # Human-readable output
     mode_label = "[green]CREATED[/green]" if execute else "[yellow]PREVIEW[/yellow]"
-    console.print(
-        f"\n[bold]{task_id}:[/bold] {task['title']}  {mode_label}"
-    )
+    console.print(f"\n[bold]{task_id}:[/bold] {task['title']}  {mode_label}")
 
     if completed:
-        console.print(
-            f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]"
-        )
+        console.print(f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]")
     if refresh and pending:
-        console.print(
-            f"[dim]  {len(pending)} pending subtask(s) removed[/dim]"
-        )
+        console.print(f"[dim]  {len(pending)} pending subtask(s) removed[/dim]")
 
     console.print()
     for i, item in enumerate(items):
         icon = clarity_icons.get(item["clarity"], " ")
         clarity_color = {
-            "clear": "green", "vague": "yellow", "mixed": "blue",
+            "clear": "green",
+            "vague": "yellow",
+            "mixed": "blue",
         }.get(item["clarity"], "white")
 
         prefix = ""
         if execute:
             prefix = f"[green]{output['created'][i]}[/green] "
 
-        console.print(
-            f"  [{clarity_color}]{icon}[/{clarity_color}] "
-            f"{prefix}{item['title']}"
-        )
+        console.print(f"  [{clarity_color}]{icon}[/{clarity_color}] {prefix}{item['title']}")
         if item.get("description"):
             for desc_line in item["description"].split("\n"):
                 console.print(f"      [dim]{desc_line}[/dim]")
 
     if not execute:
-        console.print(
-            f"\n[dim]Run with --execute to create {len(items)} "
-            f"subtask(s)[/dim]"
-        )
+        console.print(f"\n[dim]Run with --execute to create {len(items)} subtask(s)[/dim]")
 
     console.print()
 
@@ -3407,7 +3411,7 @@ def link(source_id, link_type, target_id):
             console.print(
                 f"[dim]Tip: 'bloon block {target_id} --by"
                 f" {source_id}' also works and supports"
-                " non-task blockers (e.g. --by \"PR review\").[/dim]"
+                ' non-task blockers (e.g. --by "PR review").[/dim]'
             )
     except Exception as e:
         if "UNIQUE constraint failed" in str(e):
@@ -3681,8 +3685,7 @@ def audit(project_arg, project, json_output):
 
             if stale:
                 console.print(
-                    f"[bold]Stale tasks - exceeded priority threshold"
-                    f" ({len(stale)}):[/bold]"
+                    f"[bold]Stale tasks - exceeded priority threshold ({len(stale)}):[/bold]"
                 )
                 for i in stale[:5]:
                     console.print(f"  {i['id']}: {i['title'][:50]}")
@@ -3956,6 +3959,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
 
     # JSON output
     if json_output:
+
         def build_json_tree(task, current_depth=0):
             """Recursively build JSON tree structure."""
             refs = task_refs.get(task["id"], [])
@@ -3969,16 +3973,14 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
                 "refs": [{"type": r["ref_type"], "value": r["ref_value"]} for r in refs],
                 "done_when": task.get("done_when"),
                 "expectations": expectations,
-                "children": []
+                "children": [],
             }
 
             # Add children (respect depth limit)
             if depth is None or current_depth < depth:
                 if task["id"] in children_map:
                     for child in children_map[task["id"]]:
-                        task_json["children"].append(
-                            build_json_tree(child, current_depth + 1)
-                        )
+                        task_json["children"].append(build_json_tree(child, current_depth + 1))
 
             return task_json
 
@@ -3993,6 +3995,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
     wt_focus_info = {}
     try:
         from bloon.cli.status import get_worktree_focus_info
+
         wt_focus_info = get_worktree_focus_info(conn)
     except Exception:
         pass  # Fail silently if worktree detection fails
@@ -4325,14 +4328,25 @@ def context(task_id, json_output, markdown_output):
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
 @click.option("--description", "--desc", help="Task description (for --create)")
 @click.option(
-    "--note", hidden=True, expose_value=False,
-    callback=_note_not_an_option, is_eager=True,
+    "--note",
+    hidden=True,
+    expose_value=False,
+    callback=_note_not_an_option,
+    is_eager=True,
 )
 @click.option("--force", is_flag=True, help="Create even if shadow already exists")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def shadow(
-    external_id, create, focus, quiet, project, prefix, title,
-    description, force, json_output,
+    external_id,
+    create,
+    focus,
+    quiet,
+    project,
+    prefix,
+    title,
+    description,
+    force,
+    json_output,
 ):
     """Find or create a shadow task for an external issue.
 
@@ -4491,9 +4505,7 @@ def shadow(
             console.print(f"[red]Error: Timeout fetching Linear issue {linear_id}[/red]")
             sys.exit(1)
         except FileNotFoundError:
-            console.print(
-                "[red]Error: linearis CLI not found. Install it or provide --title[/red]"
-            )
+            console.print("[red]Error: linearis CLI not found. Install it or provide --title[/red]")
             sys.exit(1)
         except json.JSONDecodeError:
             console.print(f"[red]Error: Could not parse Linear response for {linear_id}[/red]")
@@ -4556,9 +4568,13 @@ def shadow(
 
 @main.command()
 @click.option("-p", "--project", help="Project to sync (auto-detected from cwd if not provided)")
-@click.option("--status", "status_opt", default="in_progress",
-              type=click.Choice(["in_progress", "todo", "all"], case_sensitive=False),
-              help="Filter external issues by status")
+@click.option(
+    "--status",
+    "status_opt",
+    default="in_progress",
+    type=click.Choice(["in_progress", "todo", "all"], case_sensitive=False),
+    help="Filter external issues by status",
+)
 @click.option("--create", is_flag=True, help="Auto-create shadows for unshadowed issues")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def sync(project, status_opt, create, json_output):
@@ -4626,8 +4642,7 @@ def sync(project, status_opt, create, json_output):
 
         if unshadowed_result.success:
             result["unshadowed"] = [
-                {"id": i.id, "title": i.title, "status": i.status}
-                for i in unshadowed_result.issues
+                {"id": i.id, "title": i.title, "status": i.status} for i in unshadowed_result.issues
             ]
         else:
             result["unshadowed_error"] = {

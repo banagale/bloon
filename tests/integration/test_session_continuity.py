@@ -5,7 +5,6 @@ Tests session start/end hooks and interrupted session detection.
 """
 
 
-
 class TestSessionLifecycle:
     """Test complete session lifecycle via hooks."""
 
@@ -108,12 +107,11 @@ class TestInterruptedSessionDetection:
         integration_env.conn.commit()
 
         # Run session check via CLI
-        exit_code, stdout, stderr = integration_env.run_bloon(
-            "session", "check", "--json"
-        )
+        exit_code, stdout, stderr = integration_env.run_bloon("session", "check", "--json")
 
         assert exit_code == 0
         import json
+
         data = json.loads(stdout)
         assert data["interrupted"] is True
         assert len(data["sessions"]) >= 1
@@ -148,9 +146,9 @@ class TestInterruptedSessionDetection:
         )
 
         # Output should mention interrupted session
-        assert "INTERRUPTED" in stdout or "interrupted" in stdout.lower(), \
+        assert "INTERRUPTED" in stdout or "interrupted" in stdout.lower(), (
             f"Should warn about interrupted session. Got: {stdout}"
-
+        )
 
     def test_no_interrupted_warning_when_task_done(self, integration_env):
         """
@@ -195,12 +193,14 @@ class TestInterruptedSessionDetection:
         assert exit_code == 0, f"Hook failed: {stderr}"
 
         # Should NOT contain interrupted session warning
-        assert "INTERRUPTED" not in stdout, \
+        assert "INTERRUPTED" not in stdout, (
             f"Should not warn about interrupted session for done task. Got: {stdout}"
+        )
 
         # The .claude/current-task file should have been cleared
-        assert integration_env.read_current_task() is None, \
+        assert integration_env.read_current_task() is None, (
             "Stale current-task file should be removed when task is done"
+        )
 
     def test_interrupted_warning_still_shows_for_open_task(self, integration_env):
         """
@@ -238,12 +238,14 @@ class TestInterruptedSessionDetection:
         assert exit_code == 0, f"Hook failed: {stderr}"
 
         # SHOULD still contain interrupted session warning
-        assert "INTERRUPTED" in stdout, \
+        assert "INTERRUPTED" in stdout, (
             f"Should warn about interrupted session for open task. Got: {stdout}"
+        )
 
         # current-task should still exist
-        assert integration_env.read_current_task() == task_id, \
+        assert integration_env.read_current_task() == task_id, (
             "current-task should persist for open tasks"
+        )
 
 
 class TestSessionMetrics:
@@ -261,9 +263,13 @@ class TestSessionMetrics:
 
         # Update via CLI
         exit_code, stdout, stderr = integration_env.run_bloon(
-            "session", "update", session_id,
-            "--context-pct", "65.5",
-            "--cost", "0.42",
+            "session",
+            "update",
+            session_id,
+            "--context-pct",
+            "65.5",
+            "--cost",
+            "0.42",
         )
 
         assert exit_code == 0

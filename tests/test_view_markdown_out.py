@@ -167,9 +167,7 @@ def test_optional_metadata_appears_when_present():
                 AncestorView(id="md-9", title="Parent task"),
             ),
             refs=(
-                RefView(
-                    ref_type="github", ref_value="o/r#12", label="Upstream", description=None
-                ),
+                RefView(ref_type="github", ref_value="o/r#12", label="Upstream", description=None),
             ),
         )
     )
@@ -395,9 +393,7 @@ def test_primary_attachment_without_a_loader_reports_unavailable_content():
 
 def test_other_attachments_are_listed_and_the_primary_is_not_repeated():
     primary = _attachment("brief.md", mime="text/markdown", size=42, label="primary")
-    other = _attachment(
-        "log.txt", mime="text/plain", size=9, label="notes", file_hash="f" * 64
-    )
+    other = _attachment("log.txt", mime="text/plain", size=9, label="notes", file_hash="f" * 64)
     tv = _task(attachments=(primary, other), primary_attachment=primary)
     document = render_task_markdown(tv, load_content=lambda a: b"content")
 

@@ -36,13 +36,19 @@ class _ZstandardModule(Protocol):
     def ZstdCompressor(self, level: int = 3) -> _ZstdCompressor: ...
     def ZstdDecompressor(self) -> _ZstdDecompressor: ...
 
+
 # =============================================================================
 # Event type constants for unified task_activity table
 # =============================================================================
 
 # State events (system-generated)
 STATE_EVENT_TYPES = {
-    "created", "closed", "reopened", "status_changed", "priority_changed", "assigned"
+    "created",
+    "closed",
+    "reopened",
+    "status_changed",
+    "priority_changed",
+    "assigned",
 }
 
 # Work events (session-linked) - "note" is a work-log annotation, not task description
@@ -50,8 +56,13 @@ WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
 
 # Annotation events
 ANNOTATION_EVENT_TYPES = {
-    "comment_added", "comment_edited", "comment_deleted",
-    "link_added", "link_removed", "ref_added", "attachment_added"
+    "comment_added",
+    "comment_edited",
+    "comment_deleted",
+    "link_added",
+    "link_removed",
+    "ref_added",
+    "attachment_added",
 }
 
 # All known event types
@@ -585,12 +596,8 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_task ON sessions(task_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_ended ON sessions(ended_at)")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id)"
-        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_task ON task_work_log(task_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_work_log_session ON task_work_log(session_id)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_work_log_event_type ON task_work_log(event_type)"
         )
@@ -648,9 +655,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 session_id TEXT
             )
         """)
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id)"
-        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id)")
         conn.execute("UPDATE schema_version SET version = 15")
 
     # Migration to v16: rename notes column to description
@@ -663,9 +668,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         with conn:
             cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
             if "notes" in cols and "description" not in cols:
-                conn.execute(
-                    "ALTER TABLE tasks RENAME COLUMN notes TO description"
-                )
+                conn.execute("ALTER TABLE tasks RENAME COLUMN notes TO description")
             conn.execute("UPDATE schema_version SET version = 16")
 
     # Migration to v17: add worktree_id to work_queue for per-worktree scoping
@@ -673,12 +676,9 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         cursor = conn.execute("PRAGMA table_info(work_queue)")
         columns = {row[1] for row in cursor.fetchall()}
         if "worktree_id" not in columns:
-            conn.execute(
-                "ALTER TABLE work_queue ADD COLUMN worktree_id TEXT"
-            )
+            conn.execute("ALTER TABLE work_queue ADD COLUMN worktree_id TEXT")
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_work_queue_worktree"
-            " ON work_queue(worktree_id)"
+            "CREATE INDEX IF NOT EXISTS idx_work_queue_worktree ON work_queue(worktree_id)"
         )
         conn.execute("UPDATE schema_version SET version = 17")
 
@@ -695,8 +695,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         columns = {row[1] for row in cursor.fetchall()}
         if columns and "compression" not in columns:
             conn.execute(
-                "ALTER TABLE attachments "
-                "ADD COLUMN compression TEXT NOT NULL DEFAULT 'none'"
+                "ALTER TABLE attachments ADD COLUMN compression TEXT NOT NULL DEFAULT 'none'"
             )
         conn.execute("UPDATE schema_version SET version = 19")
 
@@ -712,9 +711,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         columns = {row[1] for row in cursor.fetchall()}
         if "uuid" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN uuid TEXT")
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_uuid ON tasks(uuid)"
-        )
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_uuid ON tasks(uuid)")
         # cloud_dirty is retired. Nothing ever wrote to it: _mark_dirty() had
         # no callers, so push silently skipped closed tasks, pull silently
         # overwrote local edits without logging a conflict, and pull --full
@@ -729,12 +726,8 @@ def migrate_db(conn: sqlite3.Connection) -> None:
     # it would be silently invisible to push. Three rows on this machine reached
     # exactly that state. The probe is a cheap LIMIT 1 that finds nothing on the
     # overwhelmingly common path.
-    if conn.execute(
-        "SELECT 1 FROM tasks WHERE uuid IS NULL OR uuid = '' LIMIT 1"
-    ).fetchone():
-        for row in conn.execute(
-            "SELECT id FROM tasks WHERE uuid IS NULL OR uuid = ''"
-        ).fetchall():
+    if conn.execute("SELECT 1 FROM tasks WHERE uuid IS NULL OR uuid = '' LIMIT 1").fetchone():
+        for row in conn.execute("SELECT id FROM tasks WHERE uuid IS NULL OR uuid = ''").fetchall():
             conn.execute(
                 "UPDATE tasks SET uuid = ? WHERE id = ?",
                 (str(uuid_module.uuid4()), row[0]),
@@ -895,9 +888,7 @@ def migrate_v10_to_v11(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_activity_session_time "
         "ON task_activity(session_id, created_at DESC, id DESC)"
     )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type)"
-    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_type ON task_activity(event_type)")
 
     # 5. Update schema version
     conn.execute("UPDATE schema_version SET version = 11")
@@ -1080,6 +1071,7 @@ def get_recent_activity(
 
 # Task CRUD operations
 
+
 def _insert_task_row(
     conn: sqlite3.Connection,
     id: str,
@@ -1121,9 +1113,27 @@ def _insert_task_row(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            id, task_uuid, title, project, status, priority, due, defer, owner, tags,
-            blocked_by, parent_id, description, done_when, session_id, session_source,
-            created_in_session, expectations_json, now, now, started_at,
+            id,
+            task_uuid,
+            title,
+            project,
+            status,
+            priority,
+            due,
+            defer,
+            owner,
+            tags,
+            blocked_by,
+            parent_id,
+            description,
+            done_when,
+            session_id,
+            session_source,
+            created_in_session,
+            expectations_json,
+            now,
+            now,
+            started_at,
         ),
     )
 
@@ -1224,10 +1234,24 @@ def get_task(conn: sqlite3.Connection, id: str) -> dict | None:
 
 
 UPDATABLE_COLUMNS = {
-    "title", "status", "priority", "due", "defer", "owner", "tags",
-    "blocked_by", "parent_id", "description", "done_when", "session_id",
-    "session_source", "state_reason", "expectations", "completed_at",
-    "started_at", "updated_at",
+    "title",
+    "status",
+    "priority",
+    "due",
+    "defer",
+    "owner",
+    "tags",
+    "blocked_by",
+    "parent_id",
+    "description",
+    "done_when",
+    "session_id",
+    "session_source",
+    "state_reason",
+    "expectations",
+    "completed_at",
+    "started_at",
+    "updated_at",
 }
 
 
@@ -1331,9 +1355,7 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
 
 def _cloud_delete_journal_available(conn: sqlite3.Connection) -> bool:
     """Whether this database already has a compatible Valt delete journal."""
-    columns = {
-        row[1] for row in conn.execute("PRAGMA table_info(cloud_deletes)")
-    }
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(cloud_deletes)")}
     if not columns:
         return False
     if "task_uuid" not in columns:
@@ -1753,9 +1775,7 @@ def get_subtask_progress(
         if subtask["status"] == "done":
             done += 1
         # Recursively count nested subtasks (passing visited set and cache)
-        nested_done, nested_total = get_subtask_progress(
-            conn, subtask["id"], _visited, _cache
-        )
+        nested_done, nested_total = get_subtask_progress(conn, subtask["id"], _visited, _cache)
         done += nested_done
         total += nested_total
 
@@ -1765,6 +1785,7 @@ def get_subtask_progress(
 
 
 # Reference CRUD operations
+
 
 def add_ref(
     conn: sqlite3.Connection,
@@ -1844,6 +1865,7 @@ def search_by_ref(
 
 
 # Project CRUD operations
+
 
 def create_project(
     conn: sqlite3.Connection,
@@ -1979,10 +2001,7 @@ def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
 def _is_task_id_conflict(exc: sqlite3.IntegrityError) -> bool:
     """Return True when a task insert failed because tasks.id collided."""
     primary_key_code = getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", None)
-    if (
-        primary_key_code is not None
-        and getattr(exc, "sqlite_errorcode", None) == primary_key_code
-    ):
+    if primary_key_code is not None and getattr(exc, "sqlite_errorcode", None) == primary_key_code:
         return True
 
     # Fallback for synthetic test failures and older sqlite3 behavior.
@@ -2144,7 +2163,7 @@ def rename_project(
         # Parse the sequence number from the old ID
         if old_id.startswith(f"{old_prefix}-"):
             try:
-                seq = int(old_id[len(old_prefix) + 1:])
+                seq = int(old_id[len(old_prefix) + 1 :])
                 new_id = f"{new_prefix}-{seq}"
                 id_mapping.append((old_id, new_id))
             except ValueError:
@@ -2169,9 +2188,7 @@ def rename_project(
     for old_id, new_id in id_mapping:
         cursor = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,))
         if cursor.fetchone():
-            raise ValueError(
-                f"Cannot rename: new ID '{new_id}' would collide with existing task"
-            )
+            raise ValueError(f"Cannot rename: new ID '{new_id}' would collide with existing task")
 
     # Store prior FK state and disable for migration
     fk_state = conn.execute("PRAGMA foreign_keys").fetchone()[0]
@@ -2219,9 +2236,7 @@ def rename_project(
         # Mapping-driven audit: scan _TASK_ID_COLUMNS for remaining old-prefix IDs
         leftovers = _audit_old_prefix_refs(conn, old_prefix)
         if leftovers:
-            detail = "; ".join(
-                f"{table}.{col}: {count}" for table, col, count in leftovers
-            )
+            detail = "; ".join(f"{table}.{col}: {count}" for table, col, count in leftovers)
             raise ValueError(
                 f"Rename incomplete: old prefix '{old_prefix}-' still found in: {detail}"
             )
@@ -2273,9 +2288,7 @@ def _quote_ident(ident: str) -> str:
     return f'"{ident.replace(chr(34), chr(34) + chr(34))}"'
 
 
-def _audit_old_prefix_refs(
-    conn: sqlite3.Connection, old_prefix: str
-) -> list[tuple[str, str, int]]:
+def _audit_old_prefix_refs(conn: sqlite3.Connection, old_prefix: str) -> list[tuple[str, str, int]]:
     """Scan all mapping-registered task-ID columns for leftover old-prefix refs.
 
     Returns list of (table, column, count) for any remaining matches.
@@ -2288,9 +2301,7 @@ def _audit_old_prefix_refs(
     # Get existing tables
     existing = {
         row[0]
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     }
 
     for table, columns in _TASK_ID_COLUMNS.items():
@@ -2472,9 +2483,7 @@ def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: 
     conn.commit()
 
 
-def _rewrite_freetext_task_id_refs(
-    conn: sqlite3.Connection, old_id: str, new_id: str
-) -> int:
+def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> int:
     """Rewrite exact friendly-id tokens in free text, returning rows changed.
 
     Covers task descriptions, done_when, and comment bodies. Matching is
@@ -2502,9 +2511,7 @@ def _rewrite_freetext_task_id_refs(
                 continue
             new_val = token.sub(new_id, val)
             if new_val != val:
-                conn.execute(
-                    f"UPDATE tasks SET {q_col} = ? WHERE id = ?", (new_val, row["id"])
-                )
+                conn.execute(f"UPDATE tasks SET {q_col} = ? WHERE id = ?", (new_val, row["id"]))
                 changed += 1
 
     rows = conn.execute(
@@ -2516,9 +2523,7 @@ def _rewrite_freetext_task_id_refs(
             continue
         new_val = token.sub(new_id, body)
         if new_val != body:
-            conn.execute(
-                "UPDATE task_comments SET body = ? WHERE id = ?", (new_val, row["id"])
-            )
+            conn.execute("UPDATE task_comments SET body = ? WHERE id = ?", (new_val, row["id"]))
             changed += 1
 
     return changed
@@ -2579,9 +2584,7 @@ def move_task(
     queue = [task_id]
     while queue:
         parent = queue.pop(0)
-        cursor = conn.execute(
-            "SELECT id FROM tasks WHERE parent_id = ?", (parent,)
-        )
+        cursor = conn.execute("SELECT id FROM tasks WHERE parent_id = ?", (parent,))
         children = [row["id"] for row in cursor.fetchall()]
         tasks_to_move.extend(children)
         queue.extend(children)
@@ -2598,10 +2601,7 @@ def move_task(
     # 3. Update each task (parent first maintains order)
     for old_id, new_id in moved:
         update_task_id(conn, old_id, new_id)
-        conn.execute(
-            "UPDATE tasks SET project = ? WHERE id = ?",
-            (new_project, new_id)
-        )
+        conn.execute("UPDATE tasks SET project = ? WHERE id = ?", (new_project, new_id))
 
         # Record alias for redirect
         conn.execute(
@@ -2621,7 +2621,7 @@ def move_task(
         if task and task["parent_id"] in id_mapping:
             conn.execute(
                 "UPDATE tasks SET parent_id = ? WHERE id = ?",
-                (id_mapping[task["parent_id"]], new_id)
+                (id_mapping[task["parent_id"]], new_id),
             )
 
     conn.commit()
@@ -2629,6 +2629,7 @@ def move_task(
 
 
 # Comment CRUD operations
+
 
 def add_comment(conn: sqlite3.Connection, task_id: str, body: str) -> int:
     """Add a comment to a task and emit a comment_added event.
@@ -2695,6 +2696,7 @@ def delete_comment(conn: sqlite3.Connection, comment_id: int) -> bool:
 
 
 # Event CRUD operations (DEPRECATED - use add_activity/get_activity)
+
 
 def add_event(
     conn: sqlite3.Connection,
@@ -2828,10 +2830,15 @@ def add_link(
     link_id = cursor.lastrowid
 
     # Emit event for audit trail
-    add_event(conn, source_id, "link_added", {
-        "link_type": link_type,
-        "target_id": target_id,
-    })
+    add_event(
+        conn,
+        source_id,
+        "link_added",
+        {
+            "link_type": link_type,
+            "target_id": target_id,
+        },
+    )
 
     conn.commit()
     return link_id
@@ -2860,10 +2867,15 @@ def remove_link(
 
     if cursor.rowcount > 0:
         # Emit event for audit trail
-        add_event(conn, source_id, "link_removed", {
-            "link_type": link_type,
-            "target_id": target_id,
-        })
+        add_event(
+            conn,
+            source_id,
+            "link_removed",
+            {
+                "link_type": link_type,
+                "target_id": target_id,
+            },
+        )
         conn.commit()
         return True
 
@@ -3146,9 +3158,7 @@ def _decompress_attachment_content(
     """Decode attachment content from its stored representation."""
     if compression in (None, "", "none"):
         if expected_size is not None and len(data) != expected_size:
-            raise ValueError(
-                f"Attachment content is {len(data)} bytes; expected {expected_size}"
-            )
+            raise ValueError(f"Attachment content is {len(data)} bytes; expected {expected_size}")
         return data
     if compression == "zstd":
         zstd = _get_zstandard()
@@ -3161,8 +3171,7 @@ def _decompress_attachment_content(
             )
             if len(decoded) != expected_size:
                 raise ValueError(
-                    f"Attachment decompressed to {len(decoded)} bytes; "
-                    f"expected {expected_size}"
+                    f"Attachment decompressed to {len(decoded)} bytes; expected {expected_size}"
                 )
         return decoded
     raise ValueError(f"Unsupported attachment compression: {compression}")
@@ -3794,9 +3803,7 @@ def verify_attachments(
 
     Returns list of missing attachments with their metadata.
     """
-    cursor = conn.execute(
-        "SELECT * FROM attachments WHERE external_path IS NOT NULL"
-    )
+    cursor = conn.execute("SELECT * FROM attachments WHERE external_path IS NOT NULL")
 
     missing = []
     files_dir = get_files_dir(db_path)
@@ -4049,12 +4056,12 @@ def get_total_session_time(
 
 # Valid work log event types (DEPRECATED - use WORK_EVENT_TYPES from unified activity)
 WORK_LOG_EVENT_TYPES = {
-    "started",      # Started working on task
-    "paused",       # Paused work (switching focus)
-    "resumed",      # Resumed after pause
-    "completed",    # Task marked done (maps to 'closed' in unified schema)
-    "checkpoint",   # Progress checkpoint (context getting high)
-    "note",         # General progress note
+    "started",  # Started working on task
+    "paused",  # Paused work (switching focus)
+    "resumed",  # Resumed after pause
+    "completed",  # Task marked done (maps to 'closed' in unified schema)
+    "checkpoint",  # Progress checkpoint (context getting high)
+    "note",  # General progress note
 }
 
 
@@ -4214,9 +4221,7 @@ def queue_add(
     # Reject terminal-state tasks: the queue is "what to work on next", so a
     # completed or archived task never belongs in it.
     if task["status"] in TERMINAL_STATUSES:
-        raise ValueError(
-            f"Task {task_id} is {task['status']} and cannot be added to the queue"
-        )
+        raise ValueError(f"Task {task_id} is {task['status']} and cannot be added to the queue")
 
     # Use BEGIN IMMEDIATE to acquire write lock early, preventing concurrent
     # position races. Combined with busy_timeout, this provides serialized access.
@@ -4250,8 +4255,7 @@ def queue_add(
             conn.execute("UPDATE work_queue SET position = position + 1")
             position = 0
             conn.execute(
-                "INSERT INTO work_queue (task_id, position, worktree_id)"
-                " VALUES (?, ?, ?)",
+                "INSERT INTO work_queue (task_id, position, worktree_id) VALUES (?, ?, ?)",
                 (task_id, position, worktree_id),
             )
         else:
@@ -4633,9 +4637,7 @@ def queue_set(
         if not task:
             raise ValueError(f"Task {tid} not found")
         if project and task["project"] != project:
-            raise ValueError(
-                f"Task {tid} belongs to project {task['project']}, not {project}"
-            )
+            raise ValueError(f"Task {tid} belongs to project {task['project']}, not {project}")
 
     # Check for duplicates
     if len(task_ids) != len(set(task_ids)):
@@ -4683,15 +4685,13 @@ def queue_set(
             position = 0
             for tid in task_ids:
                 conn.execute(
-                    "INSERT INTO work_queue (task_id, position, worktree_id)"
-                    " VALUES (?, ?, ?)",
+                    "INSERT INTO work_queue (task_id, position, worktree_id) VALUES (?, ?, ?)",
                     (tid, position, worktree_id),
                 )
                 position += 1
             for tid, wt_id in other_items:
                 conn.execute(
-                    "INSERT INTO work_queue (task_id, position, worktree_id)"
-                    " VALUES (?, ?, ?)",
+                    "INSERT INTO work_queue (task_id, position, worktree_id) VALUES (?, ?, ?)",
                     (tid, position, wt_id),
                 )
                 position += 1
@@ -4700,8 +4700,7 @@ def queue_set(
             conn.execute("DELETE FROM work_queue")
             for position, tid in enumerate(task_ids):
                 conn.execute(
-                    "INSERT INTO work_queue (task_id, position, worktree_id)"
-                    " VALUES (?, ?, ?)",
+                    "INSERT INTO work_queue (task_id, position, worktree_id) VALUES (?, ?, ?)",
                     (tid, position, worktree_id),
                 )
 

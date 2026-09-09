@@ -42,6 +42,7 @@ def normalize_datetime(dt_str: str | None) -> str | None:
         return dt_str.replace(" ", "T", 1)
     return dt_str
 
+
 # =============================================================================
 # Console instances
 # =============================================================================
@@ -760,6 +761,7 @@ def clear_current_task() -> None:
 # fcntl is POSIX-only; guard for Windows compatibility
 try:
     import fcntl
+
     HAS_FCNTL = True
 except ImportError:
     HAS_FCNTL = False

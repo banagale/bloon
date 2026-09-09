@@ -93,7 +93,7 @@ def open_readonly(db_path: Path | str | None = None) -> sqlite3.Connection:
 
     # as_uri() percent-encodes the characters SQLite would otherwise read as
     # URI syntax, notably '?' and '#'.
-    uri = f"file:{path.as_uri()[len('file://'):]}?mode=ro"
+    uri = f"file:{path.as_uri()[len('file://') :]}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True, isolation_level=None)
     except sqlite3.Error as exc:  # pragma: no cover - defensive

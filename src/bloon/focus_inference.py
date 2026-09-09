@@ -28,9 +28,9 @@ logger = logging.getLogger(__name__)
 # State Transition Types
 # =============================================================================
 
-TRANSITION_ACQUIRED = "acquired"      # None -> bl-XX
-TRANSITION_SHIFTED = "shifted"        # bl-XX -> bl-YY
-TRANSITION_LOST = "lost"              # bl-XX -> None
+TRANSITION_ACQUIRED = "acquired"  # None -> bl-XX
+TRANSITION_SHIFTED = "shifted"  # bl-XX -> bl-YY
+TRANSITION_LOST = "lost"  # bl-XX -> None
 TRANSITION_MAINTAINED = "maintained"  # bl-XX -> bl-XX (no change)
 
 
@@ -149,6 +149,7 @@ def get_time_on_task(task_id: str) -> int:
 # Focus Detection Signals
 # =============================================================================
 
+
 def extract_task_ids_from_text(text: str) -> list[str]:
     """Extract potential task IDs from text.
 
@@ -157,9 +158,9 @@ def extract_task_ids_from_text(text: str) -> list[str]:
     # Normalize dashes
     text = text.replace("–", "-").replace("—", "-")
     # Add missing dashes (bl85 -> bl-85)
-    text = re.sub(r'\b([a-zA-Z]{2,4})([0-9]{1,4})\b', r'\1-\2', text)
+    text = re.sub(r"\b([a-zA-Z]{2,4})([0-9]{1,4})\b", r"\1-\2", text)
 
-    pattern = r'[a-zA-Z]{2,4}-[0-9]{1,4}'
+    pattern = r"[a-zA-Z]{2,4}-[0-9]{1,4}"
     matches = re.findall(pattern, text, re.IGNORECASE)
 
     # Deduplicate while preserving order
@@ -199,22 +200,26 @@ def get_weak_focus_signals(
             parts = Path(filepath).parts
             for part in parts:
                 if part.startswith("bloon"):
-                    signals.append({
-                        "type": "file_path",
-                        "value": "bloon",
-                        "confidence": 0.6,
-                    })
+                    signals.append(
+                        {
+                            "type": "file_path",
+                            "value": "bloon",
+                            "confidence": 0.6,
+                        }
+                    )
 
     # Signal: Recent bloon commands
     if recent_commands:
         for cmd in recent_commands[:5]:
             task_ids = extract_task_ids_from_text(cmd)
             for tid in task_ids:
-                signals.append({
-                    "type": "command_mention",
-                    "value": tid,
-                    "confidence": 0.9,
-                })
+                signals.append(
+                    {
+                        "type": "command_mention",
+                        "value": tid,
+                        "confidence": 0.9,
+                    }
+                )
 
     return signals
 
@@ -222,6 +227,7 @@ def get_weak_focus_signals(
 # =============================================================================
 # Extended Unfocused Detection
 # =============================================================================
+
 
 def check_extended_unfocused(
     unfocused_threshold_minutes: int = 10,

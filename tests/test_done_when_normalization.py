@@ -28,11 +28,7 @@ from bloon.cli.tasks import normalize_done_when
 
 # E1: frontmatter with an agent id.
 E1_BODY = (
-    "- Research drafted\n"
-    "- Impl-agent dispatched\n"
-    "- Tests green\n"
-    "- review-prep run\n"
-    "- PR opened\n"
+    "- Research drafted\n- Impl-agent dispatched\n- Tests green\n- review-prep run\n- PR opened\n"
 )
 E1_INPUT = (
     "---\n"
@@ -41,22 +37,17 @@ E1_INPUT = (
     "date: 2026-01-01\n"
     "task_id: pd-1\n"
     "---\n"
-    "\n"
-    + E1_BODY
+    "\n" + E1_BODY
 )
 
 # E2: frontmatter without an agent id.
-E2_BODY = (
-    "- Lint fix merged\n"
-    "- Docs updated\n"
-)
+E2_BODY = "- Lint fix merged\n- Docs updated\n"
 E2_INPUT = (
     "---\n"
     "session_id: 22222222-2222-2222-2222-222222222222\n"
     "date: 2026-01-02\n"
     "task_id: pd-2\n"
-    "---\n"
-    + E2_BODY
+    "---\n" + E2_BODY
 )
 
 # E3: long body (>20 bullets) to
@@ -69,8 +60,7 @@ E3_INPUT = (
     "date: 2026-01-03\n"
     "task_id: pd-3\n"
     "---\n"
-    "\n"
-    + E3_BODY
+    "\n" + E3_BODY
 )
 
 
@@ -102,28 +92,14 @@ def test_idempotent_on_clean_bullet_input():
 
 def test_crlf_normalizes_before_stripping():
     """Windows-style line endings don't prevent frontmatter stripping."""
-    raw = (
-        "---\r\n"
-        "session_id: s\r\n"
-        "date: 2026-04-21\r\n"
-        "---\r\n"
-        "\r\n"
-        "- Bullet one\r\n"
-        "- Bullet two\r\n"
-    )
+    raw = "---\r\nsession_id: s\r\ndate: 2026-04-21\r\n---\r\n\r\n- Bullet one\r\n- Bullet two\r\n"
     expected = "- Bullet one\n- Bullet two\n"
     assert normalize_done_when(raw) == expected
 
 
 def test_cr_only_normalizes_before_stripping():
     """Old Mac-style (bare CR) line endings also normalize."""
-    raw = (
-        "---\r"
-        "session_id: s\r"
-        "date: 2026-04-21\r"
-        "---\r"
-        "- Bullet\r"
-    )
+    raw = "---\rsession_id: s\rdate: 2026-04-21\r---\r- Bullet\r"
     # Each CR normalizes to LF; the trailing CR becomes a trailing LF
     # which we preserve in the body.
     expected = "- Bullet\n"
@@ -179,51 +155,28 @@ def test_empty_yaml_block_returned_unchanged():
 def test_malformed_yaml_returned_unchanged():
     """Invalid YAML inside the delimiters is treated as 'not our hook's
     output'; we don't strip and we don't raise."""
-    raw = (
-        "---\n"
-        "this is: not: valid: yaml: [unbalanced\n"
-        "---\n"
-        "- Item\n"
-    )
+    raw = "---\nthis is: not: valid: yaml: [unbalanced\n---\n- Item\n"
     assert normalize_done_when(raw) == raw
 
 
 def test_non_hook_keys_not_stripped_in_strict_mode():
     """Default (strict) mode only strips frontmatter whose keys are a
     subset of the hook-known set. Arbitrary YAML is preserved."""
-    raw = (
-        "---\n"
-        "title: My Notes\n"
-        "author: Alice\n"
-        "---\n"
-        "- Item\n"
-    )
+    raw = "---\ntitle: My Notes\nauthor: Alice\n---\n- Item\n"
     assert normalize_done_when(raw) == raw
 
 
 def test_non_hook_keys_stripped_when_broad_true():
     """``broad=True`` opts in to stripping any leading YAML block that
     parses validly within the size cap, regardless of keys."""
-    raw = (
-        "---\n"
-        "title: My Notes\n"
-        "author: Alice\n"
-        "---\n"
-        "- Item\n"
-    )
+    raw = "---\ntitle: My Notes\nauthor: Alice\n---\n- Item\n"
     assert normalize_done_when(raw, broad=True) == "- Item\n"
 
 
 def test_mixed_keys_stripped_in_strict_mode():
     """Hook output may include additional keys in future versions;
     so long as at least one recognized key is present, strip it."""
-    raw = (
-        "---\n"
-        "session_id: s\n"
-        "future_field: whatever\n"
-        "---\n"
-        "- Item\n"
-    )
+    raw = "---\nsession_id: s\nfuture_field: whatever\n---\n- Item\n"
     assert normalize_done_when(raw) == "- Item\n"
 
 
@@ -296,18 +249,28 @@ def test_edit_rejects_prose_done_when_with_precise_error():
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
         # Seed a task with a legitimate bullet-formatted done_when so the
         # test can later confirm the failed edit did NOT overwrite the DB.
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj",
-            "--done-when", "- Seeded bullet\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- Seeded bullet\n",
+            ).exit_code
+            == 0
+        )
 
         result = _invoke(
-            runner, "edit", "pr-1",
-            "--done-when", "This is a single prose sentence describing work.",
+            runner,
+            "edit",
+            "pr-1",
+            "--done-when",
+            "This is a single prose sentence describing work.",
         )
         assert result.exit_code != 0, (
-            "Non-bullet done_when must be rejected at edit time. "
-            f"Output: {result.output!r}"
+            f"Non-bullet done_when must be rejected at edit time. Output: {result.output!r}"
         )
         assert "bullet-formatted" in result.output
         assert "- <criterion>" in result.output
@@ -317,6 +280,7 @@ def test_edit_rejects_prose_done_when_with_precise_error():
         show = _invoke(runner, "show", "pr-1", "--json")
         assert show.exit_code == 0
         import json as _json
+
         stored = _json.loads(show.output)
         assert stored["done_when"] == "- Seeded bullet\n"
 
@@ -329,14 +293,21 @@ def test_edit_rejects_multiline_prose_done_when():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj",
-            "--done-when", "- Seeded bullet\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- Seeded bullet\n",
+            ).exit_code
+            == 0
+        )
 
         prose = (
-            "All tests classified. Adapter void serialization bug fixed. "
-            "External review completed."
+            "All tests classified. Adapter void serialization bug fixed. External review completed."
         )
         result = _invoke(runner, "edit", "pr-1", "--done-when", prose)
         assert result.exit_code != 0
@@ -351,18 +322,33 @@ def test_edit_accepts_bullet_done_when():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj",
-            "--done-when", "- old\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- old\n",
+            ).exit_code
+            == 0
+        )
 
-        assert _invoke(
-            runner, "edit", "pr-1",
-            "--done-when", "- Tests pass\n- Docs updated\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "edit",
+                "pr-1",
+                "--done-when",
+                "- Tests pass\n- Docs updated\n",
+            ).exit_code
+            == 0
+        )
 
         show = _invoke(runner, "show", "pr-1", "--json")
         import json as _json
+
         stored = _json.loads(show.output)
         assert "- Tests pass" in stored["done_when"]
         assert "- Docs updated" in stored["done_when"]
@@ -376,14 +362,29 @@ def test_edit_accepts_numbered_done_when():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj", "--done-when", "- x\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- x\n",
+            ).exit_code
+            == 0
+        )
 
-        assert _invoke(
-            runner, "edit", "pr-1",
-            "--done-when", "1. First step\n2) Second step\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "edit",
+                "pr-1",
+                "--done-when",
+                "1. First step\n2) Second step\n",
+            ).exit_code
+            == 0
+        )
 
 
 def test_edit_accepts_checkbox_bullets():
@@ -394,14 +395,29 @@ def test_edit_accepts_checkbox_bullets():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj", "--done-when", "- x\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- x\n",
+            ).exit_code
+            == 0
+        )
 
-        assert _invoke(
-            runner, "edit", "pr-1",
-            "--done-when", "- [ ] Do a thing\n- [x] Did another thing\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "edit",
+                "pr-1",
+                "--done-when",
+                "- [ ] Do a thing\n- [x] Did another thing\n",
+            ).exit_code
+            == 0
+        )
 
 
 def test_edit_strips_hook_frontmatter_at_save_time():
@@ -412,9 +428,18 @@ def test_edit_strips_hook_frontmatter_at_save_time():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj", "--done-when", "- x\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- x\n",
+            ).exit_code
+            == 0
+        )
 
         contaminated = E1_INPUT
         result = _invoke(runner, "edit", "pr-1", "--done-when", contaminated)
@@ -422,6 +447,7 @@ def test_edit_strips_hook_frontmatter_at_save_time():
 
         show = _invoke(runner, "show", "pr-1", "--json")
         import json as _json
+
         stored = _json.loads(show.output)
         done_when = stored["done_when"]
         assert "---" not in done_when
@@ -439,20 +465,28 @@ def test_edit_rejects_pure_frontmatter_input_as_nonbullet_if_body_present():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj", "--done-when", "- x\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- x\n",
+            ).exit_code
+            == 0
+        )
 
         contaminated_prose = (
-            "---\n"
-            "session_id: s\n"
-            "date: 2026-04-21\n"
-            "---\n"
-            "\n"
-            "This is some prose, not bullets.\n"
+            "---\nsession_id: s\ndate: 2026-04-21\n---\n\nThis is some prose, not bullets.\n"
         )
         result = _invoke(
-            runner, "edit", "pr-1", "--done-when", contaminated_prose,
+            runner,
+            "edit",
+            "pr-1",
+            "--done-when",
+            contaminated_prose,
         )
         assert result.exit_code != 0
         assert "bullet-formatted" in result.output
@@ -472,13 +506,23 @@ def test_decompose_strips_stored_hook_frontmatter():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert _invoke(runner, "project", "add", "proj", "--prefix", "pr").exit_code == 0
-        assert _invoke(
-            runner, "add", "Task", "-p", "proj", "--done-when", "- placeholder\n",
-        ).exit_code == 0
+        assert (
+            _invoke(
+                runner,
+                "add",
+                "Task",
+                "-p",
+                "proj",
+                "--done-when",
+                "- placeholder\n",
+            ).exit_code
+            == 0
+        )
 
         # Simulate a historical DB row: write the contaminated value
         # directly via the DB helper, bypassing the edit-time check.
         from bloon.db import get_connection, update_task
+
         conn = get_connection(str(db_path))
         update_task(conn, "pr-1", done_when=E1_INPUT)
         conn.close()
@@ -486,6 +530,7 @@ def test_decompose_strips_stored_hook_frontmatter():
         result = _invoke(runner, "decompose", "pr-1", "--json")
         assert result.exit_code == 0, result.output
         import json as _json
+
         data = _json.loads(result.output)
         titles = [item["title"] for item in data["items"]]
         # None of the garbage subtasks from the contaminated value.

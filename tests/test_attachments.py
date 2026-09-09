@@ -639,7 +639,9 @@ def test_cli_attach_with_label():
         test_file.write_text("labeled content")
 
         # Attach with label
-        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--label", "My Label"])
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(test_file), "--label", "My Label"]
+        )
         assert result.exit_code == 0
 
         # Verify via attachments command
@@ -896,7 +898,9 @@ def test_cli_export_to_directory():
         # Export to directory
         export_dir = Path(tmpdir) / "exports"
         export_dir.mkdir()
-        result = runner.invoke(main, ["attachment", "export", hash_prefix, str(export_dir), "--task", task_id])
+        result = runner.invoke(
+            main, ["attachment", "export", hash_prefix, str(export_dir), "--task", task_id]
+        )
         assert result.exit_code == 0
 
         # Verify file created with original name
@@ -1017,7 +1021,9 @@ def test_cli_attach_type_override():
         test_file.write_text("some content")
 
         # Attach with explicit type
-        result = runner.invoke(main, ["attachment", "add", task_id, str(test_file), "--type", "text/plain"])
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(test_file), "--type", "text/plain"]
+        )
         assert result.exit_code == 0
 
         # Verify type
@@ -1320,7 +1326,9 @@ def test_cli_attachment_show_task_id_single_attachment():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Single attachment test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Single attachment test", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1346,7 +1354,9 @@ def test_cli_attachment_show_task_id_multiple_attachments_error():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Multi attachment test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Multi attachment test", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1394,7 +1404,9 @@ def test_cli_attach_shorthand():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Attach shorthand test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Attach shorthand test", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -1475,9 +1487,7 @@ def test_attachment_add_primary_first_time_sets_label() -> None:
         file_a = Path(tmpdir) / "spec.md"
         file_a.write_text("canonical spec v1")
 
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_a), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_a), "--primary"])
         assert result.exit_code == 0, result.output
 
         # Verify list shows label = "primary"
@@ -1510,9 +1520,7 @@ def test_attachment_add_primary_demotes_existing_primary() -> None:
         assert result.exit_code == 0, result.output
 
         # Then attach B with --primary -- A should be demoted
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_b), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_b), "--primary"])
         assert result.exit_code == 0, result.output
         assert "Demoted 1 existing primary attachment" in result.output
 
@@ -1596,9 +1604,7 @@ def test_attachment_add_primary_reattach_same_file_updates_label() -> None:
         assert result.exit_code == 0, result.output
 
         # Re-attach SAME file with --primary
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_a), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_a), "--primary"])
         assert result.exit_code == 0, result.output
 
         # One row, label=primary
@@ -1656,9 +1662,7 @@ def test_attachment_add_label_primary_demotes_existing_primary() -> None:
         file_b.write_text("new canonical")
 
         # First primary via --primary.
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_a), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_a), "--primary"])
         assert result.exit_code == 0, result.output
 
         # Replace via --label primary (the legacy form). Must demote A.
@@ -1717,9 +1721,7 @@ def test_attachment_add_primary_dump_loads_new_first() -> None:
         file_b.write_text("NEW-CANONICAL-MARKER fresh content here")
 
         # Attach A as primary; dump should show A first
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_a), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_a), "--primary"])
         assert result.exit_code == 0, result.output
 
         result = runner.invoke(main, ["attachment", "dump", task_id])
@@ -1731,9 +1733,7 @@ def test_attachment_add_primary_dump_loads_new_first() -> None:
         assert new_pos_first_dump == -1
 
         # Attach B with --primary; dump should now show B first, A second (no marker)
-        result = runner.invoke(
-            main, ["attachment", "add", task_id, str(file_b), "--primary"]
-        )
+        result = runner.invoke(main, ["attachment", "add", task_id, str(file_b), "--primary"])
         assert result.exit_code == 0, result.output
 
         result = runner.invoke(main, ["attachment", "dump", task_id])
@@ -1904,9 +1904,7 @@ def test_export_force_does_not_follow_a_preexisting_symlink():
         link = Path(tmpdir) / "link.txt"
         link.symlink_to(secret)
 
-        result = runner.invoke(
-            main, ["attachment", "export", file_hash, str(link), "--force"]
-        )
+        result = runner.invoke(main, ["attachment", "export", file_hash, str(link), "--force"])
         assert result.exit_code == 0, result.output
 
         # The symlink target is untouched; the link entry itself was replaced.

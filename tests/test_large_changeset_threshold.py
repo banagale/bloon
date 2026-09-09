@@ -140,10 +140,7 @@ class TestShouldRunSecondReviewPass:
         ],
     )
     def test_decision_matrix(self, threshold, changeset_lines, expected):
-        assert (
-            should_run_second_review_pass(threshold, changeset_lines)
-            is expected
-        )
+        assert should_run_second_review_pass(threshold, changeset_lines) is expected
 
     def test_opt_out_dominates_large_changeset(self):
         """Threshold=0 means no round 2 even for a multi-thousand-line diff."""
@@ -151,6 +148,4 @@ class TestShouldRunSecondReviewPass:
 
     def test_default_threshold_catches_motivating_size(self):
         """An approximately 1,700-line changeset triggers round 2 by default."""
-        assert should_run_second_review_pass(
-            DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES, 1700
-        ) is True
+        assert should_run_second_review_pass(DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES, 1700) is True

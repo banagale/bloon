@@ -79,19 +79,23 @@ def check_drift(
                 minutes_since_cp = since_checkpoint.total_seconds() / 60
 
                 if minutes_since_cp > max_idle_minutes:
-                    signals.append({
-                        "type": "idle",
-                        "message": f"No checkpoint for {int(minutes_since_cp)} min",
-                        "severity": "warning" if minutes_since_cp > 60 else "info",
-                        "minutes": int(minutes_since_cp),
-                    })
+                    signals.append(
+                        {
+                            "type": "idle",
+                            "message": f"No checkpoint for {int(minutes_since_cp)} min",
+                            "severity": "warning" if minutes_since_cp > 60 else "info",
+                            "minutes": int(minutes_since_cp),
+                        }
+                    )
             elif minutes_elapsed > max_idle_minutes:
-                signals.append({
-                    "type": "idle",
-                    "message": f"Focused for {int(minutes_elapsed)} min, no checkpoints",
-                    "severity": "warning" if minutes_elapsed > 60 else "info",
-                    "minutes": int(minutes_elapsed),
-                })
+                signals.append(
+                    {
+                        "type": "idle",
+                        "message": f"Focused for {int(minutes_elapsed)} min, no checkpoints",
+                        "severity": "warning" if minutes_elapsed > 60 else "info",
+                        "minutes": int(minutes_elapsed),
+                    }
+                )
         except (ValueError, TypeError):
             pass
 
@@ -101,8 +105,7 @@ def check_drift(
     if focus_task_id:
         try:
             result_git = subprocess.run(
-                ["git", "log", "--oneline", "-3",
-                 "--since=60 minutes ago", "--format=%s"],
+                ["git", "log", "--oneline", "-3", "--since=60 minutes ago", "--format=%s"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -114,15 +117,16 @@ def check_drift(
                 if recent_commits:
                     # Check if any recent commits reference the focused task
                     task_mentioned = any(
-                        focus_task_id.lower() in commit.lower()
-                        for commit in recent_commits
+                        focus_task_id.lower() in commit.lower() for commit in recent_commits
                     )
                     if not task_mentioned:
-                        signals.append({
-                            "type": "git_unrelated",
-                            "message": f"Recent commits don't mention {focus_task_id}",
-                            "severity": "info",
-                        })
+                        signals.append(
+                            {
+                                "type": "git_unrelated",
+                                "message": f"Recent commits don't mention {focus_task_id}",
+                                "severity": "info",
+                            }
+                        )
                 # If no commits in the last hour, skip this signal entirely
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
@@ -141,11 +145,13 @@ def check_drift(
                     event_type = activity.get("event_type", "")
                     # Significant activity on other tasks
                     if event_type in ("checkpoint", "started", "completed", "closed"):
-                        signals.append({
-                            "type": "cross_task",
-                            "message": f"Activity on {activity['task_id']} ({event_type})",
-                            "severity": "info",  # Downgraded from warning
-                        })
+                        signals.append(
+                            {
+                                "type": "cross_task",
+                                "message": f"Activity on {activity['task_id']} ({event_type})",
+                                "severity": "info",  # Downgraded from warning
+                            }
+                        )
                         break  # One signal is enough
         except Exception as e:
             logger.debug(f"Error checking recent activity: {e}")

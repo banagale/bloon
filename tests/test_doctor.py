@@ -59,9 +59,7 @@ def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch) -> None:
     runner = _isolated_runner(home, db_path)
 
     # Pretend the source dir is in a primary checkout.
-    monkeypatch.setattr(
-        doctor_mod, "_detect_worktree", lambda p: (False, None, p / ".git")
-    )
+    monkeypatch.setattr(doctor_mod, "_detect_worktree", lambda p: (False, None, p / ".git"))
 
     # Run from a directory with no project-config.yaml.
     workdir = tmp_path / "work"
@@ -438,7 +436,9 @@ def test_doctor_missing_db_warns_without_creating_file(tmp_path, monkeypatch) ->
 
 def test_run_multi_check_converts_bad_items_to_failed_result() -> None:
     results = doctor_mod._run_multi_check(
-        "ai_tools", "ai_tools", lambda: [object()]  # type: ignore[list-item]
+        "ai_tools",
+        "ai_tools",
+        lambda: [object()],  # type: ignore[list-item]
     )
     assert len(results) == 1
     assert results[0].status == "failed"
@@ -447,12 +447,8 @@ def test_run_multi_check_converts_bad_items_to_failed_result() -> None:
 
 
 def test_run_multi_check_passes_through_valid_items() -> None:
-    valid = doctor_mod.CheckResult(
-        section="ai_tools", name="claude_code", status="ok", detail="x"
-    )
-    results = doctor_mod._run_multi_check(
-        "ai_tools", "ai_tools", lambda: [valid]
-    )
+    valid = doctor_mod.CheckResult(section="ai_tools", name="claude_code", status="ok", detail="x")
+    results = doctor_mod._run_multi_check("ai_tools", "ai_tools", lambda: [valid])
     assert results == [valid]
 
 

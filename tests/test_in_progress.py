@@ -100,8 +100,7 @@ class TestStatusChangedActivity:
 
         activity = get_activity(conn, "te-1", event_types=["status_changed"])
         assert len(activity) == 4
-        transitions = [(a["metadata"]["from"], a["metadata"]["to"])
-                       for a in reversed(activity)]
+        transitions = [(a["metadata"]["from"], a["metadata"]["to"]) for a in reversed(activity)]
         assert transitions == [
             ("open", "in_progress"),
             ("in_progress", "open"),

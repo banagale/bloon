@@ -87,7 +87,7 @@ def project_add(name, prefix, force):
             console.print("No new project registration needed.")
             console.print()
             console.print(
-                f"  To add tasks:  [cyan]bloon add \"Task title\"[/cyan]"
+                f'  To add tasks:  [cyan]bloon add "Task title"[/cyan]'
                 f"  (auto-routes to {routed_project})"
             )
             console.print("  To list tasks: [cyan]bloon list[/cyan]")
@@ -102,9 +102,7 @@ def project_add(name, prefix, force):
                     f"[yellow]Warning: project-config.yaml repo '[cyan]{repo}[/cyan][yellow]' "
                     f"matches existing bloon project.[/yellow]"
                 )
-                console.print(
-                    f"Did you mean to route tasks there instead of creating '{name}'?"
-                )
+                console.print(f"Did you mean to route tasks there instead of creating '{name}'?")
                 console.print()
                 console.print(
                     f"  To route to existing project: add [cyan]task.project: {repo}[/cyan] "
@@ -184,8 +182,7 @@ def project_add(name, prefix, force):
             console.print(f"  Path: {existing_path}")
         else:
             console.print(
-                f"  [dim](no path set - use "
-                f"'bloon project set-path {existing_proj} <path>')[/dim]"
+                f"  [dim](no path set - use 'bloon project set-path {existing_proj} <path>')[/dim]"
             )
         sys.exit(1)
 
@@ -263,7 +260,7 @@ def project_list(json_output):
             path = proj.get("path") or ""
             # Shorten home directory for display
             if path.startswith(str(Path.home())):
-                path = "~" + path[len(str(Path.home())):]
+                path = "~" + path[len(str(Path.home())) :]
             row.append(path)
 
         table.add_row(*row)
@@ -508,12 +505,8 @@ def project_delete(name, force, yes):
     task_count = count_tasks_for_project(conn, name)
 
     if task_count > 0 and not force:
-        console.print(
-            f"[yellow]Project '{name}' has {task_count} task(s).[/yellow]"
-        )
-        console.print(
-            "Use [cyan]--force[/cyan] to delete anyway (tasks will be orphaned)."
-        )
+        console.print(f"[yellow]Project '{name}' has {task_count} task(s).[/yellow]")
+        console.print("Use [cyan]--force[/cyan] to delete anyway (tasks will be orphaned).")
         sys.exit(1)
 
     # Confirm deletion
@@ -595,9 +588,13 @@ def project_rename(old_name, new_name, prefix, force, json_output):
             for p in list_projects(conn):
                 if p["prefix"] == prefix:
                     if json_output:
-                        click.echo(json.dumps({
-                            "error": f"Prefix '{prefix}' already used by project '{p['name']}'"
-                        }))
+                        click.echo(
+                            json.dumps(
+                                {
+                                    "error": f"Prefix '{prefix}' already used by project '{p['name']}'"
+                                }
+                            )
+                        )
                     else:
                         console.print(
                             f"[red]Prefix '{prefix}' already used by project '{p['name']}'[/red]"
@@ -642,12 +639,8 @@ def project_rename(old_name, new_name, prefix, force, json_output):
             }
             click.echo(json.dumps(result, indent=2))
         else:
-            console.print(
-                f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]"
-            )
-            console.print(
-                f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]"
-            )
+            console.print(f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
+            console.print(f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
             if id_mapping:
                 console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
                 # Show first few mappings

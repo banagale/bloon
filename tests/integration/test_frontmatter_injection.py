@@ -7,7 +7,6 @@ context, where the JSON input may not include session_id.
 """
 
 
-
 class TestSubagentFrontmatterInjection:
     """Test frontmatter injection when running in Task subagent context."""
 
@@ -82,8 +81,7 @@ class TestSubagentFrontmatterInjection:
         # Check for agent_id in frontmatter
         content = file_path.read_text()
         assert f"agent_id: {agent_id}" in content, (
-            f"agent_id should be included when CLAUDE_AGENT_ID is set. "
-            f"Content:\n{content}"
+            f"agent_id should be included when CLAUDE_AGENT_ID is set. Content:\n{content}"
         )
 
     def test_both_session_id_and_agent_id_included(self, integration_env):
@@ -118,12 +116,8 @@ class TestSubagentFrontmatterInjection:
         content = file_path.read_text()
         expected_session_id = integration_env.env["CLAUDE_SESSION_ID"]
 
-        assert f"session_id: {expected_session_id}" in content, (
-            "session_id should be from env var"
-        )
-        assert f"agent_id: {agent_id}" in content, (
-            "agent_id should be from env var"
-        )
+        assert f"session_id: {expected_session_id}" in content, "session_id should be from env var"
+        assert f"agent_id: {agent_id}" in content, "agent_id should be from env var"
 
     def test_input_session_id_takes_precedence(self, integration_env):
         """
@@ -176,14 +170,14 @@ class TestSubagentFrontmatterInjection:
         }
 
         exit_code, _, _ = integration_env.run_hook(
-            "bloon-frontmatter-inject.sh", hook_input,
+            "bloon-frontmatter-inject.sh",
+            hook_input,
         )
         assert exit_code == 0
 
         content = file_path.read_text()
         assert content == "- Bullet one\n- Bullet two\n", (
-            "Hook must not prepend frontmatter to done-when staging files; "
-            f"content was:\n{content}"
+            f"Hook must not prepend frontmatter to done-when staging files; content was:\n{content}"
         )
 
     def test_default_exclude_skips_done_when_underscore_variant(self, integration_env):
@@ -270,9 +264,9 @@ class TestSubagentFrontmatterInjection:
         assert "session_id:" in content, "session_id field should exist"
         # Either empty or has the placeholder - both are acceptable
         # The key is that it should NOT have a valid UUID when none was provided
-        assert integration_env.env.get("CLAUDE_SESSION_ID", "") not in content or \
-               "(document created outside active session)" in content or \
-               "session_id: \n" in content or \
-               "session_id:\n" in content, (
-            "When no session info available, should use placeholder or be empty"
-        )
+        assert (
+            integration_env.env.get("CLAUDE_SESSION_ID", "") not in content
+            or "(document created outside active session)" in content
+            or "session_id: \n" in content
+            or "session_id:\n" in content
+        ), "When no session info available, should use placeholder or be empty"

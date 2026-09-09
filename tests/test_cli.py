@@ -110,8 +110,16 @@ def test_add_with_note():
 
         result = runner.invoke(
             main,
-            ["add", "Task with note", "-p", "test", "--prefix", "te",
-             "--note", "Some important context"],
+            [
+                "add",
+                "Task with note",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--note",
+                "Some important context",
+            ],
         )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
@@ -137,8 +145,7 @@ def test_add_with_note_json():
 
         result = runner.invoke(
             main,
-            ["add", "Task with note", "-p", "test",
-             "--note", "Context for AI", "--json"],
+            ["add", "Task with note", "-p", "test", "--note", "Context for AI", "--json"],
         )
         assert result.exit_code == 0
         data = json.loads(result.output)
@@ -223,15 +230,27 @@ def test_add_with_options():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, [
-            "add", "Complex task", "-p", "admin",
-            "--prefix", "ad",  # Matches default: first 2 chars
-            "--due", "2026-01-15",
-            "--priority", "0",
-            "--tags", "deadline,finance",
-            "--owner", "alex",
-            "--description", "Important task",
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Complex task",
+                "-p",
+                "admin",
+                "--prefix",
+                "ad",  # Matches default: first 2 chars
+                "--due",
+                "2026-01-15",
+                "--priority",
+                "0",
+                "--tags",
+                "deadline,finance",
+                "--owner",
+                "alex",
+                "--description",
+                "Important task",
+            ],
+        )
         assert result.exit_code == 0
         # Prefix should be "ad" as specified (matches default generation)
         assert "Created ad-1:" in result.output
@@ -401,7 +420,9 @@ def test_subtasks():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create parent
-        result = runner.invoke(main, ["add", "Parent task", "-p", "test", "--prefix", "te", "--tags", "epic"])
+        result = runner.invoke(
+            main, ["add", "Parent task", "-p", "test", "--prefix", "te", "--tags", "epic"]
+        )
         assert result.exit_code == 0
         parent_id = _extract_task_id(result.output)
 
@@ -475,11 +496,19 @@ def test_search_by_ref():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with a ref
-        result = runner.invoke(main, [
-            "add", "Linear Issue Task", "-p", "test",
-            "--prefix", "te",
-            "--ref", "linear:PROJ-9008"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Linear Issue Task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--ref",
+                "linear:PROJ-9008",
+            ],
+        )
         assert result.exit_code == 0
         _extract_task_id(result.output)
 
@@ -512,11 +541,19 @@ def test_search_by_ref_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with ref
-        result = runner.invoke(main, [
-            "add", "JSON Ref Task", "-p", "test",
-            "--prefix", "te",
-            "--ref", "github:example/bloon#42"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "JSON Ref Task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--ref",
+                "github:example/bloon#42",
+            ],
+        )
         assert result.exit_code == 0
 
         # Search by ref with JSON output
@@ -537,11 +574,19 @@ def test_search_by_ref_quiet():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with ref
-        result = runner.invoke(main, [
-            "add", "Quiet Ref Task", "-p", "test",
-            "--prefix", "te",
-            "--ref", "url:https://docs.example.com"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Quiet Ref Task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--ref",
+                "url:https://docs.example.com",
+            ],
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -561,18 +606,34 @@ def test_search_by_ref_with_project_filter():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks in different projects with same ref type
-        result = runner.invoke(main, [
-            "add", "Project A Task", "-p", "projecta",
-            "--prefix", "pa",
-            "--ref", "linear:PROJ-100"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Project A Task",
+                "-p",
+                "projecta",
+                "--prefix",
+                "pa",
+                "--ref",
+                "linear:PROJ-100",
+            ],
+        )
         assert result.exit_code == 0
 
-        result = runner.invoke(main, [
-            "add", "Project B Task", "-p", "projectb",
-            "--prefix", "pb",
-            "--ref", "linear:PROJ-200"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Project B Task",
+                "-p",
+                "projectb",
+                "--prefix",
+                "pb",
+                "--ref",
+                "linear:PROJ-200",
+            ],
+        )
         assert result.exit_code == 0
 
         # Search with project filter
@@ -590,10 +651,7 @@ def test_search_by_ref_no_match():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a task without the ref we'll search for
-        result = runner.invoke(main, [
-            "add", "Some Task", "-p", "test",
-            "--prefix", "te"
-        ])
+        result = runner.invoke(main, ["add", "Some Task", "-p", "test", "--prefix", "te"])
         assert result.exit_code == 0
 
         # Search for non-existent ref
@@ -658,7 +716,9 @@ def test_edit():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Edit me", "-p", "test", "--prefix", "te", "--priority", "2"])
+        result = runner.invoke(
+            main, ["add", "Edit me", "-p", "test", "--prefix", "te", "--priority", "2"]
+        )
         task_id = _extract_task_id(result.output)
 
         # Edit priority
@@ -695,7 +755,9 @@ def test_filter_by_tags():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Add tasks with different tags
-        runner.invoke(main, ["add", "Quick task", "-p", "test", "--prefix", "te", "--tags", "quick-win"])
+        runner.invoke(
+            main, ["add", "Quick task", "-p", "test", "--prefix", "te", "--tags", "quick-win"]
+        )
         runner.invoke(main, ["add", "Slow task", "-p", "test", "--tags", "research"])
 
         # Filter by tag
@@ -747,6 +809,7 @@ def test_filter_by_ref_type():
 # =============================================================================
 # Schema V5 Tests - Comments, Events, Links
 # =============================================================================
+
 
 def test_add_and_get_comments():
     """Test adding and retrieving comments."""
@@ -1025,9 +1088,10 @@ def test_non_resolved_completion_does_not_convert_blockers():
         update_task(conn, "te-1", status="done", state_reason="not_planned")
         update_task(conn, "te-3", status="done")
 
-        assert conn.execute(
-            "SELECT COUNT(*) FROM task_links WHERE link_type = 'blocks'"
-        ).fetchone()[0] == 2
+        assert (
+            conn.execute("SELECT COUNT(*) FROM task_links WHERE link_type = 'blocks'").fetchone()[0]
+            == 2
+        )
 
 
 def test_completed_blocker_keeps_existing_related_collision():
@@ -1046,9 +1110,7 @@ def test_completed_blocker_keeps_existing_related_collision():
         links = conn.execute(
             "SELECT link_type, COUNT(*) AS count FROM task_links GROUP BY link_type"
         ).fetchall()
-        assert [(row["link_type"], row["count"]) for row in links] == [
-            ("relates_to", 1)
-        ]
+        assert [(row["link_type"], row["count"]) for row in links] == [("relates_to", 1)]
 
 
 def test_completed_blocker_audit_uses_canonical_related_endpoints():
@@ -1096,10 +1158,7 @@ def test_completed_blocker_rolls_back_when_conversion_activity_fails(monkeypatch
 
         def fail_on_conversion_activity(conn_arg, task_id, event_type, **kwargs):
             metadata = kwargs.get("metadata") or {}
-            if (
-                event_type == "link_added"
-                and metadata.get("conversion") == "completed_to_related"
-            ):
+            if event_type == "link_added" and metadata.get("conversion") == "completed_to_related":
                 raise RuntimeError("injected conversion failure")
             return original_add_activity(conn_arg, task_id, event_type, **kwargs)
 
@@ -1114,9 +1173,12 @@ def test_completed_blocker_rolls_back_when_conversion_activity_fails(monkeypatch
 
         assert conn.in_transaction is False
         assert get_task(conn, "te-1")["status"] == "open"
-        assert conn.execute(
-            "SELECT link_type FROM task_links WHERE source_task_id = 'te-1'"
-        ).fetchone()[0] == "blocks"
+        assert (
+            conn.execute(
+                "SELECT link_type FROM task_links WHERE source_task_id = 'te-1'"
+            ).fetchone()[0]
+            == "blocks"
+        )
         assert not [
             event
             for event in get_activity(conn, "te-1")
@@ -1234,9 +1296,7 @@ def test_fresh_install_schema_current():
         assert version == SCHEMA_VERSION
 
         # Check all tables exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-        )
+        cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         tables = [row["name"] for row in cursor.fetchall()]
         assert "task_comments" in tables
         assert "task_events" in tables
@@ -1264,9 +1324,7 @@ def test_fresh_install_schema_current():
         assert "has_project_config" in columns
 
         # Check indexes exist
-        cursor = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='index' ORDER BY name"
-        )
+        cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='index' ORDER BY name")
         indexes = [row["name"] for row in cursor.fetchall()]
         assert "idx_comments_task" in indexes
         assert "idx_events_task" in indexes
@@ -1476,7 +1534,9 @@ def test_cli_comment_delete_not_found():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["add", "Delete not found test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Delete not found test", "-p", "test", "--prefix", "te"]
+        )
         task_id = _extract_task_id(result.output)
 
         result = runner.invoke(main, ["comment", task_id, "--delete", "999"])
@@ -1848,13 +1908,20 @@ def test_cli_shadow_with_title():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create shadow task with explicit title (need --create flag)
-        result = runner.invoke(main, [
-            "shadow", "PROJ-9008",
-            "--create",
-            "-p", "product",
-            "--prefix", "pd",
-            "-t", "Shadow: Test Linear Issue"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-9008",
+                "--create",
+                "-p",
+                "product",
+                "--prefix",
+                "pd",
+                "-t",
+                "Shadow: Test Linear Issue",
+            ],
+        )
         assert result.exit_code == 0
         assert "Created pd-1:" in result.output
         assert "Shadow: Test Linear Issue" in result.output
@@ -1874,14 +1941,22 @@ def test_cli_shadow_with_note():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, [
-            "shadow", "PROJ-9999",
-            "--create",
-            "-p", "orchestrator",
-            "--prefix", "or",
-            "-t", "Shadow: Description Test",
-            "--description", "This is my shadow description"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-9999",
+                "--create",
+                "-p",
+                "orchestrator",
+                "--prefix",
+                "or",
+                "-t",
+                "Shadow: Description Test",
+                "--description",
+                "This is my shadow description",
+            ],
+        )
         assert result.exit_code == 0
 
         # Verify description was saved
@@ -1897,14 +1972,21 @@ def test_cli_shadow_json_output():
         db_path = Path(tmpdir) / "test.db"
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, [
-            "shadow", "PROJ-1234",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: JSON Test",
-            "--json"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-1234",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: JSON Test",
+                "--json",
+            ],
+        )
         assert result.exit_code == 0
 
         # Output may contain project registration message before JSON
@@ -1948,12 +2030,9 @@ def test_cli_shadow_no_title_no_linearis():
         # Create an environment where linearis doesn't exist
         runner.env = {"BLOON_DB_PATH": str(db_path), "PATH": ""}
 
-        result = runner.invoke(main, [
-            "shadow", "PROJ-9999",
-            "--create",
-            "-p", "test",
-            "--prefix", "te"
-        ])
+        result = runner.invoke(
+            main, ["shadow", "PROJ-9999", "--create", "-p", "test", "--prefix", "te"]
+        )
         # Should fail because linearis is not found
         assert result.exit_code == 1
         assert "linearis" in result.output.lower() or "not found" in result.output.lower()
@@ -1971,32 +2050,27 @@ def test_cli_shadow_auto_detect_project():
         project_dir = Path(tmpdir) / "myproject"
         project_dir.mkdir()
         config_file = project_dir / "project-config.yaml"
-        config_file.write_text(yaml.dump({
-            "repo": "myproject",
-            "task": {
-                "type": "bloon",
-                "external": {
-                    "linear": {
-                        "team": "PROJ"
-                    }
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "repo": "myproject",
+                    "task": {"type": "bloon", "external": {"linear": {"team": "PROJ"}}},
                 }
-            }
-        }))
+            )
+        )
 
         # Create bloon config pointing to the project
         config_dir = Path(tmpdir) / ".config" / "bloon"
         config_dir.mkdir(parents=True)
         bloon_config = config_dir / "config.yaml"
-        bloon_config.write_text(yaml.dump({
-            "projects": {
-                "myproject": {
-                    "path": str(project_dir)
+        bloon_config.write_text(
+            yaml.dump(
+                {
+                    "projects": {"myproject": {"path": str(project_dir)}},
+                    "database": {"path": str(db_path)},
                 }
-            },
-            "database": {
-                "path": str(db_path)
-            }
-        }))
+            )
+        )
 
         # Set HOME to tmpdir so bloon finds our config
         runner.env = {
@@ -2009,11 +2083,9 @@ def test_cli_shadow_auto_detect_project():
         assert result.exit_code == 0
 
         # Create shadow task without -p flag - should auto-detect
-        result = runner.invoke(main, [
-            "shadow", "PROJ-9008",
-            "--create",
-            "-t", "Auto-detected project test"
-        ])
+        result = runner.invoke(
+            main, ["shadow", "PROJ-9008", "--create", "-t", "Auto-detected project test"]
+        )
         assert result.exit_code == 0
         assert "Created mp-1:" in result.output
         assert "Auto-detected project test" in result.output
@@ -2041,13 +2113,20 @@ def test_cli_shadow_lookup():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # First create a shadow
-        result = runner.invoke(main, [
-            "shadow", "PROJ-1234",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: Test Issue"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-1234",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: Test Issue",
+            ],
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2066,13 +2145,20 @@ def test_cli_shadow_lookup_quiet():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a shadow
-        result = runner.invoke(main, [
-            "shadow", "PROJ-5555",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: Quiet Test"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-5555",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: Quiet Test",
+            ],
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2090,13 +2176,20 @@ def test_cli_shadow_lookup_partial_match():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a shadow
-        result = runner.invoke(main, [
-            "shadow", "PROJ-7777",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: Partial Match Test"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-7777",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: Partial Match Test",
+            ],
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2128,13 +2221,20 @@ def test_cli_shadow_lookup_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a shadow
-        result = runner.invoke(main, [
-            "shadow", "PROJ-8888",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: JSON Lookup Test"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-8888",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: JSON Lookup Test",
+            ],
+        )
         assert result.exit_code == 0
 
         # Lookup with --json
@@ -2156,18 +2256,26 @@ def test_cli_shadow_lookup_focus():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a shadow
-        result = runner.invoke(main, [
-            "shadow", "PROJ-6666",
-            "--create",
-            "-p", "test",
-            "--prefix", "te",
-            "-t", "Shadow: Focus Test"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "shadow",
+                "PROJ-6666",
+                "--create",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "-t",
+                "Shadow: Focus Test",
+            ],
+        )
         assert result.exit_code == 0
         _extract_task_id(result.output)
 
         # Lookup with --focus (in the tmpdir where .claude exists)
         import os
+
         old_cwd = os.getcwd()
         try:
             os.chdir(tmpdir)
@@ -2191,12 +2299,21 @@ def test_cli_context_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with some context
-        result = runner.invoke(main, [
-            "add", "Context test task", "-p", "test",
-            "--prefix", "te",
-            "--description", "This is a task description",
-            "--done-when", "Tests pass"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Context test task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--description",
+                "This is a task description",
+                "--done-when",
+                "Tests pass",
+            ],
+        )
         task_id = _extract_task_id(result.output)
 
         # Add a comment
@@ -2229,12 +2346,21 @@ def test_cli_context_markdown():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, [
-            "add", "Markdown context test", "-p", "test",
-            "--prefix", "te",
-            "--description", "Task description here",
-            "--done-when", "Feature complete"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Markdown context test",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--description",
+                "Task description here",
+                "--done-when",
+                "Feature complete",
+            ],
+        )
         task_id = _extract_task_id(result.output)
 
         # Add comment
@@ -2263,11 +2389,19 @@ def test_cli_context_with_refs():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with ref
-        result = runner.invoke(main, [
-            "add", "Ref context test", "-p", "test",
-            "--prefix", "te",
-            "--ref", "doc:/path/to/spec.md"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Ref context test",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--ref",
+                "doc:/path/to/spec.md",
+            ],
+        )
         task_id = _extract_task_id(result.output)
 
         # Get context
@@ -2301,11 +2435,10 @@ def test_cli_context_with_linear_ref_no_linearis():
         runner.env = {"BLOON_DB_PATH": str(db_path), "PATH": ""}
 
         # Create task with linear ref
-        result = runner.invoke(main, [
-            "add", "Linear ref test", "-p", "test",
-            "--prefix", "te",
-            "--ref", "linear:PROJ-999"
-        ])
+        result = runner.invoke(
+            main,
+            ["add", "Linear ref test", "-p", "test", "--prefix", "te", "--ref", "linear:PROJ-999"],
+        )
         task_id = _extract_task_id(result.output)
 
         # Get context - should not fail, but should include error
@@ -2329,32 +2462,27 @@ def test_cli_project_list_json_includes_linear_config():
         project_dir = Path(tmpdir) / "testproj"
         project_dir.mkdir()
         config_file = project_dir / "project-config.yaml"
-        config_file.write_text(yaml.dump({
-            "repo": "testproj",
-            "task": {
-                "type": "bloon",
-                "external": {
-                    "linear": {
-                        "team": "GAMMA"
-                    }
+        config_file.write_text(
+            yaml.dump(
+                {
+                    "repo": "testproj",
+                    "task": {"type": "bloon", "external": {"linear": {"team": "GAMMA"}}},
                 }
-            }
-        }))
+            )
+        )
 
         # Create bloon config pointing to the project
         config_dir = Path(tmpdir) / ".config" / "bloon"
         config_dir.mkdir(parents=True)
         bloon_config = config_dir / "config.yaml"
-        bloon_config.write_text(yaml.dump({
-            "projects": {
-                "testproj": {
-                    "path": str(project_dir)
+        bloon_config.write_text(
+            yaml.dump(
+                {
+                    "projects": {"testproj": {"path": str(project_dir)}},
+                    "database": {"path": str(db_path)},
                 }
-            },
-            "database": {
-                "path": str(db_path)
-            }
-        }))
+            )
+        )
 
         runner.env = {
             "BLOON_DB_PATH": str(db_path),
@@ -2409,7 +2537,9 @@ def test_cli_project_list_shows_hooks_status():
         result = runner.invoke(main, ["project", "set-path", "with-hooks", str(project_with_hooks)])
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["project", "set-path", "without-hooks", str(project_without_hooks)])
+        result = runner.invoke(
+            main, ["project", "set-path", "without-hooks", str(project_without_hooks)]
+        )
         assert result.exit_code == 0
 
         # Test JSON output
@@ -2475,44 +2605,37 @@ def test_get_project_for_linear_team():
         # Create project directories with project-config.yaml
         proj_a_dir = Path(tmpdir) / "project-a"
         proj_a_dir.mkdir()
-        (proj_a_dir / "project-config.yaml").write_text(yaml.dump({
-            "repo": "project-a",
-            "task": {
-                "external": {
-                    "linear": {"team": "ALPHA"}
-                }
-            }
-        }))
+        (proj_a_dir / "project-config.yaml").write_text(
+            yaml.dump({"repo": "project-a", "task": {"external": {"linear": {"team": "ALPHA"}}}})
+        )
 
         proj_b_dir = Path(tmpdir) / "project-b"
         proj_b_dir.mkdir()
-        (proj_b_dir / "project-config.yaml").write_text(yaml.dump({
-            "repo": "project-b",
-            "task": {
-                "external": {
-                    "linear": {"team": "BETA"}
-                }
-            }
-        }))
+        (proj_b_dir / "project-config.yaml").write_text(
+            yaml.dump({"repo": "project-b", "task": {"external": {"linear": {"team": "BETA"}}}})
+        )
 
         # Project without linear config
         proj_c_dir = Path(tmpdir) / "project-c"
         proj_c_dir.mkdir()
-        (proj_c_dir / "project-config.yaml").write_text(yaml.dump({
-            "repo": "project-c",
-            "task": {"type": "bloon"}
-        }))
+        (proj_c_dir / "project-config.yaml").write_text(
+            yaml.dump({"repo": "project-c", "task": {"type": "bloon"}})
+        )
 
         # Create bloon config
         config_dir = Path(tmpdir) / ".config" / "bloon"
         config_dir.mkdir(parents=True)
-        (config_dir / "config.yaml").write_text(yaml.dump({
-            "projects": {
-                "project-a": {"path": str(proj_a_dir)},
-                "project-b": {"path": str(proj_b_dir)},
-                "project-c": {"path": str(proj_c_dir)},
-            }
-        }))
+        (config_dir / "config.yaml").write_text(
+            yaml.dump(
+                {
+                    "projects": {
+                        "project-a": {"path": str(proj_a_dir)},
+                        "project-b": {"path": str(proj_b_dir)},
+                        "project-c": {"path": str(proj_c_dir)},
+                    }
+                }
+            )
+        )
 
         # Save and set HOME
         old_home = os.environ.get("HOME")
@@ -2562,7 +2685,9 @@ def test_add_ref_with_description():
         task_id = _extract_task_id(result.output)
 
         # Add ref with description
-        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"])
+        result = runner.invoke(
+            main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"]
+        )
         assert result.exit_code == 0
         assert "https://docs.example.com" in result.output
         assert "API design document" in result.output
@@ -2603,16 +2728,22 @@ def test_update_ref_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Update ref desc test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Update ref desc test", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
         # Add ref with initial description
-        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Original description"])
+        result = runner.invoke(
+            main, ["ref", task_id, "--add", "url:https://example.com|Original description"]
+        )
         assert result.exit_code == 0
 
         # Update with new description
-        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Updated description"])
+        result = runner.invoke(
+            main, ["ref", task_id, "--add", "url:https://example.com|Updated description"]
+        )
         assert result.exit_code == 0
         assert "Updated description" in result.output
 
@@ -2634,7 +2765,9 @@ def test_show_displays_description():
         task_id = _extract_task_id(result.output)
 
         # Add ref with description
-        runner.invoke(main, ["ref", task_id, "--add", "markdown:docs/spec.md|Original specification"])
+        runner.invoke(
+            main, ["ref", task_id, "--add", "markdown:docs/spec.md|Original specification"]
+        )
 
         # Show should include description
         result = runner.invoke(main, ["show", task_id])
@@ -2655,7 +2788,9 @@ def test_refs_json_includes_description():
         task_id = _extract_task_id(result.output)
 
         # Add ref with description
-        runner.invoke(main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"])
+        runner.invoke(
+            main, ["ref", task_id, "--add", "url:https://docs.example.com|API design document"]
+        )
 
         # Get JSON output
         result = runner.invoke(main, ["show", task_id, "--json"])
@@ -2705,7 +2840,10 @@ def test_description_with_pipe_character():
         task_id = _extract_task_id(result.output)
 
         # Add ref with pipe character in description
-        result = runner.invoke(main, ["ref", task_id, "--add", "url:https://example.com|Description with | pipe | chars"])
+        result = runner.invoke(
+            main,
+            ["ref", task_id, "--add", "url:https://example.com|Description with | pipe | chars"],
+        )
         assert result.exit_code == 0
 
         # Verify description with pipes is preserved
@@ -2858,7 +2996,9 @@ def test_ref_positional_with_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "Positional desc test", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Positional desc test", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
         task_id = _extract_task_id(result.output)
 
@@ -2998,9 +3138,7 @@ def test_ref_add_flag_takes_precedence_over_positional():
         task_id = _extract_task_id(result.output)
 
         # Provide both positional and --add; --add should win
-        result = runner.invoke(main, [
-            "ref", task_id, "PROJ-999", "--add", "linear:PROJ-888"
-        ])
+        result = runner.invoke(main, ["ref", task_id, "PROJ-999", "--add", "linear:PROJ-888"])
         assert result.exit_code == 0
         assert "PROJ-888" in result.output
 
@@ -3094,10 +3232,10 @@ def test_move_task_preserves_refs():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with ref
-        result = runner.invoke(main, [
-            "add", "Task with ref", "-p", "source", "--prefix", "sr",
-            "--ref", "linear:PROJ-123"
-        ])
+        result = runner.invoke(
+            main,
+            ["add", "Task with ref", "-p", "source", "--prefix", "sr", "--ref", "linear:PROJ-123"],
+        )
         task_id = _extract_task_id(result.output)
 
         # Create target and move
@@ -3537,10 +3675,14 @@ def test_list_format_markdown():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create tasks
-        result = runner.invoke(main, ["add", "Task one", "-p", "test", "--prefix", "te", "--priority", "1"])
+        result = runner.invoke(
+            main, ["add", "Task one", "-p", "test", "--prefix", "te", "--priority", "1"]
+        )
         assert result.exit_code == 0
 
-        result = runner.invoke(main, ["add", "Task two", "-p", "test", "--priority", "2", "--tags", "feature,urgent"])
+        result = runner.invoke(
+            main, ["add", "Task two", "-p", "test", "--priority", "2", "--tags", "feature,urgent"]
+        )
         assert result.exit_code == 0
 
         # Export as markdown
@@ -3565,7 +3707,9 @@ def test_list_format_csv():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task
-        result = runner.invoke(main, ["add", "CSV task", "-p", "test", "--prefix", "te", "--priority", "1"])
+        result = runner.invoke(
+            main, ["add", "CSV task", "-p", "test", "--prefix", "te", "--priority", "1"]
+        )
         assert result.exit_code == 0
 
         # Export as CSV
@@ -3596,7 +3740,9 @@ def test_list_format_csv_escapes_commas():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with comma in title
-        result = runner.invoke(main, ["add", "Task with, comma, in title", "-p", "test", "--prefix", "te"])
+        result = runner.invoke(
+            main, ["add", "Task with, comma, in title", "-p", "test", "--prefix", "te"]
+        )
         assert result.exit_code == 0
 
         # Export as CSV
@@ -3615,11 +3761,19 @@ def test_list_format_csv_multiline_description():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with multi-line description
-        result = runner.invoke(main, [
-            "add", "Multi-line desc task", "-p", "test",
-            "--prefix", "te",
-            "--description", "Line one\nLine two\nLine three"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Multi-line desc task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--description",
+                "Line one\nLine two\nLine three",
+            ],
+        )
         assert result.exit_code == 0
 
         # Export as CSV
@@ -3729,9 +3883,17 @@ def test_markdown_special_chars_in_title():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create task with special characters
-        result = runner.invoke(main, [
-            "add", "Task with #hashtag and *asterisks* and [brackets]", "-p", "test", "--prefix", "te"
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Task with #hashtag and *asterisks* and [brackets]",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+            ],
+        )
         assert result.exit_code == 0
 
         # Export as markdown
@@ -4105,11 +4267,9 @@ def test_status_json():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         # Create a P0 task
-        result = runner.invoke(main, [
-            "add", "Critical task", "-p", "test",
-            "--prefix", "te",
-            "--priority", "0"
-        ])
+        result = runner.invoke(
+            main, ["add", "Critical task", "-p", "test", "--prefix", "te", "--priority", "0"]
+        )
         assert result.exit_code == 0
 
         # Run status with JSON output (use --global since test runs in bloon dir,
@@ -4290,7 +4450,6 @@ def test_project_delete_interactive_confirm():
         assert "Deleted project" in result.output
 
 
-
 def test_project_rename_basic():
     """Test basic project rename."""
     runner = CliRunner()
@@ -4403,6 +4562,7 @@ def test_project_rename_with_links():
 
         # Rename project
         from bloon.db import rename_project
+
         rename_project(conn, "proj", "newproj", "np")
 
         # Verify link was updated
@@ -4430,6 +4590,7 @@ def test_project_rename_with_comments():
 
         # Rename project
         from bloon.db import rename_project
+
         rename_project(conn, "proj", "newproj", "np")
 
         # Verify comment was updated
@@ -4612,9 +4773,7 @@ def test_rename_updates_blocked_by():
         rename_project(conn, "proj", "newproj", "np")
 
         # Verify blocked_by was updated
-        row = conn.execute(
-            "SELECT blocked_by FROM tasks WHERE id = 'np-3'"
-        ).fetchone()
+        row = conn.execute("SELECT blocked_by FROM tasks WHERE id = 'np-3'").fetchone()
         blocked = row["blocked_by"].split(",")
         assert "np-1" in blocked
         assert "np-2" in blocked
@@ -4645,9 +4804,7 @@ def test_rename_updates_blocked_by_with_spacing():
         # This should not leave any pr- IDs behind
         rename_project(conn, "proj", "newproj", "np")
 
-        row = conn.execute(
-            "SELECT blocked_by FROM tasks WHERE id = 'np-2'"
-        ).fetchone()
+        row = conn.execute("SELECT blocked_by FROM tasks WHERE id = 'np-2'").fetchone()
         # Verify no old-prefix IDs remain
         assert "pr-" not in row["blocked_by"]
 
@@ -4668,9 +4825,7 @@ def test_rename_updates_sessions():
 
         rename_project(conn, "proj", "newproj", "np")
 
-        row = conn.execute(
-            "SELECT task_id FROM sessions WHERE id = 'sess-123'"
-        ).fetchone()
+        row = conn.execute("SELECT task_id FROM sessions WHERE id = 'sess-123'").fetchone()
         assert row["task_id"] == "np-1"
 
 
@@ -4692,9 +4847,7 @@ def test_rename_updates_work_queue():
 
         rename_project(conn, "proj", "newproj", "np")
 
-        rows = conn.execute(
-            "SELECT task_id FROM work_queue ORDER BY position"
-        ).fetchall()
+        rows = conn.execute("SELECT task_id FROM work_queue ORDER BY position").fetchall()
         task_ids = [r["task_id"] for r in rows]
         assert "np-1" in task_ids
         assert "np-2" in task_ids
@@ -4716,19 +4869,14 @@ def test_rename_updates_task_attachments():
         from bloon.db import rename_project
 
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) "
-            "VALUES ('abc123', X'48454C4C4F', 5)"
+            "INSERT INTO attachments (hash, content, size) VALUES ('abc123', X'48454C4C4F', 5)"
         )
-        conn.execute(
-            "INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'abc123')"
-        )
+        conn.execute("INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'abc123')")
         conn.commit()
 
         rename_project(conn, "proj", "newproj", "np")
 
-        row = conn.execute(
-            "SELECT task_id FROM task_attachments WHERE hash = 'abc123'"
-        ).fetchone()
+        row = conn.execute("SELECT task_id FROM task_attachments WHERE hash = 'abc123'").fetchone()
         assert row["task_id"] == "np-1"
 
 
@@ -4745,23 +4893,19 @@ def test_rename_updates_task_work_log():
         from bloon.db import rename_project
 
         # Insert directly to avoid deprecated API issues
-        conn.execute(
-            "INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-1', 'started')"
-        )
+        conn.execute("INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-1', 'started')")
         conn.commit()
 
         rename_project(conn, "proj", "newproj", "np")
 
-        row = conn.execute(
-            "SELECT task_id FROM task_work_log WHERE task_id = 'np-1'"
-        ).fetchone()
+        row = conn.execute("SELECT task_id FROM task_work_log WHERE task_id = 'np-1'").fetchone()
         assert row is not None
         assert row["task_id"] == "np-1"
 
         # Verify no old refs remain
-        old = conn.execute(
-            "SELECT COUNT(*) FROM task_work_log WHERE task_id = 'pr-1'"
-        ).fetchone()[0]
+        old = conn.execute("SELECT COUNT(*) FROM task_work_log WHERE task_id = 'pr-1'").fetchone()[
+            0
+        ]
         assert old == 0
 
 
@@ -4793,9 +4937,7 @@ def test_rename_updates_task_aliases():
         rename_project(conn, "proj", "newproj", "np")
 
         # old-1 -> np-1 (new_id updated, old_id preserved as lookup key)
-        row = conn.execute(
-            "SELECT new_id FROM task_aliases WHERE old_id = 'old-1'"
-        ).fetchone()
+        row = conn.execute("SELECT new_id FROM task_aliases WHERE old_id = 'old-1'").fetchone()
         assert row["new_id"] == "np-1"
 
         # pr-99 -> np-2 (new_id updated, old_id preserved for backward compat)
@@ -4819,9 +4961,7 @@ def test_rename_audit_catches_missed_refs():
 
         # Manually insert a rogue reference that _update_task_id_refs won't find
         # (simulates a new table/column added without updating the rename logic)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS test_extra (id INTEGER PRIMARY KEY, task_id TEXT)"
-        )
+        conn.execute("CREATE TABLE IF NOT EXISTS test_extra (id INTEGER PRIMARY KEY, task_id TEXT)")
         conn.execute("INSERT INTO test_extra (task_id) VALUES ('pr-1')")
         conn.commit()
 
@@ -4868,20 +5008,15 @@ def test_rename_no_leftover_ids_in_any_table():
         )
 
         create_session(conn, "sess-1", task_id="pr-1")
-        conn.execute(
-            "INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-2', 'started')"
-        )
+        conn.execute("INSERT INTO task_work_log (task_id, event_type) VALUES ('pr-2', 'started')")
         queue_add(conn, "pr-1")
         queue_add(conn, "pr-2")
 
         # Attachment
         conn.execute(
-            "INSERT INTO attachments (hash, content, size) "
-            "VALUES ('hash1', X'48454C4C4F', 5)"
+            "INSERT INTO attachments (hash, content, size) VALUES ('hash1', X'48454C4C4F', 5)"
         )
-        conn.execute(
-            "INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'hash1')"
-        )
+        conn.execute("INSERT INTO task_attachments (task_id, hash) VALUES ('pr-1', 'hash1')")
 
         # Alias
         conn.execute(
@@ -4912,9 +5047,20 @@ def test_list_tag_single():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, ["add", "Tagged task", "-p", "proj", "--tag", "feature"]).exit_code == 0
-        assert runner.invoke(main, ["add", "Another tagged", "-p", "proj", "--tag", "bug"]).exit_code == 0
-        assert runner.invoke(main, ["add", "Multi tag", "-p", "proj", "--tag", "feature,bug"]).exit_code == 0
+        assert (
+            runner.invoke(main, ["add", "Tagged task", "-p", "proj", "--tag", "feature"]).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(main, ["add", "Another tagged", "-p", "proj", "--tag", "bug"]).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(
+                main, ["add", "Multi tag", "-p", "proj", "--tag", "feature,bug"]
+            ).exit_code
+            == 0
+        )
         assert runner.invoke(main, ["add", "No tags", "-p", "proj"]).exit_code == 0
 
         result = runner.invoke(main, ["list", "-p", "proj", "--tag", "feature", "--json"])
@@ -4934,8 +5080,16 @@ def test_list_tag_multiple_and():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, ["add", "Both tags", "-p", "proj", "--tag", "feature,bug"]).exit_code == 0
-        assert runner.invoke(main, ["add", "Only feature", "-p", "proj", "--tag", "feature"]).exit_code == 0
+        assert (
+            runner.invoke(
+                main, ["add", "Both tags", "-p", "proj", "--tag", "feature,bug"]
+            ).exit_code
+            == 0
+        )
+        assert (
+            runner.invoke(main, ["add", "Only feature", "-p", "proj", "--tag", "feature"]).exit_code
+            == 0
+        )
         assert runner.invoke(main, ["add", "Only bug", "-p", "proj", "--tag", "bug"]).exit_code == 0
 
         result = runner.invoke(
@@ -4955,7 +5109,9 @@ def test_list_tag_no_matches():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, ["add", "A task", "-p", "proj", "--tag", "feature"]).exit_code == 0
+        assert (
+            runner.invoke(main, ["add", "A task", "-p", "proj", "--tag", "feature"]).exit_code == 0
+        )
 
         result = runner.invoke(main, ["list", "-p", "proj", "--tag", "nonexistent", "--json"])
         assert result.exit_code == 0
@@ -4992,13 +5148,17 @@ def test_worktrees_happy_path_json():
 
         # Write project-config.yaml
         config_path = Path(tmpdir) / "project-config.yaml"
-        config_path.write_text(yaml.dump({
-            "repo": "testproject",
-            "worktrees": [
-                {"name": "wb1", "path": str(wt1_dir)},
-                {"name": "wb2", "path": str(wt2_dir)},
-            ],
-        }))
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "repo": "testproject",
+                    "worktrees": [
+                        {"name": "wb1", "path": str(wt1_dir)},
+                        {"name": "wb2", "path": str(wt2_dir)},
+                    ],
+                }
+            )
+        )
 
         old_cwd = os.getcwd()
         try:
@@ -5034,12 +5194,16 @@ def test_worktrees_missing_path():
 
         # Reference a path that does not exist
         config_path = Path(tmpdir) / "project-config.yaml"
-        config_path.write_text(yaml.dump({
-            "repo": "testproject",
-            "worktrees": [
-                {"name": "ghost", "path": str(Path(tmpdir) / "nonexistent")},
-            ],
-        }))
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "repo": "testproject",
+                    "worktrees": [
+                        {"name": "ghost", "path": str(Path(tmpdir) / "nonexistent")},
+                    ],
+                }
+            )
+        )
 
         old_cwd = os.getcwd()
         try:
@@ -5065,12 +5229,16 @@ def test_worktrees_empty_path():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         config_path = Path(tmpdir) / "project-config.yaml"
-        config_path.write_text(yaml.dump({
-            "repo": "testproject",
-            "worktrees": [
-                {"name": "empty", "path": ""},
-            ],
-        }))
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "repo": "testproject",
+                    "worktrees": [
+                        {"name": "empty", "path": ""},
+                    ],
+                }
+            )
+        )
 
         old_cwd = os.getcwd()
         try:
@@ -5152,12 +5320,16 @@ def test_worktrees_json_output_format():
         (claude_dir / "current-task").write_text("bl-10")
 
         config_path = Path(tmpdir) / "project-config.yaml"
-        config_path.write_text(yaml.dump({
-            "repo": "testproject",
-            "worktrees": [
-                {"name": "wb1", "path": str(wt_dir)},
-            ],
-        }))
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "repo": "testproject",
+                    "worktrees": [
+                        {"name": "wb1", "path": str(wt_dir)},
+                    ],
+                }
+            )
+        )
 
         old_cwd = os.getcwd()
         try:
@@ -5171,7 +5343,15 @@ def test_worktrees_json_output_format():
         assert "worktrees" in data
 
         wt = data["worktrees"][0]
-        expected_fields = {"name", "path", "path_exists", "focus", "last_activity", "time_ago", "stale"}
+        expected_fields = {
+            "name",
+            "path",
+            "path_exists",
+            "focus",
+            "last_activity",
+            "time_ago",
+            "stale",
+        }
         assert set(wt.keys()) == expected_fields, f"Fields mismatch: got {set(wt.keys())}"
 
         # Type checks
@@ -5223,10 +5403,20 @@ def test_decompose_preview():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Parent task", "-p", "proj",
-            "--done-when", "- Tests pass\n- Docs updated\n- Code reviewed",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Parent task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Tests pass\n- Docs updated\n- Code reviewed",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5246,10 +5436,20 @@ def test_decompose_execute():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Parent task", "-p", "proj",
-            "--done-when", "- Tests pass\n- Docs updated",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Parent task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Tests pass\n- Docs updated",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--execute", "--json"])
         assert result.exit_code == 0
@@ -5278,10 +5478,20 @@ def test_decompose_refresh():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Parent task", "-p", "proj",
-            "--done-when", "- Step A\n- Step B",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Parent task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Step A\n- Step B",
+                ],
+            ).exit_code
+            == 0
+        )
 
         # Create initial subtasks
         assert runner.invoke(main, ["decompose", "pr-1", "--execute"]).exit_code == 0
@@ -5326,10 +5536,20 @@ def test_decompose_no_done_when_research_phase():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Has context", "-p", "proj",
-            "--description", "Some research findings",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Has context",
+                    "-p",
+                    "proj",
+                    "--description",
+                    "Some research findings",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5386,10 +5606,16 @@ def test_decompose_define_flag():
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         assert runner.invoke(main, ["add", "Task to define", "-p", "proj"]).exit_code == 0
 
-        result = runner.invoke(main, [
-            "decompose", "pr-1", "--json",
-            "--define", "- Step A\n- Step B\n- Step C",
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "decompose",
+                "pr-1",
+                "--json",
+                "--define",
+                "- Step A\n- Step B\n- Step C",
+            ],
+        )
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "preview"
@@ -5407,10 +5633,17 @@ def test_decompose_define_and_execute():
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         assert runner.invoke(main, ["add", "Task to define", "-p", "proj"]).exit_code == 0
 
-        result = runner.invoke(main, [
-            "decompose", "pr-1", "--execute", "--json",
-            "--define", "- Alpha\n- Beta",
-        ])
+        result = runner.invoke(
+            main,
+            [
+                "decompose",
+                "pr-1",
+                "--execute",
+                "--json",
+                "--define",
+                "- Alpha\n- Beta",
+            ],
+        )
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
@@ -5426,10 +5659,20 @@ def test_decompose_single_line_format():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj",
-            "--done-when", "- Item A - Item B - Item C",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Item A - Item B - Item C",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5449,10 +5692,20 @@ def test_decompose_clarity_assessment():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj",
-            "--done-when", "- Implement the feature\n- Tests pass for all edge cases\n- Fix bugs",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Implement the feature\n- Tests pass for all edge cases\n- Fix bugs",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5471,10 +5724,20 @@ def test_decompose_json_output_format():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj",
-            "--done-when", "- Step 1\n  - Sub detail\n- Step 2",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "- Step 1\n  - Sub detail\n- Step 2",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5514,9 +5777,20 @@ def test_decompose_prose_sentence_splitting():
             "All THIN tests strengthened with body/behavioral assertions. "
             "External review completed on fixes."
         )
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj", "--done-when", done_when,
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    done_when,
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5537,10 +5811,20 @@ def test_decompose_single_sentence_no_split():
         runner.env = {"BLOON_DB_PATH": str(db_path)}
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj",
-            "--done-when", "Fix the authentication bug in the login flow",
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    "Fix the authentication bug in the login flow",
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5559,9 +5843,20 @@ def test_decompose_prose_with_abbreviations():
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         done_when = "Fix the bug e.g. the auth issue. Update the docs."
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj", "--done-when", done_when,
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    done_when,
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--json"])
         assert result.exit_code == 0
@@ -5581,9 +5876,20 @@ def test_decompose_prose_execute_creates_subtasks():
 
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         done_when = "Auth module fixed. Tests pass. Docs updated."
-        assert runner.invoke(main, [
-            "add", "Task", "-p", "proj", "--done-when", done_when,
-        ]).exit_code == 0
+        assert (
+            runner.invoke(
+                main,
+                [
+                    "add",
+                    "Task",
+                    "-p",
+                    "proj",
+                    "--done-when",
+                    done_when,
+                ],
+            ).exit_code
+            == 0
+        )
 
         result = runner.invoke(main, ["decompose", "pr-1", "--execute", "--json"])
         assert result.exit_code == 0

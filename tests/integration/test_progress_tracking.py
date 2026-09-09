@@ -30,9 +30,9 @@ class TestSubtaskProgress:
                 INSERT INTO tasks (id, title, project, parent_id, status)
                 VALUES (?, ?, 'test', ?, 'open')
                 """,
-                (f"te-{10+i}", f"Subtask {i+1}", parent_id),
+                (f"te-{10 + i}", f"Subtask {i + 1}", parent_id),
             )
-            subtask_ids.append(f"te-{10+i}")
+            subtask_ids.append(f"te-{10 + i}")
         integration_env.conn.commit()
 
         # Mark 2 subtasks done
@@ -67,7 +67,7 @@ class TestSubtaskProgress:
                 INSERT INTO tasks (id, title, project, parent_id, status)
                 VALUES (?, ?, 'test', ?, ?)
                 """,
-                (f"te-{20+i}", f"Sub {i}", parent_id, "done" if i == 0 else "open"),
+                (f"te-{20 + i}", f"Sub {i}", parent_id, "done" if i == 0 else "open"),
             )
         integration_env.conn.commit()
 
@@ -132,9 +132,7 @@ class TestGitCommitLogging:
         """
         RED TEST (bl-116): bloon hooks install --git should exist.
         """
-        exit_code, stdout, stderr = integration_env.run_bloon(
-            "hooks", "install", "--git"
-        )
+        exit_code, stdout, stderr = integration_env.run_bloon("hooks", "install", "--git")
 
         # Command should exist
         assert exit_code == 0, f"--git flag should exist: {stderr}"

@@ -92,8 +92,12 @@ class TestFindNextFocusTask:
 
             parent_id = _create_task(conn, "Parent", "test")
             completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=0)
-            blocked_child = _create_task(conn, "Blocked child", "test", parent_id=parent_id, priority=1)
-            unblocked_child = _create_task(conn, "Unblocked child", "test", parent_id=parent_id, priority=2)
+            blocked_child = _create_task(
+                conn, "Blocked child", "test", parent_id=parent_id, priority=1
+            )
+            unblocked_child = _create_task(
+                conn, "Unblocked child", "test", parent_id=parent_id, priority=2
+            )
             blocker = _create_task(conn, "Blocker task", "test")  # Another task that blocks
             conn.commit()
 
@@ -121,7 +125,9 @@ class TestFindNextFocusTask:
             parent_id = _create_task(conn, "Parent", "test")
             completed = _create_task(conn, "Completed", "test", parent_id=parent_id, priority=0)
             deferred_child = _create_task(conn, "Deferred", "test", parent_id=parent_id, priority=1)
-            available_child = _create_task(conn, "Available", "test", parent_id=parent_id, priority=2)
+            available_child = _create_task(
+                conn, "Available", "test", parent_id=parent_id, priority=2
+            )
             conn.commit()
 
             # Defer one child to future
@@ -195,7 +201,9 @@ class TestFindNextFocusTask:
             completed = _create_task(conn, "Completed", "test", parent_id=parent)
             sibling1 = _create_task(conn, "Sibling 1", "test", parent_id=parent)
             sibling2 = _create_task(conn, "Sibling 2", "test", parent_id=parent)
-            blocker = _create_task(conn, "Blocker", "test")  # This is a root-level sibling of parent
+            blocker = _create_task(
+                conn, "Blocker", "test"
+            )  # This is a root-level sibling of parent
             conn.commit()
 
             # Block all siblings of the completed task
@@ -668,6 +676,7 @@ class TestQueueAuthoritativeFocusAdvance:
             # Verify te-1 is no longer in the queue
             result = runner.invoke(main, ["queue", "list", "--json"])
             import json
+
             items = json.loads(result.output)
             task_ids = [i["task_id"] for i in items]
             assert "te-1" not in task_ids

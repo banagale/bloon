@@ -55,9 +55,7 @@ def _extract_task_id(output: str) -> str:
 
 
 def _add(runner: CliRunner, title: str, *args: str) -> str:
-    result = runner.invoke(
-        main, ["add", title, "-p", PROJECT, "--prefix", PREFIX, *args]
-    )
+    result = runner.invoke(main, ["add", title, "-p", PROJECT, "--prefix", PREFIX, *args])
     assert result.exit_code == 0, result.output
     return _extract_task_id(result.output)
 
@@ -84,10 +82,14 @@ def test_view_carries_identity_status_priority_and_dates():
         task_id = _add(
             runner,
             "Async DB read cancellation",
-            "--priority", "1",
-            "--tags", "behavioral,wb3",
-            "--description", "The async read path hangs.",
-            "--done-when", "- FTS5 cancellation throws without hang",
+            "--priority",
+            "1",
+            "--tags",
+            "behavioral,wb3",
+            "--description",
+            "The async read path hangs.",
+            "--done-when",
+            "- FTS5 cancellation throws without hang",
         )
         view = load_task_view(task_id, db_path)
 

@@ -29,9 +29,7 @@ INCOMING_UUID = "d0f4d83f-e335-45f6-a622-fb24c777bf43"
 
 
 def _seed_comment(conn, task_id: str, body: str) -> None:
-    conn.execute(
-        "INSERT INTO task_comments (task_id, body) VALUES (?, ?)", (task_id, body)
-    )
+    conn.execute("INSERT INTO task_comments (task_id, body) VALUES (?, ?)", (task_id, body))
     conn.commit()
 
 
@@ -57,9 +55,9 @@ def test_renumber_task_atomic_rewrites_all_reference_kinds() -> None:
             _seed_comment(conn, "te-3", "see te-1 and also te-15 here")
             conn.commit()
 
-            original_uuid = conn.execute(
-                "SELECT uuid FROM tasks WHERE id = 'te-1'"
-            ).fetchone()["uuid"]
+            original_uuid = conn.execute("SELECT uuid FROM tasks WHERE id = 'te-1'").fetchone()[
+                "uuid"
+            ]
 
             renumber_task_atomic(conn, "te-1", "te-500")
 
@@ -82,9 +80,9 @@ def test_renumber_task_atomic_rewrites_all_reference_kinds() -> None:
             ).fetchone()
             assert row["description"] == "blocked on te-500 but not te-10"
             assert row["done_when"] == "- after te-500\n- unrelated te-100"
-            body = conn.execute(
-                "SELECT body FROM task_comments WHERE task_id = 'te-3'"
-            ).fetchone()["body"]
+            body = conn.execute("SELECT body FROM task_comments WHERE task_id = 'te-3'").fetchone()[
+                "body"
+            ]
             assert body == "see te-500 and also te-15 here"
 
             # No alias hijack: te-1 does not resolve to the renumbered task.
@@ -99,9 +97,7 @@ def _seed_collision_db(db_path: Path) -> str:
         create_project(conn, "test", "te")
         for n in range(1, 6):
             create_task(conn, f"te-{n}", f"Local task {n}", "test")
-        local_uuid = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()[
-            "uuid"
-        ]
+        local_uuid = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()["uuid"]
         cloud._set_cloud_state(
             conn,
             "id_collisions",
@@ -155,9 +151,7 @@ def test_reconcile_apply_renumbers_backs_up_and_clears_record() -> None:
         local_uuid = _seed_collision_db(db_path)
         env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
 
-        result = CliRunner().invoke(
-            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
-        )
+        result = CliRunner().invoke(main, ["cloud", "reconcile", "--apply", "--yes"], env=env)
 
         assert result.exit_code == 0, result.output
         assert "Backup written" in result.output
@@ -184,9 +178,7 @@ def test_reconcile_apply_json_requires_yes() -> None:
         _seed_collision_db(db_path)
         env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
 
-        result = CliRunner().invoke(
-            main, ["cloud", "reconcile", "--apply", "--json"], env=env
-        )
+        result = CliRunner().invoke(main, ["cloud", "reconcile", "--apply", "--json"], env=env)
 
         assert result.exit_code == 1
         with closing(get_connection(db_path)) as conn:

@@ -37,8 +37,7 @@ def _run_with_timeout(fn, timeout=15.0):
     thread.start()
     thread.join(timeout)
     assert not thread.is_alive(), (
-        f"operation did not complete within {timeout}s "
-        "(likely an infinite loop on a parent cycle)"
+        f"operation did not complete within {timeout}s (likely an infinite loop on a parent cycle)"
     )
     if "exc" in box:
         raise box["exc"]
@@ -52,9 +51,7 @@ def _make_cycle(db_path):
     before the fix landed, so delete/done must survive it.
     """
     conn = get_connection(db_path)
-    conn.execute(
-        "UPDATE tasks SET parent_id = ? WHERE id = ?", ("te-2", "te-1")
-    )
+    conn.execute("UPDATE tasks SET parent_id = ? WHERE id = ?", ("te-2", "te-1"))
     conn.commit()
     conn.close()
 
@@ -65,9 +62,7 @@ def _seed_two_tasks(runner):
     assert result.exit_code == 0, result.output
     result = runner.invoke(main, ["add", "Parent", "-p", "test"])
     assert result.exit_code == 0, result.output
-    result = runner.invoke(
-        main, ["add", "Child", "-p", "test", "--parent", "te-1"]
-    )
+    result = runner.invoke(main, ["add", "Child", "-p", "test", "--parent", "te-1"])
     assert result.exit_code == 0, result.output
 
 
@@ -88,9 +83,7 @@ def test_edit_parent_rejects_ancestor_cycle():
 
         # And the cycle must not have been written.
         conn = get_connection(db_path)
-        row = conn.execute(
-            "SELECT parent_id FROM tasks WHERE id = ?", ("te-1",)
-        ).fetchone()
+        row = conn.execute("SELECT parent_id FROM tasks WHERE id = ?", ("te-1",)).fetchone()
         conn.close()
         assert row["parent_id"] is None
 
@@ -118,9 +111,7 @@ def test_delete_terminates_on_preexisting_cycle():
         _seed_two_tasks(runner)
         _make_cycle(db_path)
 
-        result = _run_with_timeout(
-            lambda: runner.invoke(main, ["delete", "te-1", "--force"])
-        )
+        result = _run_with_timeout(lambda: runner.invoke(main, ["delete", "te-1", "--force"]))
         assert result.exit_code == 0, result.output
 
         # Both cycled tasks are gone.
@@ -142,7 +133,5 @@ def test_done_terminates_on_preexisting_cycle():
         _seed_two_tasks(runner)
         _make_cycle(db_path)
 
-        result = _run_with_timeout(
-            lambda: runner.invoke(main, ["done", "te-2"])
-        )
+        result = _run_with_timeout(lambda: runner.invoke(main, ["done", "te-2"]))
         assert result.exit_code == 0, result.output

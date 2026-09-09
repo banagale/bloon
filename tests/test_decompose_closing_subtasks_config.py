@@ -475,9 +475,7 @@ class TestDecomposeUsesClosingConfig:
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
             runner = self._prepare(tmpdir)
-            (tmpdir / "project-config.yaml").write_text(
-                "task: {decompose: [unclosed\n"
-            )
+            (tmpdir / "project-config.yaml").write_text("task: {decompose: [unclosed\n")
 
             result = _run_decompose_in(
                 tmpdir,

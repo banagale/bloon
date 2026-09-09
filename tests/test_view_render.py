@@ -337,7 +337,7 @@ def test_done_when_frontmatter_is_stripped_into_a_key_value_strip():
 def test_verification_modes_render_as_chips_after_the_criterion():
     task = make_task(done_when="- [behavioral] Cancellation throws\n- [static] Socket is loopback")
     html = section(render(task), "done-when")
-    assert "Cancellation throws<span class=\"mode-chip\">behavioral</span>" in html
+    assert 'Cancellation throws<span class="mode-chip">behavioral</span>' in html
     assert "[behavioral]" not in html
     # No private-use sentinel leaks into the document.
     assert "\ue000" not in html and "\ue001" not in html
@@ -443,9 +443,7 @@ def test_checkpoints_are_filtered_out_until_asked_for():
 def test_jump_to_latest_targets_the_newest_authored_comment():
     """A jump to a filtered-out checkpoint moves the page nowhere."""
     authored = comment(1, "The substantive one.", minute=1)
-    task = make_task(
-        comments=[authored, comment(2, "[Checkpoint] Git commit: deadbee", minute=2)]
-    )
+    task = make_task(comments=[authored, comment(2, "[Checkpoint] Git commit: deadbee", minute=2)])
     activity = section(render(task), "activity")
     assert f'class="jump" href="#{authored.anchor}"' in activity
 
@@ -492,11 +490,11 @@ def test_many_subtasks_group_completed_ones_into_details():
     assert "Completed (22)" in html
     # Completed rows are inside the disclosure, open ones above it.
     assert html.index("vr-24") < summary_at
-    assert html.index("vr-2\"") > summary_at or html.index(">vr-2<") > summary_at
+    assert html.index('vr-2"') > summary_at or html.index(">vr-2<") > summary_at
 
 
 def test_a_fully_complete_parent_states_it_positively():
-    """"0 of 7 subtasks open" states an achievement as an absence."""
+    """ "0 of 7 subtasks open" states an achievement as an absence."""
     children = [subtask(f"vr-{i}", f"Child {i}", "done") for i in range(2, 9)]
     html = render(make_task(subtasks=children))
     assert "all 7 subtasks done" in html
@@ -757,9 +755,7 @@ def test_long_attachment_filename_keeps_its_extension():
     name = "extremely-long-technical-briefing-document-name-v3-final.markdown"
     stem = "extremely-long-technical-briefing-document-name-v3-final"
     primary = attachment(filename=name, primary=True)
-    doc = section(
-        render(make_task(attachments=(primary,), primary_attachment=primary)), "primary"
-    )
+    doc = section(render(make_task(attachments=(primary,), primary_attachment=primary)), "primary")
     assert f'<span class="fn-stem">{stem}</span>' in doc
     assert '<span class="fn-ext">.markdown</span>' in doc
     assert f'title="{name}"' in doc
@@ -791,7 +787,7 @@ def test_middle_ellipsis_preserves_the_extension():
 
 def test_bare_task_renders_a_coherent_page_without_empty_scaffolding():
     html = render(make_task(status=normalize_status("done")))
-    for absent in ("id=\"description\"", 'id="relations"', 'id="subtasks"', 'id="attachments"'):
+    for absent in ('id="description"', 'id="relations"', 'id="subtasks"', 'id="attachments"'):
         assert absent not in html
     assert "Tags" not in html
     assert "Refs" not in html
@@ -974,8 +970,12 @@ def test_contents_navigation_is_plain_anchors():
 
 
 def test_static_resolver_renders_inert_markup_for_a_non_materialized_task():
-    task = make_task(subtasks=[subtask("vr-2", "Materialized", "open"),
-                              subtask("vr-3", "Not materialized", "open")])
+    task = make_task(
+        subtasks=[
+            subtask("vr-2", "Materialized", "open"),
+            subtask("vr-3", "Not materialized", "open"),
+        ]
+    )
     static = render(task, StaticResolver({"vr-2"}))
     served = render(task, ServedResolver())
 
@@ -998,9 +998,7 @@ def test_static_resolver_has_no_search_and_no_attachment_routes():
 
 
 def test_static_resolver_embeds_a_raster_image_as_a_data_uri():
-    png = (
-        b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + b"IHDR" + b"\x00" * 32
-    )
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + b"IHDR" + b"\x00" * 32
     image = attachment(filename="shot.png", mime="image/png", size=len(png), primary=True)
     task = make_task(attachments=(image,), primary_attachment=image)
     resolver = StaticResolver({"vr-1"}, image_loader=lambda a: png)
@@ -1097,9 +1095,7 @@ def test_renders_a_task_assembled_from_a_real_database():
         assert result.exit_code == 0, result.output
         parent_id = _extract_task_id(result.output)
 
-        result = runner.invoke(
-            main, ["add", "Child task", "-p", PROJECT, "--parent", parent_id]
-        )
+        result = runner.invoke(main, ["add", "Child task", "-p", PROJECT, "--parent", parent_id])
         assert result.exit_code == 0, result.output
         child_id = _extract_task_id(result.output)
 

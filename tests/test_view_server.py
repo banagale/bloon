@@ -137,9 +137,7 @@ def request(server: ViewHTTPServer, path: str, *, host: str | None = None, metho
 def raw_request(server: ViewHTTPServer, path: str) -> bytes:
     """The literal bytes on the wire, headers included."""
     with closing(socket.create_connection(("127.0.0.1", server.port), timeout=10)) as sock:
-        sock.sendall(
-            f"GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{server.port}\r\n\r\n".encode()
-        )
+        sock.sendall(f"GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{server.port}\r\n\r\n".encode())
         chunks = []
         while True:
             data = sock.recv(65536)
@@ -508,9 +506,7 @@ def test_every_response_carries_the_security_headers():
 def test_html_and_svg_attachments_are_downloads_never_inline():
     with workspace() as (runner, db_path, _):
         task_id = _add(runner, "Hostile attachments")
-        html_hash = _insert_attachment(
-            db_path, task_id, "page.html", HTML_BOMB, mime="text/html"
-        )
+        html_hash = _insert_attachment(db_path, task_id, "page.html", HTML_BOMB, mime="text/html")
         svg_hash = _insert_attachment(db_path, task_id, "art.svg", SVG_BOMB, mime="image/svg+xml")
 
         with running(db_path) as server:

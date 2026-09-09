@@ -97,6 +97,7 @@ def strip_terminal_sequences(text: str | None) -> str:
         return ""
     return _TERMINAL_CONTROL_RE.sub("", str(text))
 
+
 # C0 controls, DEL, C1 controls, Unicode spaces, and the zero-width characters
 # browsers ignore when resolving a URL. Removed before the scheme is read, so
 # neither `java\nscript:` nor a zero-width-split `javascript:` reaches a browser
@@ -597,6 +598,7 @@ def classify_attachment(
 # --------------------------------------------------------------------------
 # Response headers
 # --------------------------------------------------------------------------
+
 
 # The page is fully self-contained: no external styles, fonts, scripts, or
 # images, and no network access of any kind. The inline ``<script>`` and

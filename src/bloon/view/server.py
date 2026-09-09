@@ -333,8 +333,7 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
             logger.warning("rejected Host header %r", host)
             self._send_text(
                 HTTPStatus.FORBIDDEN,
-                "Unexpected Host header. Reach this viewer at "
-                f"{self.server.url} directly.\n",
+                f"Unexpected Host header. Reach this viewer at {self.server.url} directly.\n",
             )
             return False
         return True
@@ -653,8 +652,7 @@ def create_server(
     """
     if not _is_loopback(host):
         raise ValueError(
-            f"Refusing to bind {host}: this viewer has no authentication and "
-            "serves loopback only."
+            f"Refusing to bind {host}: this viewer has no authentication and serves loopback only."
         )
     if db_path is None:
         from bloon.config import get_db_path

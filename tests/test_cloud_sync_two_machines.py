@@ -72,18 +72,23 @@ def _serialize(conn: sqlite3.Connection, task_id: str) -> dict:
 def _apply(conn: sqlite3.Connection, entry: dict) -> str:
     """Apply a pulled entry, mirroring cloud.pull's identity and age rules."""
     payload = json.loads(entry["content"])
-    local = conn.execute(
-        "SELECT * FROM tasks WHERE uuid = ?", (entry["source_id"],)
-    ).fetchone()
+    local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (entry["source_id"],)).fetchone()
     if local is None:
         cols = [
-            "id", "uuid", "title", "project", "status", "priority",
-            "description", "parent_id", "created_at", "updated_at",
+            "id",
+            "uuid",
+            "title",
+            "project",
+            "status",
+            "priority",
+            "description",
+            "parent_id",
+            "created_at",
+            "updated_at",
             "completed_at",
         ]
         conn.execute(
-            f"INSERT INTO tasks ({','.join(cols)}) "
-            f"VALUES ({','.join('?' * len(cols))})",
+            f"INSERT INTO tasks ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
             [payload.get(c) for c in cols],
         )
         conn.commit()
@@ -94,9 +99,12 @@ def _apply(conn: sqlite3.Connection, entry: dict) -> str:
         "UPDATE tasks SET title=?, status=?, description=?, updated_at=?, "
         "completed_at=? WHERE uuid=?",
         (
-            payload.get("title"), payload.get("status"),
-            payload.get("description"), payload.get("updated_at"),
-            payload.get("completed_at"), entry["source_id"],
+            payload.get("title"),
+            payload.get("status"),
+            payload.get("description"),
+            payload.get("updated_at"),
+            payload.get("completed_at"),
+            entry["source_id"],
         ),
     )
     conn.commit()
@@ -142,9 +150,7 @@ def test_closing_a_task_propagates(two_machines):
     # The close must be selectable by a watermark-based push. The trigger is
     # what guarantees it, because that UPDATE never mentions updated_at.
     watermark = "2000-01-01T00:00:00"
-    changed = a.execute(
-        "SELECT id FROM tasks WHERE updated_at > ?", (watermark,)
-    ).fetchall()
+    changed = a.execute("SELECT id FROM tasks WHERE updated_at > ?", (watermark,)).fetchall()
     assert task["id"] in [r["id"] for r in changed]
 
     valt.push([_serialize(a, task["id"])])
@@ -171,9 +177,7 @@ def test_same_friendly_id_on_both_machines_does_not_overwrite(two_machines):
     valt.push([_serialize(b, tb["id"])])
 
     assert len(valt.entries) == 2, "one task overwrote the other"
-    titles = {
-        json.loads(e["content"])["title"] for e in valt.entries.values()
-    }
+    titles = {json.loads(e["content"])["title"] for e in valt.entries.values()}
     assert titles == {"Machine A work", "Machine B work"}
 
 
@@ -188,9 +192,7 @@ def test_stale_remote_does_not_clobber_a_newer_local_edit(two_machines):
 
     stale = valt.pull()[0]
 
-    a.execute(
-        "UPDATE tasks SET title='Newer local edit' WHERE id=?", (task["id"],)
-    )
+    a.execute("UPDATE tasks SET title='Newer local edit' WHERE id=?", (task["id"],))
     a.commit()
     newer_ts = get_task(a, task["id"])["updated_at"]
 

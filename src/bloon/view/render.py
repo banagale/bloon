@@ -425,7 +425,7 @@ class _TaskPage:
         return (
             '<header class="topbar">'
             f'<nav class="crumbs" aria-label="Breadcrumb">{"".join(parts)}</nav>'
-            f'{"".join(actions)}</header>'
+            f"{''.join(actions)}</header>"
         )
 
     # -- 1 & 2: identity and state strip -----------------------------------
@@ -474,8 +474,7 @@ class _TaskPage:
             facts.append(
                 f"all {rollup.total} {_plural(rollup.total, 'subtask')} done"
                 if rollup.remaining == 0
-                else f"{rollup.remaining} of {rollup.total} "
-                f"{_plural(rollup.total, 'subtask')} open"
+                else f"{rollup.remaining} of {rollup.total} {_plural(rollup.total, 'subtask')} open"
             )
         criteria = self._criteria_count()
         if criteria:
@@ -547,8 +546,7 @@ class _TaskPage:
             rows.append(
                 (
                     "Progress",
-                    f"{task.progress_done}/{task.progress_total} "
-                    f"({task.progress_percent}%){scope}",
+                    f"{task.progress_done}/{task.progress_total} ({task.progress_percent}%){scope}",
                 )
             )
 
@@ -655,9 +653,7 @@ class _TaskPage:
         html = '<h2 class="section-label">Primary attachment</h2>' + card
         return _Section("primary", "Primary attachment", html, "reference")
 
-    def _attachment_card(
-        self, attachment: AttachmentView, *, primary: bool, expanded: bool
-    ) -> str:
+    def _attachment_card(self, attachment: AttachmentView, *, primary: bool, expanded: bool) -> str:
         resolved = self.policy.resolve(attachment)
         name = attachment.display_name
         head = ['<div class="doc"><div class="doc-head">']
@@ -673,9 +669,7 @@ class _TaskPage:
         head.append("</div>")
         return "".join(head)
 
-    def _attachment_actions(
-        self, attachment: AttachmentView, resolved: ResolvedAttachment
-    ) -> str:
+    def _attachment_actions(self, attachment: AttachmentView, resolved: ResolvedAttachment) -> str:
         open_href = self.links.attachment_href(attachment.hash)
         download_href = self.links.attachment_href(attachment.hash, download=True)
         if not open_href and not download_href:
@@ -807,14 +801,18 @@ class _TaskPage:
         ]
         if not links:
             return None
-        links.sort(key=lambda link: (_RELATION_ORDER.index(link.link_type)
-                                     if link.link_type in _RELATION_ORDER else 9,
-                                     link.direction, link.other_id))
+        links.sort(
+            key=lambda link: (
+                _RELATION_ORDER.index(link.link_type) if link.link_type in _RELATION_ORDER else 9,
+                link.direction,
+                link.other_id,
+            )
+        )
         rows = "".join(self._relation_row(link) for link in links)
         html = (
             '<h2 class="section-label">Relations'
             f'<span class="section-meta">{len(links)} '
-            f'{_plural(len(links), "link")}</span></h2>'
+            f"{_plural(len(links), 'link')}</span></h2>"
             f'<ul class="rows">{rows}</ul>'
         )
         return _Section("relations", "Relations", html, "structure")
@@ -829,9 +827,7 @@ class _TaskPage:
             f'<span class="row-title">{escape_html(link.other_title or "")}</span>'
         )
         if link.other_status:
-            inner += (
-                f'<span class="row-status">{escape_html(link.other_status.text)}</span>'
-            )
+            inner += f'<span class="row-status">{escape_html(link.other_status.text)}</span>'
         if href:
             return f'<li><a class="row" href="{escape_html(href)}">{inner}</a></li>'
         return f'<li><span class="row inert">{inner}</span></li>'
@@ -849,7 +845,7 @@ class _TaskPage:
         parts = [
             '<h2 class="section-label">Subtasks'
             f'<span class="section-meta">{rollup.remaining} open '
-            f'{GLYPHS["separator"]} {rollup.done + rollup.dropped} done</span></h2>'
+            f"{GLYPHS['separator']} {rollup.done + rollup.dropped} done</span></h2>"
         ]
         if active:
             parts.append(
@@ -934,7 +930,7 @@ class _TaskPage:
         html = (
             '<h2 class="section-label">Attachments'
             f'<span class="section-meta">{len(others)} '
-            f'{_plural(len(others), "file")}</span></h2>'
+            f"{_plural(len(others), 'file')}</span></h2>"
             f"{note}{listing}"
         )
         return _Section("attachments", "Attachments", html, "structure")
@@ -951,8 +947,7 @@ class _TaskPage:
         task = self.task
         if not task.comments:
             html = (
-                '<h2 class="section-label">Activity</h2>'
-                '<p class="empty">No activity recorded.</p>'
+                '<h2 class="section-label">Activity</h2><p class="empty">No activity recorded.</p>'
             )
             return _Section("activity", "Activity", html, "activity")
 
@@ -960,7 +955,7 @@ class _TaskPage:
         label = [
             '<h2 class="section-label">Activity'
             f'<span class="section-meta">{len(task.comments)} '
-            f'{_plural(len(task.comments), "comment")}</span>'
+            f"{_plural(len(task.comments), 'comment')}</span>"
         ]
         # Jump to the latest thing a person wrote. With checkpoints filtered out
         # the last comment is usually hidden, and an anchor to a hidden element
@@ -1300,7 +1295,7 @@ def render_index_page(
             '<label class="vh" for="q">Search tasks</label>'
             f'<input id="q" type="search" name="q" placeholder="Search tasks" '
             f'value="{escape_html(query)}">'
-            "<button type=\"submit\">Search</button></form>"
+            '<button type="submit">Search</button></form>'
         )
 
     def _list(anchor: str, label: str, rows: Sequence[IndexRow], empty: str) -> str:
@@ -1367,9 +1362,7 @@ def render_not_found(task_id: str, links: LinkResolver | None = None) -> str:
         f'<p class="empty">No task {escape_html(task_id)} in this database.</p>',
     ]
     if search:
-        body.append(
-            f'<p><a href="{escape_html(search)}">Search for it</a></p>'
-        )
+        body.append(f'<p><a href="{escape_html(search)}">Search for it</a></p>')
     body.append("</div></div></main>")
     topbar = (
         '<header class="topbar"><nav class="crumbs" aria-label="Breadcrumb">'

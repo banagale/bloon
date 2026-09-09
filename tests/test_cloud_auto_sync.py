@@ -320,9 +320,7 @@ def test_display_id_collision_skips_and_unblocks_push(auto_env: AutoEnv) -> None
     cloud._set_cloud_state(conn, "auto_sync_push_blocked", "true")
     local = create_task_with_next_id(conn, "Local identity", "proj")
     local_id = local["id"]
-    local_uuid = conn.execute(
-        "SELECT uuid FROM tasks WHERE id = ?", (local_id,)
-    ).fetchone()["uuid"]
+    local_uuid = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (local_id,)).fetchone()["uuid"]
     conn.close()
 
     incoming_uuid = "d0f4d83f-e335-45f6-a622-fb24c777bf43"
@@ -350,9 +348,7 @@ def test_display_id_collision_skips_and_unblocks_push(auto_env: AutoEnv) -> None
         # The collision was recorded for reconcile.
         raw = cloud._get_cloud_state(verify, "id_collisions")
         recorded = json.loads(raw)
-        assert any(
-            c["id"] == local_id and c["incoming_uuid"] == incoming_uuid for c in recorded
-        )
+        assert any(c["id"] == local_id and c["incoming_uuid"] == incoming_uuid for c in recorded)
         # The local task keeps its identity; the incoming row was NOT inserted.
         row = verify.execute("SELECT uuid FROM tasks WHERE id = ?", (local_id,)).fetchone()
         assert row["uuid"] == local_uuid

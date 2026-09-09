@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 
 # Priority -> hours before considered stale
 PRIORITY_STALENESS_HOURS = {
-    0: 24,   # P0: urgent, should be touched daily
-    1: 48,   # P1: high, allow overnight + meetings
+    0: 24,  # P0: urgent, should be touched daily
+    1: 48,  # P1: high, allow overnight + meetings
     2: 168,  # P2: standard, 7 days
     3: 336,  # P3: low priority, 14 days
 }
@@ -76,9 +76,7 @@ def is_stale(
     if isinstance(last_activity, str):
         try:
             if "+" in last_activity or last_activity.endswith("Z"):
-                dt = datetime.fromisoformat(
-                    last_activity.replace("Z", "+00:00")
-                )
+                dt = datetime.fromisoformat(last_activity.replace("Z", "+00:00"))
                 # Convert to local wall-time for consistent naive comparisons
                 if dt.tzinfo is not None:
                     dt = dt.astimezone().replace(tzinfo=None)

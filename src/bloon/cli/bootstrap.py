@@ -92,11 +92,13 @@ def _extract_priority_items(text: str, source: str) -> list[dict]:
         title = _clean_title(title)
         if _is_noise(title):
             continue
-        candidates.append({
-            "title": title,
-            "priority": _map_priority(marker),
-            "source": source,
-        })
+        candidates.append(
+            {
+                "title": title,
+                "priority": _map_priority(marker),
+                "source": source,
+            }
+        )
     return candidates
 
 
@@ -108,11 +110,13 @@ def _extract_checkboxes(text: str, source: str) -> list[dict]:
         title = _clean_title(m.group(1).strip())
         if _is_noise(title):
             continue
-        candidates.append({
-            "title": title,
-            "priority": 2,
-            "source": source,
-        })
+        candidates.append(
+            {
+                "title": title,
+                "priority": 2,
+                "source": source,
+            }
+        )
     return candidates
 
 
@@ -128,7 +132,7 @@ def _extract_goal_sections(text: str, source: str) -> list[dict]:
     lines = text.split("\n")
     for m in section_pattern.finditer(text):
         # Find the line index of this header
-        header_start = text[:m.start()].count("\n")
+        header_start = text[: m.start()].count("\n")
         header_text = m.group(0).strip()
 
         # Infer priority from header
@@ -158,17 +162,17 @@ def _extract_goal_sections(text: str, source: str) -> list[dict]:
             title = _clean_title(title)
             if _is_noise(title):
                 continue
-            candidates.append({
-                "title": title,
-                "priority": priority,
-                "source": source,
-            })
+            candidates.append(
+                {
+                    "title": title,
+                    "priority": priority,
+                    "source": source,
+                }
+            )
     return candidates
 
 
-def _scan_markdown_file(
-    path: Path, filename: str, *, config_file: bool = False
-) -> list[dict]:
+def _scan_markdown_file(path: Path, filename: str, *, config_file: bool = False) -> list[dict]:
     """Scan a markdown file for task candidates.
 
     Args:
@@ -241,11 +245,13 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
         source = f"inbox/{f.name}"
 
         # Check if doc has actionable status or open checkboxes
-        has_action_status = bool(re.search(
-            r"STATUS:\s*(ACTION REQUIRED|PENDING|TODO|IN PROGRESS|OPEN)",
-            text,
-            re.IGNORECASE,
-        ))
+        has_action_status = bool(
+            re.search(
+                r"STATUS:\s*(ACTION REQUIRED|PENDING|TODO|IN PROGRESS|OPEN)",
+                text,
+                re.IGNORECASE,
+            )
+        )
         has_open = _has_open_items(text)
 
         if not has_action_status and not has_open:
@@ -264,12 +270,14 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
         # Extract priority from document metadata
         priority = _extract_doc_priority(text)
 
-        candidates.append({
-            "title": title,
-            "priority": priority,
-            "description": f"From {source}",
-            "source": source,
-        })
+        candidates.append(
+            {
+                "title": title,
+                "priority": priority,
+                "description": f"From {source}",
+                "source": source,
+            }
+        )
 
     return candidates
 
@@ -301,9 +309,7 @@ def _scan_project(path: Path) -> list[dict]:
                 continue
             seen_paths.add(real)
             is_config = filename in config_files
-            candidates.extend(
-                _scan_markdown_file(filepath, filename, config_file=is_config)
-            )
+            candidates.extend(_scan_markdown_file(filepath, filename, config_file=is_config))
 
     # Scan inbox/ directory
     inbox = path / "inbox"
@@ -463,18 +469,14 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     if not scan and not input_file:
         # Check stdin
         if sys.stdin.isatty():
-            error_console.print(
-                "[red]Must specify --scan or --file, or pipe JSON via stdin[/red]"
-            )
+            error_console.print("[red]Must specify --scan or --file, or pipe JSON via stdin[/red]")
             sys.exit(1)
 
     # Resolve project
     if not project:
         project = get_project_from_cwd()
         if not project:
-            error_console.print(
-                "[red]Could not detect project. Use -p/--project.[/red]"
-            )
+            error_console.print("[red]Could not detect project. Use -p/--project.[/red]")
             sys.exit(1)
 
     conn = get_db()
@@ -530,10 +532,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     if json_output and not yes:
         output = {
             "candidates": unique,
-            "skipped": [
-                {"title": s["title"], "reason": s.get("skip_reason", "")}
-                for s in skipped
-            ],
+            "skipped": [{"title": s["title"], "reason": s.get("skip_reason", "")} for s in skipped],
             "total_found": len(candidates),
             "unique": len(unique),
             "duplicates": len(skipped),
@@ -545,8 +544,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     if dry_run:
         _display_candidates(unique, skipped)
         console.print(
-            f"\n[dim]Dry run: {len(unique)} task(s) would be created "
-            f"in project '{project}'[/dim]"
+            f"\n[dim]Dry run: {len(unique)} task(s) would be created in project '{project}'[/dim]"
         )
         return
 
@@ -576,10 +574,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
         }
         click.echo(json.dumps(output, indent=2))
     else:
-        console.print(
-            f"\n[green]Created {len(created_ids)} task(s)[/green] "
-            f"in project '{project}'"
-        )
+        console.print(f"\n[green]Created {len(created_ids)} task(s)[/green] in project '{project}'")
         for tid in created_ids:
             console.print(f"  [green]+[/green] {tid}")
         if failed:

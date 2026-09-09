@@ -47,6 +47,7 @@ def _mk_task(runner, title, **kwargs):
 # H5: in_progress blockers keep a task out of ready
 # ---------------------------------------------------------------------------
 
+
 def test_in_progress_blocker_keeps_task_blocked():
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -58,9 +59,7 @@ def test_in_progress_blocker_keeps_task_blocked():
         assert runner.invoke(main, ["block", blocked, "--by", blocker]).exit_code == 0
 
         # Blocker in_progress must still block the dependent.
-        assert runner.invoke(
-            main, ["edit", blocker, "--status", "in_progress"]
-        ).exit_code == 0
+        assert runner.invoke(main, ["edit", blocker, "--status", "in_progress"]).exit_code == 0
 
         result = runner.invoke(main, ["ready", "--global", "--json"])
         ids = {t["id"] for t in json.loads(result.output)}
@@ -91,6 +90,7 @@ def test_done_blocker_releases_task():
 # ---------------------------------------------------------------------------
 # H6 / M14: block --by validation
 # ---------------------------------------------------------------------------
+
 
 def test_is_valid_id_recognizes_real_and_legacy_shapes():
     assert is_valid_id("pd-7")
@@ -156,6 +156,7 @@ def test_block_cycle_rejected():
 # H7: focus file anchored at project root
 # ---------------------------------------------------------------------------
 
+
 def test_focus_file_anchored_at_project_root():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "proj"
@@ -183,6 +184,7 @@ def test_focus_file_anchored_at_project_root():
 # M8: edit --status validation
 # ---------------------------------------------------------------------------
 
+
 def test_edit_status_rejects_invalid():
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -209,6 +211,7 @@ def test_edit_status_case_insensitive():
 # ---------------------------------------------------------------------------
 # M9: whitespace-only criteria rejected
 # ---------------------------------------------------------------------------
+
 
 def test_add_done_when_whitespace_rejected():
     runner = CliRunner()
@@ -239,6 +242,7 @@ def test_decompose_define_whitespace_rejected():
 # M13: done on a parent with open children warns
 # ---------------------------------------------------------------------------
 
+
 def test_done_parent_with_open_children_warns():
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -268,6 +272,7 @@ def test_done_parent_force_silences_warning():
 # M15: init autofocus does not overwrite an explicit focus
 # ---------------------------------------------------------------------------
 
+
 def test_init_autofocus_preserves_explicit_focus():
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -277,10 +282,7 @@ def test_init_autofocus_preserves_explicit_focus():
         }
         with runner.isolated_filesystem():
             Path("project-config.yaml").write_text(
-                "schema_version: 1\n"
-                "repo: product\n"
-                "task:\n"
-                "  autofocus: true\n"
+                "schema_version: 1\nrepo: product\ntask:\n  autofocus: true\n"
             )
             high = _mk_task(runner, "High priority", priority="1")
             other = _mk_task(runner, "Other task", priority="2")

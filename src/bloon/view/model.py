@@ -32,8 +32,18 @@ CHECKPOINT_PREFIX = "[Checkpoint]"
 LinkDirection = Literal["outbound", "inbound"]
 
 _MONTHS = (
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
 )
 
 #: Relation wording per link type and direction. ``(source, target, "blocks")``

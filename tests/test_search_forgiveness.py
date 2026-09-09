@@ -49,9 +49,7 @@ def test_search_literal_known_option_requires_separator() -> None:
         _add_task(runner, "Document --json behavior", prefix="te")
         _add_task(runner, "Unrelated task")
 
-        result = runner.invoke(
-            main, ["search", "-p", "testproj", "--json", "--", "--json"]
-        )
+        result = runner.invoke(main, ["search", "-p", "testproj", "--json", "--", "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [t["title"] for t in data]
@@ -69,9 +67,7 @@ def test_search_bare_option_looking_query() -> None:
         _add_task(runner, "Add --primary support", prefix="te")
         _add_task(runner, "Something else")
 
-        result = runner.invoke(
-            main, ["search", "--primary", "-p", "testproj", "--json"]
-        )
+        result = runner.invoke(main, ["search", "--primary", "-p", "testproj", "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [t["title"] for t in data]
@@ -89,9 +85,7 @@ def test_search_multiple_option_looking_terms() -> None:
         _add_task(runner, "Doc covers --primary --label combo", prefix="te")
         _add_task(runner, "Only --primary mentioned here")
 
-        result = runner.invoke(
-            main, ["search", "--primary", "--label", "-p", "testproj", "--json"]
-        )
+        result = runner.invoke(main, ["search", "--primary", "--label", "-p", "testproj", "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [t["title"] for t in data]
@@ -110,9 +104,7 @@ def test_search_double_dash_separator_still_works() -> None:
         _add_task(runner, "Refers to --primary somewhere", prefix="te")
         _add_task(runner, "No match here")
 
-        result = runner.invoke(
-            main, ["search", "-p", "testproj", "--json", "--", "--primary"]
-        )
+        result = runner.invoke(main, ["search", "-p", "testproj", "--json", "--", "--primary"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [t["title"] for t in data]
@@ -154,9 +146,7 @@ def test_search_known_options_still_parsed() -> None:
         _add_task(runner, "auth task three")
         _add_task(runner, "auth task four")
 
-        result = runner.invoke(
-            main, ["search", "auth", "-p", "testproj", "--json", "--limit", "2"]
-        )
+        result = runner.invoke(main, ["search", "auth", "-p", "testproj", "--json", "--limit", "2"])
         assert result.exit_code == 0, result.output
         # Output must be parseable JSON (proves --json was consumed as option,
         # not appended to query).
@@ -178,9 +168,7 @@ def test_search_empty_query_still_lists_with_filters() -> None:
 
         _add_task(runner, "Task without attachments", prefix="te")
 
-        result = runner.invoke(
-            main, ["search", "-p", "testproj", "--has-attachments"]
-        )
+        result = runner.invoke(main, ["search", "-p", "testproj", "--has-attachments"])
         # No attachments exist; command should succeed and report nothing found.
         assert result.exit_code == 0, result.output
         assert "No tasks matching" in result.output or "tasks with attachments" in result.output

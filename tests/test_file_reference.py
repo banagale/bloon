@@ -92,8 +92,7 @@ def test_add_desc_from_file():
 
         result = runner.invoke(
             main,
-            ["add", "Test task", "-p", "test", "--prefix", "te",
-             "--desc", f"@{desc_file}"],
+            ["add", "Test task", "-p", "test", "--prefix", "te", "--desc", f"@{desc_file}"],
             env={"BLOON_DB_PATH": str(db_path)},
         )
         assert result.exit_code == 0, result.output
@@ -120,8 +119,16 @@ def test_add_done_when_from_file():
 
         result = runner.invoke(
             main,
-            ["add", "Test task", "-p", "test", "--prefix", "te",
-             "--done-when", f"@{criteria_file}"],
+            [
+                "add",
+                "Test task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--done-when",
+                f"@{criteria_file}",
+            ],
             env={"BLOON_DB_PATH": str(db_path)},
         )
         assert result.exit_code == 0, result.output
@@ -148,8 +155,7 @@ def test_add_note_from_file():
 
         result = runner.invoke(
             main,
-            ["add", "Test task", "-p", "test", "--prefix", "te",
-             "--note", f"@{note_file}"],
+            ["add", "Test task", "-p", "test", "--prefix", "te", "--note", f"@{note_file}"],
             env={"BLOON_DB_PATH": str(db_path)},
         )
         assert result.exit_code == 0, result.output
@@ -174,8 +180,16 @@ def test_add_desc_inline_still_works():
 
         result = runner.invoke(
             main,
-            ["add", "Test task", "-p", "test", "--prefix", "te",
-             "--desc", "plain inline description"],
+            [
+                "add",
+                "Test task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--desc",
+                "plain inline description",
+            ],
             env={"BLOON_DB_PATH": str(db_path)},
         )
         assert result.exit_code == 0, result.output
@@ -198,8 +212,16 @@ def test_add_desc_file_not_found():
 
         result = runner.invoke(
             main,
-            ["add", "Test task", "-p", "test", "--prefix", "te",
-             "--desc", "@/tmp/nonexistent-bloon-test-file.md"],
+            [
+                "add",
+                "Test task",
+                "-p",
+                "test",
+                "--prefix",
+                "te",
+                "--desc",
+                "@/tmp/nonexistent-bloon-test-file.md",
+            ],
             env={"BLOON_DB_PATH": str(db_path)},
         )
         assert result.exit_code != 0
@@ -261,9 +283,7 @@ def test_comment_from_file():
         )
         assert result.exit_code == 0, result.output
 
-        result = runner.invoke(
-            main, ["comment", task_id, "--list", "--json"], env=env
-        )
+        result = runner.invoke(main, ["comment", task_id, "--list", "--json"], env=env)
         comments = json.loads(result.output)
         assert len(comments) >= 1
         assert "Detailed findings here" in comments[0]["body"]

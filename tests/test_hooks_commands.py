@@ -394,9 +394,7 @@ def test_remove_project_local_bloon_hooks_no_hooks():
         settings = {
             "model": "opus",
             "hooks": {
-                "SessionStart": [
-                    {"hooks": [{"type": "command", "command": "other-hook.sh"}]}
-                ]
+                "SessionStart": [{"hooks": [{"type": "command", "command": "other-hook.sh"}]}]
             },
         }
         with open(settings_path, "w") as f:
@@ -465,6 +463,7 @@ def test_hook_alignment_update_with_focus():
 
             # Extract task ID
             import re
+
             match = re.search(r"(te-\d+)", result.output)
             assert match is not None
             task_id = match.group(1)
@@ -475,7 +474,9 @@ def test_hook_alignment_update_with_focus():
 
             # Run alignment update - must pass --task-id explicitly since
             # alignment-update no longer falls back to cwd-based lookup (bl-185)
-            result = runner.invoke(main, ["hook", "alignment-update", "--task-id", task_id, "--json"])
+            result = runner.invoke(
+                main, ["hook", "alignment-update", "--task-id", task_id, "--json"]
+            )
             assert result.exit_code == 0
             data = json.loads(result.output)
             assert data["ok"] is True
@@ -528,11 +529,7 @@ def test_merge_settings_deep_copy():
         "model": "opus",
         "hooks": {
             "SessionStart": [
-                {
-                    "hooks": [
-                        {"type": "command", "command": "/bin/bash /old/bloon-session-start.sh"}
-                    ]
-                }
+                {"hooks": [{"type": "command", "command": "/bin/bash /old/bloon-session-start.sh"}]}
             ]
         },
     }
@@ -545,11 +542,7 @@ def test_merge_settings_deep_copy():
     source = {
         "hooks": {
             "SessionStart": [
-                {
-                    "hooks": [
-                        {"type": "command", "command": "/bin/bash /new/bloon-session-start.sh"}
-                    ]
-                }
+                {"hooks": [{"type": "command", "command": "/bin/bash /new/bloon-session-start.sh"}]}
             ]
         }
     }

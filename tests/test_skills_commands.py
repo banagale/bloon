@@ -418,9 +418,7 @@ def test_discover_skills_handles_malformed_frontmatter(tmp_path):
     (bad / "SKILL.md").write_text("---\nname: broken\ndescription: : : :\n---\n")
     good = tmp_path / "good"
     good.mkdir()
-    (good / "SKILL.md").write_text(
-        "---\nname: good\ndescription: A working skill.\n---\n"
-    )
+    (good / "SKILL.md").write_text("---\nname: good\ndescription: A working skill.\n---\n")
     skills = discover_skills(tmp_path)
     names = {s["name"] for s in skills}
     assert names == {"broken", "good"}

@@ -906,9 +906,7 @@ def hooks_version(bundled, json_output):
     if source_dir:
         console.print(f"[dim]Source hooks: {source_dir}[/dim]")
     console.print()
-    console.print(
-        "[dim]BL-208: Hooks run directly from source, so they're always current.[/dim]"
-    )
+    console.print("[dim]BL-208: Hooks run directly from source, so they're always current.[/dim]")
 
 
 @hooks.command("check")
@@ -1769,7 +1767,10 @@ def hook_alignment_update(task_id, json_output):
 @hook.command("checkpoint-log")
 @click.option("--task-id", required=True, help="Task ID to log checkpoint for")
 @click.option(
-    "--json", "json_output", is_flag=True, default=True,
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=True,
     help="Output as JSON",
 )
 def hook_checkpoint_log(task_id, json_output):

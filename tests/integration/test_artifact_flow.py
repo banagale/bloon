@@ -5,7 +5,6 @@ These tests validate bl-112 and the artifact watcher functionality.
 """
 
 
-
 class TestArtifactDetectionByFilename:
     """Test artifact detection via filename patterns."""
 

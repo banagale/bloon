@@ -70,10 +70,12 @@ def _build_summary_content(
     ]
 
     # Focus section
-    lines.extend([
-        "## Focus",
-        f"- Primary: {task_id} - {task['title']}",
-    ])
+    lines.extend(
+        [
+            "## Focus",
+            f"- Primary: {task_id} - {task['title']}",
+        ]
+    )
 
     # Get focus transitions from session state
     state = get_session_state() or {}
@@ -83,10 +85,12 @@ def _build_summary_content(
     tangents = []
     for t in transitions[-10:]:  # Last 10 transitions
         if t.get("from") == task_id and t.get("to"):
-            tangents.append({
-                "task": t["to"],
-                "duration": t.get("duration_seconds", 0),
-            })
+            tangents.append(
+                {
+                    "task": t["to"],
+                    "duration": t.get("duration_seconds", 0),
+                }
+            )
 
     if tangents:
         for tangent in tangents[:3]:
@@ -146,24 +150,28 @@ def _build_summary_content(
 
     # Context warning if high
     if context_pct >= 85:
-        lines.extend([
-            "## Context Warning",
-            f"Context usage: {context_pct:.1f}%",
-            "",
-            "**Recommended Actions:**",
-            "1. Commit any pending changes",
-            "2. Write a continuation prompt to /tmp/",
-            "3. Run `bloon checkpoint` with progress summary",
-            "",
-        ])
+        lines.extend(
+            [
+                "## Context Warning",
+                f"Context usage: {context_pct:.1f}%",
+                "",
+                "**Recommended Actions:**",
+                "1. Commit any pending changes",
+                "2. Write a continuation prompt to /tmp/",
+                "3. Run `bloon checkpoint` with progress summary",
+                "",
+            ]
+        )
 
     # Next steps placeholder
-    lines.extend([
-        "## Next Steps",
-        "- [ ] Continue from last checkpoint",
-        "",
-        f"*Generated at {now.strftime('%Y-%m-%d %H:%M:%S')} (context: {context_pct:.1f}%)*",
-    ])
+    lines.extend(
+        [
+            "## Next Steps",
+            "- [ ] Continue from last checkpoint",
+            "",
+            f"*Generated at {now.strftime('%Y-%m-%d %H:%M:%S')} (context: {context_pct:.1f}%)*",
+        ]
+    )
 
     return "\n".join(lines)
 
@@ -238,6 +246,7 @@ def summary(task_id, context_pct, attach, json_output):
     if attach:
         try:
             from bloon.config import get_db_path
+
             db_path = get_db_path()
             file_hash, _, _ = add_attachment_from_bytes(
                 conn,
@@ -245,7 +254,9 @@ def summary(task_id, context_pct, attach, json_output):
                 db_path,
             )
             link_attachment(
-                conn, task_id, file_hash,
+                conn,
+                task_id,
+                file_hash,
                 label="Session Summary",
                 filename=filename,
                 mime_type="text/markdown",

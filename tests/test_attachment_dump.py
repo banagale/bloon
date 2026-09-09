@@ -123,9 +123,7 @@ def test_dump_over_budget_truncation():
         result = runner.invoke(main, ["attachment", "add", task_id, str(big)])
         assert result.exit_code == 0, result.output
 
-        result = runner.invoke(
-            main, ["attachment", "dump", task_id, "--budget", "500"]
-        )
+        result = runner.invoke(main, ["attachment", "dump", task_id, "--budget", "500"])
         assert result.exit_code == 0, result.output
         out = result.output
 
@@ -222,10 +220,7 @@ def test_dump_primary_label_ordering():
         f_new = Path(tmpdir) / "new.md"
         f_new.write_text("latest jottings")
 
-        assert (
-            runner.invoke(main, ["attachment", "add", task_id, str(f_old)]).exit_code
-            == 0
-        )
+        assert runner.invoke(main, ["attachment", "add", task_id, str(f_old)]).exit_code == 0
         assert (
             runner.invoke(
                 main,
@@ -240,10 +235,7 @@ def test_dump_primary_label_ordering():
             ).exit_code
             == 0
         )
-        assert (
-            runner.invoke(main, ["attachment", "add", task_id, str(f_new)]).exit_code
-            == 0
-        )
+        assert runner.invoke(main, ["attachment", "add", task_id, str(f_new)]).exit_code == 0
 
         result = runner.invoke(main, ["attachment", "dump", task_id])
         assert result.exit_code == 0, result.output
@@ -381,18 +373,21 @@ def test_dump_attachment_same_timestamp_deterministic():
             },
         ]
 
-        with patch(
-            "bloon.cli.attachments.get_task_attachments",
-            return_value=attachments,
-        ), patch(
-            "bloon.cli.attachments.get_attachment_content",
-            side_effect=lambda _conn, h, _db: b"bravo" if h.startswith("b") else b"alpha",
+        with (
+            patch(
+                "bloon.cli.attachments.get_task_attachments",
+                return_value=attachments,
+            ),
+            patch(
+                "bloon.cli.attachments.get_attachment_content",
+                side_effect=lambda _conn, h, _db: b"bravo" if h.startswith("b") else b"alpha",
+            ),
         ):
             result = runner.invoke(main, ["attachment", "dump", task_id])
 
         assert result.exit_code == 0, result.output
         out = result.output
-        atts_section = out[out.index("### Attachments"):out.index("### Bloon context manifest")]
+        atts_section = out[out.index("### Attachments") : out.index("### Bloon context manifest")]
         # Hash-desc tiebreaker -> "b..." beats "a..." within the same timestamp.
         assert atts_section.index("bravo.md") < atts_section.index("alpha.md")
 
@@ -467,9 +462,7 @@ def test_dump_comment_newest_first_cap_5():
 
         # Newest-first ordering within the Comments section: comment-6 before
         # comment-2.
-        assert comments_section.index("comment-6") < comments_section.index(
-            "comment-2"
-        )
+        assert comments_section.index("comment-6") < comments_section.index("comment-2")
 
 
 # ---------------------------------------------------------------------------
@@ -486,9 +479,7 @@ def test_recommend_budget_no_attachments_returns_baseline() -> None:
 
         task_id = _make_task(runner, "Baseline task")
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["budget"] == BASELINE_CONTEXT_BUDGET
@@ -515,9 +506,7 @@ def test_recommend_budget_single_primary_returns_elevated() -> None:
         )
         assert result.exit_code == 0, result.output
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["budget"] == ELEVATED_CONTEXT_BUDGET
@@ -544,9 +533,7 @@ def test_recommend_budget_multiple_text_attachments_returns_elevated() -> None:
             r = runner.invoke(main, ["attachment", "add", task_id, str(f)])
             assert r.exit_code == 0, r.output
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["budget"] == ELEVATED_CONTEXT_BUDGET
@@ -570,9 +557,7 @@ def test_recommend_budget_single_text_attachment_uses_baseline() -> None:
         r = runner.invoke(main, ["attachment", "add", task_id, str(f)])
         assert r.exit_code == 0, r.output
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["budget"] == BASELINE_CONTEXT_BUDGET
@@ -592,11 +577,7 @@ def test_recommend_budget_config_override_wins(monkeypatch) -> None:
         config_dir.mkdir()
         config_path = config_dir / "project-config.yaml"
         config_path.write_text(
-            "schema_version: 1\n"
-            "repo: override-test\n"
-            "task:\n"
-            "  execute:\n"
-            "    context_budget: 20000\n"
+            "schema_version: 1\nrepo: override-test\ntask:\n  execute:\n    context_budget: 20000\n"
         )
         monkeypatch.chdir(config_dir)
 
@@ -613,9 +594,7 @@ def test_recommend_budget_config_override_wins(monkeypatch) -> None:
         )
         assert r.exit_code == 0, r.output
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["budget"] == 20000
@@ -632,9 +611,7 @@ def test_recommend_budget_json_output_shape() -> None:
 
         task_id = _make_task(runner, "JSON shape task")
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert set(data.keys()) == {"budget", "reason", "signals"}
@@ -675,9 +652,7 @@ def test_recommend_budget_unknown_task_exits_nonzero() -> None:
         # Need to ensure a project exists so the task ID has the right shape;
         # use an obviously-missing ID from a known prefix.
         _make_task(runner, "Seed task")
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", "dm-99999"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", "dm-99999"])
         assert result.exit_code != 0
 
 
@@ -722,9 +697,7 @@ def test_recommend_budget_attachment_list_failure_exits_nonzero() -> None:
         '"big"',
     ],
 )
-def test_recommend_budget_ignores_invalid_config_override(
-    monkeypatch, yaml_value: str
-) -> None:
+def test_recommend_budget_ignores_invalid_config_override(monkeypatch, yaml_value: str) -> None:
     """Non-positive-int ``task.execute.context_budget`` values fall back.
 
     YAML allows bools, zero, negatives, and strings under the same key.
@@ -750,9 +723,7 @@ def test_recommend_budget_ignores_invalid_config_override(
         )
         monkeypatch.chdir(config_dir)
 
-        result = runner.invoke(
-            main, ["attachment", "recommend-budget", task_id, "--json"]
-        )
+        result = runner.invoke(main, ["attachment", "recommend-budget", task_id, "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["budget"] == BASELINE_CONTEXT_BUDGET

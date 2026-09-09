@@ -47,8 +47,7 @@ def get_skills_source_dir() -> Path:
         return repo_skills.resolve()
 
     raise click.ClickException(
-        "Could not find bundled skills directory. "
-        "Reinstall with: uv tool install -e . --force"
+        "Could not find bundled skills directory. Reinstall with: uv tool install -e . --force"
     )
 
 
@@ -109,9 +108,7 @@ class LinkAction:
     note: str = ""
 
 
-def _ensure_symlink(
-    target: Path, source: Path, force: bool, dry_run: bool = False
-) -> LinkAction:
+def _ensure_symlink(target: Path, source: Path, force: bool, dry_run: bool = False) -> LinkAction:
     """Create or update a symlink at ``target`` pointing to ``source``.
 
     Idempotent: if the symlink already resolves to ``source``, returns "ok".
@@ -142,9 +139,7 @@ def _ensure_symlink(
                 target.symlink_to(source)
             except OSError as exc:
                 return LinkAction(target_str, source_str, "error", note=str(exc))
-        return LinkAction(
-            target_str, source_str, "updated", note=f"was -> {current}"
-        )
+        return LinkAction(target_str, source_str, "updated", note=f"was -> {current}")
 
     if target.exists():
         if not force:
@@ -229,11 +224,7 @@ def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
 
     for skill in discovered:
         target = claude_skills / skill["name"]
-        actions.append(
-            _ensure_symlink(
-                target, Path(skill["path"]), force=force, dry_run=dry_run
-            )
-        )
+        actions.append(_ensure_symlink(target, Path(skill["path"]), force=force, dry_run=dry_run))
     if not claude_only:
         actions.append(
             _ensure_symlink(
@@ -323,9 +314,7 @@ def skills_uninstall(keep_umbrella, dry_run, json_output):
 
     def _record_removal(path: Path, source_str: str, expected_target: Path | None):
         if not path.is_symlink() and not path.exists():
-            actions.append(
-                LinkAction(str(path), source_str, "missing")
-            )
+            actions.append(LinkAction(str(path), source_str, "missing"))
             return
         if not path.is_symlink():
             actions.append(
@@ -367,9 +356,7 @@ def skills_uninstall(keep_umbrella, dry_run, json_output):
             path.unlink()
             actions.append(LinkAction(str(path), source_str, "removed"))
         except OSError as exc:
-            actions.append(
-                LinkAction(str(path), source_str, "error", note=str(exc))
-            )
+            actions.append(LinkAction(str(path), source_str, "error", note=str(exc)))
 
     for skill in discovered:
         target = claude_skills / skill["name"]

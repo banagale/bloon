@@ -94,8 +94,7 @@ def resolve_task_id(conn: sqlite3.Connection, task_id: str) -> ResolvedTarget:
         if looks_like_task_id(requested):
             raise TargetResolutionError(f"Task '{requested}' not found.")
         raise TargetResolutionError(
-            f"Unknown target '{requested}'. Use a task ID, or one of: "
-            f"{', '.join(KNOWN_TARGETS)}."
+            f"Unknown target '{requested}'. Use a task ID, or one of: {', '.join(KNOWN_TARGETS)}."
         )
     actual = task["id"]
     return ResolvedTarget(

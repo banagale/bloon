@@ -56,8 +56,12 @@ class TestQueueNextReadyPredicate:
             _, conn = _fresh_db(tmpdir)
             create_task(conn, "te-1", "Umbrella", "test")
             create_task(
-                conn, "te-2", "Blocked child", "test",
-                parent_id="te-1", blocked_by="waiting on vendor",
+                conn,
+                "te-2",
+                "Blocked child",
+                "test",
+                parent_id="te-1",
+                blocked_by="waiting on vendor",
             )
             create_task(conn, "te-3", "Ready child", "test", parent_id="te-1")
 
@@ -73,8 +77,12 @@ class TestQueueNextReadyPredicate:
             _, conn = _fresh_db(tmpdir)
             create_task(conn, "te-1", "Umbrella", "test")
             create_task(
-                conn, "te-2", "Deferred child", "test",
-                parent_id="te-1", defer=FAR_FUTURE,
+                conn,
+                "te-2",
+                "Deferred child",
+                "test",
+                parent_id="te-1",
+                defer=FAR_FUTURE,
             )
             create_task(conn, "te-3", "Ready child", "test", parent_id="te-1")
 
@@ -132,8 +140,12 @@ class TestQueueNextReadyPredicate:
             _, conn = _fresh_db(tmpdir)
             create_task(conn, "te-1", "Umbrella", "test")
             create_task(
-                conn, "te-2", "Blocked child", "test",
-                parent_id="te-1", blocked_by="x",
+                conn,
+                "te-2",
+                "Blocked child",
+                "test",
+                parent_id="te-1",
+                blocked_by="x",
             )
             create_task(conn, "te-3", "Standalone ready", "test")
 
@@ -204,9 +216,7 @@ class TestQueueMoveClamped:
 
             runner = CliRunner()
             runner.env = _runner_env(db_path)
-            result = runner.invoke(
-                main, ["queue", "move", "te-1", "99", "--json"]
-            )
+            result = runner.invoke(main, ["queue", "move", "te-1", "99", "--json"])
             assert result.exit_code == 0
             doc = json.loads(result.stdout)
             # Actual clamped position, not the requested 99.
@@ -243,9 +253,7 @@ class TestQueueAddAggregation:
 
             runner = CliRunner()
             runner.env = _runner_env(db_path)
-            result = runner.invoke(
-                main, ["queue", "add", "te-1", "te-999", "--json"]
-            )
+            result = runner.invoke(main, ["queue", "add", "te-1", "te-999", "--json"])
             # Partial failure -> nonzero exit.
             assert result.exit_code == 1
             # Exactly one JSON document on stdout (json.loads over the whole
@@ -264,9 +272,7 @@ class TestQueueAddAggregation:
 
             runner = CliRunner()
             runner.env = _runner_env(db_path)
-            result = runner.invoke(
-                main, ["queue", "add", "te-1", "te-2", "--json"]
-            )
+            result = runner.invoke(main, ["queue", "add", "te-1", "te-2", "--json"])
             assert result.exit_code == 0
             doc = json.loads(result.stdout)
             assert len(doc["added"]) == 2
@@ -304,18 +310,14 @@ class TestJsonStderrContract:
     def test_edit_error_stderr(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             runner = self._setup(tmpdir)
-            result = runner.invoke(
-                main, ["edit", "te-999", "--title", "X", "--json"]
-            )
+            result = runner.invoke(main, ["edit", "te-999", "--title", "X", "--json"])
             self._assert_json_error_on_stderr(result)
 
     def test_add_error_stderr(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             runner = self._setup(tmpdir)
             # Unknown project positional with --title -> validation error.
-            result = runner.invoke(
-                main, ["add", "nosuchproject", "--title", "X", "--json"]
-            )
+            result = runner.invoke(main, ["add", "nosuchproject", "--title", "X", "--json"])
             self._assert_json_error_on_stderr(result)
 
     def test_search_error_stderr(self):
@@ -328,18 +330,14 @@ class TestJsonStderrContract:
     def test_done_single_error_stderr(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             runner = self._setup(tmpdir)
-            result = runner.invoke(
-                main, ["done", "te-999", "--no-git", "--json"]
-            )
+            result = runner.invoke(main, ["done", "te-999", "--no-git", "--json"])
             doc = self._assert_json_error_on_stderr(result)
             assert doc["task_id"] == "te-999"
 
     def test_done_multi_id_single_aggregated_document(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             runner = self._setup(tmpdir)
-            result = runner.invoke(
-                main, ["done", "te-1", "te-999", "--no-git", "--json"]
-            )
+            result = runner.invoke(main, ["done", "te-1", "te-999", "--no-git", "--json"])
             # Partial failure -> nonzero exit.
             assert result.exit_code == 1
             # One aggregated document on stdout (not two concatenated docs).
@@ -352,9 +350,7 @@ class TestJsonStderrContract:
         """Single-ID success keeps the flat task document for AI consumers."""
         with tempfile.TemporaryDirectory() as tmpdir:
             runner = self._setup(tmpdir)
-            result = runner.invoke(
-                main, ["done", "te-1", "--no-git", "--json"]
-            )
+            result = runner.invoke(main, ["done", "te-1", "--no-git", "--json"])
             assert result.exit_code == 0
             doc = json.loads(result.stdout)
             assert doc["id"] == "te-1"

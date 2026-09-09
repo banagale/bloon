@@ -422,7 +422,7 @@ STALE_MINUTES = 15
 #: Everything else the page can do without: theme toggle, clipboard copy, the
 #: four keyboard shortcuts, and the snapshot-age banner. Collapse and
 #: checkpoint filtering are CSS, so nothing here is required to read the page.
-PAGE_JS = ("""
+PAGE_JS = """
 (function(){
 'use strict';
 var d=document,root=d.documentElement,KEY='bloon-theme',toast,timer;
@@ -475,11 +475,9 @@ for(i=0;i<3;i++){if(m>=U[i][0]){n=Math.floor(m/U[i][0]);
 sb.querySelector('.stale-age').textContent=n+' '+U[i][1]+(n>1?'s':'');break}}
 sb.hidden=false}}
 })();
-""".replace("__STALE_MINUTES__", str(STALE_MINUTES)))
+""".replace("__STALE_MINUTES__", str(STALE_MINUTES))
 
 
 def asset_bytes() -> int:
     """Total inline CSS + JS weight in bytes. The budget is 20 KB."""
-    return len(
-        (PAGE_CSS + PAGE_JS + THEME_BOOT_JS).encode("utf-8")
-    )
+    return len((PAGE_CSS + PAGE_JS + THEME_BOOT_JS).encode("utf-8"))

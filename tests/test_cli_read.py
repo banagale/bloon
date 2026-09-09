@@ -44,8 +44,9 @@ def _extract_task_id(output: str) -> str:
     return output.split()[1].rstrip(":")
 
 
-def _add(runner: CliRunner, title: str, *args: str, project: str = PROJECT,
-         prefix: str = PREFIX) -> str:
+def _add(
+    runner: CliRunner, title: str, *args: str, project: str = PROJECT, prefix: str = PREFIX
+) -> str:
     result = runner.invoke(main, ["add", title, "-p", project, "--prefix", prefix, *args])
     assert result.exit_code == 0, result.output
     return _extract_task_id(result.output)
@@ -77,8 +78,14 @@ def _write_project_config(directory: Path, project: str = PROJECT) -> None:
 
 def test_read_renders_identity_state_and_criteria():
     with workspace() as (runner, _):
-        task_id = _add(runner, "Cancellation hangs the pool", "--priority", "1",
-                       "--done-when", "- The pool stays usable")
+        task_id = _add(
+            runner,
+            "Cancellation hangs the pool",
+            "--priority",
+            "1",
+            "--done-when",
+            "- The pool stays usable",
+        )
         result = _read(runner, task_id, "--no-pager")
 
         assert result.exit_code == 0, result.output
@@ -139,8 +146,10 @@ def test_markdown_output_carries_the_whole_task_in_one_document():
         task_id = _add(
             runner,
             "Everything at once",
-            "--done-when", "- One criterion",
-            "--description", "The description prose.",
+            "--done-when",
+            "- One criterion",
+            "--description",
+            "The description prose.",
         )
         _run(runner, "comment", task_id, "An authored comment.")
 

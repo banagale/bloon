@@ -22,6 +22,7 @@ class IntegrationEnv:
         """Get the hooks directory from the installed package."""
         if self._hooks_dir is None:
             import bloon
+
             self._hooks_dir = Path(bloon.__file__).parent / "hooks"
         return self._hooks_dir
 
@@ -87,6 +88,7 @@ class IntegrationEnv:
     def create_session(self, session_id: str, task_id: str | None = None) -> dict:
         """Create a session in the database."""
         from bloon.db import create_session
+
         return create_session(self.conn, session_id, task_id)
 
     def focus_task(self, task_id: str):
@@ -109,11 +111,7 @@ class IntegrationEnv:
         return None
 
     def write_artifact(
-        self,
-        filename: str,
-        content: str,
-        frontmatter: dict = None,
-        subdir: str = None
+        self, filename: str, content: str, frontmatter: dict = None, subdir: str = None
     ) -> Path:
         """
         Write a file to the test tmp directory with optional frontmatter.
@@ -136,6 +134,7 @@ class IntegrationEnv:
 
         if frontmatter:
             import yaml
+
             content = f"---\n{yaml.dump(frontmatter, default_flow_style=False)}---\n\n{content}"
 
         file_path.write_text(content)
@@ -162,16 +161,19 @@ class IntegrationEnv:
     def get_attachments(self, task_id: str) -> list:
         """Get attachments for a task."""
         from bloon.db import get_task_attachments
+
         return get_task_attachments(self.conn, task_id)
 
     def get_work_log(self, task_id: str) -> list:
         """Get work log entries for a task."""
         from bloon.db import get_work_log
+
         return get_work_log(self.conn, task_id)
 
     def get_comments(self, task_id: str) -> list:
         """Get comments for a task."""
         from bloon.db import get_comments
+
         return get_comments(self.conn, task_id)
 
 
@@ -189,6 +191,7 @@ def integration_env(tmp_path):
     """
     # Generate a unique session ID (must be valid UUID format for artifact watcher)
     import uuid
+
     session_id = str(uuid.uuid4())
 
     # Environment variables for isolation
@@ -215,6 +218,7 @@ def integration_env(tmp_path):
 
     # Initialize bloon DB
     from bloon.db import get_connection, init_db
+
     conn = get_connection(env["BLOON_DB_PATH"])
     init_db(conn)
 

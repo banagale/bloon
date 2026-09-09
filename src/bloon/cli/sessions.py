@@ -375,10 +375,15 @@ def session_check(task_id, json_output):
         resumption_data.append(session_info)
 
     if json_output:
-        click.echo(json.dumps({
-            "interrupted": True,
-            "sessions": resumption_data,
-        }, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "interrupted": True,
+                    "sessions": resumption_data,
+                },
+                indent=2,
+            )
+        )
         return
 
     # Human-readable output

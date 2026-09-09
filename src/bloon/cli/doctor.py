@@ -264,10 +264,7 @@ def _detect_worktree(path: Path) -> tuple[bool, Path | None, Path | None]:
     else:
         git_dir = git_dir.resolve()
 
-    if (
-        git_dir.parent.name == "worktrees"
-        and git_dir.parent.parent.name == ".git"
-    ):
+    if git_dir.parent.name == "worktrees" and git_dir.parent.parent.name == ".git":
         primary = git_dir.parent.parent.parent
         return True, primary, git_dir.parent.parent
     return False, None, git_dir
@@ -442,9 +439,7 @@ def _check_skills_links() -> CheckResult:
         section="skills",
         name="claude_links",
         status="warning",
-        detail=(
-            f"~/.claude/skills missing {total - len(matched)} of {total} bloon symlinks"
-        ),
+        detail=(f"~/.claude/skills missing {total - len(matched)} of {total} bloon symlinks"),
         data=data,
         fix="bloon skills install",
     )
@@ -804,10 +799,7 @@ def _run_multi_check(
                 section=section,
                 name=name,
                 status="failed",
-                detail=(
-                    f"check returned non-CheckResult at index {index}: "
-                    f"{type(item).__name__}"
-                ),
+                detail=(f"check returned non-CheckResult at index {index}: {type(item).__name__}"),
             )
         )
     return results
@@ -855,9 +847,7 @@ def _render_human(results: list[CheckResult], quiet: bool, project_skipped: bool
         console.print()
 
 
-def _to_json(
-    results: list[CheckResult], ok: bool, warnings: int, failures: int
-) -> dict[str, Any]:
+def _to_json(results: list[CheckResult], ok: bool, warnings: int, failures: int) -> dict[str, Any]:
     return {
         "ok": ok,
         "warnings": warnings,

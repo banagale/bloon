@@ -233,9 +233,7 @@ def attachment_add(
         # writers cannot interleave to produce multiple primaries.
         demoted = 0
         if primary_requested:
-            demoted = link_primary_attachment(
-                conn, task_id, file_hash, filename, mime_type
-            )
+            demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
             label = "primary"
         else:
             # Non-primary path: plain upsert.
@@ -274,13 +272,10 @@ def attachment_add(
                 storage_msg = "deduplicated, already stored"
 
             console.print(
-                f"Attached [green]{filename}[/green] to "
-                f"[green]{task_id}[/green] ({storage_msg})"
+                f"Attached [green]{filename}[/green] to [green]{task_id}[/green] ({storage_msg})"
             )
             if demoted > 0:
-                console.print(
-                    f"Demoted {demoted} existing primary attachment(s) on {task_id}"
-                )
+                console.print(f"Demoted {demoted} existing primary attachment(s) on {task_id}")
 
     except Exception as e:
         console.print(f"[red]Error attaching file: {e}[/red]")
@@ -417,8 +412,7 @@ def attachment_remove(task_id, hash_prefix):
 @click.argument("hash_prefix")
 @click.argument("dest", type=click.Path())
 @click.option(
-    "--task", "task_id", type=TASK_ID,
-    help="Task ID for filename lookup when dest is directory"
+    "--task", "task_id", type=TASK_ID, help="Task ID for filename lookup when dest is directory"
 )
 @click.option("--force", is_flag=True, help="Overwrite existing file")
 def attachment_export(hash_prefix, dest, task_id, force):
@@ -479,8 +473,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
 
             if len(names) == 0:
                 console.print(
-                    "[red]No filename recorded for this attachment; "
-                    "provide explicit filename[/red]"
+                    "[red]No filename recorded for this attachment; provide explicit filename[/red]"
                 )
                 sys.exit(1)
             elif len(names) == 1:
@@ -812,8 +805,7 @@ def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001 - CLI boundary for machine helper
         error_console.print(
-            f"[red]Error recommending budget for {task_id}: "
-            f"{type(exc).__name__}: {exc}[/red]"
+            f"[red]Error recommending budget for {task_id}: {type(exc).__name__}: {exc}[/red]"
         )
         sys.exit(1)
 

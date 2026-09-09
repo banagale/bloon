@@ -152,22 +152,14 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue (te-2) -> Step A (te-3), Step B (te-4)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Step A", "-p", "test", "--parent", "te-2"]
-            )
-            runner.invoke(
-                main, ["add", "Step B", "-p", "test", "--parent", "te-2"]
-            )
+            runner.invoke(main, ["add", "Subissue", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Step A", "-p", "test", "--parent", "te-2"])
+            runner.invoke(main, ["add", "Step B", "-p", "test", "--parent", "te-2"])
 
             # Focus on Step A (depth 2)
             self._set_focus(runner, "te-3")
@@ -187,22 +179,14 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue (te-2) -> Step A (te-3), Step B (te-4)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Step A", "-p", "test", "--parent", "te-2"]
-            )
-            runner.invoke(
-                main, ["add", "Step B", "-p", "test", "--parent", "te-2"]
-            )
+            runner.invoke(main, ["add", "Subissue", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Step A", "-p", "test", "--parent", "te-2"])
+            runner.invoke(main, ["add", "Step B", "-p", "test", "--parent", "te-2"])
             # Unrelated task for queue
             runner.invoke(main, ["add", "Queue target", "-p", "test"])
 
@@ -226,22 +210,14 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue (te-2) -> Step A (te-3), Step B (te-4)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Step A", "-p", "test", "--parent", "te-2"]
-            )
-            runner.invoke(
-                main, ["add", "Step B", "-p", "test", "--parent", "te-2"]
-            )
+            runner.invoke(main, ["add", "Subissue", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Step A", "-p", "test", "--parent", "te-2"])
+            runner.invoke(main, ["add", "Step B", "-p", "test", "--parent", "te-2"])
 
             self._set_focus(runner, "te-3")
 
@@ -260,19 +236,13 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue A (te-2), Subissue B (te-3)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue A", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Subissue B", "-p", "test", "--parent", "te-1"]
-            )
+            runner.invoke(main, ["add", "Subissue A", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Subissue B", "-p", "test", "--parent", "te-1"])
 
             self._set_focus(runner, "te-2")
 
@@ -293,19 +263,13 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue A (te-2), Subissue B (te-3)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue A", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Subissue B", "-p", "test", "--parent", "te-1"]
-            )
+            runner.invoke(main, ["add", "Subissue A", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Subissue B", "-p", "test", "--parent", "te-1"])
 
             self._set_focus(runner, "te-2")
 
@@ -330,9 +294,7 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Only subissue (te-2)
@@ -357,9 +319,7 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             runner.invoke(main, ["add", "Top-level task", "-p", "test"])
@@ -379,9 +339,7 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             runner.invoke(main, ["add", "Top-level task", "-p", "test"])
@@ -403,9 +361,7 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             runner.invoke(main, ["add", "Task A", "-p", "test"])
@@ -431,19 +387,13 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             # Epic (te-1) -> Subissue (te-2) -> Only step (te-3)
             runner.invoke(main, ["add", "Epic", "-p", "test"])
-            runner.invoke(
-                main, ["add", "Subissue", "-p", "test", "--parent", "te-1"]
-            )
-            runner.invoke(
-                main, ["add", "Only step", "-p", "test", "--parent", "te-2"]
-            )
+            runner.invoke(main, ["add", "Subissue", "-p", "test", "--parent", "te-1"])
+            runner.invoke(main, ["add", "Only step", "-p", "test", "--parent", "te-2"])
 
             self._set_focus(runner, "te-3")
 
@@ -460,9 +410,7 @@ class TestDoneDepthAware:
             db_path = Path(tmpdir) / "bloon.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["project", "add", "test", "--prefix", "te"]
-            )
+            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
             assert result.exit_code == 0
 
             runner.invoke(main, ["add", "Task A", "-p", "test"])

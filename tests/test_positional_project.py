@@ -38,9 +38,7 @@ class TestAddPositionalProject:
             # Register the project first
             runner.invoke(main, ["add", "-p", "myproject", "Setup task", "--prefix", "my"])
 
-            result = runner.invoke(
-                main, ["add", "myproject", "Test task"]
-            )
+            result = runner.invoke(main, ["add", "myproject", "Test task"])
             assert result.exit_code == 0
             task_id = _extract_task_id(result.output)
             assert task_id is not None
@@ -53,9 +51,7 @@ class TestAddPositionalProject:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["add", "-p", "myproject", "Test task", "--prefix", "my"]
-            )
+            result = runner.invoke(main, ["add", "-p", "myproject", "Test task", "--prefix", "my"])
             assert result.exit_code == 0
             task_id = _extract_task_id(result.output)
             assert task_id is not None
@@ -82,9 +78,7 @@ class TestAddPositionalProject:
             db_path = Path(tmpdir) / "test.db"
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(
-                main, ["add", "nonexistent", "Test task"]
-            )
+            result = runner.invoke(main, ["add", "nonexistent", "Test task"])
             assert result.exit_code == 1
             assert "not a known project" in result.output
 
@@ -96,15 +90,11 @@ class TestAddPositionalProject:
             runner.env = {"BLOON_DB_PATH": str(db_path)}
 
             # Create project first so cwd auto-detection isn't needed
-            result = runner.invoke(
-                main, ["add", "-p", "myproject", "First task", "--prefix", "my"]
-            )
+            result = runner.invoke(main, ["add", "-p", "myproject", "First task", "--prefix", "my"])
             assert result.exit_code == 0
 
             # Now single arg with -p
-            result = runner.invoke(
-                main, ["add", "Second task", "-p", "myproject"]
-            )
+            result = runner.invoke(main, ["add", "Second task", "-p", "myproject"])
             assert result.exit_code == 0
             assert "Second task" in result.output
 
@@ -129,9 +119,7 @@ class TestAddPositionalProject:
             # Register project first
             runner.invoke(main, ["add", "-p", "myproject", "Setup task", "--prefix", "my"])
 
-            result = runner.invoke(
-                main, ["add", "myproject", "Urgent task", "--priority", "p1"]
-            )
+            result = runner.invoke(main, ["add", "myproject", "Urgent task", "--priority", "p1"])
             assert result.exit_code == 0
             task_id = _extract_task_id(result.output)
 

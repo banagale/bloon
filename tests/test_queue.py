@@ -32,6 +32,7 @@ def _extract_task_id(output: str) -> str:
         if line.startswith("Created") or "Created" in line:
             # Look for pattern like "bl-1" or "te-1"
             import re
+
             match = re.search(r"\b([a-z]{2,4}-\d+)\b", line)
             if match:
                 return match.group(1)
@@ -520,6 +521,7 @@ class TestQueueCLI:
             assert result.exit_code == 0
 
             import json
+
             items = json.loads(result.output)
             assert len(items) == 1
             assert items[0]["task_id"] == task_id
@@ -940,8 +942,10 @@ class TestQueueWorktreeScoping:
 
             # Replace wb1's queue with te-4 only
             queue_set(
-                conn, ["te-4"],
-                project="test", worktree_id="wb1",
+                conn,
+                ["te-4"],
+                project="test",
+                worktree_id="wb1",
             )
 
             # wb1 should only have te-4
@@ -1001,9 +1005,7 @@ class TestQueueWorktreeScoping:
             assert cursor.fetchone() is not None
 
             # Verify schema version
-            cursor = conn.execute(
-                "SELECT version FROM schema_version"
-            )
+            cursor = conn.execute("SELECT version FROM schema_version")
             assert cursor.fetchone()["version"] == SCHEMA_VERSION
 
 
@@ -1035,9 +1037,7 @@ class TestGetWorktreeFromCwd:
 
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "project-config.yaml"
-            config_path.write_text(
-                yaml.dump({"repo": "test", "description": "Test"})
-            )
+            config_path.write_text(yaml.dump({"repo": "test", "description": "Test"}))
 
             old_cwd = os.getcwd()
             try:

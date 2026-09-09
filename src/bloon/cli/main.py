@@ -35,7 +35,7 @@ def _warn_if_cloud_degraded() -> None:
             f"{cloud_config} but the 'valt' package is not installed. "
             "Writes are going to the local DB only and are NOT syncing "
             "to your server. Reinstall with:\n"
-            "  uv tool install -e \".[cloud]\" --force\n"
+            '  uv tool install -e ".[cloud]" --force\n'
             "Suppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
             fg="red",
             err=True,
@@ -264,16 +264,18 @@ class AliasedGroup(click.Group):
             return result
         except click.UsageError as e:
             args = self._get_cli_args(ctx)
-            _log_cli_error(args, str(e.format_message()), exit_code=2,
-                           exception_type="UsageError")
+            _log_cli_error(args, str(e.format_message()), exit_code=2, exception_type="UsageError")
             raise
-        except (click.Abort, click.exceptions.Exit, KeyboardInterrupt,
-                BrokenPipeError):
+        except (click.Abort, click.exceptions.Exit, KeyboardInterrupt, BrokenPipeError):
             raise  # Normal control flow, not errors
         except click.ClickException as e:
             args = self._get_cli_args(ctx)
-            _log_cli_error(args, str(e.format_message()), exit_code=e.exit_code,
-                           exception_type=type(e).__name__)
+            _log_cli_error(
+                args,
+                str(e.format_message()),
+                exit_code=e.exit_code,
+                exception_type=type(e).__name__,
+            )
             raise
         except SystemExit as e:
             if e.code and e.code != 0:

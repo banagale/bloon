@@ -103,6 +103,7 @@ class TestFindShadowForExternalId:
     def test_find_existing_shadow(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -113,8 +114,7 @@ class TestFindShadowForExternalId:
 
             # Register project
             conn.execute(
-                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
-                ("test", "te", 2)
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)", ("test", "te", 2)
             )
 
             # Create task with linear ref
@@ -135,6 +135,7 @@ class TestFindShadowForExternalId:
     def test_no_shadow_exists(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -156,6 +157,7 @@ class TestGetUnshadowedIssues:
     def test_filters_already_shadowed(self, mock_fetch):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -166,8 +168,7 @@ class TestGetUnshadowedIssues:
 
             # Register project
             conn.execute(
-                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
-                ("test", "te", 2)
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)", ("test", "te", 2)
             )
 
             # Create shadow for PROJ-1234
@@ -176,10 +177,12 @@ class TestGetUnshadowedIssues:
             conn.commit()
 
             # Mock fetch returns FetchResult with two issues
-            mock_fetch.return_value = FetchResult(issues=[
-                ExternalIssue(id="PROJ-1234", title="Already shadowed", status="in_progress"),
-                ExternalIssue(id="PROJ-5678", title="Not shadowed", status="in_progress"),
-            ])
+            mock_fetch.return_value = FetchResult(
+                issues=[
+                    ExternalIssue(id="PROJ-1234", title="Already shadowed", status="in_progress"),
+                    ExternalIssue(id="PROJ-5678", title="Not shadowed", status="in_progress"),
+                ]
+            )
 
             config = ExternalPMConfig(pm_type="linear", team="PROJ")
             result = get_unshadowed_issues(conn, config, "in_progress")
@@ -196,6 +199,7 @@ class TestGetUnshadowedIssues:
     def test_propagates_fetch_errors(self, mock_fetch):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -206,8 +210,7 @@ class TestGetUnshadowedIssues:
 
             # Mock fetch returns error
             mock_fetch.return_value = FetchResult(
-                error="linearis CLI not found",
-                error_type="cli_not_found"
+                error="linearis CLI not found", error_type="cli_not_found"
             )
 
             config = ExternalPMConfig(pm_type="linear", team="PROJ")
@@ -228,6 +231,7 @@ class TestFindStaleShadows:
     def test_finds_stale_shadows_project_scoped(self, mock_status):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -239,11 +243,11 @@ class TestFindStaleShadows:
             # Register two projects
             conn.execute(
                 "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
-                ("project1", "p1", 3)
+                ("project1", "p1", 3),
             )
             conn.execute(
                 "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
-                ("project2", "p2", 2)
+                ("project2", "p2", 2),
             )
 
             # Create shadows in different projects
@@ -286,6 +290,7 @@ class TestFindStaleShadows:
     def test_respects_check_cap(self, mock_status):
         with tempfile.TemporaryDirectory() as tmpdir:
             import os
+
             os.environ["BLOON_DB_PATH"] = str(Path(tmpdir) / "test.db")
 
             from bloon.cli.common import get_db
@@ -297,13 +302,15 @@ class TestFindStaleShadows:
             # Register project
             conn.execute(
                 "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
-                ("test", "te", STALE_CHECK_CAP + 10)
+                ("test", "te", STALE_CHECK_CAP + 10),
             )
 
             # Create more shadows than the cap
             for i in range(STALE_CHECK_CAP + 5):
-                create_task(conn, id=f"te-{i+1}", title=f"Shadow{i}", project="test", status="open")
-                add_ref(conn, f"te-{i+1}", "linear", f"PROJ-{i+1}")
+                create_task(
+                    conn, id=f"te-{i + 1}", title=f"Shadow{i}", project="test", status="open"
+                )
+                add_ref(conn, f"te-{i + 1}", "linear", f"PROJ-{i + 1}")
             conn.commit()
 
             # All issues are done
@@ -330,5 +337,6 @@ class TestFindStaleShadows:
         # Worst case: cap * timeout should not exceed budget by much
         # (budget is meant to be a hard stop, but this checks reasonable defaults)
         worst_case = STALE_CHECK_CAP * STALE_STATUS_TIMEOUT_SECONDS
-        assert worst_case <= STALE_CHECK_BUDGET_SECONDS * 4, \
+        assert worst_case <= STALE_CHECK_BUDGET_SECONDS * 4, (
             f"Worst case {worst_case}s exceeds 4x budget {STALE_CHECK_BUDGET_SECONDS}s"
+        )

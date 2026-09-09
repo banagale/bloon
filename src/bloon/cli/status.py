@@ -152,12 +152,9 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
 
     # Work queue - scope to current worktree only when viewing the cwd project
     from bloon.config import get_worktree_from_cwd
+
     detected_project = get_project_from_cwd()
-    worktree_id = (
-        get_worktree_from_cwd()
-        if project and project == detected_project
-        else None
-    )
+    worktree_id = get_worktree_from_cwd() if project and project == detected_project else None
     queue_items = queue_list(conn, project=project, worktree_id=worktree_id)
     data["queue"]["count"] = len(queue_items)
     data["queue"]["items"] = [
@@ -219,15 +216,17 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
                     cutoff = datetime.now(dt.tzinfo) - timedelta(hours=hours)
 
             if dt >= cutoff:
-                recent.append({
-                    "task_id": a["task_id"],
-                    "task_title": a.get("task_title", ""),
-                    "project": a.get("task_project", ""),
-                    "event_type": a["event_type"],
-                    "note": a.get("note"),
-                    "time_ago": _format_time_ago(a["created_at"]),
-                    "created_at": a["created_at"],
-                })
+                recent.append(
+                    {
+                        "task_id": a["task_id"],
+                        "task_title": a.get("task_title", ""),
+                        "project": a.get("task_project", ""),
+                        "event_type": a["event_type"],
+                        "note": a.get("note"),
+                        "time_ago": _format_time_ago(a["created_at"]),
+                        "created_at": a["created_at"],
+                    }
+                )
         except Exception:
             continue
 
@@ -243,22 +242,21 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
             task = get_task(conn, task_id)
             if task and task.get("project") != project:
                 continue
-        filtered_sessions.append({
-            "session_id": s["id"],
-            "task_id": task_id,
-            "started_at": s["started_at"],
-            "time_ago": _format_time_ago(s["started_at"]),
-        })
+        filtered_sessions.append(
+            {
+                "session_id": s["id"],
+                "task_id": task_id,
+                "started_at": s["started_at"],
+                "time_ago": _format_time_ago(s["started_at"]),
+            }
+        )
         if len(filtered_sessions) >= 5:
             break
     data["interrupted_sessions"] = filtered_sessions
 
     # Projects summary
     projects = list_projects(conn)
-    data["projects"] = [
-        {"name": p["name"], "prefix": p["prefix"]}
-        for p in projects
-    ]
+    data["projects"] = [{"name": p["name"], "prefix": p["prefix"]} for p in projects]
 
     return data
 
@@ -333,8 +331,7 @@ def _render_status(data: dict) -> None:
             parent_id = next_task.get("parent_id")
             parent_note = f" (subtask of {parent_id})" if parent_id else ""
             console.print(
-                f"   [green]Next:[/green] {next_task['id']} - "
-                f"{next_task['title']}{parent_note}"
+                f"   [green]Next:[/green] {next_task['id']} - {next_task['title']}{parent_note}"
             )
             # Skip items[0] since we just displayed it as "next"
             remaining_items = data["queue"]["items"][1:4]
@@ -687,15 +684,17 @@ def worktrees(json_output):
             time_str = None
             is_stale = False
 
-        results.append({
-            "name": name,
-            "path": path,
-            "path_exists": path_exists,
-            "focus": focus,
-            "last_activity": last_activity.isoformat() if last_activity else None,
-            "time_ago": time_str,
-            "stale": is_stale,
-        })
+        results.append(
+            {
+                "name": name,
+                "path": path,
+                "path_exists": path_exists,
+                "focus": focus,
+                "last_activity": last_activity.isoformat() if last_activity else None,
+                "time_ago": time_str,
+                "stale": is_stale,
+            }
+        )
 
     if json_output:
         click.echo(json.dumps({"worktrees": results}, indent=2))

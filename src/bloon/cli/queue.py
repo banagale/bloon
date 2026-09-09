@@ -59,7 +59,8 @@ def queue():
 @click.argument("task_ids", nargs=-1, type=TASK_ID)
 @click.option("--top", "--front", is_flag=True, help="Add at front of queue (position 0)")
 @click.option(
-    "--from-subtasks", "from_subtasks",
+    "--from-subtasks",
+    "from_subtasks",
     help="Add all open subtasks of this parent task",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -121,8 +122,7 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
         for item in added:
             pos_str = "front" if item["position"] == 0 else f"position {item['position']}"
             console.print(
-                f"[green]Added to queue[/green] ({pos_str}):"
-                f" {item['task_id']} - {item['title']}"
+                f"[green]Added to queue[/green] ({pos_str}): {item['task_id']} - {item['title']}"
             )
 
     # Nonzero exit on any failure (including partial failure of a multi-ID add).
@@ -155,11 +155,14 @@ def queue_remove_cmd(task_id, json_output):
 
 @queue.command("list")
 @click.option(
-    "-p", "--project",
+    "-p",
+    "--project",
     help="Filter by project (default: auto-detect from cwd)",
 )
 @click.option(
-    "-g", "--global", "show_global",
+    "-g",
+    "--global",
+    "show_global",
     is_flag=True,
     help="Show all projects",
 )
@@ -179,13 +182,9 @@ def queue_list_cmd(project, show_global, json_output):
     conn = get_db()
 
     # Resolve project and worktree scope
-    effective_project, worktree_id = _resolve_queue_scope(
-        conn, project, show_global
-    )
+    effective_project, worktree_id = _resolve_queue_scope(conn, project, show_global)
 
-    items = queue_list(
-        conn, project=effective_project, worktree_id=worktree_id
-    )
+    items = queue_list(conn, project=effective_project, worktree_id=worktree_id)
 
     if json_output:
         for item in items:
@@ -217,11 +216,14 @@ def queue_list_cmd(project, show_global, json_output):
 
 @queue.command("next")
 @click.option(
-    "-p", "--project",
+    "-p",
+    "--project",
     help="Filter by project (default: auto-detect from cwd)",
 )
 @click.option(
-    "-g", "--global", "show_global",
+    "-g",
+    "--global",
+    "show_global",
     is_flag=True,
     help="Search all projects",
 )
@@ -239,20 +241,15 @@ def queue_next_cmd(project, show_global, json_output):
     conn = get_db()
 
     # Resolve project and worktree scope
-    effective_project, worktree_id = _resolve_queue_scope(
-        conn, project, show_global
-    )
+    effective_project, worktree_id = _resolve_queue_scope(conn, project, show_global)
 
-    task = queue_next(
-        conn, project=effective_project, worktree_id=worktree_id
-    )
+    task = queue_next(conn, project=effective_project, worktree_id=worktree_id)
 
     if json_output:
         if task:
             output = dict(task)
             output["_hint"] = (
-                f"Set in progress when starting work: "
-                f"bloon edit {task['id']} --status in_progress"
+                f"Set in progress when starting work: bloon edit {task['id']} --status in_progress"
             )
             click.echo(json.dumps(output, indent=2))
         else:
@@ -261,9 +258,7 @@ def queue_next_cmd(project, show_global, json_output):
 
     if not task:
         if effective_project:
-            console.print(
-                f"[dim]No next task in queue for project {effective_project}[/dim]"
-            )
+            console.print(f"[dim]No next task in queue for project {effective_project}[/dim]")
         else:
             console.print("[dim]Queue is empty - no next task[/dim]")
         return
@@ -277,18 +272,19 @@ def queue_next_cmd(project, show_global, json_output):
     if task.get("parent_id"):
         console.print(f"  [dim](subtask of {task['parent_id']})[/dim]")
 
-    console.print(
-        f"  [dim]Mark in progress: bloon edit {task_id} --status in_progress[/dim]"
-    )
+    console.print(f"  [dim]Mark in progress: bloon edit {task_id} --status in_progress[/dim]")
 
 
 @queue.command("clear")
 @click.option(
-    "-p", "--project",
+    "-p",
+    "--project",
     help="Clear queue for specific project (default: auto-detect from cwd)",
 )
 @click.option(
-    "-g", "--global", "show_global",
+    "-g",
+    "--global",
+    "show_global",
     is_flag=True,
     help="Clear entire queue (all projects)",
 )
@@ -307,18 +303,14 @@ def queue_clear_cmd(project, show_global, json_output, yes):
         conn, project, show_global, allow_global_fallback=False
     )
 
-    count = queue_count(
-        conn, project=effective_project, worktree_id=worktree_id
-    )
+    count = queue_count(conn, project=effective_project, worktree_id=worktree_id)
 
     if count == 0:
         if json_output:
             click.echo(json.dumps({"cleared": 0}))
         else:
             if effective_project:
-                console.print(
-                    f"[dim]Queue is already empty for project {effective_project}[/dim]"
-                )
+                console.print(f"[dim]Queue is already empty for project {effective_project}[/dim]")
             else:
                 console.print("[dim]Queue is already empty[/dim]")
         return
@@ -336,18 +328,13 @@ def queue_clear_cmd(project, show_global, json_output, yes):
             console.print("[dim]Cancelled[/dim]")
             return
 
-    cleared = queue_clear(
-        conn, project=effective_project, worktree_id=worktree_id
-    )
+    cleared = queue_clear(conn, project=effective_project, worktree_id=worktree_id)
 
     if json_output:
         click.echo(json.dumps({"cleared": cleared}))
     else:
         if effective_project:
-            console.print(
-                f"[green]Cleared {cleared} items from"
-                f" {effective_project} queue[/green]"
-            )
+            console.print(f"[green]Cleared {cleared} items from {effective_project} queue[/green]")
         else:
             console.print(f"[green]Cleared {cleared} items from the queue[/green]")
 
@@ -355,11 +342,14 @@ def queue_clear_cmd(project, show_global, json_output, yes):
 @queue.command("set")
 @click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
 @click.option(
-    "-p", "--project",
+    "-p",
+    "--project",
     help="Replace queue for specific project (default: auto-detect from cwd)",
 )
 @click.option(
-    "-g", "--global", "show_global",
+    "-g",
+    "--global",
+    "show_global",
     is_flag=True,
     help="Replace entire queue (all projects)",
 )
@@ -384,7 +374,8 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
 
     try:
         count = queue_set(
-            conn, list(task_ids),
+            conn,
+            list(task_ids),
             project=effective_project,
             worktree_id=worktree_id,
         )
@@ -392,16 +383,11 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
         fail(str(e), json_output=json_output)
 
     if json_output:
-        items = queue_list(
-            conn, project=effective_project, worktree_id=worktree_id
-        )
+        items = queue_list(conn, project=effective_project, worktree_id=worktree_id)
         click.echo(json.dumps({"set": count, "items": items}, indent=2))
     else:
         if effective_project:
-            console.print(
-                f"[green]Queue set with {count} items"
-                f" for {effective_project}:[/green]"
-            )
+            console.print(f"[green]Queue set with {count} items for {effective_project}:[/green]")
         else:
             console.print(f"[green]Queue set with {count} items:[/green]")
         for i, tid in enumerate(task_ids):
@@ -453,9 +439,7 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
     if json_output:
         click.echo(json.dumps({"task_id": task_id, "position": final_position}))
     else:
-        console.print(
-            f"[green]Moved {task_id} to position {final_position}[/green]"
-        )
+        console.print(f"[green]Moved {task_id} to position {final_position}[/green]")
 
 
 # =============================================================================
@@ -494,8 +478,7 @@ def _resolve_queue_scope(
     if allow_global_fallback:
         return None, None
     raise click.UsageError(
-        "No project specified and none detected from cwd. "
-        "Use -p/--project or --global."
+        "No project specified and none detected from cwd. Use -p/--project or --global."
     )
 
 
@@ -538,9 +521,7 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
 
     for proj_name, proj_items in projects.items():
         # Check if this project has items from multiple worktrees
-        worktree_ids = {
-            item.get("worktree_id") for item in proj_items
-        }
+        worktree_ids = {item.get("worktree_id") for item in proj_items}
         show_worktree = len(worktree_ids) > 1
 
         console.print(f"  [cyan]{proj_name}[/cyan]:")
@@ -559,17 +540,13 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
 
             if open_subtasks:
                 console.print(
-                    f"    {position}. [bold]{task_id}[/bold]"
-                    f" {title} ({priority}){wt_tag}"
+                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority}){wt_tag}"
                 )
                 for st in open_subtasks[:3]:
                     console.print(f"       └─ {st['id']}: {st['title']}")
                 if len(open_subtasks) > 3:
-                    console.print(
-                        f"       └─ ... and {len(open_subtasks) - 3} more"
-                    )
+                    console.print(f"       └─ ... and {len(open_subtasks) - 3} more")
             else:
                 console.print(
-                    f"    {position}. [bold]{task_id}[/bold]"
-                    f" {title} ({priority}){wt_tag}"
+                    f"    {position}. [bold]{task_id}[/bold] {title} ({priority}){wt_tag}"
                 )

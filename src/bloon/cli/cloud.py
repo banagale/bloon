@@ -1548,9 +1548,7 @@ def _backup_db_before_reconcile() -> "Path":
 
 @cloud.command()
 @click.option("--apply", "apply_changes", is_flag=True, help="Write changes (default: dry-run).")
-@click.option(
-    "--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply)."
-)
+@click.option("--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply).")
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
 def reconcile(apply_changes: bool, yes: bool, as_json: bool):
     """List and heal cross-machine display-id collisions.
@@ -1603,9 +1601,7 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool):
 
     if not yes:
         if as_json:
-            error_console.print(
-                "[red]--apply with --json requires --yes (cannot prompt).[/red]"
-            )
+            error_console.print("[red]--apply with --json requires --yes (cannot prompt).[/red]")
             raise SystemExit(1)
         if not click.confirm(
             f"Renumber {len(plan)} local task(s) in the shared fleet DB?", default=False

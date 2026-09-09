@@ -24,9 +24,7 @@ def _make_runner():
 
 def _setup_project(runner):
     """Register a test project."""
-    result = runner.invoke(
-        main, ["add", "Setup task", "-p", "testproj", "--prefix", "tp"]
-    )
+    result = runner.invoke(main, ["add", "Setup task", "-p", "testproj", "--prefix", "tp"])
     assert result.exit_code == 0, result.output
     return result
 
@@ -49,9 +47,7 @@ def test_bootstrap_scan_priority_items():
             "2. **[LOW]** Refactor the database layer\n"
             "3. **[MEDIUM]** Add user notifications\n"
         )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["unique"] == 3
@@ -79,9 +75,7 @@ def test_bootstrap_scan_checkboxes():
             "- [ ] Update documentation for v2\n"
             "- [ ] Short\n"  # Too short, should be skipped
         )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [c["title"] for c in data["candidates"]]
@@ -108,9 +102,7 @@ def test_bootstrap_scan_goal_sections():
             "## Other section\n\n"
             "Not tasks.\n"
         )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [c["title"] for c in data["candidates"]]
@@ -125,15 +117,10 @@ def test_bootstrap_scan_inbox():
     with runner.isolated_filesystem():
         Path("inbox").mkdir()
         Path("inbox/fix-login-flow.md").write_text(
-            "STATUS: ACTION REQUIRED\n\n"
-            "The login flow is broken for SSO users.\n"
+            "STATUS: ACTION REQUIRED\n\nThe login flow is broken for SSO users.\n"
         )
-        Path("inbox/notes.txt").write_text(
-            "Just some notes, no status header.\n"
-        )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        Path("inbox/notes.txt").write_text("Just some notes, no status header.\n")
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [c["title"] for c in data["candidates"]]
@@ -157,9 +144,7 @@ def test_bootstrap_inbox_one_per_doc():
             "- [ ] Schedule removal\n"
             "- [x] Decide on vendor\n"
         )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         # Should be ONE candidate (the doc), not 3 (the checkboxes)
@@ -182,9 +167,7 @@ def test_bootstrap_agents_md_not_over_scanned():
             "## Current Priority Items\n\n"
             "1. **[HIGH]** Fix the critical bug\n"
         )
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         titles = [c["title"] for c in data["candidates"]]
@@ -220,9 +203,7 @@ def test_bootstrap_dry_run():
 
     with runner.isolated_filesystem():
         Path("TODO.md").write_text("- [ ] Implement feature X for release\n")
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--dry-run", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--dry-run", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         assert "Dry run" in result.output
         assert "1 task(s) would be created" in result.output
@@ -300,9 +281,7 @@ def test_bootstrap_empty_scan():
 
     with runner.isolated_filesystem():
         # No scannable files
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         assert data["candidates"] == []
@@ -343,18 +322,13 @@ def test_bootstrap_symlink_dedup():
 
     with runner.isolated_filesystem():
         Path("AGENTS.md").write_text(
-            "## Priority Items\n\n"
-            "1. **[HIGH]** Build the widget system properly\n"
+            "## Priority Items\n\n1. **[HIGH]** Build the widget system properly\n"
         )
         Path("CLAUDE.md").symlink_to("AGENTS.md")
 
-        result = runner.invoke(
-            main, ["bootstrap", "--scan", "--json", "-p", "testproj"]
-        )
+        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
         assert result.exit_code == 0, result.output
         data = json.loads(result.output)
         # Should only appear once despite two file paths
-        matching = [
-            c for c in data["candidates"] if "widget" in c["title"].lower()
-        ]
+        matching = [c for c in data["candidates"] if "widget" in c["title"].lower()]
         assert len(matching) == 1

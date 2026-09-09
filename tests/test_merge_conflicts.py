@@ -130,10 +130,13 @@ class TestSingleConflictWithOrphans:
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
             # Canonical has tp-1 and tp-2
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-                {"id": "tp-2", "title": "Task 2"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                    {"id": "tp-2", "title": "Task 2"},
+                ],
+            )
 
             # Conflict has tp-1 (dupe) + tp-3, tp-4 (orphans)
             _create_conflict_db(
@@ -166,9 +169,12 @@ class TestSingleConflictWithOrphans:
     def test_orphans_json_output(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
@@ -197,10 +203,13 @@ class TestConflictWithOnlyDupes:
     def test_all_dupes_nothing_merged(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-                {"id": "tp-2", "title": "Task 2"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                    {"id": "tp-2", "title": "Task 2"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
@@ -229,19 +238,22 @@ class TestMixedConflicts:
     """
 
     def _canonical_and_conflict(self, tmpdir):
-        db_path = _setup_canonical(tmpdir, tasks=[
-            {"id": "tp-1", "title": "Task 1"},
-            {
-                "id": "tp-2",
-                "title": "claude-patch: auto fix lint",
-                "status": "done",
-            },
-            {
-                "id": "tp-3",
-                "title": "Implement feature X",
-                "status": "done",
-            },
-        ])
+        db_path = _setup_canonical(
+            tmpdir,
+            tasks=[
+                {"id": "tp-1", "title": "Task 1"},
+                {
+                    "id": "tp-2",
+                    "title": "claude-patch: auto fix lint",
+                    "status": "done",
+                },
+                {
+                    "id": "tp-3",
+                    "title": "Implement feature X",
+                    "status": "done",
+                },
+            ],
+        )
         _create_conflict_db(
             tmpdir,
             "bloon (User A's conflicted copy 2026-03-30).db",
@@ -293,9 +305,9 @@ class TestMixedConflicts:
 
             conn = get_connection(db_path)
             for tid in ("tp-10", "tp-11", "tp-12"):
-                assert conn.execute(
-                    "SELECT 1 FROM tasks WHERE id = ?", (tid,)
-                ).fetchone() is not None
+                assert (
+                    conn.execute("SELECT 1 FROM tasks WHERE id = ?", (tid,)).fetchone() is not None
+                )
             conn.close()
 
     def test_drop_similar_skips_suspected(self):
@@ -306,8 +318,12 @@ class TestMixedConflicts:
             result = runner.invoke(
                 main,
                 [
-                    "merge-conflicts", "--apply", "--drop-similar", "--json",
-                    "--no-archive", "--no-cleanup",
+                    "merge-conflicts",
+                    "--apply",
+                    "--drop-similar",
+                    "--json",
+                    "--no-archive",
+                    "--no-cleanup",
                 ],
                 env=env,
             )
@@ -317,15 +333,9 @@ class TestMixedConflicts:
             assert data["tasks_merged"] == 1
 
             conn = get_connection(db_path)
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-12'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-10'"
-            ).fetchone() is None
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-11'"
-            ).fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-12'").fetchone() is not None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-10'").fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-11'").fetchone() is None
             conn.close()
 
 
@@ -335,9 +345,12 @@ class TestDryRun:
     def test_dry_run_no_changes(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             conflict_path = _create_conflict_db(
                 tmpdir,
@@ -349,9 +362,7 @@ class TestDryRun:
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
-            result = runner.invoke(
-                main, ["merge-conflicts", "--dry-run"], env=env
-            )
+            result = runner.invoke(main, ["merge-conflicts", "--dry-run"], env=env)
             assert result.exit_code == 0
             assert "Dry run" in result.output
             assert "Would merge 1 task" in result.output
@@ -368,9 +379,12 @@ class TestDryRun:
     def test_dry_run_json(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
@@ -381,9 +395,7 @@ class TestDryRun:
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
-            result = runner.invoke(
-                main, ["merge-conflicts", "--dry-run", "--json"], env=env
-            )
+            result = runner.invoke(main, ["merge-conflicts", "--dry-run", "--json"], env=env)
             assert result.exit_code == 0
             data = json.loads(result.output)
             assert data["status"] == "dry_run"
@@ -396,9 +408,12 @@ class TestIdempotent:
     def test_second_run_finds_nothing(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
@@ -428,9 +443,12 @@ class TestArchiveAndCleanup:
     def test_archive_created(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
@@ -446,9 +464,7 @@ class TestArchiveAndCleanup:
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
-            result = runner.invoke(
-                main, ["merge-conflicts", "--apply", "--no-cleanup"], env=env
-            )
+            result = runner.invoke(main, ["merge-conflicts", "--apply", "--no-cleanup"], env=env)
             assert result.exit_code == 0
             assert "Archiving" in result.output
             assert "Verified: OK" in result.output
@@ -466,9 +482,12 @@ class TestArchiveAndCleanup:
     def test_cleanup_removes_files(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             conflict_path = _create_conflict_db(
                 tmpdir,
@@ -493,9 +512,12 @@ class TestArchiveAndCleanup:
     def test_no_archive_flag(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             conflict_path = _create_conflict_db(
                 tmpdir,
@@ -526,9 +548,12 @@ class TestOlderSchemaConflict:
         """Conflict DB missing newer columns should still merge."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             # Create a conflict DB with only basic columns
             conflict_path = Path(tmpdir) / "bloon (conflicted copy 2026-01-01).db"
@@ -577,9 +602,12 @@ class TestMultipleConflictDBs:
         """Same orphan ID in two conflict DBs: keep latest updated_at."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             # Conflict 1: older version of tp-100
             _create_conflict_db(
@@ -634,9 +662,12 @@ class TestConflictSelectionAndStatePreservation:
         """Non-conflict .db files (backups, manual copies) should be ignored."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Canonical task"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Canonical task"},
+                ],
+            )
 
             # Create a backup DB (should be ignored)
             backup_path = _create_conflict_db(
@@ -677,11 +708,15 @@ class TestConflictSelectionAndStatePreservation:
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-910", "title": "Recovered in-progress task",
-                    "project": "test-project", "status": "in_progress",
-                    "started_at": "2026-03-30T09:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-910",
+                        "title": "Recovered in-progress task",
+                        "project": "test-project",
+                        "status": "in_progress",
+                        "started_at": "2026-03-30T09:00:00",
+                    }
+                ],
             )
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -727,9 +762,7 @@ def _add_sessions_table(db_path: Path, sessions: list[dict] | None = None) -> No
     conn.close()
 
 
-def _add_task_attachments_table(
-    db_path: Path, count: int = 0
-) -> None:
+def _add_task_attachments_table(db_path: Path, count: int = 0) -> None:
     """Add a task_attachments table to an existing database with dummy rows."""
     conn = sqlite3.connect(db_path)
     conn.execute("""
@@ -760,20 +793,27 @@ class TestStatusRollbacks:
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
             # Canonical has tp-1 as open
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             # Conflict has tp-1 as done, updated more recently than canonical
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1", "title": "Task 1",
-                    "project": "test-project", "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                    "updated_at": "2027-01-01T00:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                        "updated_at": "2027-01-01T00:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -805,24 +845,31 @@ class TestStatusRollbacks:
         """JSON output should include status_rollbacks_fixed count."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-                {"id": "tp-2", "title": "Task 2"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                    {"id": "tp-2", "title": "Task 2"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
                 [
                     {
-                        "id": "tp-1", "title": "Task 1",
-                        "project": "test-project", "status": "done",
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
                         "completed_at": "2026-03-30T14:00:00",
                         "updated_at": "2027-01-01T00:00:00",
                     },
                     {
-                        "id": "tp-2", "title": "Task 2",
-                        "project": "test-project", "status": "done",
+                        "id": "tp-2",
+                        "title": "Task 2",
+                        "project": "test-project",
+                        "status": "done",
                         "completed_at": "2026-03-30T15:00:00",
                         "updated_at": "2027-01-01T00:00:00",
                     },
@@ -843,18 +890,25 @@ class TestStatusRollbacks:
         """Task done in both canonical and conflict should not be a rollback."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1", "status": "done"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1", "status": "done"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1", "title": "Task 1",
-                    "project": "test-project", "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -871,18 +925,25 @@ class TestStatusRollbacks:
         """Conflict task marked done but without completed_at should be ignored."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1", "title": "Task 1",
-                    "project": "test-project", "status": "done",
-                    # No completed_at
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        # No completed_at
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -903,13 +964,19 @@ class TestMissingSessions:
         """Sessions in conflict but not in canonical should be recovered."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             # Add sessions table to canonical with one session
-            _add_sessions_table(db_path, sessions=[
-                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
-            ])
+            _add_sessions_table(
+                db_path,
+                sessions=[
+                    {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+                ],
+            )
 
             # Conflict has sess-1 (existing) + sess-2 (missing)
             conflict_path = _create_conflict_db(
@@ -917,14 +984,18 @@ class TestMissingSessions:
                 "bloon (conflicted copy 2026-03-30).db",
                 [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
             )
-            _add_sessions_table(conflict_path, sessions=[
-                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
-                {
-                    "id": "sess-2", "task_id": "tp-1",
-                    "started_at": "2026-03-30T09:00:00",
-                    "model": "claude-opus-4-20250514",
-                },
-            ])
+            _add_sessions_table(
+                conflict_path,
+                sessions=[
+                    {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+                    {
+                        "id": "sess-2",
+                        "task_id": "tp-1",
+                        "started_at": "2026-03-30T09:00:00",
+                        "model": "claude-opus-4-20250514",
+                    },
+                ],
+            )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -937,9 +1008,7 @@ class TestMissingSessions:
 
             # Verify session is in canonical
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT id, model FROM sessions WHERE id = 'sess-2'"
-            ).fetchone()
+            row = conn.execute("SELECT id, model FROM sessions WHERE id = 'sess-2'").fetchone()
             conn.close()
             assert row is not None
             assert row["model"] == "claude-opus-4-20250514"
@@ -948,9 +1017,12 @@ class TestMissingSessions:
         """JSON output should include sessions_recovered count."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_sessions_table(db_path)
 
             conflict_path = _create_conflict_db(
@@ -958,10 +1030,13 @@ class TestMissingSessions:
                 "bloon (conflicted copy 2026-03-30).db",
                 [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
             )
-            _add_sessions_table(conflict_path, sessions=[
-                {"id": "sess-10", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
-                {"id": "sess-11", "task_id": "tp-1", "started_at": "2026-03-30T10:00:00"},
-            ])
+            _add_sessions_table(
+                conflict_path,
+                sessions=[
+                    {"id": "sess-10", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+                    {"id": "sess-11", "task_id": "tp-1", "started_at": "2026-03-30T10:00:00"},
+                ],
+            )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -977,21 +1052,30 @@ class TestMissingSessions:
         """If canonical already has all sessions, count should be 0."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
-            _add_sessions_table(db_path, sessions=[
-                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
+            _add_sessions_table(
+                db_path,
+                sessions=[
+                    {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+                ],
+            )
 
             conflict_path = _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
                 [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
             )
-            _add_sessions_table(conflict_path, sessions=[
-                {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
-            ])
+            _add_sessions_table(
+                conflict_path,
+                sessions=[
+                    {"id": "sess-1", "task_id": "tp-1", "started_at": "2026-03-29T10:00:00"},
+                ],
+            )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -1007,9 +1091,12 @@ class TestMissingSessions:
         """Same missing session in two conflict DBs should only be counted once."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_sessions_table(db_path)
 
             # Both conflicts have the same missing session
@@ -1018,12 +1105,16 @@ class TestMissingSessions:
                 "bloon (User's conflicted copy 2026-03-30).db",
             ]:
                 conflict_path = _create_conflict_db(
-                    tmpdir, name,
+                    tmpdir,
+                    name,
                     [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
                 )
-                _add_sessions_table(conflict_path, sessions=[
-                    {"id": "sess-dup", "task_id": "tp-1", "started_at": "2026-03-28T09:00:00"},
-                ])
+                _add_sessions_table(
+                    conflict_path,
+                    sessions=[
+                        {"id": "sess-dup", "task_id": "tp-1", "started_at": "2026-03-28T09:00:00"},
+                    ],
+                )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -1043,9 +1134,12 @@ class TestAttachmentGaps:
         """Conflict DB with more attachments than canonical should warn."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_task_attachments_table(db_path, count=2)
 
             conflict_path = _create_conflict_db(
@@ -1069,9 +1163,12 @@ class TestAttachmentGaps:
         """JSON output should include attachment_warnings list."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_task_attachments_table(db_path, count=1)
 
             conflict_path = _create_conflict_db(
@@ -1097,9 +1194,12 @@ class TestAttachmentGaps:
         """No warning when conflict has same or fewer attachments."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_task_attachments_table(db_path, count=3)
 
             conflict_path = _create_conflict_db(
@@ -1127,19 +1227,26 @@ class TestDryRunNewChecks:
         """Dry run should report rollbacks but not apply fixes."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
 
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1", "title": "Task 1",
-                    "project": "test-project", "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                    "updated_at": "2027-01-01T00:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                        "updated_at": "2027-01-01T00:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1153,9 +1260,7 @@ class TestDryRunNewChecks:
 
             # Verify canonical task is still open
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT status FROM tasks WHERE id = 'tp-1'"
-            ).fetchone()
+            row = conn.execute("SELECT status FROM tasks WHERE id = 'tp-1'").fetchone()
             conn.close()
             assert row["status"] == "open"
 
@@ -1163,9 +1268,12 @@ class TestDryRunNewChecks:
         """Dry run should report missing sessions but not insert them."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_sessions_table(db_path)
 
             conflict_path = _create_conflict_db(
@@ -1173,9 +1281,12 @@ class TestDryRunNewChecks:
                 "bloon (conflicted copy 2026-03-30).db",
                 [{"id": "tp-1", "title": "Task 1", "project": "test-project"}],
             )
-            _add_sessions_table(conflict_path, sessions=[
-                {"id": "sess-dry", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
-            ])
+            _add_sessions_table(
+                conflict_path,
+                sessions=[
+                    {"id": "sess-dry", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+                ],
+            )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -1188,9 +1299,7 @@ class TestDryRunNewChecks:
 
             # Verify session was NOT inserted
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT id FROM sessions WHERE id = 'sess-dry'"
-            ).fetchone()
+            row = conn.execute("SELECT id FROM sessions WHERE id = 'sess-dry'").fetchone()
             conn.close()
             assert row is None
 
@@ -1198,9 +1307,12 @@ class TestDryRunNewChecks:
         """Dry run JSON output should include new reconciliation fields."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _add_sessions_table(db_path)
 
             conflict_path = _create_conflict_db(
@@ -1208,16 +1320,21 @@ class TestDryRunNewChecks:
                 "bloon (conflicted copy 2026-03-30).db",
                 [
                     {
-                        "id": "tp-1", "title": "Task 1",
-                        "project": "test-project", "status": "done",
+                        "id": "tp-1",
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
                         "completed_at": "2026-03-30T14:00:00",
                         "updated_at": "2027-01-01T00:00:00",
                     },
                 ],
             )
-            _add_sessions_table(conflict_path, sessions=[
-                {"id": "sess-dry2", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
-            ])
+            _add_sessions_table(
+                conflict_path,
+                sessions=[
+                    {"id": "sess-dry2", "task_id": "tp-1", "started_at": "2026-03-30T09:00:00"},
+                ],
+            )
 
             env = {"BLOON_DB_PATH": str(db_path)}
             result = runner.invoke(
@@ -1299,24 +1416,29 @@ class TestUuidKeyedIdentity:
         task is reminted and inserted as its own task."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Rewrite auth middleware"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Rewrite auth middleware"},
+                ],
+            )
             canonical_uuid = _task_uuid(db_path, "tp-1")
 
             # Conflict: same friendly id tp-1 but a DIFFERENT uuid + title, done
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1",
-                    "uuid": "11111111-1111-1111-1111-111111111111",
-                    "title": "Buy milk",
-                    "project": "test-project",
-                    "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                    "updated_at": "2027-01-01T00:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "uuid": "11111111-1111-1111-1111-111111111111",
+                        "title": "Buy milk",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                        "updated_at": "2027-01-01T00:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1342,9 +1464,7 @@ class TestUuidKeyedIdentity:
             assert canon["title"] == "Rewrite auth middleware"
             assert canon["uuid"] == canonical_uuid
             # The conflict task exists under its new id with its own uuid
-            other = conn.execute(
-                "SELECT title, uuid FROM tasks WHERE id = ?", (new_id,)
-            ).fetchone()
+            other = conn.execute("SELECT title, uuid FROM tasks WHERE id = ?", (new_id,)).fetchone()
             assert other["title"] == "Buy milk"
             assert other["uuid"] == "11111111-1111-1111-1111-111111111111"
             conn.close()
@@ -1353,18 +1473,23 @@ class TestUuidKeyedIdentity:
         """A genuinely new orphan is inserted carrying its original uuid."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-50",
-                    "uuid": "22222222-2222-2222-2222-222222222222",
-                    "title": "New orphan",
-                    "project": "test-project",
-                }],
+                [
+                    {
+                        "id": "tp-50",
+                        "uuid": "22222222-2222-2222-2222-222222222222",
+                        "title": "New orphan",
+                        "project": "test-project",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1375,9 +1500,7 @@ class TestUuidKeyedIdentity:
             )
             assert result.exit_code == 0
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT uuid FROM tasks WHERE id = 'tp-50'"
-            ).fetchone()
+            row = conn.execute("SELECT uuid FROM tasks WHERE id = 'tp-50'").fetchone()
             conn.close()
             assert row["uuid"] == "22222222-2222-2222-2222-222222222222"
 
@@ -1385,21 +1508,26 @@ class TestUuidKeyedIdentity:
         """Same uuid with a drifted friendly id is the same task, not an orphan."""
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             canonical_uuid = _task_uuid(db_path, "tp-1")
 
             # Conflict has the same uuid under a different friendly id
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-999",
-                    "uuid": canonical_uuid,
-                    "title": "Task 1",
-                    "project": "test-project",
-                }],
+                [
+                    {
+                        "id": "tp-999",
+                        "uuid": canonical_uuid,
+                        "title": "Task 1",
+                        "project": "test-project",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1414,9 +1542,7 @@ class TestUuidKeyedIdentity:
             assert data["tasks_merged"] == 0
             conn = get_connection(db_path)
             # No spurious tp-999 created
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-999'"
-            ).fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-999'").fetchone() is None
             conn.close()
 
 
@@ -1426,29 +1552,37 @@ class TestStatusRepairGuards:
     def test_reopen_after_done_survives_merge(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             canonical_uuid = _task_uuid(db_path, "tp-1")
             # Canonical was reopened recently (open, newer updated_at)
             _set_task_fields(
-                db_path, "tp-1", status="open",
-                updated_at="2027-06-01T00:00:00", completed_at=None,
+                db_path,
+                "tp-1",
+                status="open",
+                updated_at="2027-06-01T00:00:00",
+                completed_at=None,
             )
 
             # Conflict says done, but with an OLDER updated_at (stale)
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1",
-                    "uuid": canonical_uuid,
-                    "title": "Task 1",
-                    "project": "test-project",
-                    "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                    "updated_at": "2026-03-30T14:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "uuid": canonical_uuid,
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                        "updated_at": "2026-03-30T14:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1464,21 +1598,24 @@ class TestStatusRepairGuards:
             assert "canonical_newer" in reasons
 
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT status FROM tasks WHERE id = 'tp-1'"
-            ).fetchone()
+            row = conn.execute("SELECT status FROM tasks WHERE id = 'tp-1'").fetchone()
             conn.close()
             assert row["status"] == "open"  # reopen survived
 
     def test_archived_task_is_not_unarchived(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             canonical_uuid = _task_uuid(db_path, "tp-1")
             _set_task_fields(
-                db_path, "tp-1", status="archived",
+                db_path,
+                "tp-1",
+                status="archived",
                 updated_at="2026-01-01T00:00:00",
             )
 
@@ -1486,15 +1623,17 @@ class TestStatusRepairGuards:
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-1",
-                    "uuid": canonical_uuid,
-                    "title": "Task 1",
-                    "project": "test-project",
-                    "status": "done",
-                    "completed_at": "2026-03-30T14:00:00",
-                    "updated_at": "2027-01-01T00:00:00",
-                }],
+                [
+                    {
+                        "id": "tp-1",
+                        "uuid": canonical_uuid,
+                        "title": "Task 1",
+                        "project": "test-project",
+                        "status": "done",
+                        "completed_at": "2026-03-30T14:00:00",
+                        "updated_at": "2027-01-01T00:00:00",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1510,9 +1649,7 @@ class TestStatusRepairGuards:
             assert "archived" in reasons
 
             conn = get_connection(db_path)
-            row = conn.execute(
-                "SELECT status FROM tasks WHERE id = 'tp-1'"
-            ).fetchone()
+            row = conn.execute("SELECT status FROM tasks WHERE id = 'tp-1'").fetchone()
             conn.close()
             assert row["status"] == "archived"
 
@@ -1523,19 +1660,20 @@ class TestDependentRowCopy:
     def test_dependent_rows_copied(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Canonical"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Canonical"},
+                ],
+            )
 
             # Build a full-schema conflict DB with a parent + child orphan and
             # comments, refs, activity, work_log, a link, and an attachment.
-            path, conn = _build_full_conflict_db(
-                tmpdir, "bloon (conflicted copy 2026-03-30).db"
+            path, conn = _build_full_conflict_db(tmpdir, "bloon (conflicted copy 2026-03-30).db")
+            create_task(conn, id="tp-20", title="Parent orphan", project="test-project")
+            create_task(
+                conn, id="tp-21", title="Child orphan", project="test-project", parent_id="tp-20"
             )
-            create_task(conn, id="tp-20", title="Parent orphan",
-                        project="test-project")
-            create_task(conn, id="tp-21", title="Child orphan",
-                        project="test-project", parent_id="tp-20")
 
             conn.execute(
                 "INSERT INTO task_comments (task_id, body) VALUES (?, ?)",
@@ -1580,38 +1718,46 @@ class TestDependentRowCopy:
 
             conn = get_connection(db_path)
             # Both tasks merged, child still points at parent
-            parent = conn.execute(
-                "SELECT id FROM tasks WHERE id = 'tp-20'"
-            ).fetchone()
-            child = conn.execute(
-                "SELECT parent_id FROM tasks WHERE id = 'tp-21'"
-            ).fetchone()
+            parent = conn.execute("SELECT id FROM tasks WHERE id = 'tp-20'").fetchone()
+            child = conn.execute("SELECT parent_id FROM tasks WHERE id = 'tp-21'").fetchone()
             assert parent is not None
             assert child["parent_id"] == "tp-20"
             # Dependent rows copied
-            assert conn.execute(
-                "SELECT 1 FROM task_comments WHERE task_id = 'tp-20'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM task_refs WHERE task_id = 'tp-20'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM task_activity WHERE task_id = 'tp-20' "
-                "AND event_type = 'note'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM task_work_log WHERE task_id = 'tp-20'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM task_links WHERE source_task_id = 'tp-20' "
-                "AND target_task_id = 'tp-21'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM task_attachments WHERE task_id = 'tp-20'"
-            ).fetchone() is not None
-            assert conn.execute(
-                "SELECT 1 FROM attachments WHERE hash = ?", ("deadbeef" * 8,)
-            ).fetchone() is not None
+            assert (
+                conn.execute("SELECT 1 FROM task_comments WHERE task_id = 'tp-20'").fetchone()
+                is not None
+            )
+            assert (
+                conn.execute("SELECT 1 FROM task_refs WHERE task_id = 'tp-20'").fetchone()
+                is not None
+            )
+            assert (
+                conn.execute(
+                    "SELECT 1 FROM task_activity WHERE task_id = 'tp-20' AND event_type = 'note'"
+                ).fetchone()
+                is not None
+            )
+            assert (
+                conn.execute("SELECT 1 FROM task_work_log WHERE task_id = 'tp-20'").fetchone()
+                is not None
+            )
+            assert (
+                conn.execute(
+                    "SELECT 1 FROM task_links WHERE source_task_id = 'tp-20' "
+                    "AND target_task_id = 'tp-21'"
+                ).fetchone()
+                is not None
+            )
+            assert (
+                conn.execute("SELECT 1 FROM task_attachments WHERE task_id = 'tp-20'").fetchone()
+                is not None
+            )
+            assert (
+                conn.execute(
+                    "SELECT 1 FROM attachments WHERE hash = ?", ("deadbeef" * 8,)
+                ).fetchone()
+                is not None
+            )
             conn.close()
 
 
@@ -1621,9 +1767,12 @@ class TestTombstoneConsultation:
     def test_tombstoned_orphan_is_not_resurrected(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             deleted_uuid = "33333333-3333-3333-3333-333333333333"
             _add_cloud_deletes(db_path, [(deleted_uuid, "tp-40")])
 
@@ -1631,12 +1780,14 @@ class TestTombstoneConsultation:
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
-                [{
-                    "id": "tp-40",
-                    "uuid": deleted_uuid,
-                    "title": "Deleted task",
-                    "project": "test-project",
-                }],
+                [
+                    {
+                        "id": "tp-40",
+                        "uuid": deleted_uuid,
+                        "title": "Deleted task",
+                        "project": "test-project",
+                    }
+                ],
             )
 
             env = {"BLOON_DB_PATH": str(db_path)}
@@ -1651,9 +1802,7 @@ class TestTombstoneConsultation:
             assert data["tasks_merged"] == 0
 
             conn = get_connection(db_path)
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-40'"
-            ).fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-40'").fetchone() is None
             conn.close()
 
 
@@ -1663,9 +1812,12 @@ class TestBackupAndSchemaGuard:
     def test_backup_created_on_apply(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
@@ -1685,9 +1837,12 @@ class TestBackupAndSchemaGuard:
     def test_no_backup_on_dry_run(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
@@ -1703,9 +1858,12 @@ class TestBackupAndSchemaGuard:
     def test_newer_conflict_schema_is_refused(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             # Conflict DB with a schema_version higher than canonical
             conflict_path = _create_conflict_db(
                 tmpdir,
@@ -1727,9 +1885,7 @@ class TestBackupAndSchemaGuard:
             # Refused: exit non-zero, nothing merged
             assert result.exit_code == 1
             conn = get_connection(db_path)
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-70'"
-            ).fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-70'").fetchone() is None
             conn.close()
 
 
@@ -1739,9 +1895,12 @@ class TestNonDestructiveDefault:
     def test_default_is_dry_run(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             conflict_path = _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
@@ -1754,9 +1913,7 @@ class TestNonDestructiveDefault:
             assert "--apply" in result.output
 
             conn = get_connection(db_path)
-            assert conn.execute(
-                "SELECT 1 FROM tasks WHERE id = 'tp-80'"
-            ).fetchone() is None
+            assert conn.execute("SELECT 1 FROM tasks WHERE id = 'tp-80'").fetchone() is None
             conn.close()
             # Conflict file untouched
             assert conflict_path.exists()
@@ -1764,16 +1921,17 @@ class TestNonDestructiveDefault:
     def test_apply_and_dry_run_conflict(self):
         runner = CliRunner()
         with tempfile.TemporaryDirectory() as tmpdir:
-            db_path = _setup_canonical(tmpdir, tasks=[
-                {"id": "tp-1", "title": "Task 1"},
-            ])
+            db_path = _setup_canonical(
+                tmpdir,
+                tasks=[
+                    {"id": "tp-1", "title": "Task 1"},
+                ],
+            )
             _create_conflict_db(
                 tmpdir,
                 "bloon (conflicted copy 2026-03-30).db",
                 [{"id": "tp-81", "title": "Orphan", "project": "test-project"}],
             )
             env = {"BLOON_DB_PATH": str(db_path)}
-            result = runner.invoke(
-                main, ["merge-conflicts", "--apply", "--dry-run"], env=env
-            )
+            result = runner.invoke(main, ["merge-conflicts", "--apply", "--dry-run"], env=env)
             assert result.exit_code != 0

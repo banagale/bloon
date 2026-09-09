@@ -363,9 +363,7 @@ def test_schema_migration_v9():
         conn = get_connection(db_path)
 
         # Manually create a realistic v8 schema (enough columns for indexes)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)"
-        )
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
         conn.execute("INSERT INTO schema_version (version) VALUES (8)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
@@ -1031,9 +1029,7 @@ def test_schema_migration_v10_to_v11():
         conn = get_connection(db_path)
 
         # Manually create a v9 schema (without created_in_session and task_activity)
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)"
-        )
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
         conn.execute("INSERT INTO schema_version (version) VALUES (9)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
@@ -1390,7 +1386,9 @@ def test_event_type_constants():
     assert WORK_EVENT_TYPES.isdisjoint(KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES)
 
     # KNOWN_EVENT_TYPES should be the union
-    assert KNOWN_EVENT_TYPES == STATE_EVENT_TYPES | WORK_EVENT_TYPES | (KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES)
+    assert KNOWN_EVENT_TYPES == STATE_EVENT_TYPES | WORK_EVENT_TYPES | (
+        KNOWN_EVENT_TYPES - STATE_EVENT_TYPES - WORK_EVENT_TYPES
+    )
 
     # Check specific types
     assert "closed" in STATE_EVENT_TYPES

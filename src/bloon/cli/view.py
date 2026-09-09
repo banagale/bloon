@@ -55,9 +55,7 @@ def _resolve(target: str | None, *, scope_global: bool, project: str | None) -> 
 
     try:
         with readonly_snapshot(get_db_path()) as conn:
-            return resolve_target(
-                conn, target, scope_global=scope_global, project=project
-            ).task_id
+            return resolve_target(conn, target, scope_global=scope_global, project=project).task_id
     except TargetResolutionError as exc:
         _fail(str(exc))
     except ViewDatabaseError as exc:
@@ -159,8 +157,7 @@ def view(
             _fail("--cleanup takes no target. Run `bloon view --cleanup` on its own.")
         removed = cleanup_static(older_than)
         click.echo(
-            f"Removed {len(removed)} artifact(s) older than {older_than} day(s) "
-            f"from {state_dir()}."
+            f"Removed {len(removed)} artifact(s) older than {older_than} day(s) from {state_dir()}."
         )
         return
 
@@ -187,9 +184,7 @@ def view(
     # a link that gets pasted. --served asks for the live URL explicitly.
     use_server = served
 
-    if served and not probe_server(
-        DEFAULT_HOST, port, path=f"/{quote(task_id, safe='')}"
-    ):
+    if served and not probe_server(DEFAULT_HOST, port, path=f"/{quote(task_id, safe='')}"):
         _fail(
             f"No bloon server on {DEFAULT_HOST}:{port} is serving {task_id}.\n"
             f"A server answering there but running against a different database "
@@ -204,9 +199,7 @@ def view(
         from bloon.config import get_db_path
 
         try:
-            path = write_static_page(
-                task_id, output, db_path=get_db_path(), neighborhood=not flat
-            )
+            path = write_static_page(task_id, output, db_path=get_db_path(), neighborhood=not flat)
         except StaticViewError as exc:
             _fail(str(exc))
         except OSError as exc:

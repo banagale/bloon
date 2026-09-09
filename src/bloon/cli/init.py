@@ -275,13 +275,10 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
         )
     console.print("    [dim]- suggest or resume a task[/dim]")
     console.print()
-    console.print(
-        "[dim]If /start is not visible, run:[/dim] [cyan]bloon skills status[/cyan]"
-    )
+    console.print("[dim]If /start is not visible, run:[/dim] [cyan]bloon skills status[/cyan]")
     console.print()
     console.print(
-        f'Or create a first task directly: [cyan]bloon add "Your task"'
-        f' -p {settings["repo"]}[/cyan]'
+        f'Or create a first task directly: [cyan]bloon add "Your task" -p {settings["repo"]}[/cyan]'
     )
 
     return {
@@ -423,9 +420,7 @@ def _handle_external_pm_project(
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
     existing_focus = get_current_task()
-    should_focus = (
-        focus_task and not no_focus and autofocus_enabled and not existing_focus
-    )
+    should_focus = focus_task and not no_focus and autofocus_enabled and not existing_focus
 
     # Set focus if appropriate
     focus_info = None
@@ -522,9 +517,7 @@ def _handle_bloon_only_project(
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
     existing_focus = get_current_task()
-    should_focus = (
-        focus_task and not no_focus and autofocus_enabled and not existing_focus
-    )
+    should_focus = focus_task and not no_focus and autofocus_enabled and not existing_focus
 
     # Set focus if appropriate
     focus_info = None
@@ -629,14 +622,14 @@ def _display_bloon_only_output(
 
     # Work queue status
     from bloon.db import get_connection, queue_count, queue_next
+
     db = get_connection()
     q_count = queue_count(db)
     if q_count > 0:
         q_next = queue_next(db)
         if q_next:
             console.print(
-                f"  Work queue: {q_count} items"
-                f" (next: {q_next['id']} - {q_next['title']})"
+                f"  Work queue: {q_count} items (next: {q_next['id']} - {q_next['title']})"
             )
         else:
             console.print(f"  Work queue: {q_count} items")

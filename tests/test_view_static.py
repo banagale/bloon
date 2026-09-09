@@ -582,8 +582,7 @@ def test_the_view_stack_is_not_imported_at_cli_startup():
         [
             sys.executable,
             "-c",
-            "import bloon.cli, sys; "
-            "print([m for m in sys.modules if m.startswith('bloon.view')])",
+            "import bloon.cli, sys; print([m for m in sys.modules if m.startswith('bloon.view')])",
         ],
         capture_output=True,
         text=True,

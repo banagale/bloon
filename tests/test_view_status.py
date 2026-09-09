@@ -217,9 +217,7 @@ def test_statuses_round_tripped_through_a_database_bucket_correctly():
         conn.commit()
 
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, status FROM tasks WHERE project = 'viewstat'"
-        ).fetchall()
+        rows = conn.execute("SELECT id, status FROM tasks WHERE project = 'viewstat'").fetchall()
         conn.close()
 
         by_id = {row["id"]: row["status"] for row in rows}

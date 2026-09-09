@@ -54,11 +54,10 @@ def _extract_task_id(output: str) -> str:
     return output.split()[1].rstrip(":")
 
 
-def _add(runner: CliRunner, title: str, *args: str, project: str = PROJECT,
-         prefix: str = PREFIX) -> str:
-    result = runner.invoke(
-        main, ["add", title, "-p", project, "--prefix", prefix, *args]
-    )
+def _add(
+    runner: CliRunner, title: str, *args: str, project: str = PROJECT, prefix: str = PREFIX
+) -> str:
+    result = runner.invoke(main, ["add", title, "-p", project, "--prefix", prefix, *args])
     assert result.exit_code == 0, result.output
     return _extract_task_id(result.output)
 

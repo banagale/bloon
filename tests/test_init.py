@@ -254,6 +254,7 @@ def test_init_new_project_detects_directory_name(runner):
         subdir.mkdir()
 
         import os
+
         os.chdir(subdir)
 
         result = runner.invoke(main, ["init", "--json"])
@@ -372,9 +373,7 @@ class TestAgentsMdDetection:
     def test_no_signal_when_section_already_exists(self, runner):
         """When Task Management section exists, no tip is shown."""
         with runner.isolated_filesystem():
-            Path("AGENTS.md").write_text(
-                "# My Project\n\n## Task Management\n\nAlready here.\n"
-            )
+            Path("AGENTS.md").write_text("# My Project\n\n## Task Management\n\nAlready here.\n")
 
             result = runner.invoke(main, ["init", "--yes"])
             assert result.exit_code == 0
@@ -394,9 +393,7 @@ class TestAgentsMdDetection:
     def test_case_insensitive_detection(self, runner):
         """Detection is case-insensitive for existing sections."""
         with runner.isolated_filesystem():
-            Path("AGENTS.md").write_text(
-                "# My Project\n\n## task management\n\nHere.\n"
-            )
+            Path("AGENTS.md").write_text("# My Project\n\n## task management\n\nHere.\n")
 
             result = runner.invoke(main, ["init", "--yes"])
             assert result.exit_code == 0
@@ -416,9 +413,7 @@ class TestAgentsMdDetection:
     def test_dry_run_json_reports_agents_md_has_section(self, runner):
         """dry-run --json should report has_section when section exists."""
         with runner.isolated_filesystem():
-            Path("AGENTS.md").write_text(
-                "# My Project\n\n## Task Management\n\nDone.\n"
-            )
+            Path("AGENTS.md").write_text("# My Project\n\n## Task Management\n\nDone.\n")
 
             result = runner.invoke(main, ["init", "--dry-run", "--json"])
             assert result.exit_code == 0

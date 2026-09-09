@@ -120,6 +120,7 @@ def focus(task_id, clear, clear_none, json_output):
     # old started_at for accurate duration calculation)
     try:
         from bloon.focus_inference import log_focus_transition
+
         log_focus_transition(previous_focus, task_id, source="manual")
     except ImportError:
         pass
@@ -161,6 +162,7 @@ def focus(task_id, clear, clear_none, json_output):
         parent_id = task.get("parent_id")
 
         from bloon.cli.tasks import display_tree_from
+
         console.print()
 
         if parent_id:
@@ -192,6 +194,7 @@ def unfocus(json_output):
         # old started_at for accurate duration calculation)
         try:
             from bloon.focus_inference import log_focus_transition
+
             log_focus_transition(current, None, source="manual")
         except ImportError:
             pass
@@ -300,8 +303,16 @@ def pulse(task_id, json_output, days):
         try:
             result = subprocess.run(
                 [
-                    history_search_cmd, "search", task_id, "--project", ".",
-                    "--days", str(days), "--json", "--limit", "50"
+                    history_search_cmd,
+                    "search",
+                    task_id,
+                    "--project",
+                    ".",
+                    "--days",
+                    str(days),
+                    "--json",
+                    "--limit",
+                    "50",
                 ],
                 capture_output=True,
                 text=True,
