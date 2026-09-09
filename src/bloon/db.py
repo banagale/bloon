@@ -299,6 +299,13 @@ def get_default_db_path() -> Path:
 # change makes this unnecessary).
 _TOUCH_ON_COMMIT = os.environ.get("BLOON_NO_TOUCH_ON_COMMIT", "") not in ("1", "true")
 
+# Width of each machine's disjoint friendly-ID band (see _allocate_next_task_id).
+# Fleet offsets are spaced by this stride: device-a=0, device-b=1_000_000,
+# device-c=2_000_000, giving each machine ~1M ids before its band could overlap the
+# next. A machine that ever approaches this many live tasks in one project needs
+# a wider stride, reassigned fleet-wide.
+_MACHINE_BAND = 1_000_000
+
 
 class _TouchOnCommitConnection(sqlite3.Connection):
     """SQLite connection that touches the DB file after commit."""
@@ -1881,25 +1888,57 @@ def update_project_path(
 
 
 def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
-    """Allocate the next friendly task ID without committing."""
+    """Allocate the next friendly task ID within this machine's disjoint band.
+
+    Friendly IDs are ``{prefix}-{seq}``. In a Valt-synced fleet, two machines
+    that share a local high-water mark would otherwise both mint the same
+    ``{prefix}-{seq}`` for unrelated tasks; on sync that display-id collision
+    wedges automatic push (see cloud.py ``_insert_remote_task``). Each machine
+    is therefore assigned a per-machine offset (config ``sync.machine_offset``;
+    device-a=0, device-b=1_000_000, device-c=2_000_000) and mints only from its own band
+    ``[offset, offset + _MACHINE_BAND)``.
+
+    The high-water mark is taken *within this machine's band only*. This is the
+    correctness crux: after pulling another machine's rows, the local tasks
+    table holds ids from every band, so a global ``MAX(seq)+1`` would mint into
+    a neighbour's band and re-collide (e.g. device-a at offset 0, having pulled
+    server's ``pr-1000001``, would otherwise mint ``pr-1000002``). Only ids this
+    machine is entitled to mint may raise its own counter.
+    """
+    from bloon.config import get_machine_offset
+
     project = get_project(conn, project_name)
     if not project:
         raise ValueError(f"Project {project_name} not registered")
 
     prefix = project["prefix"]
-    seq = project["next_seq"]
+    offset = get_machine_offset()
+    band_hi = offset + _MACHINE_BAND
 
-    # Find the actual max sequence number in use
+    # Highest numeric friendly id already used *within this machine's band*.
+    # GLOB '[0-9]*' excludes legacy hash-style ids from the max.
+    digit_start = len(prefix) + 2
+    seq_expr = f"CAST(SUBSTR(id, {digit_start}) AS INTEGER)"
     cursor = conn.execute(
-        "SELECT MAX(CAST(SUBSTR(id, ?) AS INTEGER)) FROM tasks "
-        "WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
-        (len(prefix) + 2, f"{prefix}-%", len(prefix) + 2),
+        f"SELECT MAX({seq_expr}) FROM tasks "
+        f"WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*' "
+        f"AND {seq_expr} >= ? AND {seq_expr} < ?",
+        (f"{prefix}-%", digit_start, offset, band_hi),
     )
-    max_existing = cursor.fetchone()[0] or 0
+    max_in_band = cursor.fetchone()[0]
 
-    # Use whichever is higher: the counter or max_existing + 1
-    if max_existing >= seq:
-        seq = max_existing + 1
+    # First mint in an empty band is offset + 1 (so server's first ct is
+    # pd-1000001); the origin band (offset 0) starts at 1 as it always has.
+    base = max_in_band if max_in_band is not None else offset
+    seq = base + 1
+
+    # Preserve a previously-reserved counter *within this band* so ids of
+    # deleted tasks are not reused (the legacy next_seq guarantee). A stored
+    # counter that predates this machine's band assignment (e.g. an old low
+    # next_seq on a machine now offset into a high band) is ignored.
+    stored_seq = project["next_seq"]
+    if offset <= stored_seq < band_hi and stored_seq > seq:
+        seq = stored_seq
 
     task_id = f"{prefix}-{seq}"
 

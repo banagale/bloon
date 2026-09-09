@@ -137,6 +137,74 @@ def get_projects() -> dict:
     return config.get("projects", {})
 
 
+def get_machine_offset() -> int:
+    """Per-machine friendly-ID allocation offset (cross-machine collision guard).
+
+    In a Valt-synced fleet each machine mints friendly IDs from its own disjoint
+    band ``[offset, offset + band)`` so two machines at the same local
+    high-water mark cannot mint the same ``{prefix}-{seq}``. See db.py
+    ``_allocate_next_task_id`` for the band arithmetic and
+    docs/cloud-sync.md for the fleet assignment (device-a=0, device-b=1_000_000,
+    device-c=2_000_000).
+
+    The offset is per-machine and lives in the un-synced local config, so it
+    never propagates through task-row sync. Resolution order:
+    ``BLOON_MACHINE_OFFSET`` env (test isolation / override), then
+    ``config.yaml`` ``sync.machine_offset``, else 0. A malformed or negative
+    value degrades to 0 rather than raising, because allocation must never wedge
+    task creation.
+    """
+    env = os.environ.get("BLOON_MACHINE_OFFSET")
+    if env is not None and env != "":
+        try:
+            val = int(env)
+        except ValueError:
+            return 0
+        return val if val >= 0 else 0
+
+    config = load_config()
+    sync = config.get("sync")
+    if not isinstance(sync, dict):
+        return 0
+    val = sync.get("machine_offset", 0)
+    if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+        return 0
+    return val
+
+
+def set_machine_offset(offset: int) -> Path:
+    """Persist this machine's friendly-ID allocation offset to the local config.
+
+    Writes ``sync.machine_offset`` into the raw config file without folding in
+    the runtime defaults ``load_config`` layers on, so unrelated keys and
+    comments-as-data are preserved. Returns the config path written.
+    """
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise ValueError("machine offset must be a non-negative integer")
+
+    config_path = get_config_path()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    raw: dict = {}
+    if config_path.exists():
+        with open(config_path) as f:
+            raw = yaml.safe_load(f) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+
+    sync = raw.get("sync")
+    if not isinstance(sync, dict):
+        sync = {}
+    sync["machine_offset"] = offset
+    raw["sync"] = sync
+
+    tmp = config_path.with_name(config_path.name + ".tmp")
+    with open(tmp, "w") as f:
+        yaml.safe_dump(raw, f, default_flow_style=False, sort_keys=False)
+    os.replace(tmp, config_path)
+    return config_path
+
+
 def validate_project(project: str) -> bool:
     """Check if project is configured (or allow any if no projects configured)."""
     projects = get_projects()

@@ -802,7 +802,17 @@ def cloud():
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
 @click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
-def setup(server_url: str, api_key: str):
+@click.option(
+    "--machine-offset",
+    type=int,
+    default=None,
+    help=(
+        "This machine's friendly-ID allocation offset (fleet convention: "
+        "device-a=0, device-b=1000000, device-c=2000000). Persisted to the local config. "
+        "Omit to leave the existing offset unchanged."
+    ),
+)
+def setup(server_url: str, api_key: str, machine_offset: int | None):
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
 
@@ -823,6 +833,60 @@ def setup(server_url: str, api_key: str):
 
     _save_cloud_config({"server_url": server_url, "api_key": api_key})
     console.print(f"[green]Cloud config saved to {CLOUD_CONFIG_PATH}[/green]")
+
+    if machine_offset is not None:
+        from bloon.config import set_machine_offset
+
+        try:
+            path = set_machine_offset(machine_offset)
+        except ValueError as exc:
+            error_console.print(f"[red]{exc}[/red]")
+            raise SystemExit(1)
+        console.print(f"[green]Machine offset set to {machine_offset:,} ({path})[/green]")
+    else:
+        from bloon.config import get_machine_offset
+
+        if get_machine_offset() == 0:
+            console.print(
+                "[yellow]No machine offset set (this machine shares friendly-ID "
+                "band 0). On a multi-machine fleet, set a distinct offset with "
+                "'bloon cloud set-offset' to prevent cross-machine id "
+                "collisions.[/yellow]"
+            )
+
+
+@cloud.command("set-offset")
+@click.argument("offset", type=int)
+def set_offset(offset: int):
+    """Set this machine's friendly-ID allocation offset.
+
+    Each machine in a Valt-synced fleet mints task ids from its own disjoint
+    band [offset, offset + 1_000_000). Fleet convention: device-a=0,
+    device-b=1000000, device-c=2000000. The offset is stored in this machine's local
+    (un-synced) config and takes effect for the next task created.
+    """
+    from bloon.config import get_machine_offset, set_machine_offset
+
+    try:
+        path = set_machine_offset(offset)
+    except ValueError as exc:
+        error_console.print(f"[red]{exc}[/red]")
+        raise SystemExit(1)
+
+    console.print(f"[green]Machine offset set to {offset:,}[/green]")
+    console.print(f"[dim]Written to {path}[/dim]")
+    if offset == 0:
+        console.print(
+            "[yellow]Offset 0 is the origin band. Ensure no other machine also "
+            "uses 0, or their new ids will collide.[/yellow]"
+        )
+    # Confirm the value round-trips through the resolver the allocator uses.
+    resolved = get_machine_offset()
+    if resolved != offset:
+        error_console.print(
+            f"[yellow]Warning: resolved offset is {resolved:,}, not {offset:,}. "
+            f"A BLOON_MACHINE_OFFSET env var may be overriding the config.[/yellow]"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1355,7 +1419,15 @@ def status():
     table.add_column("Property", style="bold")
     table.add_column("Value")
 
+    from bloon.config import get_machine_offset
+
+    machine_offset = get_machine_offset()
     table.add_row("Server", config.get("server_url", "?"))
+    table.add_row(
+        "Machine Offset",
+        f"{machine_offset:,}"
+        + ("  [yellow](unset: shares band 0)[/yellow]" if machine_offset == 0 else ""),
+    )
     table.add_row("Sync Cursor", sync_cursor)
     table.add_row("Last Push", _format_relative_datetime(last_push, status_now))
     table.add_row("Last Pull", _format_relative_datetime(last_pull, status_now))
