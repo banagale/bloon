@@ -310,13 +310,13 @@ defaults:
 # Database location (optional, defaults shown)
 database:
   path: ~/.local/share/bloon/bloon.db
-  # Alternative for cloud sync:
-  # path: ~/Dropbox/bloon/bloon.db
+  # Multi-machine sync uses Valt (see docs/cloud-sync.md); the database stays
+  # local and is not placed in a file-sync folder.
 
 # Attachments settings (optional)
 attachments:
   # Files directory for large attachments. Defaults to <db_dir>/files
-  # files_dir: ~/Dropbox/bloon/files  # Override if needed
+  # files_dir: /path/to/files  # Override if needed
   # Size threshold in bytes. Files >= this size stored externally.
   # threshold: 524288  # 512KB default, configurable in future versions
 ```
@@ -530,6 +530,10 @@ the next candidate ID, inserts the task, and advances `projects.next_seq`. This
 prevents same-machine parallel `bloon add`, `decompose --execute`, shadow, sync,
 and bootstrap flows from racing on the same `{prefix}-{seq}` value. Explicit-ID
 inserts still exist for migrations, imports, tests, and repair flows.
+
+Across machines, each client mints from its own disjoint offset band so two
+machines never allocate the same `{prefix}-{seq}` (see docs/cloud-sync.md). The
+canonical identity is `tasks.uuid`; the friendly id is a display label.
 
 ```bash
 # Basic
@@ -1011,15 +1015,18 @@ bloon ready -p contextify
 
 ### Cloud Sync
 
-For multi-machine access, place database in cloud-synced folder:
+Multi-machine sync is provided by Valt, a server that gives every task row a
+canonical UUID and synchronizes at command boundaries. The database stays local;
+it is not placed in a Dropbox or other file-sync folder. Each machine mints
+friendly ids from a disjoint per-machine offset band so the same `{prefix}-{seq}`
+is never allocated to two different tasks, and `bloon cloud reconcile` heals any
+display-id collisions that predate the offsets.
 
-```yaml
-# ~/.config/bloon/config.yaml
-database:
-  path: ~/Dropbox/bloon/bloon.db
-```
-
-**Assumption:** Single-writer (personal use). No conflict resolution needed.
+See [Valt cloud sync](cloud-sync.md) for setup, offset configuration, and
+offline behavior, and [Reconciliation](conflict-reconciliation.md) for healing
+display-id collisions. The historical Dropbox single-file sync path (single
+writer, conflict-copy reconciliation) is documented under "Historical" in the
+reconciliation doc.
 
 ### Project Path Management
 
@@ -1068,12 +1075,14 @@ The `files/` directory is **relative to the database location** by default:
 files_dir = db_path.parent / "files"
 ```
 
-This ensures attachments travel with the database during cloud sync. Examples:
+This keeps the files directory colocated with the database. Attachments stay
+local under Valt sync; only task rows and deletions synchronize today (see
+docs/cloud-sync.md). Examples:
 
 | Database Path | Files Directory |
 |---------------|-----------------|
 | `~/.local/share/bloon/bloon.db` | `~/.local/share/bloon/files/` |
-| `~/Dropbox/bloon/bloon.db` | `~/Dropbox/bloon/files/` |
+| `/custom/location/bloon.db` | `/custom/location/files/` |
 
 Override via config if needed (not recommended):
 ```yaml
@@ -2029,7 +2038,7 @@ These are explicitly out of scope:
 - Queryable without loading entire file
 - Indexes for fast filtering
 - ACID transactions
-- Cloud sync works fine for single-writer
+- Works with Valt row-level sync across machines (see docs/cloud-sync.md)
 
 ### Why single owner, not "joint"?
 
@@ -2056,7 +2065,7 @@ Attachments use a hybrid approach: small files (< 512KB) in SQLite BLOBs, larger
 
 **Why not all in DB?**
 - Large files bloat the database
-- Cloud sync (Dropbox) re-syncs entire DB on any change
+- Whole-file sync (the pre-Valt Dropbox model) re-synced the entire DB on any change
 - SQLite BLOB performance degrades with many large files
 
 **Why not all external?**

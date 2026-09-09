@@ -1,6 +1,93 @@
-# Dropbox Conflict Reconciliation
+# Reconciliation
 
-## The Problem
+Bloon syncs through Valt, a server that gives every task row a canonical UUID.
+Reconciliation today means healing display-id collisions, not merging conflicted
+database files. This document leads with that current model. The old Dropbox
+conflict-copy procedure is preserved further down under "Historical" for anyone
+still on that setup.
+
+See [Valt cloud sync](cloud-sync.md) for the full sync design, including the
+friendly-id allocation model these collisions come from.
+
+## Identity: UUID is canonical, the friendly id is a label
+
+Each task row carries a `uuid`, and that UUID is the sync key. The friendly id
+`{prefix}-{seq}` (for example `pd-142`) is a display label attached to that row.
+Valt matches rows across machines by UUID, so two rows are "the same task" only
+when their UUIDs match, regardless of what friendly id each machine shows.
+
+## How display-id collisions arise
+
+A display-id collision is one friendly id naming two different tasks (two
+different UUIDs). It happens when two machines mint the same `{prefix}-{seq}`
+independently before the friendly-id offsets described below are in place. Both
+machines start from the same local counter, both allocate `pd-142` for unrelated
+work, then sync brings the second row down and the label `pd-142` now points at
+two distinct UUIDs.
+
+The UUIDs stay distinct and correct through all of this. Only the human-readable
+label is ambiguous.
+
+## How per-machine offsets prevent new collisions
+
+Each machine mints friendly ids from its own disjoint band
+`[offset, offset + 1_000_000)`. Because the bands do not overlap, two machines
+can never allocate the same `{prefix}-{seq}` for different work. The offset is a
+per-machine value stored in the local, un-synced config at
+`~/.config/bloon/config.yaml` under `sync.machine_offset`.
+
+Assign offsets by role, not by hostname:
+
+| Machine role | Offset |
+|---|---|
+| Origin machine | `0` |
+| Second machine | `1,000,000` |
+| Third machine | `2,000,000` |
+
+Set the offset with either command:
+
+```bash
+bloon cloud set-offset 1000000
+bloon cloud setup --machine-offset 1000000
+```
+
+`bloon cloud status` shows the current offset and warns when it is still `0` on a
+machine that participates in a fleet, because `0` is only safe for the origin
+machine.
+
+## How a running client survives a collision
+
+An automatic pull that meets an incoming friendly id already naming a different
+local task (same label, different UUID) skips that row, records the collision,
+and continues. It no longer raises, so a single collision cannot wedge automatic
+push for the whole fleet. Recorded collisions surface in `bloon cloud status`
+under "Display-ID Collisions".
+
+Skip-and-record keeps sync flowing but leaves the ambiguous label in place. Heal
+it with `bloon cloud reconcile`.
+
+## Healing collisions: `bloon cloud reconcile`
+
+`bloon cloud reconcile` lists the recorded display-id collisions and renumbers
+one side of each to a free friendly id. The UUID stays canonical, so the task
+keeps its identity, and every reference to the renumbered task is rewritten
+atomically in the same transaction.
+
+The command lists each collision with both sides' UUID and title so you can see
+which two tasks share the label before anything changes.
+
+It is dry-run by default: it shows what it would renumber and writes nothing. It
+only modifies the shared database after you confirm with an explicit apply
+(`--apply`), and it captures a database backup before writing so you can roll
+back. Run it once after `bloon cloud status` reports collisions.
+
+## Historical: Dropbox conflict-copy reconciliation (pre-Valt)
+
+Everything below describes the pre-Valt setup, where the database was a single
+SQLite file synced through Dropbox. It is not the current path. Keep it only if a
+machine is still syncing through Dropbox; on Valt, use the sections above.
+
+### The Problem
 
 Bloon uses a single SQLite database synced via Dropbox between machines. SQLite is a single-file database, and Dropbox cannot merge concurrent writes to the same file. When both machines write to `bloon.db` between sync cycles, Dropbox creates "conflicted copy" files instead of overwriting, e.g.:
 
@@ -17,7 +104,7 @@ SQLite file and shortens Dropbox upload windows, but it does not remove the
 single-writer constraint. Conflict copies are still full SQLite snapshots, and
 this reconciliation process remains table/count based.
 
-### What Can Go Wrong
+#### What Can Go Wrong
 
 The canonical `bloon.db` usually has the most data (it received later writes), but conflict copies may contain:
 
@@ -28,16 +115,16 @@ The canonical `bloon.db` usually has the most data (it received later writes), b
 
 Tasks and their core data (title, description, done_when) are rarely lost because both machines typically start from the same base. The risk is **status rollbacks**, **missing session records**, and **whole-task drift** when the divergence has been running for days or weeks.
 
-## When to Run Reconciliation
+### When to Run Reconciliation
 
 Run when you see Dropbox conflict copies in `~/Dropbox/bloon/`. Signs:
 
 - Files named `bloon (*conflicted copy*).db` in the Dropbox bloon directory
 - Tasks you completed showing as open again
 - Session records missing from `bloon session list`
-- The Dropbox client (or Maestral) wasn't running on one machine for a stretch — at next sync everything since the divergence point becomes a conflict copy
+- The Dropbox client (or Maestral) wasn't running on one machine for a stretch, at next sync everything since the divergence point becomes a conflict copy
 
-## Choosing a Workflow
+### Choosing a Workflow
 
 The right approach depends on how much divergence accumulated:
 
@@ -49,7 +136,7 @@ The right approach depends on how much divergence accumulated:
 
 In practice you usually need A first (clear out trivially-subsumed dupes), then B if real divergence remains, with C as the resolver for the awkward edge cases.
 
-## Pre-flight (always)
+### Pre-flight (always)
 
 Before writing to the canonical DB:
 
@@ -65,9 +152,9 @@ Before writing to the canonical DB:
    sqlite3 ~/Dropbox/bloon/bloon.db "SELECT version FROM schema_version;"
    sqlite3 "/path/to/conflict.db"   "SELECT version FROM schema_version;"
    ```
-   If they differ, upgrade the older DB before merging — schema drift will silently lose columns.
+   If they differ, upgrade the older DB before merging, schema drift will silently lose columns.
 
-## Workflow A: Pairwise audit
+### Workflow A: Pairwise audit
 
 When there are many conflict copies and most are likely subsumed by either canonical or each other (typical Dropbox-hiccup cascade), audit them in one pass and delete what's redundant.
 
@@ -131,17 +218,17 @@ print(f"\nAll-clear (safe to delete): {len(all_clear)} of {len(conflicts)}")
 
 If a copy reports `tasks_only=0 sess_only=0 att_only=0 rollbacks=0`, it's fully subsumed by canonical and safe to delete. If anything is non-zero, that copy contributes data and needs Workflow B treatment.
 
-**Tip:** If many conflict copies survive this audit with overlapping unique data (e.g., 5 copies each report `tasks_only=2`, possibly the same 2 tasks), do a second pass that compares conflict copies against *each other* to find dominance — a copy that's a strict subset of another can be dropped without loss. See the project's git history for `reconcile_apr3.py` or write the equivalent.
+**Tip:** If many conflict copies survive this audit with overlapping unique data (e.g., 5 copies each report `tasks_only=2`, possibly the same 2 tasks), do a second pass that compares conflict copies against *each other* to find dominance, a copy that's a strict subset of another can be dropped without loss. See the project's git history for `reconcile_apr3.py` or write the equivalent.
 
-## Workflow B: Two-machine reconciliation
+### Workflow B: Two-machine reconciliation
 
 When two machines have been writing independently for a while, both sides will have unique tasks, unique sessions, unique attachments, AND status divergences on tasks both sides know about. The fix is two phases: **additive merge first** (bring missing rows over without touching anything that exists), then **status flips** (resolve disagreements on tasks that exist on both sides).
 
-### B1. Pause sync, back up, confirm schemas
+#### B1. Pause sync, back up, confirm schemas
 
 (See Pre-flight above. Skipping this step is how you lose data.)
 
-### B2. Additive merge
+#### B2. Additive merge
 
 Bring LOCAL-only rows into canonical. Existing canonical rows are never modified.
 
@@ -212,11 +299,11 @@ print(f"FK violations: {len(violations)}")
 print(f"Tasks in canon: {conn.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]}")
 ```
 
-**Per-machine state to skip:** `work_queue`, `cloud_state`, `cloud_push_queue` are intentionally not merged — each machine maintains its own queue and cloud-sync state.
+**Per-machine state to skip:** `work_queue`, `cloud_state`, `cloud_push_queue` are intentionally not merged, each machine maintains its own queue and cloud-sync state.
 
 After this step, canonical contains every task, session, attachment, comment, etc. that was unique to either side. Status divergences on common tasks are NOT yet resolved.
 
-### B3. Classify status divergences
+#### B3. Classify status divergences
 
 For tasks that exist on both sides, find rows where `status` differs:
 
@@ -236,15 +323,15 @@ Bin the results by `(canon_status, local_status)` pairs. In practice almost all 
 | `done` | `open` | other machine completed work this never heard about |
 | `archived` | `open` | one side archived, the other still has it open |
 | `open` | `archived` | mirror of above |
-| `in_progress` | `open` | minor — usually a transient flip |
+| `in_progress` | `open` | minor, usually a transient flip |
 
 For each row, the side with the newer `updated_at` is almost always correct. Apply **latest-wins** as the default: pick the side with the newer `updated_at`. A near-equivalent heuristic is **done-sticky** (if either side says `done`, that wins regardless of timestamp), but the two policies typically agree on >99% of rows because completed work is rarely undone.
 
-### B4. Use `/total-recall` for ambiguous cases
+#### B4. Use `/total-recall` for ambiguous cases
 
 Latest-wins is wrong (or at least suspicious) in three patterns. When you spot any of them, use `/total-recall` to research the task's actual history before applying the flip.
 
-#### Pattern 1 — ID recycling
+##### Pattern 1: ID recycling
 
 Task IDs can be reused if a task tree is decomposed and re-decomposed (`bloon decompose --refresh` is one trigger). When this happens:
 - Local DB has a stale row for the OLD use of the ID (different title, "done" status from when it was actually completed)
@@ -255,7 +342,7 @@ Task IDs can be reused if a task tree is decomposed and re-decomposed (`bloon de
 
 **Resolution:** keep canonical. The local "done" is for a task that no longer exists.
 
-#### Pattern 2 — Transient state flips (the audit-then-reopen)
+##### Pattern 2: Transient state flips (the audit-then-reopen)
 
 Audit agents sometimes flip a task back to `open` immediately after marking it `in_progress` (e.g., when a P1 warning is found during audit). Latest-wins picks the reopen, but if work continued on the other machine after the audit flip, canon's `in_progress` is the more accurate ongoing state.
 
@@ -263,7 +350,7 @@ Audit agents sometimes flip a task back to `open` immediately after marking it `
 
 **Resolution:** check `task_activity` on both sides. If canon kept working on it, keep canon.
 
-#### Pattern 3 — Batch-close events
+##### Pattern 3: Batch-close events
 
 The `/execute` skill auto-closes "review" subtasks (and sometimes E2E test subtasks) when the parent epic is wrapped up. These show up as a cluster of tasks all marked `done` within seconds of each other. If those task IDs later get recycled (Pattern 1), the batch-close timestamps mislead latest-wins/done-sticky.
 
@@ -271,7 +358,7 @@ The `/execute` skill auto-closes "review" subtasks (and sometimes E2E test subta
 
 **Resolution:** keep canonical. The batch-close was for old uses of the IDs.
 
-#### Using `/total-recall`
+##### Using `/total-recall`
 
 For each ambiguous row, search past sessions for context:
 
@@ -279,16 +366,16 @@ For each ambiguous row, search past sessions for context:
 contextify search '"<task-id-with-space>" OR (<distinctive-term> AND <distinctive-term>)' --days 60 --limit 10 --snippet-tokens 100
 ```
 
-Note `task-id-with-space` (e.g., `"ex 12"` not `"ex-12"`) — FTS5 treats hyphens as token separators.
+Note `task-id-with-space` (e.g., `"ex 12"` not `"ex-12"`), FTS5 treats hyphens as token separators.
 
 Look for:
-- The task's original title at the timestamp the conflict copy reports — does it match the current title in canonical?
-- Activity around the conflict's `updated_at` timestamp — was the task being worked on, or was it part of a batch close?
+- The task's original title at the timestamp the conflict copy reports, does it match the current title in canonical?
+- Activity around the conflict's `updated_at` timestamp, was the task being worked on, or was it part of a batch close?
 - Whether the parent task was completed/closed/recycled around that time
 
 If the user is the operator, you can also fetch the surrounding conversation with `contextify context <entry-id> --before 8 --after 5` to read what was actually happening when the divergent timestamps were written.
 
-### B5. Apply status flips
+#### B5. Apply status flips
 
 Once you've decided per-task winners (most via latest-wins, a handful via Total Recall override):
 
@@ -337,17 +424,17 @@ print(f"FK violations: {len(list(conn.execute('PRAGMA foreign_key_check')))}")
 
 **Always record provenance.** The `task_activity` insert means anyone running `bloon` later can see which status flips came from a reconciliation vs. real work, and which conflict copy date sourced them.
 
-### B6. Resume sync, verify on the other machine
+#### B6. Resume sync, verify on the other machine
 
 1. `maestral resume` (or unpause Dropbox client). Wait for `Status: Up to date`.
-2. On the other machine: pause Dropbox there, move local `bloon.db` aside as a backup, unpause. Dropbox will pull the merged canonical from cloud cleanly. (The "missing local file" pattern avoids accidental conflict creation. Do NOT replace the file in-place while Dropbox is running there — that looks like a local edit and triggers a fresh conflict.)
+2. On the other machine: pause Dropbox there, move local `bloon.db` aside as a backup, unpause. Dropbox will pull the merged canonical from cloud cleanly. (The "missing local file" pattern avoids accidental conflict creation. Do NOT replace the file in-place while Dropbox is running there, that looks like a local edit and triggers a fresh conflict.)
 3. Spot-check on each machine:
    ```bash
    sqlite3 ~/Dropbox/bloon/bloon.db "SELECT COUNT(*) FROM tasks;"
    bloon list --global | head
    ```
 
-## Cleanup
+### Cleanup
 
 After verifying no data loss, delete the conflict copies:
 
@@ -365,9 +452,9 @@ for p in glob.glob(os.path.expanduser('~/Dropbox/bloon/bloon *.db')):
 
 Dropbox will propagate the deletes to the other machine. Also clean up `errors (...) conflicted copy.log` files and any old `bloon-conflict-archive-*.zip` paranoia archives once you're confident the merge is good.
 
-Keep the post-merge / pre-flip backup (`~/bloon-recon-backups/bloon.canonical-pre-flips-*.db`) for at least a few days — that's the most useful rollback target if a status flip turns out to be wrong.
+Keep the post-merge / pre-flip backup (`~/bloon-recon-backups/bloon.canonical-pre-flips-*.db`) for at least a few days, that's the most useful rollback target if a status flip turns out to be wrong.
 
-## Prevention
+### Prevention
 
 The root cause is always simultaneous writes from two machines. From `~/Dropbox/bloon/SYNC-SETUP.md`:
 
@@ -377,7 +464,7 @@ The root cause is always simultaneous writes from two machines. From `~/Dropbox/
 
 In practice the more common failure is silent: the Dropbox/Maestral client stops running on one machine (autostart not configured, daemon crashed, machine rebooted without resume) and divergence accumulates for days before anyone notices. To catch it earlier:
 
-- Run `bloon doctor` periodically — a future check should detect conflict copies in the dropbox directory and warn loudly.
+- Run `bloon doctor` periodically, a future check should detect conflict copies in the dropbox directory and warn loudly.
 - On macOS: `maestral autostart -Y` (Maestral) or ensure the Dropbox client is in Login Items.
 - A periodic launchd job (or `bloon doctor --strict` in CI) that pings the sync client's status and surfaces a warning if it's not running would catch this within hours instead of weeks.
 

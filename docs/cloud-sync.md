@@ -38,6 +38,50 @@ excluded so its explicit diagnostic and recovery operations cannot recurse.
 Only task rows and task deletions synchronize today. Comments, references,
 attachments, activity, and other related rows remain local.
 
+## Friendly-ID allocation and display-id collisions
+
+The canonical sync key is `tasks.uuid`. The friendly id `{prefix}-{seq}` (for
+example `pd-142`) is a display label, so Valt matches rows across machines by
+UUID and never by that label.
+
+Each machine mints its friendly ids from its own disjoint band
+`[offset, offset + 1_000_000)`. Because the bands do not overlap, two machines
+cannot allocate the same `{prefix}-{seq}` for different tasks. The offset lives
+in the local, un-synced config at `~/.config/bloon/config.yaml` under
+`sync.machine_offset`, so it stays per-machine and never travels with the shared
+database.
+
+Assign offsets by role, not by hostname:
+
+| Machine role | Offset |
+|---|---|
+| Origin machine | `0` |
+| Second machine | `1,000,000` |
+| Third machine | `2,000,000` |
+
+Set the offset either way:
+
+```bash
+bloon cloud set-offset 1000000
+bloon cloud setup --machine-offset 1000000
+```
+
+`bloon cloud status` shows the current offset and warns when it is still `0` on a
+machine that participates in a fleet, since `0` is only safe for the origin
+machine.
+
+A display-id collision is one friendly id naming two different tasks (two
+different UUIDs). It comes from two machines minting the same `{prefix}-{seq}`
+before offsets were in place. An automatic pull that meets an incoming friendly
+id already naming a different local task skips that row, records the collision,
+and continues, so one collision no longer wedges automatic push. Recorded
+collisions appear in `bloon cloud status` under "Display-ID Collisions".
+
+Heal existing collisions with `bloon cloud reconcile`, which renumbers one side
+to a free id while the UUID stays canonical. See
+[Reconciliation](conflict-reconciliation.md) for how collisions arise and how
+`bloon cloud reconcile` resolves them.
+
 ## Offline behavior and retry
 
 Local work remains authoritative when Valt is unavailable. A task command that
