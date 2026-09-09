@@ -1821,3 +1821,133 @@ def test_link_primary_attachment_db_helper() -> None:
 
         # Re-linking the already-primary file is a no-op demotion.
         assert link_primary_attachment(conn, "te-1", h4, "w.md", "text/markdown") == 0
+
+
+# =============================================================================
+# Security regression: attachment export (path traversal + symlink follow)
+# =============================================================================
+
+
+def _attach_stdin(runner, task_id, name, content=b"payload-bytes"):
+    """Attach ``content`` to ``task_id`` under a chosen (untrusted) filename."""
+    result = runner.invoke(
+        main, ["attachment", "add", task_id, "--stdin", "--name", name], input=content
+    )
+    assert result.exit_code == 0, result.output
+    listed = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+    return json.loads(listed.output)[0]["hash"]
+
+
+def test_export_to_directory_sanitizes_a_traversal_filename():
+    """A stored ``../../x`` name must not escape the destination directory."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path), "BLOON_SUPPRESS_CLOUD_WARN": "1"}
+
+        result = runner.invoke(main, ["add", "T", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+        file_hash = _attach_stdin(runner, task_id, "../../escaped.txt")
+
+        dest_dir = Path(tmpdir) / "outbox"
+        dest_dir.mkdir()
+        result = runner.invoke(
+            main, ["attachment", "export", file_hash, str(dest_dir), "--task", task_id]
+        )
+        assert result.exit_code == 0, result.output
+
+        # Nothing lands above the destination directory.
+        assert not (Path(tmpdir) / "escaped.txt").exists()
+        assert not (dest_dir.parent / "escaped.txt").exists()
+        # The file is confined to the destination, under a bare basename.
+        assert (dest_dir / "escaped.txt").read_bytes() == b"payload-bytes"
+
+
+def test_export_to_directory_rejects_an_absolute_path_filename():
+    """A stored absolute name must not discard the destination directory."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path), "BLOON_SUPPRESS_CLOUD_WARN": "1"}
+
+        result = runner.invoke(main, ["add", "T", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+
+        outside = Path(tmpdir) / "outside"
+        outside.mkdir()
+        abs_name = str(outside / "pwned.txt")
+        file_hash = _attach_stdin(runner, task_id, abs_name)
+
+        dest_dir = Path(tmpdir) / "outbox"
+        dest_dir.mkdir()
+        result = runner.invoke(
+            main, ["attachment", "export", file_hash, str(dest_dir), "--task", task_id]
+        )
+        assert result.exit_code == 0, result.output
+
+        assert not (outside / "pwned.txt").exists()
+        assert (dest_dir / "pwned.txt").read_bytes() == b"payload-bytes"
+
+
+def test_export_force_does_not_follow_a_preexisting_symlink():
+    """``--force`` must replace a planted symlink, never write through it."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path), "BLOON_SUPPRESS_CLOUD_WARN": "1"}
+
+        result = runner.invoke(main, ["add", "T", "-p", "test", "--prefix", "te"])
+        task_id = _extract_task_id(result.output)
+        file_hash = _attach_stdin(runner, task_id, "brief.txt", content=b"NEWDATA")
+
+        secret = Path(tmpdir) / "secret.txt"
+        secret.write_bytes(b"SECRET")
+        link = Path(tmpdir) / "link.txt"
+        link.symlink_to(secret)
+
+        result = runner.invoke(
+            main, ["attachment", "export", file_hash, str(link), "--force"]
+        )
+        assert result.exit_code == 0, result.output
+
+        # The symlink target is untouched; the link entry itself was replaced.
+        assert secret.read_bytes() == b"SECRET"
+        assert not link.is_symlink()
+        assert link.read_bytes() == b"NEWDATA"
+
+
+# =============================================================================
+# Security regression: read-only surfaces do not create files/ beside the DB
+# =============================================================================
+
+
+def test_get_files_dir_create_false_does_not_mkdir():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        got = get_files_dir(db_path, create=False)
+        assert got == db_path.parent / "files"
+        assert not got.exists()
+
+
+def test_get_attachment_content_missing_external_file_does_not_create_files_dir():
+    """Reading a gone external blob returns None without a filesystem side effect."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        conn = get_connection(db_path)
+        init_db(conn)
+
+        big = Path(tmpdir) / "big.bin"
+        big.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 1))
+        file_hash, _size, _new = add_attachment(conn, big, db_path)
+
+        files_dir = db_path.parent / "files"
+        assert files_dir.exists()  # the write path created it
+
+        # Simulate the external blob having gone missing, directory and all.
+        import shutil
+
+        shutil.rmtree(files_dir)
+
+        content = get_attachment_content(conn, file_hash, db_path)
+        assert content is None
+        assert not files_dir.exists()  # the read path must not re-create it

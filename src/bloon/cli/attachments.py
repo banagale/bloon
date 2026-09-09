@@ -1,7 +1,9 @@
 """Bloon CLI - Attachment management commands."""
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import TypedDict
 
@@ -490,15 +492,52 @@ def attachment_export(hash_prefix, dest, task_id, force):
                 )
                 sys.exit(1)
 
-        dest_path = dest_path / export_filename
+        # The stored filename is untrusted task data: an attachment linked with
+        # a name like ``../../x`` or ``/etc/x`` would otherwise escape the
+        # destination directory. Reduce it to a bare basename, then confirm the
+        # joined path still resolves inside the requested directory.
+        # Imported lazily: bloon.view.safety pulls in the rendering stack, and
+        # this command module is imported at every CLI startup.
+        from bloon.view.safety import sanitize_filename
 
-    # Check if destination exists
-    if dest_path.exists() and not force:
+        dest_dir = dest_path
+        safe_name = sanitize_filename(export_filename)
+        candidate = dest_dir / safe_name
+        if candidate.resolve().parent != dest_dir.resolve():
+            console.print(
+                f"[red]Refusing to export outside {dest_dir}: "
+                f"filename {export_filename!r} escapes the destination.[/red]"
+            )
+            sys.exit(1)
+        dest_path = candidate
+
+    # Check if destination exists. ``lexists`` so a pre-existing symlink counts
+    # as present and is not silently followed.
+    if os.path.lexists(dest_path) and not force:
         console.print(f"[red]Destination exists: {dest_path}. Use --force to overwrite.[/red]")
         sys.exit(1)
 
-    # Write content
-    dest_path.write_bytes(content)
+    # Write via a temp file in the destination directory, then atomically
+    # rename it into place. ``os.replace`` swaps the directory entry itself, so
+    # a pre-existing symlink at ``dest_path`` is replaced rather than written
+    # through -- ``--force`` never follows a planted symlink to clobber its
+    # target.
+    try:
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".bloon-export-")
+    except OSError as exc:
+        console.print(f"[red]Could not write to {dest_path.parent}: {exc}[/red]")
+        sys.exit(1)
+    try:
+        with os.fdopen(tmp_fd, "wb") as handle:
+            handle.write(content)
+        os.replace(tmp_name, dest_path)
+    except OSError as exc:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        console.print(f"[red]Could not write to {dest_path}: {exc}[/red]")
+        sys.exit(1)
     console.print(f"Exported to [green]{dest_path}[/green] ({format_size(len(content))})")
 
 
