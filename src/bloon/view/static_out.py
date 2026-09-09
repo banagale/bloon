@@ -97,7 +97,14 @@ def state_dir() -> Path:
 
 
 def ensure_state_dir(directory: Path | None = None) -> Path:
-    """Create the artifact directory and hold it at ``0700``."""
+    """Create bloon's own artifact directory and hold it at ``0700``.
+
+    The ``0700`` is asserted only for bloon-owned state. A user-supplied output
+    directory (``bloon view -o some/dir/``) is created with
+    :func:`ensure_output_dir` instead, which never changes its permissions:
+    tightening a directory the user already owns is not this command's business
+    and silently turned ``755`` into ``700`` before.
+    """
     path = Path(directory) if directory is not None else state_dir()
     path.mkdir(parents=True, exist_ok=True)
     try:
@@ -105,6 +112,18 @@ def ensure_state_dir(directory: Path | None = None) -> Path:
     except OSError:  # pragma: no cover - a foreign filesystem may refuse
         logger.warning("could not set 0700 on %s", path)
     return path
+
+
+def ensure_output_dir(directory: Path) -> Path:
+    """Create a user-supplied output directory, leaving its mode untouched.
+
+    Unlike :func:`ensure_state_dir`, this never ``chmod``s the directory. The
+    artifact files themselves are still written ``0600`` by
+    :func:`_write_private`, so the brief stays private without re-permissioning
+    a directory the caller chose.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def artifact_name(task_id: str) -> str:
@@ -236,8 +255,11 @@ def _write_private(path: Path, text: str) -> None:
 
     ``O_CREAT`` with mode 0600 covers creation; the explicit ``chmod`` covers
     the rewrite case, where an existing file keeps whatever mode it had.
+    ``O_NOFOLLOW`` refuses to follow a pre-existing symlink at ``path``: a
+    planted link (``ln -s ~/.ssh/authorized_keys out.html``) would otherwise be
+    written through, so the open fails with ``ELOOP`` instead.
     """
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, FILE_MODE)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, FILE_MODE)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
     try:
@@ -254,10 +276,10 @@ def _plan_output(main_id: str, ids: Sequence[str], dest: Path | str | None) -> t
     else:
         target = Path(dest).expanduser()
         if target.is_dir() or (not target.suffix and not target.exists()):
-            directory = ensure_state_dir(target)
+            directory = ensure_output_dir(target)
             main_name = artifact_name(main_id)
         else:
-            directory = ensure_state_dir(target.parent)
+            directory = ensure_output_dir(target.parent)
             main_name = target.name
 
     filenames = {main_id: main_name}

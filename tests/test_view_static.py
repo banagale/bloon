@@ -194,6 +194,58 @@ def test_unknown_task_raises_a_readable_error():
 
 
 # ---------------------------------------------------------------------------
+# Security regression: -o must not re-permission a user directory or follow a
+# planted symlink
+# ---------------------------------------------------------------------------
+
+
+def test_output_to_a_user_directory_does_not_chmod_it():
+    """``bloon view -o some/dir/`` must not turn 0755 into 0700."""
+    with workspace() as (runner, db_path, tmpdir):
+        task_id = _add(runner, "Elsewhere")
+        out_dir = tmpdir / "shared"
+        out_dir.mkdir(mode=0o755)
+        os.chmod(out_dir, 0o755)
+        before = stat.S_IMODE(out_dir.stat().st_mode)
+
+        write_static_page(task_id, out_dir, db_path=db_path)
+
+        after = stat.S_IMODE(out_dir.stat().st_mode)
+        assert after == before == 0o755
+        # The artifact file itself is still private.
+        artifact = next(out_dir.glob("*.html"))
+        assert stat.S_IMODE(artifact.stat().st_mode) == 0o600
+
+
+def test_output_to_a_files_parent_directory_does_not_chmod_it():
+    with workspace() as (runner, db_path, tmpdir):
+        task_id = _add(runner, "Nested output")
+        out_dir = tmpdir / "reports"
+        out_dir.mkdir(mode=0o755)
+        os.chmod(out_dir, 0o755)
+
+        write_static_page(task_id, out_dir / "brief.html", db_path=db_path)
+
+        assert stat.S_IMODE(out_dir.stat().st_mode) == 0o755
+
+
+def test_output_does_not_follow_a_preexisting_symlink():
+    """``-o`` at a planted symlink must fail rather than write through it."""
+    with workspace() as (runner, db_path, tmpdir):
+        task_id = _add(runner, "Do not clobber")
+        secret = tmpdir / "secret"
+        secret.write_text("SECRET")
+        target = tmpdir / "brief.html"
+        target.symlink_to(secret)
+
+        with pytest.raises(StaticViewError):
+            write_static_page(task_id, target, db_path=db_path)
+
+        assert secret.read_text() == "SECRET"
+        assert target.is_symlink()
+
+
+# ---------------------------------------------------------------------------
 # Neighborhood
 # ---------------------------------------------------------------------------
 
