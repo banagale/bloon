@@ -1940,6 +1940,17 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     if offset <= stored_seq < band_hi and stored_seq > seq:
         seq = stored_seq
 
+    # Never mint at or past the band ceiling: seq == band_hi is the first id of
+    # the next machine's band, so spilling there recreates a cross-machine
+    # collision. Fail loudly instead (a project that reaches ~1M live ids in one
+    # band needs a wider stride, reassigned fleet-wide).
+    if seq >= band_hi:
+        raise RuntimeError(
+            f"friendly-ID band [{offset}, {band_hi}) is exhausted for "
+            f"project {project_name}; a wider band stride must be assigned "
+            f"fleet-wide before more ids can be minted"
+        )
+
     task_id = f"{prefix}-{seq}"
 
     # Set counter to seq + 1
@@ -2474,7 +2485,10 @@ def _rewrite_freetext_task_id_refs(
     """
     import re as _re
 
-    token = _re.compile(r"(?<![0-9A-Za-z])" + _re.escape(old_id) + r"(?![0-9])")
+    # Exact-token match: the id must be bounded by a non-alphanumeric (or string
+    # edge) on BOTH sides. A digits-only right boundary would let renumbering
+    # te-1 rewrite te-1abc (alpha suffix), corrupting an unrelated token.
+    token = _re.compile(r"(?<![0-9A-Za-z])" + _re.escape(old_id) + r"(?![0-9A-Za-z])")
     like = f"%{_escape_like(old_id)}%"
     changed = 0
 

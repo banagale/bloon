@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
+from bloon import config as bloon_config
 from bloon.db import (
     create_project,
     create_task,
@@ -199,3 +202,46 @@ def test_create_task_with_next_id_serializes_parallel_connections() -> None:
             tasks = list_tasks(verify_conn, project="test")
             assert len(tasks) == 12
             assert get_project(verify_conn, "test")["next_seq"] == 13
+
+
+def test_allocation_raises_at_band_ceiling(monkeypatch) -> None:
+    """Allocation fails loudly at the band ceiling rather than spilling into the
+    next machine's band (which would recreate a cross-machine collision)."""
+    monkeypatch.setenv("BLOON_MACHINE_OFFSET", "0")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            create_project(conn, "test", "te")
+            # Highest id is band_hi - 1 (band [0, 1_000_000)).
+            create_task(conn, "te-999999", "Ceiling task", "test")
+            conn.commit()
+
+            with pytest.raises(RuntimeError):
+                create_task_with_next_id(conn, "Over the top", "test")
+
+
+def test_machine_offset_env_validation(monkeypatch) -> None:
+    """Env offsets: valid multiples of the stride accepted; off-stride,
+    negative, and malformed values fail loudly instead of degrading to band 0."""
+    for good in ("0", "1000000", "2000000"):
+        monkeypatch.setenv("BLOON_MACHINE_OFFSET", good)
+        assert bloon_config.get_machine_offset() == int(good)
+    for bad in ("1", "500000", "-1000000", "notanint"):
+        monkeypatch.setenv("BLOON_MACHINE_OFFSET", bad)
+        with pytest.raises(ValueError):
+            bloon_config.get_machine_offset()
+
+
+def test_set_machine_offset_rejects_off_stride(tmp_path, monkeypatch) -> None:
+    """The setter only persists stride-aligned offsets; overlapping bands are
+    rejected."""
+    monkeypatch.setenv("BLOON_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.delenv("BLOON_MACHINE_OFFSET", raising=False)
+
+    bloon_config.set_machine_offset(2000000)
+    assert bloon_config.get_machine_offset() == 2000000
+
+    for bad in (1, 500000, -1000000, True):
+        with pytest.raises(ValueError):
+            bloon_config.set_machine_offset(bad)

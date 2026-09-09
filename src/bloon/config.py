@@ -137,6 +137,32 @@ def get_projects() -> dict:
     return config.get("projects", {})
 
 
+def _validate_machine_offset(value: object) -> int:
+    """Return value if it is a valid machine offset, else raise ValueError.
+
+    A valid offset is a non-negative integer multiple of the band stride
+    (db._MACHINE_BAND). Enforcing the stride prevents overlapping bands: an
+    arbitrary value like 500_000 would create [500_000, 1_500_000), overlapping
+    both the origin band and the 1_000_000 band and reintroducing the very
+    cross-machine collisions the offset scheme exists to remove. Invalid
+    configuration therefore fails loudly rather than silently minting into
+    band 0 (fail-open), while genuinely absent configuration still defaults to 0.
+    """
+    from bloon.db import _MACHINE_BAND
+
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"machine offset must be an integer, got {value!r}")
+    if value < 0:
+        raise ValueError(f"machine offset must be non-negative, got {value}")
+    if value % _MACHINE_BAND:
+        raise ValueError(
+            f"machine offset must be a multiple of {_MACHINE_BAND:,} "
+            f"(got {value:,}); an off-stride offset overlaps adjacent bands and "
+            f"reintroduces cross-machine id collisions"
+        )
+    return value
+
+
 def get_machine_offset() -> int:
     """Per-machine friendly-ID allocation offset (cross-machine collision guard).
 
@@ -158,18 +184,17 @@ def get_machine_offset() -> int:
     if env is not None and env != "":
         try:
             val = int(env)
-        except ValueError:
-            return 0
-        return val if val >= 0 else 0
+        except ValueError as exc:
+            raise ValueError(
+                f"BLOON_MACHINE_OFFSET is not an integer: {env!r}"
+            ) from exc
+        return _validate_machine_offset(val)
 
     config = load_config()
     sync = config.get("sync")
-    if not isinstance(sync, dict):
+    if not isinstance(sync, dict) or "machine_offset" not in sync:
         return 0
-    val = sync.get("machine_offset", 0)
-    if not isinstance(val, int) or isinstance(val, bool) or val < 0:
-        return 0
-    return val
+    return _validate_machine_offset(sync.get("machine_offset"))
 
 
 def set_machine_offset(offset: int) -> Path:
@@ -179,8 +204,7 @@ def set_machine_offset(offset: int) -> Path:
     the runtime defaults ``load_config`` layers on, so unrelated keys and
     comments-as-data are preserved. Returns the config path written.
     """
-    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-        raise ValueError("machine offset must be a non-negative integer")
+    offset = _validate_machine_offset(offset)
 
     config_path = get_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)

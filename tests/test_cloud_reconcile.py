@@ -51,7 +51,7 @@ def test_renumber_task_atomic_rewrites_all_reference_kinds() -> None:
                 "te-3",
                 "Refers to te-1 and te-10",
                 "test",
-                description="blocked on te-1 but not te-10",
+                description="blocked on te-1 but not te-10 or te-1abc",
                 done_when="- after te-1\n- unrelated te-100",
             )
             _seed_comment(conn, "te-3", "see te-1 and also te-15 here")
@@ -80,7 +80,8 @@ def test_renumber_task_atomic_rewrites_all_reference_kinds() -> None:
             row = conn.execute(
                 "SELECT description, done_when FROM tasks WHERE id = 'te-3'"
             ).fetchone()
-            assert row["description"] == "blocked on te-500 but not te-10"
+            # te-10 (digit suffix) and te-1abc (alpha suffix) both left intact.
+            assert row["description"] == "blocked on te-500 but not te-10 or te-1abc"
             assert row["done_when"] == "- after te-500\n- unrelated te-100"
             body = conn.execute(
                 "SELECT body FROM task_comments WHERE task_id = 'te-3'"
@@ -112,6 +113,12 @@ def _seed_collision_db(db_path: Path) -> str:
                         "incoming_uuid": INCOMING_UUID,
                         "local_uuid": local_uuid,
                         "incoming_title": "Different remote task",
+                        "incoming_task": {
+                            "id": "te-5",
+                            "uuid": INCOMING_UUID,
+                            "title": "Different remote task",
+                            "project": "test",
+                        },
                     }
                 ]
             ),
@@ -164,12 +171,17 @@ def test_reconcile_apply_renumbers_backs_up_and_clears_record() -> None:
         assert "Renumbered 1" in result.output
 
         with closing(get_connection(db_path)) as conn:
-            # Local side moved off the contested id; uuid unchanged; te-5 freed.
-            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
+            # Local side moved to te-6, uuid unchanged.
             moved = conn.execute("SELECT uuid FROM tasks WHERE id='te-6'").fetchone()
             assert moved is not None and moved["uuid"] == local_uuid
-            # Collision record cleared.
+            # Incoming task now occupies the freed id te-5 (fleet converges).
+            taken = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert taken is not None and taken["uuid"] == INCOMING_UUID
+            # Collision record cleared; next_seq advanced past te-6.
             assert cloud._detect_id_collisions(conn) == []
+            assert conn.execute(
+                "SELECT next_seq FROM projects WHERE prefix='te'"
+            ).fetchone()["next_seq"] >= 7
 
         # Governance: a backup snapshot exists and is a real SQLite file.
         backups = list((db_path.parent / "backups").glob("*pre-reconcile*"))
@@ -282,6 +294,111 @@ def test_reconcile_rescan_finds_unrecorded_collision(monkeypatch) -> None:
         )
         assert applied.exit_code == 0, applied.output
         with closing(get_connection(db_path)) as conn:
-            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is None
+            # Local moved to te-6; incoming now holds the freed te-5 (converged).
             moved = conn.execute("SELECT uuid FROM tasks WHERE id='te-6'").fetchone()
             assert moved is not None and moved["uuid"] == local_uuid
+            taken = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert taken is not None and taken["uuid"] == INCOMING_UUID
+
+
+def test_reconcile_refuses_n_way_collision_before_any_write() -> None:
+    """N-way (two remote uuids claim one local id) fails closed before writing,
+    so a partial reconcile cannot commit the first move then fail the second."""
+    other_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+
+            def rec(u):
+                return {
+                    "id": "te-5",
+                    "incoming_uuid": u,
+                    "local_uuid": local_uuid,
+                    "incoming_title": f"remote {u[:4]}",
+                    "incoming_task": {"id": "te-5", "uuid": u, "title": "r", "project": "test"},
+                }
+
+            cloud._set_cloud_state(
+                conn, "id_collisions", json.dumps([rec(INCOMING_UUID), rec(other_uuid)])
+            )
+            conn.commit()
+
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        result = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
+        )
+        assert result.exit_code != 0
+        # No write happened: te-5 still holds the original local task.
+        with closing(get_connection(db_path)) as conn:
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid
+        assert not (db_path.parent / "backups").exists()
+
+
+def test_replay_reinserts_skipped_row_once_id_is_free() -> None:
+    """A row skipped behind the cursor is re-inserted by replay once its id is
+    free, so an ordinary pull converges instead of leaving it lost."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            # te-5's id is FREE locally (the local side already moved away),
+            # and a record carries the skipped incoming payload.
+            cloud._set_cloud_state(
+                conn,
+                "id_collisions",
+                json.dumps(
+                    [
+                        {
+                            "id": "te-5",
+                            "incoming_uuid": INCOMING_UUID,
+                            "local_uuid": "old-local",
+                            "incoming_title": "Skipped remote",
+                            "incoming_task": {
+                                "id": "te-5",
+                                "uuid": INCOMING_UUID,
+                                "title": "Skipped remote",
+                                "project": "test",
+                            },
+                        }
+                    ]
+                ),
+            )
+            conn.commit()
+
+            replayed = cloud._replay_resolved_id_collisions(conn)
+            assert replayed == 1
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == INCOMING_UUID
+            # Record cleared once converged.
+            assert cloud._load_id_collision_records(conn) == []
+
+
+def test_collision_records_are_not_evicted_at_fifty() -> None:
+    """Unresolved collision records are recovery state and must not be capped;
+    the 51st must not evict the 1st."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            for i in range(60):
+                task_dict = {
+                    "id": f"te-{i}",
+                    "uuid": f"uuid-{i}",
+                    "title": f"t{i}",
+                    "project": "test",
+                }
+                cloud._record_id_collision(conn, task_dict, f"remote-{i}")
+            recs = cloud._load_id_collision_records(conn)
+            assert len(recs) == 60
+            assert any(r["id"] == "te-0" for r in recs)  # first not evicted
