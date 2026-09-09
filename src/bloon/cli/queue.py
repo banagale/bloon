@@ -10,6 +10,7 @@ from bloon.cli.common import (
     TASK_ID,
     console,
     error_console,
+    fail,
     get_db,
     normalize_datetime,
 )
@@ -84,18 +85,17 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     if from_subtasks:
         parent = get_task(conn, from_subtasks)
         if not parent:
-            error_console.print(f"[red]Task {from_subtasks} not found[/red]")
-            sys.exit(1)
+            fail(f"Task {from_subtasks} not found", json_output=json_output)
         subtasks = get_subtasks(conn, from_subtasks)
         open_subs = [s for s in subtasks if s["status"] == "open"]
         open_subs.sort(key=lambda s: (s["priority"], s["created_at"]))
         ids_to_add.extend(s["id"] for s in open_subs)
 
     if not ids_to_add:
-        error_console.print("[yellow]No tasks to add[/yellow]")
-        sys.exit(1)
+        fail("No tasks to add", json_output=json_output, style="yellow")
 
     added = []
+    failed = []
     for tid in ids_to_add:
         try:
             # Only stamp worktree when task belongs to cwd project
@@ -105,16 +105,15 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
             title = task["title"] if task else tid
             added.append({"task_id": tid, "title": title, "position": position})
         except ValueError as e:
-            if json_output:
-                click.echo(json.dumps({"error": str(e)}))
-            else:
+            failed.append({"task_id": tid, "error": str(e)})
+            if not json_output:
                 error_console.print(f"[red]{e}[/red]")
-            if len(ids_to_add) == 1:
-                sys.exit(1)
 
     if json_output:
+        # One aggregated document, never several concatenated docs.
         output = {
             "added": added,
+            "failed": failed,
             "queue_size": queue_count(conn, worktree_id=worktree_id),
         }
         click.echo(json.dumps(output, indent=2))
@@ -125,6 +124,10 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
                 f"[green]Added to queue[/green] ({pos_str}):"
                 f" {item['task_id']} - {item['title']}"
             )
+
+    # Nonzero exit on any failure (including partial failure of a multi-ID add).
+    if failed:
+        sys.exit(1)
 
 
 @queue.command("remove")
@@ -386,11 +389,7 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
             worktree_id=worktree_id,
         )
     except ValueError as e:
-        if json_output:
-            click.echo(json.dumps({"error": str(e)}))
-        else:
-            error_console.print(f"[red]{e}[/red]")
-        sys.exit(1)
+        fail(str(e), json_output=json_output)
 
     if json_output:
         items = queue_list(
@@ -426,35 +425,36 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
     """
     # Accept position as positional arg or --to flag
     if pos_arg is not None and position is not None:
-        error_console.print("[red]Specify position as argument or --to, not both[/red]")
-        sys.exit(1)
+        fail(
+            "Specify position as argument or --to, not both",
+            json_output=json_output,
+        )
     position = pos_arg if pos_arg is not None else position
     if position is None:
-        error_console.print("[red]Position required: bloon queue move TASK_ID POSITION[/red]")
-        sys.exit(1)
+        fail(
+            "Position required: bloon queue move TASK_ID POSITION",
+            json_output=json_output,
+        )
     conn = get_db()
 
     try:
-        moved = queue_reorder(conn, task_id, position)
+        final_position = queue_reorder(conn, task_id, position)
     except ValueError as e:
-        if json_output:
-            click.echo(json.dumps({"error": str(e)}))
-        else:
-            error_console.print(f"[red]{e}[/red]")
-        sys.exit(1)
+        fail(str(e), json_output=json_output)
 
-    if not moved:
-        if json_output:
-            click.echo(json.dumps({"error": f"{task_id} is not in the queue"}))
-        else:
-            error_console.print(f"[yellow]{task_id} is not in the queue[/yellow]")
-        sys.exit(1)
+    if final_position is None:
+        fail(
+            f"{task_id} is not in the queue",
+            json_output=json_output,
+            style="yellow",
+        )
 
+    # Report the actual (clamped) position, not the requested one.
     if json_output:
-        click.echo(json.dumps({"task_id": task_id, "position": position}))
+        click.echo(json.dumps({"task_id": task_id, "position": final_position}))
     else:
         console.print(
-            f"[green]Moved {task_id} to position {position}[/green]"
+            f"[green]Moved {task_id} to position {final_position}[/green]"
         )
 
 

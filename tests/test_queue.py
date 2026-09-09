@@ -224,7 +224,7 @@ class TestQueueDB:
 
             # Move te-3 to position 0
             result = queue_reorder(conn, "te-3", 0)
-            assert result is True
+            assert result == 0
 
             items = queue_list(conn)
             assert items[0]["task_id"] == "te-3"
@@ -249,7 +249,7 @@ class TestQueueDB:
 
             # Move te-1 to position 2
             result = queue_reorder(conn, "te-1", 2)
-            assert result is True
+            assert result == 2
 
             items = queue_list(conn)
             assert items[0]["task_id"] == "te-2"
@@ -269,10 +269,10 @@ class TestQueueDB:
             queue_add(conn, "te-1")
 
             result = queue_reorder(conn, "te-1", 0)
-            assert result is True
+            assert result == 0
 
     def test_queue_reorder_not_in_queue(self):
-        """Test reordering a task not in queue returns False."""
+        """Test reordering a task not in queue returns None."""
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
             conn = get_connection(db_path)
@@ -282,7 +282,7 @@ class TestQueueDB:
             create_task(conn, "te-1", "Task 1", "test")
 
             result = queue_reorder(conn, "te-1", 0)
-            assert result is False
+            assert result is None
 
     def test_queue_reorder_negative_position_raises(self):
         """Test that negative position raises ValueError."""
@@ -315,7 +315,7 @@ class TestQueueDB:
 
             # Move te-1 to position 100 (should clamp to 1)
             result = queue_reorder(conn, "te-1", 100)
-            assert result is True
+            assert result == 1
 
             items = queue_list(conn)
             assert items[0]["task_id"] == "te-2"

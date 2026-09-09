@@ -10,6 +10,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NoReturn
 
 import click
 from rich.console import Console
@@ -47,6 +48,45 @@ def normalize_datetime(dt_str: str | None) -> str | None:
 
 console = Console()
 error_console = Console(stderr=True)
+
+
+def fail(
+    message: str,
+    *,
+    json_output: bool = False,
+    exit_code: int = 1,
+    style: str = "red",
+    hint: str | None = None,
+    extra: dict | None = None,
+) -> NoReturn:
+    """Single CLI failure path: emit an error to stderr and exit nonzero.
+
+    This is the one place command errors are rendered, so the json-stderr
+    contract lives here rather than being re-implemented per command. Under
+    ``--json`` it writes exactly one JSON error document
+    (``{"error": message, **extra}``) to stderr, keeping stdout clean for
+    machine parsing. Otherwise it writes a styled message (and an optional
+    dim hint line) to stderr. It always exits with ``exit_code`` (nonzero by
+    default).
+
+    Args:
+        message: Human-readable error text (no rich markup).
+        json_output: When True, emit a JSON error document instead of styled text.
+        exit_code: Process exit code (must be nonzero to signal failure).
+        style: Rich style for the non-JSON message.
+        hint: Optional follow-up guidance shown dimmed in non-JSON mode.
+        extra: Additional keys merged into the JSON error document.
+    """
+    if json_output:
+        doc: dict = {"error": message}
+        if extra:
+            doc.update(extra)
+        click.echo(json.dumps(doc), err=True)
+    else:
+        error_console.print(f"[{style}]{message}[/{style}]")
+        if hint:
+            error_console.print(f"[dim]{hint}[/dim]")
+    sys.exit(exit_code)
 
 
 # =============================================================================
@@ -1072,6 +1112,7 @@ __all__ = [
     # Console
     "console",
     "error_console",
+    "fail",
     # Click types
     "PriorityType",
     "TaskIdType",

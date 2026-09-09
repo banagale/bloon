@@ -20,6 +20,7 @@ from bloon.cli.common import (
     detect_session_info,
     ensure_project_exists,
     error_console,
+    fail,
     fetch_linear_issue,
     file_reference_callback,
     format_date,
@@ -349,13 +350,11 @@ def add(
             if get_project(conn, title_or_project):
                 project = title_or_project
             else:
-                console.print(
-                    f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+                fail(
+                    f"Error: '{title_or_project}' is not a known project.",
+                    json_output=json_output,
+                    hint='Use: bloon add -p PROJECT --title "TITLE"',
                 )
-                console.print(
-                    '[dim]Use: bloon add -p PROJECT --title "TITLE"[/dim]'
-                )
-                sys.exit(1)
     elif title_extra is not None:
         # Two positional args: first is project, second is title
         if get_project(conn, title_or_project):
@@ -363,35 +362,30 @@ def add(
                 project = title_or_project
             title = title_extra
         else:
-            console.print(
-                f"[red]Error: '{title_or_project}' is not a known project.[/red]"
+            fail(
+                f"Error: '{title_or_project}' is not a known project.",
+                json_output=json_output,
+                hint='Use: bloon add -p PROJECT "TITLE" or bloon add "TITLE" -p PROJECT',
             )
-            console.print(
-                '[dim]Use: bloon add -p PROJECT "TITLE" '
-                'or bloon add "TITLE" -p PROJECT[/dim]'
-            )
-            sys.exit(1)
     elif title_or_project is not None:
         title = title_or_project
     else:
-        console.print("[red]Error: No title provided.[/red]")
-        console.print(
-            '[dim]Use: bloon add "TITLE" or bloon add --title "TITLE"[/dim]'
+        fail(
+            "Error: No title provided.",
+            json_output=json_output,
+            hint='Use: bloon add "TITLE" or bloon add --title "TITLE"',
         )
-        sys.exit(1)
 
     # Auto-detect project from cwd if not provided
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print(
-                "[red]Error: No project specified and none detected from cwd.[/red]"
+            fail(
+                "Error: No project specified and none detected from cwd.",
+                json_output=json_output,
+                hint="Use -p/--project to specify, or run from a "
+                "directory with project-config.yaml.",
             )
-            console.print(
-                "[dim]Use -p/--project to specify, or run from a "
-                "directory with project-config.yaml.[/dim]"
-            )
-            sys.exit(1)
 
     # Ensure project is registered (prompts for prefix if new)
     ensure_project_exists(conn, project, prefix)
@@ -410,8 +404,7 @@ def add(
     if parent:
         parent_task = get_task(conn, parent)
         if not parent_task:
-            console.print(f"[red]Error: Parent task {parent} not found[/red]")
-            sys.exit(1)
+            fail(f"Error: Parent task {parent} not found", json_output=json_output)
         if parent_task["id"] != parent:
             console.print(
                 f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}"
@@ -1297,8 +1290,7 @@ def show(task_id, json_output, full):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found", json_output=json_output)
 
     # Detect if we followed a redirect (requested ID differs from actual ID)
     redirected = task["id"] != task_id
@@ -1563,8 +1555,7 @@ def edit(
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found", json_output=json_output)
 
     updates = {}
 
@@ -1590,8 +1581,8 @@ def edit(
             # not updating the field rather than silently clearing it.
             pass
         elif not _has_accepted_done_when_lines(normalized_done_when):
-            console.print(
-                "[red]Error: done_when must be bullet-formatted.[/red]\n"
+            fail(
+                "Error: done_when must be bullet-formatted.\n"
                 "Accepted line prefixes:\n"
                 "  - <criterion>       (dash bullet)\n"
                 "  * <criterion>       (asterisk bullet)\n"
@@ -1601,8 +1592,8 @@ def edit(
                 "  - [x] <criterion>   (checkbox bullet, checked)\n"
                 "Prose or single-line input won't decompose correctly; "
                 "rewrite as a bullet list.",
+                json_output=json_output,
             )
-            sys.exit(1)
         else:
             updates["done_when"] = normalized_done_when
 
@@ -1615,12 +1606,10 @@ def edit(
             # Validate parent exists
             parent_task = get_task(conn, parent)
             if not parent_task:
-                console.print(f"[red]Parent task {parent} not found[/red]")
-                sys.exit(1)
+                fail(f"Parent task {parent} not found", json_output=json_output)
             # Prevent self-parenting
             if parent == task_id:
-                console.print("[red]Task cannot be its own parent[/red]")
-                sys.exit(1)
+                fail("Task cannot be its own parent", json_output=json_output)
             # Prevent ancestor cycles: reject if task_id already appears in
             # the proposed parent's ancestor chain (walking with a visited
             # set so a pre-existing cycle can't loop forever).
@@ -1629,11 +1618,11 @@ def edit(
             while ancestor and ancestor.get("parent_id"):
                 ancestor_id = ancestor["parent_id"]
                 if ancestor_id == task_id:
-                    console.print(
-                        f"[red]Cannot set parent to {parent}: this would place "
-                        f"{task_id} in its own ancestor chain (cycle)[/red]"
+                    fail(
+                        f"Cannot set parent to {parent}: this would place "
+                        f"{task_id} in its own ancestor chain (cycle)",
+                        json_output=json_output,
                     )
-                    sys.exit(1)
                 if ancestor_id in visited:
                     break
                 visited.add(ancestor_id)
@@ -1796,6 +1785,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
     succeeded = []
     failed = []
+    # Collect per-task JSON payloads so multi-ID --json emits one aggregated
+    # document instead of several concatenated ones.
+    json_results = []
 
     for task_id in task_ids:
         task = get_task(conn, task_id)
@@ -1821,7 +1813,14 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                 )
 
         if dry_run:
-            console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
+            if json_output:
+                json_results.append(
+                    {"id": task_id, "title": task["title"], "would_complete": True}
+                )
+            else:
+                console.print(
+                    f"Would mark [green]{task_id}[/green] as done: {task['title']}"
+                )
             succeeded.append(task_id)
             continue
 
@@ -2040,7 +2039,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                         output["suggest_next"] = True
                     if focus_change.get("depth_class"):
                         output["depth_class"] = focus_change["depth_class"]
-            click.echo(json.dumps(output, indent=2))
+            json_results.append(output)
         else:
             console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
             if git_context:
@@ -2069,9 +2068,37 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
         succeeded.append(task_id)
 
-    # Report failures
+    if json_output:
+        # Single-ID keeps the flat task document (stable for existing AI
+        # consumers). A lone failure routes through the shared helper so the
+        # error lands on stderr as JSON, never on stdout.
+        if len(task_ids) == 1:
+            if failed:
+                task_id, reason = failed[0]
+                fail(
+                    f"Task {task_id} {reason}",
+                    json_output=True,
+                    extra={"task_id": task_id},
+                )
+            click.echo(json.dumps(json_results[0], indent=2))
+            return
+        # Multi-ID emits ONE aggregated document instead of several
+        # concatenated docs, and exits nonzero on any failure.
+        aggregate = {
+            "completed": json_results,
+            "failed": [
+                {"task_id": task_id, "error": reason}
+                for task_id, reason in failed
+            ],
+        }
+        click.echo(json.dumps(aggregate, indent=2))
+        if failed:
+            sys.exit(1)
+        return
+
+    # Report failures to stderr so stdout stays clean.
     for task_id, reason in failed:
-        console.print(f"[red]Failed {task_id}: {reason}[/red]")
+        error_console.print(f"[red]Failed {task_id}: {reason}[/red]")
 
     # Exit with error if any failed
     if failed:
@@ -3472,12 +3499,16 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
     # Validate that either query or --ref is provided, but not both
     if ref_pattern and query:
-        console.print("[red]Error: Cannot use both QUERY and --ref at the same time[/red]")
-        sys.exit(1)
+        fail(
+            "Error: Cannot use both QUERY and --ref at the same time",
+            json_output=json_output,
+        )
 
     if not ref_pattern and not query and not has_attachments:
-        console.print("[red]Error: Must provide QUERY, --ref, or --has-attachments[/red]")
-        sys.exit(1)
+        fail(
+            "Error: Must provide QUERY, --ref, or --has-attachments",
+            json_output=json_output,
+        )
 
     # Search by ref or by title/description/comments
     if ref_pattern:

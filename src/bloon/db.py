@@ -4203,12 +4203,20 @@ def queue_add(
         The position in the queue.
 
     Raises:
-        ValueError: If task doesn't exist or is already in queue.
+        ValueError: If task doesn't exist, is already in queue, or is in a
+            terminal state (done/archived/closed).
     """
     # Check task exists
     task = get_task(conn, task_id)
     if not task:
         raise ValueError(f"Task {task_id} not found")
+
+    # Reject terminal-state tasks: the queue is "what to work on next", so a
+    # completed or archived task never belongs in it.
+    if task["status"] in TERMINAL_STATUSES:
+        raise ValueError(
+            f"Task {task_id} is {task['status']} and cannot be added to the queue"
+        )
 
     # Use BEGIN IMMEDIATE to acquire write lock early, preventing concurrent
     # position races. Combined with busy_timeout, this provides serialized access.
@@ -4362,32 +4370,59 @@ def queue_next(
         project: Filter to tasks in this project (None = all projects)
         worktree_id: Filter to this worktree (None = all worktrees)
 
-    Returns the first actionable task. Scans forward if first queue items are closed.
-    For umbrella tasks with open subtasks, returns the first ready subtask.
-    Returns None if queue is empty or has no actionable tasks.
+    Returns the first actionable task. Scans forward if the leading queue items
+    are not actionable. "Actionable" reuses the exact same predicate as
+    ``get_ready_tasks`` (open, unblocked, not deferred, leaf), so a queue item
+    that is blocked or deferred is skipped rather than surfaced. For umbrella
+    tasks the search recurses into the subtree (including nested umbrellas) and
+    returns the first ready descendant.
+    Returns None if the queue is empty or has no actionable tasks.
     """
     queue = queue_list(conn, project=project, worktree_id=worktree_id)
     if not queue:
         return None
 
-    # Scan forward to find first actionable task
+    # Compute the ready set once with the same predicate `ready` uses, scoped
+    # to the queue's project so the two commands never disagree.
+    ready_by_id = {t["id"]: t for t in get_ready_tasks(conn, project=project)}
+
     for item in queue:
-        # Check for open subtasks first (umbrella task behavior)
-        subtasks = get_subtasks(conn, item["task_id"])
-        open_subtasks = [s for s in subtasks if s["status"] == "open"]
-
-        if open_subtasks:
-            # Return first open subtask (by priority, then created_at)
-            open_subtasks.sort(key=lambda s: (s["priority"], s["created_at"]))
-            return open_subtasks[0]
-
-        # If the queue item itself is open, return it
-        if item["status"] == "open":
-            return get_task(conn, item["task_id"])
-
-        # Otherwise, this item is closed with no open subtasks - skip it
+        found = _first_ready_in_subtree(conn, item["task_id"], ready_by_id)
+        if found is not None:
+            return found
 
     # No actionable tasks found in queue
+    return None
+
+
+def _first_ready_in_subtree(
+    conn: sqlite3.Connection,
+    task_id: str,
+    ready_by_id: dict[str, dict],
+    _visited: set[str] | None = None,
+) -> dict | None:
+    """Return the first ready task at or below ``task_id`` in the tree.
+
+    Walks children in priority order (as ``get_subtasks`` returns them),
+    recursing through nested umbrellas. A task counts as ready only if it is in
+    ``ready_by_id`` (the shared readiness predicate). The visited set guards
+    against parent/child cycles.
+    """
+    if _visited is None:
+        _visited = set()
+    if task_id in _visited:
+        return None
+    _visited.add(task_id)
+
+    # A ready leaf wins immediately; an umbrella is never itself in the ready
+    # set (it has open children), so we fall through to its descendants.
+    if task_id in ready_by_id:
+        return ready_by_id[task_id]
+
+    for sub in get_subtasks(conn, task_id):
+        found = _first_ready_in_subtree(conn, sub["id"], ready_by_id, _visited)
+        if found is not None:
+            return found
     return None
 
 
@@ -4469,7 +4504,7 @@ def queue_reorder(
     conn: sqlite3.Connection,
     task_id: str,
     new_position: int,
-) -> bool:
+) -> int | None:
     """Move a task to a new position in the queue.
 
     Args:
@@ -4478,7 +4513,9 @@ def queue_reorder(
         new_position: Target position (0-indexed). Clamped to valid range.
 
     Returns:
-        True if moved, False if task not in queue.
+        The actual (clamped) final position of the task, or None if the task
+        is not in the queue. Callers should report this value rather than the
+        requested position, which may have been clamped.
 
     Raises:
         ValueError: If new_position is negative.
@@ -4492,7 +4529,7 @@ def queue_reorder(
         cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
         row = cursor.fetchone()
         if not row:
-            return False
+            return None
 
         old_position = row[0]
 
@@ -4502,7 +4539,7 @@ def queue_reorder(
             new_position = count - 1
 
         if old_position == new_position:
-            return True
+            return new_position
         # Shift other tasks
         if new_position < old_position:
             # Moving up: shift tasks between new and old down
@@ -4530,7 +4567,7 @@ def queue_reorder(
             "UPDATE work_queue SET position = ? WHERE task_id = ?",
             (new_position, task_id),
         )
-    return True
+    return new_position
 
 
 def queue_count(
