@@ -1,31 +1,41 @@
-"""ID generation for bloon tasks."""
+"""Task ID shape recognition for bloon.
 
-import hashlib
-import time
+Friendly task IDs are ``<prefix>-<seq>`` where ``prefix`` is a lowercase
+alphanumeric project prefix and ``seq`` is an integer (minted by the
+per-machine band allocator in ``db._allocate_next_task_id``). Some legacy
+databases also hold hash-style ``bl-`` + 4 hex IDs. ``is_valid_id`` recognizes
+both shapes so callers can tell a mistyped task reference apart from a
+freeform external blocker string.
+"""
+
+import re
+
+# Legacy hash-style IDs: ``bl-`` followed by exactly 4 hex characters.
+_LEGACY_HASH_RE = re.compile(r"^bl-[0-9a-f]{4}$")
+
+# Real friendly IDs: lowercase alphanumeric prefix, a hyphen, then an integer.
+_FRIENDLY_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]+$")
 
 
-def generate_id(title: str) -> str:
-    """Generate a short, unique task ID.
+def is_valid_id(id: str, prefixes: set[str] | None = None) -> bool:
+    """Return True if ``id`` has the shape of a bloon task ID.
 
-    Format: bl-XXXX where XXXX is 4 lowercase alphanumeric characters.
-    Based on hash of title + timestamp for uniqueness.
+    Real IDs are ``<prefix>-<seq>`` (seq an integer); legacy IDs are ``bl-``
+    plus 4 hex. When ``prefixes`` is supplied, the ``<prefix>`` part of a
+    friendly ID must be one of those registered prefixes, so freeform external
+    blockers such as ``"release-2"`` are not mistaken for task IDs.
     """
-    # Combine title with timestamp for uniqueness
-    data = f"{title}{time.time_ns()}"
-
-    # Hash and take first 4 chars of hex digest
-    hash_hex = hashlib.sha256(data.encode()).hexdigest()[:4]
-
-    return f"bl-{hash_hex}"
-
-
-def is_valid_id(id: str) -> bool:
-    """Check if string is a valid bloon task ID."""
-    if not id.startswith("bl-"):
+    if not id:
         return False
 
-    suffix = id[3:]
-    if len(suffix) != 4:
+    if _LEGACY_HASH_RE.match(id):
+        return True
+
+    if not _FRIENDLY_RE.match(id):
         return False
 
-    return all(c in "0123456789abcdef" for c in suffix)
+    if prefixes is not None:
+        prefix = id.rsplit("-", 1)[0]
+        return prefix in prefixes
+
+    return True

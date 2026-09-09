@@ -299,6 +299,12 @@ def get_default_db_path() -> Path:
 # change makes this unnecessary).
 _TOUCH_ON_COMMIT = os.environ.get("BLOON_NO_TOUCH_ON_COMMIT", "") not in ("1", "true")
 
+# Statuses that release a blocker: a task blocked by another task becomes ready
+# only once the blocker reaches one of these. A blocker that is still 'open' OR
+# 'in_progress' keeps the dependent task blocked.
+TERMINAL_STATUSES = ("done", "archived", "closed")
+_TERMINAL_STATUS_SQL = ", ".join(f"'{s}'" for s in TERMINAL_STATUSES)
+
 # Width of each machine's disjoint friendly-ID band (see _allocate_next_task_id).
 # Fleet offsets are spaced by this stride: device-a=0, device-b=1_000_000,
 # device-c=2_000_000, giving each machine ~1M ids before its band could overlap the
@@ -1593,9 +1599,12 @@ def get_ready_tasks(
         if task["parent_id"] and task["parent_id"] in task_ids:
             parent_ids_with_open_children.add(task["parent_id"])
 
-    # Also check for parents with open children not in current result set
+    # Also check for parents with non-terminal children not in current result
+    # set. A parent with an in_progress (not just open) child is not a leaf and
+    # must not surface as ready.
     cursor = conn.execute(
-        "SELECT DISTINCT parent_id FROM tasks WHERE parent_id IS NOT NULL AND status = 'open'"
+        "SELECT DISTINCT parent_id FROM tasks "
+        f"WHERE parent_id IS NOT NULL AND status NOT IN ({_TERMINAL_STATUS_SQL})"
     )
     for row in cursor.fetchall():
         parent_ids_with_open_children.add(row["parent_id"])
@@ -1638,7 +1647,7 @@ def get_blocked_tasks(
         JOIN tasks blocker ON tl.source_task_id = blocker.id
         WHERE t.status = 'open'
           AND tl.link_type = 'blocks'
-          AND blocker.status = 'open'
+          AND blocker.status NOT IN ({_TERMINAL_STATUS_SQL})
           {project_filter}
 
         ORDER BY priority ASC, due ASC
@@ -2875,23 +2884,57 @@ def get_links(conn: sqlite3.Connection, task_id: str) -> list[dict]:
 
 
 def is_blocked_by_task(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Check if task is blocked by another open task via task_links.
+    """Check if task is blocked by another non-terminal task via task_links.
 
-    Returns True if there's a 'blocks' link where this task is the target
-    and the blocking task is still open.
+    Returns True if there's a 'blocks' link where this task is the target and
+    the blocking task has not reached a terminal status. Only done/archived/
+    closed blockers release the dependent; an 'in_progress' blocker still
+    blocks.
     """
     cursor = conn.execute(
-        """
+        f"""
         SELECT 1 FROM task_links tl
         JOIN tasks t ON tl.source_task_id = t.id
         WHERE tl.target_task_id = ?
           AND tl.link_type = 'blocks'
-          AND t.status = 'open'
+          AND t.status NOT IN ({_TERMINAL_STATUS_SQL})
         LIMIT 1
         """,
         (task_id,),
     )
     return cursor.fetchone() is not None
+
+
+def blocks_path_exists(conn: sqlite3.Connection, source: str, target: str) -> bool:
+    """Return True if a chain of 'blocks' links leads from source to target.
+
+    Follows ``source --blocks--> ... --blocks--> target``. Used to reject a new
+    block that would close a cycle: before adding ``blocker --blocks--> task``,
+    check whether ``task`` already reaches ``blocker`` this way. A visited set
+    bounds the walk against pre-existing cycles in the data.
+    """
+    if source == target:
+        return True
+
+    visited: set[str] = set()
+    frontier = [source]
+    while frontier:
+        current = frontier.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        rows = conn.execute(
+            "SELECT target_task_id FROM task_links "
+            "WHERE source_task_id = ? AND link_type = 'blocks'",
+            (current,),
+        ).fetchall()
+        for row in rows:
+            nxt = row["target_task_id"]
+            if nxt == target:
+                return True
+            if nxt not in visited:
+                frontier.append(nxt)
+    return False
 
 
 def get_task_depth(conn: sqlite3.Connection, task_id: str) -> int:
