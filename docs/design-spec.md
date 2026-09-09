@@ -13,7 +13,7 @@ Bloon is a CLI-first cross-project task database. It provides a unified query la
 **Core philosophy:**
 - Pure task layer - bloon stores tasks, nothing else
 - CLI-first with JSON output for automation/AI
-- Other systems (admin app, contextify, etc.) are clients that create/resolve tasks
+- Other systems (admin app, example-app, etc.) are clients that create/resolve tasks
 - No daemon, no sync complexity, no magic
 
 ---
@@ -237,7 +237,7 @@ bloon shadow PROJ-XXX --force   # Create even if shadow exists (duplicate)
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,           -- Short hash: bl-a1b2
     title TEXT NOT NULL,
-    project TEXT NOT NULL,         -- contextify, admin, orchestrator
+    project TEXT NOT NULL,         -- example-app, admin, orchestrator
     status TEXT DEFAULT 'open',    -- open, in_progress, done, archived
     priority INTEGER DEFAULT 2,    -- 0=P0 (critical), 1=P1, 2=P2, 3=P3
     due DATE,                      -- Optional due date
@@ -292,8 +292,8 @@ Task IDs use format `bl-XXXX` where XXXX is a 4-character lowercase alphanumeric
 ```yaml
 # Project registry
 projects:
-  contextify:
-    path: ~/code/projects/contextify
+  example-app:
+    path: /path/to/example-app
     description: Personal product - AI session monitor
   admin:
     path: /path/to/admin
@@ -566,7 +566,7 @@ bloon ready --owner alex          # By owner
 
 # Blocked tasks
 bloon blocked                      # All blocked tasks
-bloon blocked -p contextify        # Single project
+bloon blocked -p example-app        # Single project
 
 # List all tasks
 bloon list                         # All open tasks
@@ -673,7 +673,7 @@ bloon ref bl-a1b2 --add "linear:PROJ-100|Parent epic for auth refactor"
 
 # Add reference without description
 bloon ref bl-a1b2 --add markdown:~/notes/design.md
-bloon ref bl-a1b2 --add github:example/contextify#42
+bloon ref bl-a1b2 --add github:example/example-app#42
 
 # Remove reference
 bloon ref bl-a1b2 --rm url:https://old-link.com
@@ -720,7 +720,7 @@ PROJECT      ID        TITLE                              DUE         TAGS
 admin        bl-a1b2   Renew car registration             Jan 15      deadline,finance
 admin        bl-c3d4   Renew library card                 Jan 9       deadline,errand
 orchestrator bl-e5f6   PROJ-101 route skeleton          -           -
-contextify   bl-g7h8   Fix timeline scroll bug            -           quick-win
+example-app  bl-g7h8   Fix timeline scroll bug            -           quick-win
 
 $ bloon ready --due-within 7d
 PROJECT      ID        TITLE                              DUE         TAGS
@@ -735,7 +735,7 @@ Main work is blocked, have spare AI quota to use productively.
 $ bloon ready --tags token-burn
 PROJECT      ID        TITLE                              DUE         TAGS
 orchestrator bl-o5p6   Audit memory files for relevance   -           token-burn,housekeeping
-contextify   bl-q7r8   Update README with new features    -           token-burn,docs
+example-app  bl-q7r8   Update README with new features    -           token-burn,docs
 admin        bl-s9t0   Research savings plan options      -           token-burn,finance
 
 # Pick one and work on it
@@ -744,7 +744,7 @@ $ bloon edit bl-q7r8 --status in_progress
 
 ### Workflow 3: Cross-Project Dependency
 
-example-app launch depends on a pending vendor decision.
+example-app planning depends on consulting contract decision.
 
 ```bash
 # Create the blocking decision task
@@ -752,8 +752,8 @@ $ bloon add admin "vendor renewal decision" --due 2026-03-01 --tags decision
 Created bl-k1l2: vendor renewal decision [admin]
 
 # Create dependent task
-$ bloon add contextify "Prepare Contextify quarterly review deck"
-Created bl-m3n4: Prepare Contextify quarterly review deck [contextify]
+$ bloon add example-app "Prepare example-app quarterly review deck"
+Created bl-m3n4: Prepare example-app quarterly review deck [example-app]
 
 # Link them
 $ bloon block bl-m3n4 --by bl-k1l2
@@ -761,7 +761,7 @@ $ bloon block bl-m3n4 --by bl-k1l2
 # Query blocked tasks
 $ bloon blocked
 PROJECT      ID        TITLE                              BLOCKED BY
-contextify   bl-m3n4   Prepare Contextify quarterly review deck      bl-k1l2 (vendor renewal)
+example-app  bl-m3n4   Prepare example-app quarterly review deck      bl-k1l2 (vendor renewal)
 ```
 
 ### Workflow 4: Administration Deadline Tracking
@@ -865,7 +865,7 @@ $ bloon ready --json
   {
     "id": "bl-g7h8",
     "title": "Fix timeline scroll bug",
-    "project": "contextify",
+    "project": "example-app",
     "status": "open",
     "priority": 2,
     "due": null,
@@ -903,7 +903,7 @@ Before migrating, bloon must support:
 
 ```bash
 # Document current TODOS.md structure
-cat ~/code/projects/contextify/TODOS.md | head -100
+cat /path/to/example-app/TODOS.md | head -100
 ```
 
 #### Step 2: Create Parent Tasks (Epics/Sections)
@@ -912,12 +912,12 @@ Map TODOS.md sections to parent tasks:
 
 ```bash
 # P0 items
-bloon add contextify "Reduce AI Thinking Messages in Timeline" --priority 0 --tags p0
+bloon add example-app "Reduce AI Thinking Messages in Timeline" --priority 0 --tags p0
 
 # P1 sections
-bloon add contextify "Image Rendering Pipeline Optimization" --priority 1 --tags p1,performance
-bloon add contextify "Image Rendering UI/UX Polish" --priority 1 --tags p1,ux
-bloon add contextify "Performance Audit" --priority 1 --tags p1,performance
+bloon add example-app "Image Rendering Pipeline Optimization" --priority 1 --tags p1,performance
+bloon add example-app "Image Rendering UI/UX Polish" --priority 1 --tags p1,ux
+bloon add example-app "Performance Audit" --priority 1 --tags p1,performance
 ```
 
 #### Step 3: Create Subtasks
@@ -926,25 +926,25 @@ Map individual TODO items to subtasks:
 
 ```bash
 # Under "Reduce AI Thinking Messages"
-bloon add contextify "#THINKING-FILTER: Filter out AI thinking messages" \
+bloon add example-app "#THINKING-FILTER: Filter out AI thinking messages" \
   --parent bl-thinking \
   --priority 0 \
   --note "Regression from side chain feature. Main timeline should show user messages, assistant responses, and tool use - not thinking."
 
 # Under "Image Rendering Pipeline"
-bloon add contextify "#IMAGE-RENDER-UX: Address minor UX issues" \
+bloon add example-app "#IMAGE-RENDER-UX: Address minor UX issues" \
   --parent bl-imgpipe \
   --priority 1 \
   --tags image-render \
   --note "Index bounds, gestures, decode errors"
 
 # Under "Image Rendering UI/UX Polish"
-bloon add contextify "#IMG-POLISH-THUMBNAILS: Refine thumbnail styling" \
+bloon add example-app "#IMG-POLISH-THUMBNAILS: Refine thumbnail styling" \
   --parent bl-imgux \
   --priority 1 \
   --tags image-render,ux
 
-bloon add contextify "#IMG-POLISH-A11Y: Add VoiceOver support" \
+bloon add example-app "#IMG-POLISH-A11Y: Add VoiceOver support" \
   --parent bl-imgux \
   --priority 1 \
   --tags image-render,a11y
@@ -961,17 +961,17 @@ bloon ref bl-perf --add markdown:build/docs/performance/benchmark-guide.md
 
 ```bash
 # Count tasks by priority
-bloon list -p contextify --count
-bloon list -p contextify --priority 0 --count
-bloon list -p contextify --priority 1 --count
+bloon list -p example-app --count
+bloon list -p example-app --priority 0 --count
+bloon list -p example-app --priority 1 --count
 
 # Verify structure
-bloon list -p contextify --include-parents
+bloon list -p example-app --include-parents
 
 # Test queries
-bloon ready -p contextify
-bloon ready -p contextify --tags performance
-bloon search "thinking" -p contextify
+bloon ready -p example-app
+bloon ready -p example-app --tags performance
+bloon search "thinking" -p example-app
 ```
 
 #### Step 6: Delete TODOS.md
@@ -979,7 +979,7 @@ bloon search "thinking" -p contextify
 Once validated:
 
 ```bash
-cd ~/code/projects/contextify
+cd /path/to/example-app
 git rm TODOS.md
 git commit -m "chore: migrate TODOS.md to bloon task database"
 ```
@@ -990,7 +990,7 @@ Instead of editing TODOS.md:
 
 ```bash
 # Add new task
-bloon add contextify "New feature request" --priority 2
+bloon add example-app "New feature request" --priority 2
 
 # Update task status
 bloon edit bl-xxxx --status in_progress
@@ -999,7 +999,7 @@ bloon edit bl-xxxx --status in_progress
 bloon done bl-xxxx --note "Shipped in v1.3"
 
 # Query what to work on
-bloon ready -p contextify
+bloon ready -p example-app
 ```
 
 ---
@@ -1838,20 +1838,20 @@ Signals:
 **Alignment signals** (heuristics-based, no LLM required):
 1. **Focus** - Is this task currently focused?
 2. **Checkpoints** - When was the last work_log entry?
-3. **Mentions** - How often is task ID mentioned in recent Contextify activity?
+3. **Mentions** - How often is task ID mentioned in recent conversation-history activity?
 
 **Alignment states:**
 - 🟢 `on_track` - 2+ positive signals, no negatives
 - 🟡 `uncertain` - Mixed signals
 - 🔴 `drifting` - 2+ negative signals
 
-**Contextify integration**: Pulse queries the Contextify CLI for conversation history:
+**Conversation-history integration**: Pulse queries a conversation-history search tool for prior sessions:
 ```bash
-contextify search "bl-75" --project . --days 1 --json
-contextify activity --project . --days 1 --json
+conversation-history search "bl-75" --project . --days 1 --json
+conversation-history activity --project . --days 1 --json
 ```
 
-The `transcriptId` in Contextify maps directly to bloon's `session_id`.
+The `transcriptId` in the conversation-history tool maps directly to bloon's `session_id`.
 
 ### Task Provenance
 
@@ -1861,7 +1861,7 @@ Tasks track which session created them via `created_in_session`:
 ALTER TABLE tasks ADD COLUMN created_in_session TEXT;
 ```
 
-This enables "time travel" - from any task, trace back to the conversation that spawned it via Total Recall/Contextify.
+This enables "time travel" - from any task, trace back to the conversation that spawned it via the conversation-history search tool.
 
 Set automatically from `$CLAUDE_SESSION_ID` environment variable on task creation
 paths that create work on behalf of an AI session.
