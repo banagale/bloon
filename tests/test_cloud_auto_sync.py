@@ -505,7 +505,10 @@ def test_status_reports_unsupported_lock_platform(
 def test_installed_valt_accepts_automatic_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from valt.client import PullResponse
+    # Skips instead of failing when the optional cloud dependency is absent
+    # (the common case off the maintainer's machine and in CI).
+    valt_client = pytest.importorskip("valt.client")
+    PullResponse = valt_client.PullResponse
 
     config_path = tmp_path / "cloud.json"
     config_path.write_text(json.dumps({"server_url": "http://valt.test", "api_key": "secret"}))
