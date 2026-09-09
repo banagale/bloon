@@ -19,6 +19,7 @@ from bloon.cli.common import (
     console,
     detect_session_info,
     ensure_project_exists,
+    error_console,
     fetch_linear_issue,
     file_reference_callback,
     format_date,
@@ -55,6 +56,7 @@ from bloon.db import (
     add_comment,
     add_link,
     add_ref,
+    blocks_path_exists,
     create_task_with_next_id,
     delete_task,
     find_next_focus_task,
@@ -75,6 +77,7 @@ from bloon.db import (
     get_task_depth,
     get_tasks_with_children,
     is_blocked_by_task,
+    list_projects,
     list_tasks,
     move_task,
     queue_list,
@@ -423,6 +426,13 @@ def add(
             )
             project = parent_task["project"]
             ensure_project_exists(conn, project, prefix)
+
+    # Reject whitespace-only done_when so the phase is not falsely advanced to
+    # "defined" on empty completion criteria.
+    if done_when is not None:
+        done_when = normalize_done_when(done_when)
+        if not done_when.strip():
+            raise click.UsageError("--done-when cannot be empty/whitespace")
 
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
@@ -1496,7 +1506,13 @@ def show(task_id, json_output, full):
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--title", help="New title")
-@click.option("--status", help="New status (open, in_progress, done, archived)")
+@click.option(
+    "--status",
+    type=click.Choice(
+        ["open", "in_progress", "done", "archived", "closed"], case_sensitive=False
+    ),
+    help="New status (open, in_progress, done, archived, closed)",
+)
 @click.option("--due", help="New due date")
 @click.option("--defer", help="New defer date")
 @click.option("--priority", type=PRIORITY, help="New priority (0-3, p1, high)")
@@ -1767,7 +1783,11 @@ def move(task_id, target_project, json_output, force, yes):
 @click.option("--no-git", is_flag=True, help="Disable git context capture")
 @click.option("--wontfix", is_flag=True, help="Mark as closed (won't fix)")
 @click.option("--duplicate-of", help="Mark as duplicate of another task")
-def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
+@click.option(
+    "--force", is_flag=True,
+    help="Close even if the task still has open child tasks",
+)
+def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, force):
     """Mark one or more tasks as done."""
     conn = get_db()
 
@@ -1782,6 +1802,23 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of):
         if not task:
             failed.append((task_id, "not found"))
             continue
+
+        # Warn (do not silently succeed) when closing a parent that still has
+        # non-terminal children; closing an organizer over open work is usually
+        # a mistake. --force suppresses the warning.
+        open_children = []
+        if not force:
+            open_children = [
+                c for c in get_subtasks(conn, task_id)
+                if c["status"] not in ("done", "archived", "closed")
+            ]
+            if open_children and not dry_run and not json_output:
+                child_ids = ", ".join(c["id"] for c in open_children)
+                error_console.print(
+                    f"[yellow]Warning:[/yellow] {task_id} still has "
+                    f"{len(open_children)} open child task(s): {child_ids}. "
+                    "Closing the parent anyway (pass --force to silence)."
+                )
 
         if dry_run:
             console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
@@ -2123,14 +2160,26 @@ def block(task_id, by):
         console.print(f"[yellow]Note:[/yellow] {by_norm} resolved to {blocker_task['id']}")
         by_norm = blocker_task["id"]
 
-    # Error on task-like IDs that don't exist
-    if is_valid_id(by_norm) and not blocker_task:
+    # Error on task-like IDs that don't exist. A task-like ID is one whose shape
+    # matches a registered project prefix (e.g. pd-7), so freeform external
+    # blockers ("waiting on vendor", "release-2") stay freeform.
+    prefixes = {p["prefix"] for p in list_projects(conn)}
+    if is_valid_id(by_norm, prefixes) and not blocker_task:
         raise click.UsageError(
             f"--by {by_norm} looks like a task ID, but no such task exists. "
             "If this is an external blocker, use a descriptive string."
         )
 
     if blocker_task:
+        # Reject a self-block and any block that would close a dependency cycle.
+        if by_norm == task_id:
+            raise click.UsageError(f"--by {by_norm} cannot block itself.")
+        if blocks_path_exists(conn, task_id, by_norm):
+            raise click.UsageError(
+                f"Blocking {task_id} by {by_norm} would create a cycle "
+                f"({task_id} already blocks {by_norm}, directly or transitively)."
+            )
+
         # Task-to-task blocking via task_links (auto-resolves when blocker completes)
         try:
             add_link(conn, by_norm, "blocks", task_id)
@@ -3074,9 +3123,14 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
     if task["id"] != task_id:
         task_id = task["id"]
 
-    # Handle --define: set done_when on the task, then proceed
-    if define_criteria:
-        update_task(conn, task_id, done_when=define_criteria)
+    # Handle --define: set done_when on the task, then proceed. Reject
+    # whitespace-only criteria so the phase is not falsely advanced to
+    # "defined" on empty input.
+    if define_criteria is not None:
+        normalized_define = normalize_done_when(define_criteria)
+        if not normalized_define.strip():
+            raise click.UsageError("--define cannot be empty/whitespace")
+        update_task(conn, task_id, done_when=normalized_define)
         task = get_task(conn, task_id)
 
     done_when = task.get("done_when")
