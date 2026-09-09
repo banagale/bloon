@@ -280,29 +280,20 @@ def test_equal_millisecond_watermark_is_retried(auto_env: AutoEnv) -> None:
     assert any(json.loads(entry.content)["title"] == "Boundary edit" for entry in pushed)
 
 
-@pytest.mark.parametrize("failure", ["invalid-json", "id-collision"])
-def test_unapplicable_pull_does_not_advance_cursor(auto_env: AutoEnv, failure: str) -> None:
+def test_genuine_unapplicable_pull_does_not_advance_cursor(auto_env: AutoEnv) -> None:
+    """[behavioral:preserve] A genuine pull failure (invalid content) still
+    blocks automatic push: the cursor does not advance and the pull-retry
+    counter increments, so push stays blocked until a later pull completes.
+    """
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "sync_cursor", "7")
-    if failure == "id-collision":
-        create_task_with_next_id(conn, "Local identity", "proj")
-        payload = {
-            "id": "pr-1",
-            "uuid": "d0f4d83f-e335-45f6-a622-fb24c777bf43",
-            "title": "Conflicting remote identity",
-            "project": "proj",
-            "updated_at": (datetime.now() + timedelta(seconds=1)).isoformat(),
-        }
-        content = json.dumps(payload)
-    else:
-        content = "{not-json"
     conn.close()
     sync.next_cursor = 8
     sync.remote_entries = [
         SimpleNamespace(
             source_id="d0f4d83f-e335-45f6-a622-fb24c777bf43",
-            content=content,
+            content="{not-json",
             is_deleted=False,
         )
     ]
@@ -313,6 +304,66 @@ def test_unapplicable_pull_does_not_advance_cursor(auto_env: AutoEnv, failure: s
     assert "automatic Valt sync failed" in result.output
     assert _state(db_path, "sync_cursor") == "7"
     assert _state(db_path, "auto_sync_pull_retry_count") == "1"
+
+
+def test_display_id_collision_skips_and_unblocks_push(auto_env: AutoEnv) -> None:
+    """[behavioral:update] An automatic pull hitting a display-id collision
+    skips-and-records the row, completes, advances the cursor, and clears
+    auto_sync_push_blocked so pending local rows push on the next command.
+
+    Previously this branch raised, wedging automatic push indefinitely.
+    """
+    db_path, env, sync = auto_env
+    conn = get_connection(db_path)
+    cloud._set_cloud_state(conn, "sync_cursor", "7")
+    # Push had been wedged by the collision under the old behavior.
+    cloud._set_cloud_state(conn, "auto_sync_push_blocked", "true")
+    local = create_task_with_next_id(conn, "Local identity", "proj")
+    local_id = local["id"]
+    local_uuid = conn.execute(
+        "SELECT uuid FROM tasks WHERE id = ?", (local_id,)
+    ).fetchone()["uuid"]
+    conn.close()
+
+    incoming_uuid = "d0f4d83f-e335-45f6-a622-fb24c777bf43"
+    payload = {
+        "id": local_id,  # same friendly id, different task
+        "uuid": incoming_uuid,
+        "title": "Conflicting remote identity",
+        "project": "proj",
+        "updated_at": (datetime.now() + timedelta(seconds=1)).isoformat(),
+    }
+    sync.next_cursor = 8
+    sync.remote_entries = [
+        SimpleNamespace(source_id=incoming_uuid, content=json.dumps(payload), is_deleted=False)
+    ]
+
+    result = CliRunner().invoke(main, ["list", "--global"], env=env)
+
+    assert result.exit_code == 0, result.output
+    # Pull completed: cursor advanced and push is no longer blocked.
+    assert _state(db_path, "sync_cursor") == "8"
+    assert _state(db_path, "auto_sync_push_blocked") == "false"
+
+    verify = get_connection(db_path)
+    try:
+        # The collision was recorded for reconcile.
+        raw = cloud._get_cloud_state(verify, "id_collisions")
+        recorded = json.loads(raw)
+        assert any(
+            c["id"] == local_id and c["incoming_uuid"] == incoming_uuid for c in recorded
+        )
+        # The local task keeps its identity; the incoming row was NOT inserted.
+        row = verify.execute("SELECT uuid FROM tasks WHERE id = ?", (local_id,)).fetchone()
+        assert row["uuid"] == local_uuid
+        assert (
+            verify.execute(
+                "SELECT COUNT(*) AS c FROM tasks WHERE uuid = ?", (incoming_uuid,)
+            ).fetchone()["c"]
+            == 0
+        )
+    finally:
+        verify.close()
 
 
 def test_local_only_delete_does_not_create_or_retain_cloud_state(

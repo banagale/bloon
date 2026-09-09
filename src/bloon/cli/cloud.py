@@ -598,6 +598,42 @@ def _record_auto_success(conn: sqlite3.Connection, phase: str) -> None:
         _set_cloud_state(conn, "auto_sync_last_failure_phase", "")
 
 
+def _record_id_collision(conn: sqlite3.Connection, task_dict: dict, incoming_uuid: str) -> None:
+    """Durably note a display-id collision skipped during pull.
+
+    A refused row (its friendly id already names a different task here) is never
+    inserted, so its payload would be lost once the cursor advances past it.
+    Record enough for `bloon cloud status` and `bloon cloud reconcile` to
+    surface it: the contested id, both uuids, and the incoming title. The list
+    is bounded and de-duplicated by (id, incoming_uuid) so repeated pulls of the
+    same collision do not grow it without limit.
+    """
+    incoming_id = task_dict.get("id")
+    local = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
+    local_uuid = local["uuid"] if local else None
+
+    raw = _get_cloud_state(conn, "id_collisions")
+    try:
+        items = json.loads(raw) if raw else []
+    except (json.JSONDecodeError, TypeError):
+        items = []
+    if not isinstance(items, list):
+        items = []
+
+    key = (incoming_id, incoming_uuid)
+    items = [it for it in items if (it.get("id"), it.get("incoming_uuid")) != key]
+    items.append(
+        {
+            "id": incoming_id,
+            "incoming_uuid": incoming_uuid,
+            "local_uuid": local_uuid,
+            "incoming_title": task_dict.get("title"),
+            "seen_at": _auto_now().isoformat(),
+        }
+    )
+    _set_cloud_state(conn, "id_collisions", json.dumps(items[-50:]))
+
+
 def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     """Pull one page; return (applied rows, reconciliation complete)."""
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
@@ -638,7 +674,18 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         elif _insert_remote_task(conn, task_dict, task_uuid):
             applied += 1
         else:
-            raise RuntimeError(f"remote task {task_uuid} could not be applied locally")
+            # A display-id collision: the incoming friendly id already names a
+            # different task here (a different uuid). _insert_remote_task has
+            # already printed the loud refusal. This branch used to raise, which
+            # meant the pull never reached the completion code that clears
+            # auto_sync_push_blocked, so one un-appliable row wedged AUTOMATIC
+            # push indefinitely (observed: 4 days stalled, 221 unpushed) while a
+            # manual pull skipped it and unblocked. Match the manual path:
+            # skip-and-record and keep going so the pull completes, advances the
+            # cursor, and unblocks push. Genuine failures (network errors,
+            # invalid content) still raise above and correctly keep push
+            # blocked; only this specific, recoverable collision is skipped.
+            _record_id_collision(conn, task_dict, task_uuid)
 
     _resolve_pending_parent_links(conn)
 
@@ -1202,6 +1249,10 @@ def pull(full: bool, dry_run: bool):
         elif _insert_remote_task(conn, task_dict, task_uuid):
             applied += 1
         else:
+            # Display-id collision (see _automatic_pull_once). Record it so
+            # `bloon cloud reconcile` and status see collisions regardless of
+            # which pull path encountered them, then skip and continue.
+            _record_id_collision(conn, task_dict, task_uuid)
             skipped += 1
 
     _resolve_pending_parent_links(conn)
@@ -1415,6 +1466,14 @@ def status():
 
     conflict_count = conn.execute("SELECT COUNT(*) as cnt FROM cloud_conflicts").fetchone()["cnt"]
 
+    raw_collisions = _get_cloud_state(conn, "id_collisions")
+    try:
+        id_collisions = json.loads(raw_collisions) if raw_collisions else []
+        if not isinstance(id_collisions, list):
+            id_collisions = []
+    except (json.JSONDecodeError, TypeError):
+        id_collisions = []
+
     table = Table(title="Cloud Sync Status")
     table.add_column("Property", style="bold")
     table.add_column("Value")
@@ -1457,6 +1516,11 @@ def status():
     table.add_row("Pending Deletes", str(pending_deletes))
     table.add_row("Pending (unpushed)", str(pending_total))
     table.add_row("Conflicts Logged", str(conflict_count))
+    if id_collisions:
+        table.add_row(
+            "Display-ID Collisions",
+            f"[yellow]{len(id_collisions)} (run 'bloon cloud reconcile')[/yellow]",
+        )
 
     console.print(table)
 
