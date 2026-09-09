@@ -347,7 +347,7 @@ See `docs/cloud-sync.md` for the full behavior: offline retry with backoff, pace
 
 ## Code Style
 
-- Python 3.11+
+- Python 3.13+
 - Type hints everywhere
 - Black formatting, ruff linting
 - Click for CLI framework
