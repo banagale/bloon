@@ -653,9 +653,40 @@ def detect_session_info() -> tuple[str | None, str | None]:
     return None, None
 
 
+def _focus_anchor_dir() -> Path:
+    """Directory that anchors the ``.claude/current-task`` focus file.
+
+    Anchored at the project root, not ``Path.cwd()``, so focus set in a
+    subdirectory is visible from anywhere in the project: the
+    ``project-config.yaml`` directory found walking up from cwd, else the git
+    toplevel, else cwd as a last resort.
+    """
+    from bloon.config import find_project_config
+
+    cwd = Path.cwd()
+
+    config_path = find_project_config(cwd)
+    if config_path is not None:
+        return config_path.parent
+
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return Path(result.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return cwd
+
+
 def get_current_task_file() -> Path:
-    """Get path to .claude/current-task file."""
-    claude_dir = Path.cwd() / ".claude"
+    """Get path to the project's .claude/current-task focus file."""
+    claude_dir = _focus_anchor_dir() / ".claude"
     return claude_dir / "current-task"
 
 

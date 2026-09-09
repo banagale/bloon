@@ -8,6 +8,7 @@ import click
 from bloon.cli.common import (
     console,
     ensure_project_exists,
+    get_current_task,
     get_db,
     get_git_context,
     set_current_task,
@@ -417,10 +418,14 @@ def _handle_external_pm_project(
     # Get focus task
     focus_task = _select_focus_task(conn, project_name)
 
-    # Determine if we should auto-set focus
+    # Determine if we should auto-set focus. Never overwrite an explicit focus
+    # already set by the user; autofocus only fills an empty focus.
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
-    should_focus = focus_task and not no_focus and autofocus_enabled
+    existing_focus = get_current_task()
+    should_focus = (
+        focus_task and not no_focus and autofocus_enabled and not existing_focus
+    )
 
     # Set focus if appropriate
     focus_info = None
@@ -512,10 +517,14 @@ def _handle_bloon_only_project(
     # Get suggested focus task
     focus_task = _select_focus_task(conn, project_name)
 
-    # Determine if we should auto-set focus
+    # Determine if we should auto-set focus. Never overwrite an explicit focus
+    # already set by the user; autofocus only fills an empty focus.
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
-    should_focus = focus_task and not no_focus and autofocus_enabled
+    existing_focus = get_current_task()
+    should_focus = (
+        focus_task and not no_focus and autofocus_enabled and not existing_focus
+    )
 
     # Set focus if appropriate
     focus_info = None
