@@ -64,6 +64,47 @@ def test_hooks_install_fresh():
             assert "/hooks/" in config["statusLine"]["command"]
 
 
+def test_hooks_install_global_alias(monkeypatch):
+    """`bloon hooks install --global` exits 0 and installs globally.
+
+    bl-603: --global is a compatibility alias for the default (global) scope.
+    The CLI's own fix hints, AGENTS.md, and the hook scripts all instruct users
+    to run `bloon hooks install --global`, so the option must be accepted.
+    HOME is isolated to a temp dir and the darwin-only artifact daemon is
+    skipped so the test has no machine side effects.
+    """
+    import bloon.cli.hooks as hooks_mod
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        home = Path(tmpdir) / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("BLOON_DB_PATH", str(Path(tmpdir) / "test.db"))
+        # Skip the macOS-only launchd artifact daemon install.
+        monkeypatch.setattr(hooks_mod.sys, "platform", "linux")
+
+        result = runner.invoke(main, ["hooks", "install", "--global"])
+        assert result.exit_code == 0, result.output
+
+        # Global install targets ~/.claude/settings.json.
+        settings = home / ".claude" / "settings.json"
+        assert settings.exists()
+        with open(settings) as f:
+            config = json.load(f)
+        assert "hooks" in config
+
+
+def test_hooks_install_global_project_conflict():
+    """`--global` and `--project` together is a usage error (strict semantics)."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with runner.isolated_filesystem(temp_dir=tmpdir):
+            result = runner.invoke(main, ["hooks", "install", "--global", "--project"])
+            assert result.exit_code != 0
+            assert "mutually exclusive" in result.output
+
+
 def test_hooks_install_json():
     """Test hooks install with JSON output.
 
