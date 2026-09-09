@@ -50,7 +50,7 @@ Before finding the root cause in `bloon done`, we investigated the `bloon-prompt
 
 The hook uses regex `[a-zA-Z]{2,4}-[0-9]{1,4}` to detect task IDs in user messages, validates them against `bloon show`, and calls `bloon focus` directly when exactly one valid ID is found.
 
-### Accuracy Analysis (Total Recall, 90-day window)
+### Accuracy Analysis (conversation-history search, 90-day window)
 
 We analyzed 65 single-task-ID user messages from conversation history:
 

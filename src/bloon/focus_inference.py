@@ -198,13 +198,7 @@ def get_weak_focus_signals(
             # Extract project-like patterns from path
             parts = Path(filepath).parts
             for part in parts:
-                if part.startswith("contextify"):
-                    signals.append({
-                        "type": "file_path",
-                        "value": "contextify",
-                        "confidence": 0.6,
-                    })
-                elif part.startswith("bloon"):
+                if part.startswith("bloon"):
                     signals.append({
                         "type": "file_path",
                         "value": "bloon",

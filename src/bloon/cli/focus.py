@@ -222,7 +222,14 @@ def pulse(task_id, json_output, days):
     """Check alignment status for a task.
 
     Analyzes recent activity to determine if work is on track.
-    Uses Contextify to search conversation history.
+
+    Optionally augments the analysis with an external conversation-history
+    search tool. Set the BLOON_HISTORY_SEARCH_CMD environment variable to the
+    name of a tool on PATH that accepts
+    ``<cmd> search <query> --project . --days N --json --limit N`` and returns
+    ``{"data": [...]}``. When the variable is unset or the tool is not on PATH,
+    the history-mention signal is skipped and the rest of the analysis runs
+    normally.
 
     \b
     Examples:
@@ -253,8 +260,12 @@ def pulse(task_id, json_output, days):
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
-    # Check if contextify is available
-    contextify_available = shutil.which("contextify") is not None
+    # Optional external history-search integration (feature-detected).
+    # Configured via BLOON_HISTORY_SEARCH_CMD; absent or not on PATH -> skipped.
+    history_search_cmd = os.environ.get("BLOON_HISTORY_SEARCH_CMD")
+    history_search_available = bool(history_search_cmd) and (
+        shutil.which(history_search_cmd) is not None
+    )
 
     signals = []
     alignment = "unknown"
@@ -283,13 +294,13 @@ def pulse(task_id, json_output, days):
     else:
         signals.append(("checkpoint", False, "No activity recorded"))
 
-    # Signal 3: Task mentions in recent activity (via Contextify)
+    # Signal 3: Task mentions in recent conversation history (optional tool)
     mention_count = 0
-    if contextify_available:
+    if history_search_available:
         try:
             result = subprocess.run(
                 [
-                    "contextify", "search", task_id, "--project", ".",
+                    history_search_cmd, "search", task_id, "--project", ".",
                     "--days", str(days), "--json", "--limit", "50"
                 ],
                 capture_output=True,
@@ -308,7 +319,7 @@ def pulse(task_id, json_output, days):
         except (subprocess.TimeoutExpired, json.JSONDecodeError, Exception) as e:
             signals.append(("mentions", None, f"Could not search: {e}"))
     else:
-        signals.append(("mentions", None, "Contextify not installed"))
+        signals.append(("mentions", None, "History search tool not configured"))
 
     # Calculate alignment
     positive = sum(1 for _, ok, _ in signals if ok is True)
@@ -341,7 +352,7 @@ def pulse(task_id, json_output, days):
             "alignment": alignment,
             "focus_time": time_str,
             "signals": [{"name": n, "ok": o, "message": m} for n, o, m in signals],
-            "contextify_available": contextify_available,
+            "history_search_available": history_search_available,
         }
         click.echo(json.dumps(output, indent=2))
     else:
@@ -358,8 +369,11 @@ def pulse(task_id, json_output, days):
             else:
                 console.print(f"  [yellow]?[/yellow] {message}")
 
-        if not contextify_available:
-            console.print("\n[dim]Install Contextify for richer alignment analysis[/dim]")
+        if not history_search_available:
+            console.print(
+                "\n[dim]Set BLOON_HISTORY_SEARCH_CMD to a conversation-history "
+                "search tool for richer alignment analysis[/dim]"
+            )
 
 
 @main.command()

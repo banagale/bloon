@@ -65,10 +65,6 @@ def get_hooks_source_dir() -> Path:
     hooks_path = cli_path / "hooks"
     if hooks_path.exists():
         return hooks_path.resolve()
-    # Try repo root (cli/ -> bloon/ -> src/ -> repo/)
-    repo_hooks = cli_path.parent.parent.parent / "hooks"
-    if repo_hooks.exists():
-        return repo_hooks.resolve()
     raise click.ClickException("Could not find bundled hooks directory")
 
 

@@ -65,3 +65,6 @@ uv.toml
 
 # Generated assets
 assets/generated/
+
+# Local project config (machine-specific paths); use project-config.example.yaml as a template
+project-config.yaml

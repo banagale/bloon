@@ -53,13 +53,13 @@ git branch --list 2>/dev/null | head -10
 
 Note recent commit themes and active branches. If git fails (not a repo), note this and continue.
 
-### Step 3: Query Contextify (Optional)
+### Step 3: Query conversation history (Optional)
 
 ```bash
-contextify search --limit 5 --json 2>/dev/null
+history-search search --limit 5 --json 2>/dev/null
 ```
 
-If Contextify is available, note recent session topics. If unavailable or empty, note "Contextify not available" and continue gracefully.
+If conversation-history search is available, note recent session topics. If unavailable or empty, note "conversation-history search not available" and continue gracefully.
 
 ### Step 4: Get Current Task Details (If Focused)
 
@@ -83,7 +83,7 @@ Produce a markdown report with these sections:
 
 #### Recent Context
 - Commit themes from last ~10 commits
-- Recent Contextify sessions (if available)
+- Recent conversation-history search sessions (if available)
 - Any patterns (e.g., "focused on feature X")
 
 #### Current Focus Analysis
@@ -102,7 +102,7 @@ Prioritized list:
 
 #### Context Gaps
 Note anything you couldn't determine:
-- "Contextify not installed"
+- "conversation-history search not installed"
 - "No done_when criteria on current task"
 - "External PM not configured"
 
@@ -122,7 +122,7 @@ Last 10 commits focused on:
 - bl-156: SessionStart hook validation
 - bl-152: External PM adapter
 
-No recent Contextify sessions found.
+No recent conversation-history search sessions found.
 
 ### Current Focus
 **bl-174: Implement /work-alignment skill** (P1)
@@ -138,7 +138,7 @@ Progress: Implementing skill based on spec.
 3. Mark bl-153 done when subtasks complete
 
 ### Notes
-- Contextify not queried (command not found)
+- conversation-history search not queried (command not found)
 ```
 
 ## Important Notes

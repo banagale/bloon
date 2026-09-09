@@ -640,7 +640,7 @@ The task is not done until the code is in main. This step is biased toward mergi
    git branch -d <feature-branch>
    ```
 
-   **Paired repos:** Check `project-config.yaml` for a `paired_repo` field. If present, repeat the merge sequence in the paired repo's matching worktree. Always use the same worktree number (e.g., if in `contextify-wb3`, use `contextify-cloud-wb3`).
+   **Paired repos:** Check `project-config.yaml` for a `paired_repo` field. If present, repeat the merge sequence in the paired repo's matching worktree. Always use the same worktree number (e.g., if in `example-app-wb3`, use `example-app-cloud-wb3`).
 
    After merge:
    - `bloon done <parent-id> --note "All criteria met. Audit passed. Merged to main (<commit-hash>)."`

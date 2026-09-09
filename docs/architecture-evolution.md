@@ -23,8 +23,8 @@ Bloon started as a cross-project task manager with a simple central configuratio
 ```yaml
 # ~/.config/bloon/config.yaml
 projects:
-  contextify:
-    path: ~/code/projects/contextify
+  example-app:
+    path: /path/to/projects/example-app
     description: macOS SwiftUI HUD for AI sessions
   orchestrator:
     path: /path/to/orchestrator
@@ -38,20 +38,20 @@ This worked well for basic project registration - Bloon needed to know:
 
 ### Phase 2: Git Worktree Integration
 
-Projects using git worktrees introduced complexity. A single project like `contextify` might have multiple paths:
+Projects using git worktrees introduced complexity. A single project like `example-app` might have multiple paths:
 
 ```
-~/code/projects/contextify      (primary)
-~/code/projects/contextify-wb1  (worktree 1)
-~/code/projects/contextify-wb2  (worktree 2)
+/path/to/projects/example-app      (primary)
+/path/to/projects/example-app-wb1  (worktree 1)
+/path/to/projects/example-app-wb2  (worktree 2)
 ```
 
-The worktree tooling (wt-* scripts in agent-setup) needed its own configuration, leading to `.worktrees.json`:
+The worktree tooling (wt-* scripts in worktree-tooling) needed its own configuration, leading to `.worktrees.json`:
 
 ```json
 {
   "schemaVersion": 1,
-  "repo": "contextify",
+  "repo": "example-app",
   "canonicalBranch": "main",
   "sync": { "strategy": "merge", "pushLanding": true },
   "worktrees": [
@@ -73,7 +73,7 @@ Adding `task.type` to `.worktrees.json` seemed natural:
 
 ```json
 {
-  "repo": "contextify",
+  "repo": "example-app",
   "task": {
     "type": "bloon"
   },
@@ -105,8 +105,8 @@ The decision was made to:
 │                    (Central, machine-specific)                   │
 ├─────────────────────────────────────────────────────────────────┤
 │  projects:                                                       │
-│    contextify:                                                   │
-│      path: ~/code/projects/contextify                           │
+│    example-app:                                                   │
+│      path: /path/to/projects/example-app                           │
 │      description: macOS SwiftUI HUD                             │
 │    orchestrator:                                                │
 │      path: /path/to/orchestrator                                │
@@ -119,7 +119,7 @@ The decision was made to:
 │                    (Travels with repo)                           │
 ├─────────────────────────────────────────────────────────────────┤
 │  {                                                               │
-│    "repo": "contextify",        ◄── Duplicated!                 │
+│    "repo": "example-app",        ◄── Duplicated!                 │
 │    "task": { "type": "bloon" },                                 │
 │    "worktrees": [...]                                           │
 │  }                                                               │
@@ -146,12 +146,12 @@ The decision was made to:
 ├─────────────────────────────────────────────────────────────────┤
 │  # Where to find projects                                        │
 │  scan_paths:                                                     │
-│    - ~/code/projects                                             │
-│    - ~/code/consulting                                           │
+│    - /path/to/projects                                             │
+│    - /path/to/consulting                                           │
 │                                                                  │
 │  # Or explicit list:                                             │
 │  project_paths:                                                  │
-│    - ~/code/projects/contextify                                  │
+│    - /path/to/projects/example-app                                  │
 │    - /path/to/orchestrator                                      │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -162,7 +162,7 @@ The decision was made to:
 │               (Source of truth, travels with repo)               │
 ├─────────────────────────────────────────────────────────────────┤
 │  # Project identity                                              │
-│  repo: contextify                                                │
+│  repo: example-app                                                │
 │  description: macOS SwiftUI HUD for AI sessions                 │
 │                                                                  │
 │  # Task management                                               │
@@ -180,7 +180,7 @@ The decision was made to:
 │  # Worktrees (optional)                                          │
 │  worktrees:                                                      │
 │    - name: primary                                               │
-│      path: ~/code/projects/contextify                           │
+│      path: /path/to/projects/example-app                           │
 │      landing_branch: main                                        │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -206,13 +206,13 @@ The decision was made to:
 
 # Option A: Scan directories for project-config.yaml
 scan_paths:
-  - ~/code/projects
-  - ~/code/consulting
-  - ~/code/oss
+  - /path/to/projects
+  - /path/to/consulting
+  - /path/to/oss
 
 # Option B: Explicit project paths
 project_paths:
-  - ~/code/projects/contextify
+  - /path/to/projects/example-app
   - /path/to/orchestrator
 
 # Global Bloon settings (not project-specific)
@@ -231,7 +231,7 @@ defaults:
 # Identity
 # ─────────────────────────────────────────────────────────────────
 schema_version: 1
-repo: contextify
+repo: example-app
 description: macOS SwiftUI HUD for AI sessions
 
 # ─────────────────────────────────────────────────────────────────
@@ -266,15 +266,15 @@ hooks:
 # ─────────────────────────────────────────────────────────────────
 worktrees:
   - name: primary
-    path: ~/code/projects/contextify
+    path: /path/to/projects/example-app
     landing_branch: main
 
   - name: wb1
-    path: ~/code/projects/contextify-wb1
+    path: /path/to/projects/example-app-wb1
     landing_branch: main-wb1
 
   - name: wb2
-    path: ~/code/projects/contextify-wb2
+    path: /path/to/projects/example-app-wb2
     landing_branch: main-wb2
     archived: false
 
@@ -309,7 +309,7 @@ When Bloon accesses a project, it checks for `project-config.yaml` at the projec
 
 If settings exist in both places and conflict:
 ```
-Warning: Project 'contextify' has settings in both config.yaml and project-config.yaml
+Warning: Project 'example-app' has settings in both config.yaml and project-config.yaml
   Using project-config.yaml (source of truth)
   Consider removing settings from ~/.config/bloon/config.yaml
 ```
@@ -333,7 +333,7 @@ After transition period:
 
 ### For Existing .worktrees.json Users
 
-The wt-* tooling migration (agent-setup bl-4c6b) handles:
+The wt-* tooling migration (worktree-tooling bl-4c6b) handles:
 1. Renaming `.worktrees.json` → `project-config.yaml`
 2. Converting JSON → YAML
 3. Updating key names (camelCase → snake_case)
@@ -388,7 +388,7 @@ Different purposes, different formats.
 
 ### Why registry.yaml instead of auto-discovery?
 
-Pure auto-discovery (scanning all of ~/code) is slow and may find unwanted projects.
+Pure auto-discovery (scanning all of /path/to) is slow and may find unwanted projects.
 Explicit paths or scan_paths gives user control while reducing boilerplate.
 
 ### Why snake_case in YAML?
@@ -403,14 +403,14 @@ Following format conventions reduces cognitive load.
 
 | Task ID | Project | Description |
 |---------|---------|-------------|
-| bl-4c6b | agent-setup | Parent: Migrate .worktrees.json to project-config.yaml |
-| bl-e25b | agent-setup | Phase 1: Update common.sh config discovery |
-| bl-220c | agent-setup | Phase 2: Update wt-* scripts |
-| bl-92ae | agent-setup | Phase 3: Update documentation |
-| bl-e9b2 | agent-setup | Phase 4: Update templates |
-| bl-f3cc | agent-setup | Phase 5: Migrate repos |
-| bl-efe6 | agent-setup | Phase 6: Deprecation warnings |
-| bl-9598 | agent-setup | Phase 7: Bloon reads project-config.yaml |
+| bl-4c6b | worktree-tooling | Parent: Migrate .worktrees.json to project-config.yaml |
+| bl-e25b | worktree-tooling | Phase 1: Update common.sh config discovery |
+| bl-220c | worktree-tooling | Phase 2: Update wt-* scripts |
+| bl-92ae | worktree-tooling | Phase 3: Update documentation |
+| bl-e9b2 | worktree-tooling | Phase 4: Update templates |
+| bl-f3cc | worktree-tooling | Phase 5: Migrate repos |
+| bl-efe6 | worktree-tooling | Phase 6: Deprecation warnings |
+| bl-9598 | worktree-tooling | Phase 7: Bloon reads project-config.yaml |
 | bl-585d | bloon | Architecture refactor implementation |
 
 ---
@@ -420,7 +420,7 @@ Following format conventions reduces cognitive load.
 This architecture was developed during session `00000000-0000-0000-0000-000000000000` on 2026-01-17, originating from work to:
 
 1. Make `/mission` and `/autopilot` skills project-management agnostic
-2. Migrate Contextify from TODOS.md to Bloon
+2. Migrate Example App from TODOS.md to Bloon
 3. Add session ID hooks for task provenance
 4. Standardize project configuration across tools
 

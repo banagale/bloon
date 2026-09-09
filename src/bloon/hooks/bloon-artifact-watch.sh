@@ -11,7 +11,7 @@
 # Session IDs in filenames ensure traceability even if file is copied/moved.
 #
 # Supports: .md, .txt files in /tmp and subdirectories
-# Note: General /tmp backup is handled separately by agent-setup's backup_tmp_markdown.sh
+# Note: General /tmp backup is handled separately by an external backup script.
 #
 # Installation: Installed automatically via `bloon hooks install --global`
 

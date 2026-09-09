@@ -6,7 +6,7 @@ This directory contains the Claude Code skill for Bloon task management.
 
 This skill is version-controlled in the **bloon repository** at:
 ```
-~/code/projects/bloon/skills/bloon/
+<bloon-repo>/skills/bloon/
 ```
 
 ## Symlink Setup
@@ -14,7 +14,7 @@ This skill is version-controlled in the **bloon repository** at:
 The skill is available to Claude Code via symlink:
 
 ```
-~/.claude/skills/bloon -> ~/code/projects/bloon/skills/bloon
+~/.claude/skills/bloon -> <bloon-repo>/skills/bloon
 ```
 
 ## Editing

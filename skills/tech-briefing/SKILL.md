@@ -46,7 +46,7 @@ If an external tracker is referenced, read it without modifying it. Working note
 
 Use the main author for routine work. Inspect code, contracts, callers, tests, and configuration inline when that is sufficient. Delegate read-only recon only when independent investigation can materially change the brief or when parallel isolation is useful. Do not create a seat merely to format an inventory or prose.
 
-Use Total Recall when prior work or decisions plausibly affect the requested slice. Delegate to the existing history-research agent only when the search benefits from breadth or isolation; otherwise perform the focused history check directly. If history cannot affect the answer, skip it. Record material findings or decision constraints in `Related Documents`; do not add a ceremonial "no results" entry.
+Use conversation-history search when prior work or decisions plausibly affect the requested slice. Delegate to the existing history-research agent only when the search benefits from breadth or isolation; otherwise perform the focused history check directly. If history cannot affect the answer, skip it. Record material findings or decision constraints in `Related Documents`; do not add a ceremonial "no results" entry.
 
 When the root cause or solution is not established, produce an honest diagnostic brief. Bound each unknown, explain why it matters to the requested outcome, name the cheapest observation that would settle it, and stop the plan at the resulting decision point. Do not invent a root cause or complete design to fill a template.
 

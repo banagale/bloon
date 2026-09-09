@@ -427,7 +427,7 @@ def add(
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
 
-    # Capture which session created this task (for Total Recall provenance)
+    # Capture which session created this task (for history provenance)
     created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
     # Build expectations dict
@@ -574,7 +574,7 @@ def bulk_add(project, prefix, json_output):
             # Auto-capture session info from environment
             session_id, session_source = detect_session_info()
 
-            # Capture which session created this task (for Total Recall provenance)
+            # Capture which session created this task (for history provenance)
             created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
             task = create_task_with_next_id(
@@ -1363,7 +1363,7 @@ def show(task_id, json_output, full):
         source = task.get("session_source", "unknown")
         console.print(f"[bold]Session:[/bold]  {task['session_id']} [dim]({source})[/dim]")
 
-    # Created in session (Total Recall provenance)
+    # Created in session (history provenance)
     if task.get("created_in_session"):
         console.print(f"[bold]Created in:[/bold] {task['created_in_session']}")
 
@@ -4399,7 +4399,7 @@ def shadow(
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
 
-    # Capture which session created this task (for Total Recall provenance)
+    # Capture which session created this task (for history provenance)
     created_in_session = os.environ.get("CLAUDE_SESSION_ID")
 
     task = create_task_with_next_id(

@@ -278,7 +278,7 @@ If not installed:
 >
 > Install: `pip install bloon` or `uv pip install bloon`
 >
-> Project: ~/code/projects/bloon
+> Project: <bloon-repo>
 
 2) Verify project is configured:
 
@@ -366,7 +366,7 @@ Before closing any task, verify and capture:
 1. **Check done_when criteria:** Review each item. Were they all met? If any were descoped, note which and why.
 2. **Summarize what was accomplished:** Write a concrete note, not just "done." Include what changed, key decisions made, and where artifacts live (commits, files, docs).
 3. **Note follow-up work:** If the task spawned new tasks or revealed future work, ensure those are captured as bloon tasks before closing.
-4. **Include session ID:** Add `Source: session ${CLAUDE_SESSION_ID}` for Total Recall traceability.
+4. **Include session ID:** Add `Source: session ${CLAUDE_SESSION_ID}` for conversation-history search traceability.
 
 The `--note` should combine these into a concise summary:
 ```bash
@@ -538,7 +538,7 @@ resolve:
 
 ```bash
 $ bloon view bl-152 --link
-[bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
+[bl-152](file:///path/to/state/bloon/view/bl-152.html)
 ```
 
 Paste that verbatim into your reply. The flag renders the artifact first, so the link
@@ -650,7 +650,7 @@ bloon add "Task title" -p PROJECT --priority 1               # explicit project
 - `--parent bl-xxxx` - Parent task ID for subtasks
 - `--description "Details"` - Task description
 
-### Session attribution (Total Recall integration)
+### Session attribution (conversation-history search integration)
 
 When creating tasks, include the session ID for future context retrieval:
 
@@ -659,7 +659,7 @@ bloon add "Task title" --priority 1 --description "Source: session ${CLAUDE_SESS
 ```
 
 This enables:
-- Finding the conversation where a task was created via `/total-recall`
+- Finding the conversation where a task was created via `conversation-history search`
 - Understanding original context when working on a task later
 - Auditing which sessions created which tasks
 
@@ -1155,8 +1155,8 @@ Edit `~/.config/bloon/config.yaml`:
 
 ```yaml
 projects:
-  contextify:
-    path: ~/code/projects/contextify
+  example-app:
+    path: /path/to/projects/example-app
     description: macOS SwiftUI HUD
   orchestrator:
     path: /path/to/orchestrator
@@ -1219,7 +1219,7 @@ Then register the path in `~/.config/bloon/config.yaml`:
 ```yaml
 projects:
   my-new-project:
-    path: ~/code/projects/my-new-project
+    path: /path/to/projects/my-new-project
 ```
 
 ### Method 2: Config-only (no repo file)
@@ -1229,7 +1229,7 @@ Edit `~/.config/bloon/config.yaml`:
 ```yaml
 projects:
   my-new-project:
-    path: ~/code/projects/my-new-project
+    path: /path/to/projects/my-new-project
     description: Brief description of the project
 ```
 
@@ -1304,7 +1304,7 @@ mkdir -p build/notes/archive
 cp TODOS.md build/notes/archive/TODOS-archived-$(date +%Y-%m-%d).md
 ```
 
-Replace TODOS.md with a stub pointing to Bloon (see contextify's TODOS.md for example).
+Replace TODOS.md with a stub pointing to Bloon (see example-app's TODOS.md for example).
 
 ### Step 6: Update project docs
 
@@ -1399,7 +1399,7 @@ bloon pulse --days 3               # Analyze 3 days of activity (default: 1)
 bloon pulse --json                 # Machine-readable output
 ```
 
-Uses Contextify to search conversation history and analyze task progress.
+Uses Example App to search conversation history and analyze task progress.
 
 ### Drift (focus drift detection)
 
@@ -1651,7 +1651,7 @@ bloon context gh-N --json
 ### Tips
 
 1. **Don't duplicate** - Shadow tickets augment, not replace external issues
-2. **Session attribution** - Include `${CLAUDE_SESSION_ID}` in notes for Total Recall
+2. **Session attribution** - Include `${CLAUDE_SESSION_ID}` in notes for conversation-history search
 3. **Search by ref** - Use `--ref` to quickly find shadows for external issues
 4. **Context command** - `bloon context` merges Bloon + external for full picture
 
@@ -1730,5 +1730,5 @@ Current: v0.1.0 (core functionality complete)
 
 ## See Also
 
-- Improvements backlog: `~/code/projects/bloon/docs/CLI-IMPROVEMENTS.md`
-- Project README: `~/code/projects/bloon/README.md`
+- Improvements backlog: `<bloon-repo>/docs/CLI-IMPROVEMENTS.md`
+- Project README: `<bloon-repo>/README.md`

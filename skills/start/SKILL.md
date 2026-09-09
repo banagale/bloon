@@ -118,7 +118,7 @@ Instead of running individual bloon/worktree commands sequentially, use `start-g
 # Use IS_WORKTREE from Step 1 (checks both .worktrees.json and project-config.yaml worktrees: section)
 # Extract repo name for project-scoped data gathering
 BLOON_REPO=$(grep '^repo:' "$REPO_ROOT/project-config.yaml" 2>/dev/null | head -1 | sed 's/^repo:[[:space:]]*//')
-~/code/projects/bloon/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") $([ -n "$BLOON_REPO" ] && echo "--project $BLOON_REPO") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
+<bloon-repo>/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") $([ -n "$BLOON_REPO" ] && echo "--project $BLOON_REPO") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
 ```
 
 The `/tmp/start-data.json` file contains all gathered state. **Use the Read tool to read `/tmp/start-data.json` and parse the JSON directly in context.** Do NOT run individual `jq` commands to extract fields - that defeats the purpose of parallelizing the gather step. One Read call gives you everything.
@@ -356,13 +356,13 @@ For worktree-managed projects:
 {Summary from worktree_status - only show worktrees with issues, not clean ones}
 
 {if any worktree is behind:}
-Run `/wt-sync` to pull in recent changes before starting work.
+Run your worktree sync command to pull in recent changes before starting work.
 {end if}
 {if any worktree is dirty:}
 Worktree {name} has uncommitted changes. Commit or stash before syncing.
 {end if}
 {if any worktree is ahead and needs push:}
-Worktree {name} has unpushed commits. Run `/wt-sync` to share changes.
+Worktree {name} has unpushed commits. Run your worktree sync command to share changes.
 {end if}
 {end if}
 
@@ -431,7 +431,7 @@ For standard git projects (no `.worktrees.json`):
 - **`/shadow` (new work):** When the next thing to work on is a problem or a tracker issue without a bloon task yet, `/shadow` turns it into an enriched shadow (brief + verification-mode-tagged `done_when`) ready for `/execute`. Use it instead of picking an existing task when you need to create the task first.
 - **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
 - **Reads `current.md`:** Does NOT automatically update it (that's a user/explicit operation)
-- **Uses `wt-*.sh` scripts:** Leverages existing worktree tooling from agent-setup
+- **Uses worktree scripts:** Leverages your existing worktree tooling
 - **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `suggest`, `focus`, `unfocus`
 
 ## Key Behaviors
@@ -452,7 +452,7 @@ For standard git projects (no `.worktrees.json`):
 ## Session Start: wb1
 
 **Project:** bloon
-**Worktree:** wb1 (/Users/user/code/projects/bloon-wb1)
+**Worktree:** wb1 (/path/to/projects/bloon-wb1)
 **Branch:** main-wb1
 **Landing:** main-wb1
 **Canonical:** main
@@ -480,14 +480,14 @@ All worktrees synced with main.
 ```
 ## Session Start: primary
 
-**Project:** contextify
+**Project:** example-app
 
 ### Sync Status
 - primary: clean, synced
 - wb1: 3 commits behind main
 - wb2: dirty (uncommitted changes)
 
-wb1 is behind main. Run `/wt-sync` to pull in recent changes before starting work.
+wb1 is behind main. Run your worktree sync command to pull in recent changes before starting work.
 Worktree wb2 has uncommitted changes. Commit or stash before syncing.
 
 ### What to Work On?
@@ -596,7 +596,7 @@ Say "yes" or "set up branches" to proceed.
 ## Dependencies
 
 - `start-gather.sh` from bloon repo (`scripts/start-gather.sh`) for parallel data collection
-- `wt-context.sh` and `wt-status.sh` from agent-setup (PATH must include gitops dir)
+- `wt-context.sh` and `wt-status.sh` from your worktree tooling (PATH must include the scripts dir)
 - `jq` for JSON parsing (required by start-gather.sh)
 - Git repository
 - `linearis` CLI for Linear integration (optional, for branch setup feature)

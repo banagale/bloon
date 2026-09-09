@@ -3,12 +3,12 @@ title: Bloon CLI Improvements
 type: backlog
 created: 2026-01-17
 status: draft
-source: AI session observations during contextify migration
+source: AI session observations during an example project migration
 ---
 
 # Bloon CLI Improvement Ideas
 
-Observations from real-world usage during the contextify TODOS.md → Bloon migration.
+Observations from real-world usage during an example project's TODOS.md → Bloon migration.
 
 ## Priority 0: Task Hygiene (AI-First Design)
 
@@ -94,7 +94,7 @@ bloon audit -p project --fix   # Interactive fix mode
 A SessionStart hook injects the session ID into conversation context. Install via:
 
 ```bash
-~/code/projects/agent-setup/utils/hooks/setup-session-hook.sh
+/path/to/your/hooks/setup-session-hook.sh
 ```
 
 Once installed, AI sessions can include session ID in task notes:
@@ -255,7 +255,7 @@ bloon delete bl-xxxx --dry-run
 **Proposed:**
 ```bash
 bloon tree -p project
-# contextify (58 tasks)
+# example-app (58 tasks)
 # ├── bl-911c: Reduce AI Thinking Messages (1 subtask)
 # │   └── bl-964f: #THINKING-FILTER (done)
 # ├── bl-83ca: #TAB-PERSIST (P0)
@@ -269,7 +269,7 @@ bloon tree -p project
 **Proposed:**
 ```bash
 bloon stats -p project
-# Project: contextify
+# Project: example-app
 # Total: 58 tasks
 # By status: 56 open, 2 in_progress, 0 done
 # By priority: 1 P0, 15 P1, 30 P2, 12 P3
@@ -350,7 +350,7 @@ bloon sync linear -p orchestrator
 # Creates bloon tasks from Linear issues
 # Updates refs bidirectionally
 
-bloon sync github -p contextify --repo example/contextify
+bloon sync github -p example-app --repo example/example-app
 # Syncs with GitHub issues
 ```
 

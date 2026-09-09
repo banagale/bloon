@@ -21,7 +21,7 @@ bloon focus bl-123
 
 Sessions are tracked automatically.
 
-> The scripts in this directory are kept for reference and template generation. The canonical copies that hooks actually run live inside the installed `bloon` package.
+> The scripts in this directory are the canonical copies that `bloon hooks install` points `settings.json` at. They ship inside the installed `bloon` package and run directly from there (no copying).
 
 ## How It Works
 

@@ -1,0 +1,27 @@
+schema_version: 1
+repo: example
+description: Example project
+canonical_branch: main
+remote: origin
+# Make this project's AI artifacts available across all your projects
+cross_project_availability:
+  skills: all
+
+sync:
+  strategy: merge
+  push_landing: false
+  push_to_canonical: true
+hooks:
+  # Optional lifecycle hooks. Point these at your own scripts if desired,
+  # or leave them null. Absolute machine paths do not belong in a shared repo.
+  pre_sync_all: null
+  post_sync_all: null
+  pre_sync: null
+  post_sync: null
+  post_init: null
+worktrees:
+- name: primary
+  path: /path/to/projects/example
+  landing_branch: main
+  meta:
+    color: '#FBBF24'

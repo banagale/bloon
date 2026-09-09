@@ -224,7 +224,7 @@ def test_init_git_context(runner):
     with runner.isolated_filesystem():
         # Initialize git repo
         subprocess.run(["git", "init"], capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@test.com"], capture_output=True)
+        subprocess.run(["git", "config", "user.email", "user@example.test"], capture_output=True)
         subprocess.run(["git", "config", "user.name", "Test"], capture_output=True)
 
         # Create a file and commit
@@ -324,7 +324,7 @@ def test_init_detect_settings_git_repo(runner):
 
     with runner.isolated_filesystem():
         subprocess.run(["git", "init", "-b", "main"], capture_output=True)
-        subprocess.run(["git", "config", "user.email", "test@test.com"], capture_output=True)
+        subprocess.run(["git", "config", "user.email", "user@example.test"], capture_output=True)
         subprocess.run(["git", "config", "user.name", "Test"], capture_output=True)
 
         Path("test.txt").write_text("test")

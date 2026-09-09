@@ -17,7 +17,7 @@ work).
 |---|---|
 | Writes code, tests, or a product artifact (impl, red tests, green code, refactor edits, brief synthesis) | **opus** |
 | Reads / verifies / classifies / recon (codebase search, test-run verification, review, risk scan, inventory formatting) | sonnet (haiku for the most mechanical) |
-| History sweep | the existing `query:contextify-researcher` agent (its own model, plugin-managed) |
+| History sweep | a dedicated conversation-history research agent (its own model, plugin-managed) |
 
 ## Per-skill assignment (skills 1-4)
 

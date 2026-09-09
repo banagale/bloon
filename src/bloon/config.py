@@ -229,13 +229,13 @@ def init_config() -> Path:
 # Projects can also be auto-discovered from project-config.yaml in repos
 projects:
   # example:
-  #   path: ~/code/projects/example
+  #   path: /path/to/projects/example
   #   description: Example project
 
 # Default settings
 defaults:
   priority: 2  # 0=P0 (critical), 1=P1, 2=P2, 3=P3
-  # owner: alex  # default owner for new tasks
+  # owner: username  # default owner for new tasks
 
 # Database location
 database:
@@ -634,7 +634,7 @@ def get_project_from_cwd() -> str | None:
 
     Checks task.project override first, then falls back to the 'repo' field.
     task.project allows a repo to route all bloon operations to a different project,
-    e.g. contextify-cloud routing tasks to the 'contextify' project.
+    e.g. a paired "cloud" repo routing tasks to its primary project.
     """
     cwd = Path.cwd()
     config_path = find_project_config(cwd)
@@ -817,7 +817,7 @@ def detect_project_settings(path: Path) -> dict:
             "post_sync_all": None,
             "pre_sync": None,
             "post_sync": None,
-            "post_init": "~/code/projects/agent-setup/utils/gitops/hooks/post-init-color.sh",
+            "post_init": None,
         },
         "task": {
             "type": "bloon",
