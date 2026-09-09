@@ -640,6 +640,12 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     is_flag=True,
     help="Install to current project instead of globally",
 )
+@click.option(
+    "--global",
+    "use_global",
+    is_flag=True,
+    help="Install globally (the default; accepted for compatibility)",
+)
 @click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
 @click.option("--force", is_flag=True, help="Force update even if already configured")
 @click.option(
@@ -648,7 +654,7 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     help="Replace existing non-bloon statusLine configuration",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def hooks_install(use_project, use_git, force, replace_statusline, json_output):
+def hooks_install(use_project, use_global, use_git, force, replace_statusline, json_output):
     """Configure bloon hooks in settings.json.
 
     Updates settings.json to reference hook scripts directly from the bloon
@@ -658,7 +664,9 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
     correct state, updating any stale paths to the current bloon location.
 
     By default, installs globally to ~/.claude/settings.json so hooks work
-    across all projects. Use --project for per-project installation.
+    across all projects. Use --project for per-project installation. The
+    --global flag is accepted for compatibility and simply requests the
+    default global behavior.
 
     Old copied hook files in .claude/hooks/ are automatically removed.
 
@@ -673,11 +681,18 @@ def hooks_install(use_project, use_git, force, replace_statusline, json_output):
     \b
     Examples:
         bloon hooks install                    # Install globally (recommended)
+        bloon hooks install --global           # Same as above (compatibility alias)
         bloon hooks install --project          # Install to current project only
         bloon hooks install --git              # Also install git hook
         bloon hooks install --force            # Force update settings
         bloon hooks install --replace-statusline  # Replace existing statusLine
     """
+    # --global is a compatibility alias for the default (global) behavior. It is
+    # a no-op on its own, but flag it as contradictory when paired with --project
+    # rather than silently guessing which scope the caller meant.
+    if use_project and use_global:
+        raise click.UsageError("--global and --project are mutually exclusive")
+
     # Determine target directory (default to global)
     if use_project:
         target_dir = Path.cwd() / ".claude"
