@@ -466,3 +466,105 @@ def test_reconcile_refuses_malformed_payload_before_write() -> None:
             row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
             assert row is not None and row["uuid"] == local_uuid  # untouched
         assert not (db_path.parent / "backups").exists()  # failed before backup
+
+
+def test_manual_push_is_blocked_after_reconcile_until_pull() -> None:
+    """[P0] The push block reconcile sets is enforced on the MANUAL push path,
+    not just automatic sync, and clears after a pull."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        _seed_collision_db(db_path)
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+
+        applied = CliRunner().invoke(
+            main, ["cloud", "reconcile", "--apply", "--yes"], env=env
+        )
+        assert applied.exit_code == 0, applied.output
+
+        blocked = CliRunner().invoke(main, ["cloud", "push"], env=env)
+        assert blocked.exit_code != 0
+        assert "blocked" in blocked.output.lower()
+
+        # Simulate a successful pull clearing the block; push no longer refuses
+        # on the block (it may still fail for lack of a configured server, but
+        # not with the block message).
+        with closing(get_connection(db_path)) as conn:
+            cloud._set_cloud_state(conn, "auto_sync_push_blocked", "false")
+            conn.commit()
+        after = CliRunner().invoke(main, ["cloud", "push"], env=env)
+        assert "blocked until a successful" not in after.output.lower()
+
+
+def test_detect_skips_collision_already_converged() -> None:
+    """[P1] A record whose incoming uuid is already present locally (converged
+    under a renumbered id) is not reported as live, so reconcile does not
+    needlessly renumber the local task."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            cloud._ensure_cloud_tables(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Local A", "test")
+            local_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            # B already converged locally under a renumbered id.
+            create_task(conn, "te-1000007", "Remote B (converged)", "test")
+            conn.execute(
+                "UPDATE tasks SET uuid = ? WHERE id = 'te-1000007'", (INCOMING_UUID,)
+            )
+            cloud._set_cloud_state(
+                conn,
+                "id_collisions",
+                json.dumps(
+                    [
+                        {
+                            "id": "te-5",
+                            "incoming_uuid": INCOMING_UUID,
+                            "local_uuid": local_uuid,
+                            "incoming_title": "Remote B",
+                            "incoming_task": {
+                                "id": "te-5",
+                                "uuid": INCOMING_UUID,
+                                "title": "Remote B",
+                                "project": "test",
+                            },
+                        }
+                    ]
+                ),
+            )
+            conn.commit()
+            assert cloud._detect_id_collisions(conn) == []
+
+        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        result = CliRunner().invoke(main, ["cloud", "reconcile", "--apply", "--yes"], env=env)
+        assert result.exit_code == 0, result.output
+        with closing(get_connection(db_path)) as conn:
+            # A was left alone.
+            row = conn.execute("SELECT uuid FROM tasks WHERE id='te-5'").fetchone()
+            assert row is not None and row["uuid"] == local_uuid
+
+
+def test_insert_remote_task_reports_uniqueness_ignore_as_not_inserted() -> None:
+    """[P1] INSERT OR IGNORE that no-ops on the uuid uniqueness returns False,
+    not an unconditional True."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        with closing(get_connection(db_path)) as conn:
+            init_db(conn)
+            create_project(conn, "test", "te")
+            create_task(conn, "te-5", "Existing", "test")
+            existing_uuid = conn.execute(
+                "SELECT uuid FROM tasks WHERE id='te-5'"
+            ).fetchone()["uuid"]
+            conn.commit()
+
+            # Free id te-9, but the uuid already exists -> ignored insert.
+            inserted = cloud._insert_remote_task(
+                conn,
+                {"id": "te-9", "uuid": existing_uuid, "title": "dup", "project": "test"},
+                existing_uuid,
+            )
+            assert inserted is False
+            assert conn.execute("SELECT 1 FROM tasks WHERE id='te-9'").fetchone() is None

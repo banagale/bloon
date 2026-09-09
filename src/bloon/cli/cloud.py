@@ -1026,6 +1026,19 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     conn = get_db()
     _ensure_cloud_tables(conn)
 
+    # Enforce the push block for the MANUAL path too, not just automatic sync.
+    # reconcile inserts recorded snapshots and blocks push so a newer remote
+    # version is pulled first; if manual push ignored the block it could send a
+    # stale snapshot over the newer remote row (both keyed by the same uuid).
+    # A successful pull clears the block. Checked before any network work.
+    if not dry_run and _get_cloud_state(conn, "auto_sync_push_blocked") == "true":
+        error_console.print(
+            "[yellow]Push is blocked until a successful 'bloon cloud pull' "
+            "completes (e.g. after 'bloon cloud reconcile'). Pull first, then "
+            "push.[/yellow]"
+        )
+        raise SystemExit(1)
+
     # Recorded before selection so a concurrent edit cannot slip between the
     # query and the completion stamp. See where it is committed below.
     push_started_at = _push_watermark_boundary(datetime.now())
@@ -1481,7 +1494,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
 
     parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
 
-    conn.execute(
+    cur = conn.execute(
         """INSERT OR IGNORE INTO tasks
            (id, uuid, title, project, status, priority, due, defer, owner,
             tags, blocked_by, parent_id, description, done_when,
@@ -1520,9 +1533,15 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
             task_dict.get("started_at"),
         ),
     )
-    _set_pending_parent(conn, task_uuid, pending_parent_id)
+    # INSERT OR IGNORE is a no-op when the uuid already exists locally (uuid is
+    # UNIQUE), e.g. the task was already inserted under a renumbered id. Report
+    # whether a row was actually inserted rather than unconditionally claiming
+    # success, so callers do not treat a uniqueness-ignore as a fresh insert.
+    inserted = cur.rowcount > 0
+    if inserted:
+        _set_pending_parent(conn, task_uuid, pending_parent_id)
     conn.commit()
-    return True
+    return inserted
 
 
 # ---------------------------------------------------------------------------
@@ -1558,6 +1577,14 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
             continue
         key = (incoming_id, incoming_uuid)
         if key in seen:
+            continue
+        # Already converged: the incoming task now exists locally under its uuid
+        # (e.g. a later pull inserted it under a renumbered id). The collision is
+        # resolved even if the old contested id is still occupied, so reconcile
+        # must not renumber the local task on the strength of a stale record.
+        if conn.execute(
+            "SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)
+        ).fetchone():
             continue
         local = conn.execute(
             "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
