@@ -426,7 +426,7 @@ in_progress:
 - Before spawning any agent or tool to work on the task
 
 **Why this matters:**
-- `in_progress` is stored in the shared SQLite DB (synced via Dropbox)
+- `in_progress` is stored in the local SQLite DB and synced across machines by Valt (`bloon cloud`) at command boundaries
 - Other worktrees and agents can see which tasks are actively claimed
 - Without this, two agents can pick up the same task from the queue
 - `started_at` timestamp is auto-recorded on first transition
@@ -584,9 +584,10 @@ it is worth knowing before you promise a user they can click around:
 
 The viewer **cannot edit anything**. No inline field editing, no status changes, no
 commenting, no creating. Mutations stay on the CLI (`bloon edit`, `bloon comment`,
-`bloon done`). This is not a missing feature to work around: the database is shared
-between machines under single-writer discipline, and a second writer produces the
-Dropbox conflict copies described in `docs/conflict-reconciliation.md`.
+`bloon done`). This is not a missing feature to work around: the reading surface is
+read-only by construction so it never mutates the database and never enqueues a Valt
+sync push. All writes go through the CLI, which owns cross-machine sync (see
+`docs/cloud-sync.md`).
 
 Artifacts land in `~/.local/state/bloon/view/` at mode 0600 because a page carries a
 whole task brief. They are regenerable, so `bloon view --cleanup` drops anything older

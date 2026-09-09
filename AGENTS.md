@@ -201,8 +201,8 @@ current are what `bloon serve` is for.
 
 These commands are **read-only by construction**: every database connection is opened with
 SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
-scoping preference, because the database is shared between machines under a single-writer
-discipline (see `docs/conflict-reconciliation.md`).
+scoping preference. The reading surface never mutates the database, so it never enqueues a
+sync push and never races a write from another machine (see `docs/cloud-sync.md`).
 
 `bloon view` writes its artifact to `~/.local/state/bloon/view/<task-id>.html` (mode `0600`
 in a `0700` directory, `XDG_STATE_HOME` honored), not `/tmp`, because a page carries a whole
@@ -328,15 +328,22 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 ## Multi-Machine Sync
 
-The SQLite database is shared between machines via Dropbox (`~/Dropbox/bloon/bloon.db`). Each machine's `~/.config/bloon/config.yaml` points `database.path` to this shared location. Config files are per-machine and NOT synced.
+**Valt is the recommended sync method.** Each machine keeps its own local database and syncs task rows through a Valt server at command boundaries. There is no shared database file and no single-writer constraint. Two machines can both write; the server keeps identity by UUID, logs server-wins conflicts, hands out disjoint friendly-id ranges, and propagates deletes as tombstones.
 
-**Single-writer discipline is critical.** SQLite + Dropbox cannot handle concurrent writes from two machines. Simultaneous writes produce "conflicted copy" files that must be manually reconciled.
+Set it up once per machine:
 
-**Key docs:**
-- `~/Dropbox/bloon/SYNC-SETUP.md` - Machine setup, Maestral vs official Dropbox client, path config
-- `docs/conflict-reconciliation.md` - How to audit and fix when conflict copies appear
+```bash
+uv tool install -e ".[cloud]" --force   # add the cloud dependency
+bloon cloud setup                        # configure server URL and API key
+bloon cloud pull                         # explicit initial reconciliation
+bloon cloud status                       # confirm auto-sync is enabled
+```
 
-**If you see Dropbox conflict copies** (`bloon (*conflicted copy*).db`), run the reconciliation script from `docs/conflict-reconciliation.md` before deleting them. The canonical `bloon.db` is usually a superset, but status rollbacks (tasks re-opened) and missing session records can occur.
+The initial `bloon cloud pull` is a safety gate: it adopts existing remote rows before the client is allowed to push. After that, eligible commands pull recent changes before running and push pending changes after succeeding. `bloon read`, `bloon view`, and `bloon serve` stay read-only and never sync. Set `BLOON_AUTO_SYNC=0` to pause automatic sync.
+
+See `docs/cloud-sync.md` for the full behavior: offline retry with backoff, paced manual push for large backlogs, and the `bloon cloud status` fields.
+
+**Dropbox shared-DB sync is deprecated (legacy recovery only).** The older method pointed every machine's `database.path` at `~/Dropbox/bloon/bloon.db` and relied on strict single-writer discipline, because SQLite plus Dropbox cannot merge concurrent writes and produced `bloon (*conflicted copy*).db` files. Do not set up new machines this way. If you inherit a Dropbox-synced setup with conflict copies, `docs/conflict-reconciliation.md` explains how to reconcile them before migrating to Valt.
 
 ## Code Style
 

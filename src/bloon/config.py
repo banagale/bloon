@@ -240,8 +240,8 @@ defaults:
 # Database location
 database:
   path: ~/.local/share/bloon/bloon.db
-  # For cloud sync, use something like:
-  # path: ~/Dropbox/bloon/bloon.db
+  # Multi-machine sync uses Valt (bloon[cloud]), not a shared DB file.
+  # Keep this path local per machine; see docs/cloud-sync.md.
 """
 
     with open(config_path, "w") as f:
