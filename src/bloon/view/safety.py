@@ -21,12 +21,14 @@ Four independent defenses, none of which relies on another being correct:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html as _html
 import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from urllib.parse import quote, unquote
@@ -43,14 +45,17 @@ __all__ = [
     "Disposition",
     "MARKDOWN_PLUGINS",
     "autolink_task_ids",
+    "build_content_security_policy",
     "classify_attachment",
     "content_disposition",
+    "csp_source_hash",
     "escape_html",
     "render_markdown",
     "safe_url",
     "sanitize_filename",
     "sanitize_header_value",
     "security_headers",
+    "strip_terminal_sequences",
 ]
 
 
@@ -68,6 +73,29 @@ _SAFE_DATA_URL_RE = re.compile(
 )
 
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
+
+# C0 controls, DEL, and C1 controls, but never the whitespace a terminal needs
+# to lay text out: TAB (\x09) and LINE FEED (\x0a) are preserved. Everything
+# else in these ranges -- ESC (\x1b), the 8-bit CSI/OSC introducers in
+# \x80-\x9f, carriage return, and the rest -- is stripped, so an
+# agent-authored comment cannot smuggle a terminal escape or an OSC 52
+# clipboard-write payload through a read-only reading surface.
+_TERMINAL_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def strip_terminal_sequences(text: str | None) -> str:
+    """Remove terminal control sequences from text bound for a terminal.
+
+    Task content (titles, comments, done_when, attachment text) is untrusted:
+    it is agent-authored and routinely quotes text ingested from the web. A raw
+    ESC byte reaching the terminal can reposition the cursor, rewrite prior
+    output, or -- via OSC 52 -- write the user's clipboard. This is the output
+    boundary for ``bloon read`` and ``bloon comment --list`` where that content
+    is neutralized. TAB and newline are kept so layout survives.
+    """
+    if not text:
+        return ""
+    return _TERMINAL_CONTROL_RE.sub("", str(text))
 
 # C0 controls, DEL, C1 controls, Unicode spaces, and the zero-width characters
 # browsers ignore when resolving a URL. Removed before the scheme is read, so
@@ -571,15 +599,57 @@ def classify_attachment(
 # --------------------------------------------------------------------------
 
 # The page is fully self-contained: no external styles, fonts, scripts, or
-# images, and no network access of any kind.
-CONTENT_SECURITY_POLICY = (
-    "default-src 'none'; "
-    "style-src 'unsafe-inline'; "
-    "img-src 'self' data:; "
-    "script-src 'unsafe-inline'; "
-    "form-action 'self'; "
-    "base-uri 'none'; "
-    "frame-ancestors 'none'"
+# images, and no network access of any kind. The inline ``<script>`` and
+# ``<style>`` blocks are static assets, so they are admitted by their SHA-256
+# hash rather than by ``'unsafe-inline'``. A hash allows exactly the bytes it
+# was computed over, so any script an attacker manages to inject into the
+# document -- through a rendering bug, a smuggled attribute, anything -- is a
+# different string, hashes differently, and does not run.
+def csp_source_hash(source: str) -> str:
+    """Return the CSP ``'sha256-<base64>'`` token for an inline block's body.
+
+    The argument must be exactly the text placed between the ``<script>`` (or
+    ``<style>``) tags, byte-for-byte, or the browser will reject the block.
+    """
+    digest = hashlib.sha256(source.encode("utf-8")).digest()
+    return "'sha256-" + base64.b64encode(digest).decode("ascii") + "'"
+
+
+def build_content_security_policy(
+    script_sources: Sequence[str] = (),
+    style_sources: Sequence[str] = (),
+) -> str:
+    """Build the viewer CSP, admitting inline blocks by hash, never inline.
+
+    ``script_sources`` and ``style_sources`` are the exact bodies of the
+    document's inline blocks. Each is turned into a ``'sha256-...'`` source.
+    With no sources for a directive it collapses to ``'none'``, which is the
+    correct posture for a page that has neither. No ``'unsafe-inline'`` appears
+    anywhere.
+    """
+    script_tokens = " ".join(csp_source_hash(s) for s in script_sources) or "'none'"
+    style_tokens = " ".join(csp_source_hash(s) for s in style_sources) or "'none'"
+    return (
+        "default-src 'none'; "
+        f"style-src {style_tokens}; "
+        "img-src 'self' data:; "
+        f"script-src {script_tokens}; "
+        "form-action 'self'; "
+        "base-uri 'none'; "
+        "frame-ancestors 'none'"
+    )
+
+
+# Computed from the shipped inline assets. Imported here rather than at the top
+# of the module because ``bloon.view.assets`` carries no dependency on this one;
+# the edge points this way so the security core stays the single source of the
+# policy. Both the served response header and the static artifact's
+# ``<meta http-equiv>`` carry this exact string, so they can never drift.
+from bloon.view.assets import PAGE_CSS, PAGE_JS, THEME_BOOT_JS  # noqa: E402
+
+CONTENT_SECURITY_POLICY = build_content_security_policy(
+    script_sources=(THEME_BOOT_JS, PAGE_JS),
+    style_sources=(PAGE_CSS,),
 )
 
 _HEADER_UNSAFE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")

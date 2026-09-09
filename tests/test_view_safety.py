@@ -13,6 +13,7 @@ cannot hide behind unusual spacing.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import tempfile
@@ -29,14 +30,17 @@ from bloon.view.safety import (
     AttachmentDisposition,
     Disposition,
     autolink_task_ids,
+    build_content_security_policy,
     classify_attachment,
     content_disposition,
+    csp_source_hash,
     escape_html,
     render_markdown,
     safe_url,
     sanitize_filename,
     sanitize_header_value,
     security_headers,
+    strip_terminal_sequences,
 )
 
 # --------------------------------------------------------------------------
@@ -655,6 +659,76 @@ def test_csp_is_restrictive() -> None:
     assert "*" not in CONTENT_SECURITY_POLICY
     assert "http:" not in CONTENT_SECURITY_POLICY
     assert "https:" not in CONTENT_SECURITY_POLICY
+
+
+def test_csp_carries_no_unsafe_inline() -> None:
+    """script-src is admitted by hash, never by 'unsafe-inline'."""
+    assert "'unsafe-inline'" not in CONTENT_SECURITY_POLICY
+    assert "'unsafe-eval'" not in CONTENT_SECURITY_POLICY
+    assert "script-src 'sha256-" in CONTENT_SECURITY_POLICY
+
+
+def test_csp_script_hashes_match_the_shipped_inline_scripts() -> None:
+    """The policy's hashes are exactly those of the document's inline scripts."""
+    from bloon.view.assets import PAGE_JS, THEME_BOOT_JS
+
+    for source in (THEME_BOOT_JS, PAGE_JS):
+        assert csp_source_hash(source) in CONTENT_SECURITY_POLICY
+
+
+def test_csp_style_hash_matches_the_shipped_inline_style() -> None:
+    from bloon.view.assets import PAGE_CSS
+
+    assert csp_source_hash(PAGE_CSS) in CONTENT_SECURITY_POLICY
+
+
+def test_csp_source_hash_is_sha256_base64() -> None:
+    token = csp_source_hash("alert(1)")
+    assert token.startswith("'sha256-") and token.endswith("'")
+    payload = token[len("'sha256-") : -1]
+    expected = base64.b64encode(hashlib.sha256(b"alert(1)").digest()).decode("ascii")
+    assert payload == expected
+
+
+def test_build_csp_collapses_missing_directives_to_none() -> None:
+    policy = build_content_security_policy(script_sources=(), style_sources=())
+    assert "script-src 'none'" in policy
+    assert "style-src 'none'" in policy
+    assert "'unsafe-inline'" not in policy
+
+
+# --------------------------------------------------------------------------
+# Terminal control-sequence stripping (read / comment --list output boundary)
+# --------------------------------------------------------------------------
+
+
+def test_strip_terminal_sequences_removes_esc_and_osc52() -> None:
+    # An OSC 52 clipboard-write payload wrapped around plain text. Only the
+    # control bytes (ESC and the BEL terminator) are removed; the literal ASCII
+    # that made up the sequence is left inert, so it can never re-arm.
+    payload = "before\x1b]52;c;ZXZpbA==\x07after"
+    cleaned = strip_terminal_sequences(payload)
+    assert "\x1b" not in cleaned
+    assert "\x07" not in cleaned
+    assert cleaned == "before]52;c;ZXZpbA==after"
+
+
+def test_strip_terminal_sequences_removes_c1_controls() -> None:
+    # An 8-bit CSI (\x9b) and a raw DEL (\x7f) are removed; ordinary text stays.
+    assert strip_terminal_sequences("a\x9b31mb\x7fc") == "a31mbc"
+
+
+def test_strip_terminal_sequences_preserves_tab_and_newline() -> None:
+    assert strip_terminal_sequences("a\tb\nc") == "a\tb\nc"
+
+
+def test_strip_terminal_sequences_drops_carriage_return() -> None:
+    # A lone CR can rewrite the current line; it is a control, not layout.
+    assert "\r" not in strip_terminal_sequences("done\rHIDDEN")
+
+
+def test_strip_terminal_sequences_handles_none() -> None:
+    assert strip_terminal_sequences(None) == ""
 
 
 def test_no_cors_header_of_any_kind() -> None:
