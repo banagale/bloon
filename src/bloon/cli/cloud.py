@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import click
 from rich.table import Table
@@ -60,6 +60,26 @@ _PUSH_MAX_RETRIES = 5
 
 PRODUCER = "bloon"
 KIND = "task"
+
+
+class CollisionRecord(TypedDict, total=False):
+    """A display-id collision: one friendly id, two tasks (different uuids).
+
+    Persisted in cloud_state and returned by the detection/plan helpers.
+    ``incoming_task`` is the full remote payload, kept so a row skipped behind
+    the pull cursor can be re-inserted once its id is freed. ``new_id`` is
+    present only on reconcile plan entries. total=False: a legacy record may
+    lack ``incoming_task`` and detection results carry ``local_title``.
+    """
+
+    id: str
+    incoming_uuid: str
+    local_uuid: str | None
+    incoming_title: str | None
+    local_title: str | None
+    incoming_task: dict | None
+    new_id: str
+    seen_at: str
 
 
 def _load_cloud_config() -> dict | None:
@@ -628,14 +648,68 @@ def _record_id_collision(conn: sqlite3.Connection, task_dict: dict, incoming_uui
             "incoming_uuid": incoming_uuid,
             "local_uuid": local_uuid,
             "incoming_title": task_dict.get("title"),
+            # Persist the full payload: once the pull cursor advances past a
+            # skipped row, this record is the ONLY durable copy of it. Without
+            # it the incoming task cannot be re-inserted after reconcile frees
+            # the id, and the fleet never converges (an ordinary pull starts
+            # after the skipped change and cannot replay it).
+            "incoming_task": task_dict,
             "seen_at": _auto_now().isoformat(),
         }
     )
-    _set_cloud_state(conn, "id_collisions", json.dumps(items[-50:]))
+    # No eviction cap: these records are recovery state for rows already skipped
+    # behind the cursor. Dropping the oldest to bound the list would permanently
+    # lose the ability to converge that task. Records are removed only once
+    # resolved (see _replay_resolved_id_collisions / reconcile).
+    _set_cloud_state(conn, "id_collisions", json.dumps(items))
+
+
+def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
+    """Re-insert skipped collision rows whose contested id has become free.
+
+    A row skipped during a pull sits behind the advanced cursor, so an ordinary
+    pull cannot bring it back. Once the collision is resolved (this machine's
+    task moved off the id, e.g. by reconcile on another machine, so the id is
+    now free or already holds the incoming uuid), replay the persisted payload
+    so the fleet converges. Returns the number of rows re-inserted. Runs before
+    each pull; a no-op when nothing is replayable.
+    """
+    replayed = 0
+    for rec in list(_load_id_collision_records(conn)):
+        incoming_id = rec.get("id")
+        incoming_uuid = rec.get("incoming_uuid")
+        if not incoming_id or not incoming_uuid:
+            continue
+        # Already converged: the incoming task exists locally under its uuid.
+        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+            _remove_id_collision_record(conn, incoming_id, incoming_uuid)
+            continue
+        task_dict = rec.get("incoming_task")
+        if not isinstance(task_dict, dict):
+            continue  # legacy metadata-only record: needs --rescan to recover
+        taken = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
+        if taken is not None and taken["uuid"] != incoming_uuid:
+            continue  # id still held by a different local task; not yet resolved
+        # A malformed stored payload must NOT wedge pull (replay runs at the
+        # start of every automatic pull). Skip it on a payload/validation error
+        # and leave it for manual reconcile. Operational errors (SQLite, disk)
+        # are NOT swallowed: they are genuine failures that should surface and
+        # retry, not be hidden.
+        try:
+            _validate_remote_task_payload(task_dict)
+        except ValueError:
+            continue
+        if _insert_remote_task(conn, task_dict, incoming_uuid):
+            _remove_id_collision_record(conn, incoming_id, incoming_uuid)
+            replayed += 1
+    return replayed
 
 
 def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     """Pull one page; return (applied rows, reconciliation complete)."""
+    # Recover any previously-skipped collision rows whose id is now free before
+    # advancing the cursor further past them.
+    _replay_resolved_id_collisions(conn)
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
     client = _get_automatic_valt_client()
     with client:
@@ -654,6 +728,10 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         task_uuid = entry.source_id
         local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
         if entry.is_deleted:
+            # A tombstone supersedes any stored collision snapshot for this uuid,
+            # even when the task is absent locally, so a deleted task can never be
+            # resurrected by a later replay/reconcile of a pre-deletion snapshot.
+            _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
@@ -849,17 +927,7 @@ def cloud():
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
 @click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
-@click.option(
-    "--machine-offset",
-    type=int,
-    default=None,
-    help=(
-        "This machine's friendly-ID allocation offset (fleet convention: "
-        "device-a=0, device-b=1000000, device-c=2000000). Persisted to the local config. "
-        "Omit to leave the existing offset unchanged."
-    ),
-)
-def setup(server_url: str, api_key: str, machine_offset: int | None):
+def setup(server_url: str, api_key: str) -> None:
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
 
@@ -881,60 +949,6 @@ def setup(server_url: str, api_key: str, machine_offset: int | None):
     _save_cloud_config({"server_url": server_url, "api_key": api_key})
     console.print(f"[green]Cloud config saved to {CLOUD_CONFIG_PATH}[/green]")
 
-    if machine_offset is not None:
-        from bloon.config import set_machine_offset
-
-        try:
-            path = set_machine_offset(machine_offset)
-        except ValueError as exc:
-            error_console.print(f"[red]{exc}[/red]")
-            raise SystemExit(1)
-        console.print(f"[green]Machine offset set to {machine_offset:,} ({path})[/green]")
-    else:
-        from bloon.config import get_machine_offset
-
-        if get_machine_offset() == 0:
-            console.print(
-                "[yellow]No machine offset set (this machine shares friendly-ID "
-                "band 0). On a multi-machine fleet, set a distinct offset with "
-                "'bloon cloud set-offset' to prevent cross-machine id "
-                "collisions.[/yellow]"
-            )
-
-
-@cloud.command("set-offset")
-@click.argument("offset", type=int)
-def set_offset(offset: int):
-    """Set this machine's friendly-ID allocation offset.
-
-    Each machine in a Valt-synced fleet mints task ids from its own disjoint
-    band [offset, offset + 1_000_000). Fleet convention: device-a=0,
-    device-b=1000000, device-c=2000000. The offset is stored in this machine's local
-    (un-synced) config and takes effect for the next task created.
-    """
-    from bloon.config import get_machine_offset, set_machine_offset
-
-    try:
-        path = set_machine_offset(offset)
-    except ValueError as exc:
-        error_console.print(f"[red]{exc}[/red]")
-        raise SystemExit(1)
-
-    console.print(f"[green]Machine offset set to {offset:,}[/green]")
-    console.print(f"[dim]Written to {path}[/dim]")
-    if offset == 0:
-        console.print(
-            "[yellow]Offset 0 is the origin band. Ensure no other machine also "
-            "uses 0, or their new ids will collide.[/yellow]"
-        )
-    # Confirm the value round-trips through the resolver the allocator uses.
-    resolved = get_machine_offset()
-    if resolved != offset:
-        error_console.print(
-            f"[yellow]Warning: resolved offset is {resolved:,}, not {offset:,}. "
-            f"A BLOON_MACHINE_OFFSET env var may be overriding the config.[/yellow]"
-        )
-
 
 # ---------------------------------------------------------------------------
 # bloon cloud push
@@ -949,6 +963,19 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     """Push local tasks to Valt."""
     conn = get_db()
     _ensure_cloud_tables(conn)
+
+    # Enforce the push block for the MANUAL path too, not just automatic sync.
+    # reconcile inserts recorded snapshots and blocks push so a newer remote
+    # version is pulled first; if manual push ignored the block it could send a
+    # stale snapshot over the newer remote row (both keyed by the same uuid).
+    # A successful pull clears the block. Checked before any network work.
+    if not dry_run and _get_cloud_state(conn, "auto_sync_push_blocked") == "true":
+        error_console.print(
+            "[yellow]Push is blocked until a successful 'bloon cloud pull' "
+            "completes (e.g. after 'bloon cloud reconcile'). Pull first, then "
+            "push.[/yellow]"
+        )
+        raise SystemExit(1)
 
     # Recorded before selection so a concurrent edit cannot slip between the
     # query and the completion stamp. See where it is committed below.
@@ -1144,14 +1171,19 @@ def pull(full: bool, dry_run: bool):
     # child rows does not fire unless it is turned on for this connection.
     conn.execute("PRAGMA foreign_keys = ON")
 
+    if not dry_run:
+        # Block push BEFORE replay: replay may insert a previously-skipped (and
+        # possibly stale) snapshot, which must not be pushable until this pull
+        # completes and applies any newer remote version. Then re-insert skipped
+        # rows whose id is now free, before the cursor moves further past them.
+        _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+        _replay_resolved_id_collisions(conn)
+
     cursor = 0
     if not full:
         saved_cursor = _get_cloud_state(conn, "sync_cursor")
         if saved_cursor:
             cursor = int(saved_cursor)
-
-    if not dry_run:
-        _set_cloud_state(conn, "auto_sync_push_blocked", "true")
 
     client = _get_valt_client()
 
@@ -1214,6 +1246,10 @@ def pull(full: bool, dry_run: bool):
         local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
 
         if entry.is_deleted:
+            # A tombstone supersedes any stored collision snapshot for this uuid
+            # (see _remove_id_collision_records_for_uuid) so a deleted task is
+            # never resurrected by a later replay/reconcile.
+            _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
@@ -1346,6 +1382,70 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     conn.commit()
 
 
+_REQUIRED_REMOTE_FIELDS = ("id", "title", "project")
+
+# Fields _insert_remote_task binds directly to a scalar SQLite column (so a
+# list/dict value would raise at bind time). Excludes the required string fields,
+# the CSV-joined list fields (tags/blocked_by), and expectations (json-encoded).
+_SCALAR_REMOTE_FIELDS = (
+    "status",
+    "priority",
+    "due",
+    "defer",
+    "owner",
+    "parent_id",
+    "description",
+    "done_when",
+    "session_id",
+    "session_source",
+    "state_reason",
+    "created_in_session",
+    "created_at",
+    "updated_at",
+    "completed_at",
+    "started_at",
+)
+
+
+def _validate_remote_task_payload(task_dict: object) -> None:
+    """Raise ValueError unless a decoded remote task meets the FULL insertion
+    contract of _insert_remote_task.
+
+    Called BEFORE the display-id collision short-circuit so malformed content is
+    a genuine pull failure, never mistaken for a recoverable collision. It is not
+    enough to check the required fields: _insert_remote_task also CSV-joins
+    ``tags``/``blocked_by`` and binds every other column directly to SQLite, so a
+    payload like {"id","title","project","tags":123} would pass a required-only
+    check, be classified as a collision, then raise ``",".join(123)`` AFTER
+    reconcile has already committed the local rename (a partial reconcile), or
+    wedge every automatic pull via replay. Validating the whole shape up front
+    keeps such payloads genuine pull failures.
+    """
+    if not isinstance(task_dict, dict):
+        raise ValueError("remote task payload is not an object")
+    for field in _REQUIRED_REMOTE_FIELDS:
+        val = task_dict.get(field)
+        if not isinstance(val, str) or not val:
+            raise ValueError(f"remote task payload missing required field {field!r}")
+    # tags / blocked_by are CSV-joined on insert: must be lists of strings.
+    for field in ("tags", "blocked_by"):
+        val = task_dict.get(field)
+        if val is not None and not (isinstance(val, list) and all(isinstance(x, str) for x in val)):
+            raise ValueError(f"remote task payload field {field!r} must be a list of strings")
+    # The remaining fields _insert_remote_task consumes bind directly to a SQLite
+    # column, which rejects list/dict values. Validate exactly that fixed set
+    # (not every key): _insert_remote_task ignores unknown fields, so rejecting a
+    # future unknown list/dict field here would be a needless forward-compat
+    # break. `expectations` is intentionally absent (json-encoded on insert).
+    for field in _SCALAR_REMOTE_FIELDS:
+        val = task_dict.get(field)
+        if isinstance(val, (list, dict)):
+            raise ValueError(
+                f"remote task payload field {field!r} must be a scalar value, "
+                f"got {type(val).__name__}"
+            )
+
+
 def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: str) -> bool:
     """Insert a task arriving from a remote machine. Returns True if inserted.
 
@@ -1358,7 +1458,12 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
     Machines are therefore given disjoint friendly-id ranges so an imported id
     cannot collide. If one does anyway, that invariant is broken and the right
     response is to refuse the row loudly, not to paper over it.
+
+    Raises ValueError on a payload that does not meet the insertion contract, so
+    malformed content is a hard failure (genuine invalid content) rather than a
+    silently-skipped collision.
     """
+    _validate_remote_task_payload(task_dict)
     incoming_id = task_dict["id"]
     taken = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
     if taken and taken["uuid"] != task_uuid:
@@ -1372,7 +1477,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
 
     parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
 
-    conn.execute(
+    cur = conn.execute(
         """INSERT OR IGNORE INTO tasks
            (id, uuid, title, project, status, priority, due, defer, owner,
             tags, blocked_by, parent_id, description, done_when,
@@ -1411,9 +1516,15 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
             task_dict.get("started_at"),
         ),
     )
-    _set_pending_parent(conn, task_uuid, pending_parent_id)
+    # INSERT OR IGNORE is a no-op when the uuid already exists locally (uuid is
+    # UNIQUE), e.g. the task was already inserted under a renumbered id. Report
+    # whether a row was actually inserted rather than unconditionally claiming
+    # success, so callers do not treat a uniqueness-ignore as a fresh insert.
+    inserted = cur.rowcount > 0
+    if inserted:
+        _set_pending_parent(conn, task_uuid, pending_parent_id)
     conn.commit()
-    return True
+    return inserted
 
 
 # ---------------------------------------------------------------------------
@@ -1421,7 +1532,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
 # ---------------------------------------------------------------------------
 
 
-def _load_id_collision_records(conn: sqlite3.Connection) -> list[dict]:
+def _load_id_collision_records(conn: sqlite3.Connection) -> list[CollisionRecord]:
     """Parse the recorded display-id collisions from cloud_state."""
     raw = _get_cloud_state(conn, "id_collisions")
     try:
@@ -1431,7 +1542,7 @@ def _load_id_collision_records(conn: sqlite3.Connection) -> list[dict]:
     return [it for it in items if isinstance(it, dict)]
 
 
-def _detect_id_collisions(conn: sqlite3.Connection) -> list[dict]:
+def _detect_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
     """Return live display-id collisions, validated against current local state.
 
     Sourced from the records that resilient pulls write (see
@@ -1450,6 +1561,12 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[dict]:
         key = (incoming_id, incoming_uuid)
         if key in seen:
             continue
+        # Already converged: the incoming task now exists locally under its uuid
+        # (e.g. a later pull inserted it under a renumbered id). The collision is
+        # resolved even if the old contested id is still occupied, so reconcile
+        # must not renumber the local task on the strength of a stale record.
+        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+            continue
         local = conn.execute(
             "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
         ).fetchone()
@@ -1463,33 +1580,87 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[dict]:
                 "local_title": local["title"],
                 "incoming_uuid": incoming_uuid,
                 "incoming_title": rec.get("incoming_title"),
+                "incoming_task": rec.get("incoming_task"),
             }
         )
     return live
 
 
-def _next_free_in_band(
-    conn: sqlite3.Connection, prefix: str, offset: int, reserved: set[str]
-) -> str:
-    """Lowest free ``{prefix}-{seq}`` in this machine's band, skipping reserved.
+def _rescan_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
+    """Authoritatively find collisions by scanning the full remote corpus.
 
-    ``reserved`` holds ids already planned this run plus every incoming
-    contested id, so a renumber never lands on an id another collision is about
-    to claim.
+    Record-based detection only sees collisions a resilient pull has already
+    skipped-and-recorded, so it misses divergence that predates this code or has
+    not been re-encountered since. This pulls every remote task row (read-only:
+    it does not advance the sync cursor or apply anything) and reports each
+    incoming friendly id that a different local uuid already holds. Both sides'
+    uuid and title are returned.
     """
-    from bloon.db import _MACHINE_BAND
+    client = _get_valt_client()
+    with client:
+        entries, _cursor = client.sync.pull_all(cursor=0, producers=[PRODUCER], kinds=[KIND])
 
-    band_hi = offset + _MACHINE_BAND
+    found: list[dict] = []
+    seen: set[tuple] = set()
+    for entry in entries:
+        if getattr(entry, "is_deleted", False):
+            continue
+        task_dict = _entry_to_task_dict(entry)
+        if not task_dict:
+            continue
+        incoming_id = task_dict.get("id")
+        incoming_uuid = entry.source_id
+        if not incoming_id or not incoming_uuid:
+            continue
+        # Already converged: the incoming task exists locally under its uuid
+        # (e.g. it was reconciled here to a new id and only the remote's old
+        # snapshot is awaiting the renumber push). Skip it so --rescan does not
+        # renumber the local task on a collision that is already resolved. Same
+        # rule as _detect_id_collisions.
+        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+            continue
+        local = conn.execute(
+            "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
+        ).fetchone()
+        if local is None or local["uuid"] == incoming_uuid:
+            continue
+        key = (incoming_id, incoming_uuid)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(
+            {
+                "id": incoming_id,
+                "local_uuid": local["uuid"],
+                "local_title": local["title"],
+                "incoming_uuid": incoming_uuid,
+                "incoming_title": task_dict.get("title"),
+                "incoming_task": task_dict,
+            }
+        )
+    return found
+
+
+def _next_free_id(conn: sqlite3.Connection, prefix: str, reserved: set[str]) -> str:
+    """Lowest free ``{prefix}-{seq}`` for the project, skipping reserved ids.
+
+    ``reserved`` holds ids already planned this run plus every incoming contested
+    id, so a renumber never lands on an id another collision is about to claim.
+    Starts from max(highest existing numeric id, the project's next_seq) + 1, so
+    a renumber never reuses the id of a deleted task.
+    """
     digit_start = len(prefix) + 2
     seq_expr = f"CAST(SUBSTR(id, {digit_start}) AS INTEGER)"
     row = conn.execute(
-        f"SELECT MAX({seq_expr}) FROM tasks "
-        f"WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*' "
-        f"AND {seq_expr} >= ? AND {seq_expr} < ?",
-        (f"{prefix}-%", digit_start, offset, band_hi),
+        f"SELECT MAX({seq_expr}) FROM tasks WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
+        (f"{prefix}-%", digit_start),
     ).fetchone()
-    base = row[0] if row[0] is not None else offset
-    seq = base + 1
+    max_existing = row[0] or 0
+
+    proj = conn.execute("SELECT next_seq FROM projects WHERE prefix = ?", (prefix,)).fetchone()
+    stored_seq = proj["next_seq"] if proj is not None else 1
+    seq = max(max_existing + 1, stored_seq)
+
     while True:
         candidate = f"{prefix}-{seq}"
         if candidate not in reserved and (
@@ -1499,17 +1670,34 @@ def _next_free_in_band(
         seq += 1
 
 
-def _plan_reconcile(conn: sqlite3.Connection) -> list[dict]:
-    """Pair each live collision with a free in-band id to move the local side to."""
-    from bloon.config import get_machine_offset
+def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[CollisionRecord]:
+    """Pair each live collision with a free id to move the local side to.
 
-    offset = get_machine_offset()
-    collisions = _detect_id_collisions(conn)
+    With ``rescan``, collisions come from an authoritative remote pull-scan;
+    otherwise from the records resilient pulls have written.
+    """
+    collisions = _rescan_id_collisions(conn) if rescan else _detect_id_collisions(conn)
+
+    # N-way guard: if two different remote uuids both claim one local id, the
+    # plan would try to renumber that id twice. The first renumber commits and
+    # the second fails (the id is gone), leaving a partial reconcile. Refuse
+    # before any write; a deterministic N-way winner policy is separate work.
+    claims: dict[str, set[str]] = {}
+    for c in collisions:
+        claims.setdefault(c["id"], set()).add(c["incoming_uuid"])
+    ambiguous = sorted(cid for cid, uuids in claims.items() if len(uuids) > 1)
+    if ambiguous:
+        raise click.ClickException(
+            f"multiple remote tasks claim the same friendly id "
+            f"({', '.join(ambiguous)}); refusing partial reconcile. "
+            f"Resolve these N-way collisions manually."
+        )
+
     reserved: set[str] = {c["id"] for c in collisions}  # never reuse a contested id
-    plan: list[dict] = []
+    plan: list[CollisionRecord] = []
     for c in collisions:
         prefix = c["id"].rsplit("-", 1)[0]
-        new_id = _next_free_in_band(conn, prefix, offset, reserved)
+        new_id = _next_free_id(conn, prefix, reserved)
         reserved.add(new_id)
         plan.append({**c, "new_id": new_id})
     return plan
@@ -1528,7 +1716,23 @@ def _remove_id_collision_record(
     _set_cloud_state(conn, "id_collisions", json.dumps(items))
 
 
-def _backup_db_before_reconcile() -> "Path":
+def _remove_id_collision_records_for_uuid(conn: sqlite3.Connection, incoming_uuid: str) -> None:
+    """Invalidate every stored collision snapshot for a uuid, on any tombstone.
+
+    A collision record durably retains the remote payload for replay after the
+    cursor advances. If that uuid is later deleted remotely, its tombstone can
+    arrive while the task is absent locally; without this the pre-deletion
+    snapshot would linger and reconcile/replay could reinsert it, resurrecting a
+    task the fleet deleted. A tombstone therefore supersedes the snapshot
+    regardless of whether the task currently exists locally.
+    """
+    items = _load_id_collision_records(conn)
+    kept = [it for it in items if it.get("incoming_uuid") != incoming_uuid]
+    if len(kept) != len(items):
+        _set_cloud_state(conn, "id_collisions", json.dumps(kept))
+
+
+def _backup_db_before_reconcile() -> Path:
     """Snapshot the shared bloon DB before any reconcile write (governance gate).
 
     Uses the SQLite backup API so the copy is consistent even against a live
@@ -1550,7 +1754,12 @@ def _backup_db_before_reconcile() -> "Path":
 @click.option("--apply", "apply_changes", is_flag=True, help="Write changes (default: dry-run).")
 @click.option("--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply).")
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output.")
-def reconcile(apply_changes: bool, yes: bool, as_json: bool):
+@click.option(
+    "--rescan",
+    is_flag=True,
+    help="Scan the full remote corpus for collisions (authoritative; needs network).",
+)
+def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> None:
     """List and heal cross-machine display-id collisions.
 
     A display-id collision is one friendly id naming a different task on two
@@ -1560,14 +1769,23 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool):
     kept canonical and all references (parent_id, blocked_by, free-text) are
     rewritten atomically. Dry-run by default; --apply backs up the shared DB and
     prompts before writing.
+
+    By default collisions come from what resilient pulls have already recorded.
+    Use --rescan to pull the full remote corpus and find collisions that predate
+    that recording or have not been re-encountered since (read-only scan).
     """
     conn = get_db()
     _ensure_cloud_tables(conn)
 
-    plan = _plan_reconcile(conn)
+    plan = _plan_reconcile(conn, rescan=rescan)
+
+    # The full incoming_task payload is recovery data, not display data; keep it
+    # out of JSON/table output.
+    def _display(items: list[CollisionRecord]) -> list[dict]:
+        return [{k: v for k, v in it.items() if k != "incoming_task"} for it in items]
 
     if as_json and not apply_changes:
-        console.print(json.dumps({"collisions": plan, "applied": False}, indent=2))
+        console.print(json.dumps({"collisions": _display(plan), "applied": False}, indent=2))
         return
 
     if not plan:
@@ -1599,6 +1817,28 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool):
         )
         return
 
+    # Healing needs the incoming payload to re-insert the row once its id is
+    # freed. Legacy metadata-only records (recorded before the payload was
+    # persisted) cannot converge; require --rescan to rediscover them in full.
+    if any(not isinstance(item.get("incoming_task"), dict) for item in plan):
+        raise click.ClickException(
+            "one or more collisions lack the incoming payload needed to "
+            "converge; rerun with --rescan before --apply"
+        )
+
+    # Validate every payload before backup/mutation: a malformed payload (e.g. a
+    # legacy or corrupted record missing title/project) must fail closed here,
+    # never after renumber_task_atomic has already committed the local rename,
+    # which would leave a partial reconcile.
+    for item in plan:
+        try:
+            _validate_remote_task_payload(item["incoming_task"])
+        except ValueError as exc:
+            raise click.ClickException(
+                f"collision for {item['id']} has an uninsertable incoming "
+                f"payload ({exc}); refusing to reconcile it"
+            ) from exc
+
     if not yes:
         if as_json:
             error_console.print("[red]--apply with --json requires --yes (cannot prompt).[/red]")
@@ -1613,27 +1853,58 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool):
     if not as_json:
         console.print(f"[green]Backup written: {backup_path}[/green]")
 
+    # Block automatic push for the whole operation and LEAVE it blocked. The
+    # inserted incoming rows are the snapshots recorded when the collision was
+    # first seen; a row may have been edited remotely since (a newer version
+    # beyond the local cursor). Blocking push forces the operator through a pull
+    # first, which applies any newer remote version over the snapshot before
+    # anything is pushed, so reconcile can never push a stale row over a newer
+    # remote one (both are keyed by the same uuid on the server).
+    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+    conn.commit()
+
     from bloon.db import renumber_task_atomic
 
+    conn.execute("PRAGMA foreign_keys = ON")
     results = []
     for item in plan:
+        # 1. Move the local task off the contested id (frees the id, uuid kept).
         renumber_task_atomic(conn, item["id"], item["new_id"])
-        _remove_id_collision_record(conn, item["id"], item["incoming_uuid"])
+        # 2. Insert the incoming task under the now-free id so the fleet
+        #    converges immediately, instead of hoping a later pull replays a row
+        #    that is already behind the cursor.
+        inserted = _insert_remote_task(conn, item["incoming_task"], item["incoming_uuid"])
+        # 3. Advance next_seq past the id we just minted, so it is never reused.
+        prefix, seq = item["new_id"].rsplit("-", 1)
+        conn.execute(
+            "UPDATE projects SET next_seq = MAX(next_seq, ?) WHERE prefix = ?",
+            (int(seq) + 1, prefix),
+        )
+        # 4. Drop the record only once the incoming row is safely local.
+        if inserted:
+            _remove_id_collision_record(conn, item["id"], item["incoming_uuid"])
         conn.commit()
-        results.append({"old_id": item["id"], "new_id": item["new_id"]})
+        results.append(
+            {"old_id": item["id"], "new_id": item["new_id"], "incoming_inserted": inserted}
+        )
+
+    _resolve_pending_parent_links(conn)
+    conn.commit()
 
     if as_json:
         console.print(
             json.dumps(
-                {"collisions": plan, "applied": True, "backup": str(backup_path)},
+                {"applied": True, "backup": str(backup_path), "results": results},
                 indent=2,
             )
         )
     else:
         console.print(f"[green]Renumbered {len(results)} local task(s).[/green]")
         console.print(
-            "[dim]Run 'bloon cloud pull' to bring in the incoming rows, then "
-            "'bloon cloud push' to propagate the renumbers to the fleet.[/dim]"
+            "[yellow]Automatic push is blocked until you pull. Run, in order:[/yellow]\n"
+            "  bloon cloud pull   # applies any newer remote version over the "
+            "inserted snapshot\n"
+            "  bloon cloud push   # propagates the renumbers to the fleet"
         )
 
 
@@ -1682,27 +1953,16 @@ def status():
 
     conflict_count = conn.execute("SELECT COUNT(*) as cnt FROM cloud_conflicts").fetchone()["cnt"]
 
-    raw_collisions = _get_cloud_state(conn, "id_collisions")
-    try:
-        id_collisions = json.loads(raw_collisions) if raw_collisions else []
-        if not isinstance(id_collisions, list):
-            id_collisions = []
-    except (json.JSONDecodeError, TypeError):
-        id_collisions = []
+    # Count LIVE collisions (validated against current local state), not raw
+    # records: a resolved/stale record must not keep warning the operator while
+    # they are deciding whether reconciliation is complete.
+    id_collisions = _detect_id_collisions(conn)
 
     table = Table(title="Cloud Sync Status")
     table.add_column("Property", style="bold")
     table.add_column("Value")
 
-    from bloon.config import get_machine_offset
-
-    machine_offset = get_machine_offset()
     table.add_row("Server", config.get("server_url", "?"))
-    table.add_row(
-        "Machine Offset",
-        f"{machine_offset:,}"
-        + ("  [yellow](unset: shares band 0)[/yellow]" if machine_offset == 0 else ""),
-    )
     table.add_row("Sync Cursor", sync_cursor)
     table.add_row("Last Push", _format_relative_datetime(last_push, status_now))
     table.add_row("Last Pull", _format_relative_datetime(last_pull, status_now))

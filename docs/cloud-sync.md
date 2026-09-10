@@ -44,38 +44,19 @@ The canonical sync key is `tasks.uuid`. The friendly id `{prefix}-{seq}` (for
 example `pd-142`) is a display label, so Valt matches rows across machines by
 UUID and never by that label.
 
-Each machine mints its friendly ids from its own disjoint band
-`[offset, offset + 1_000_000)`. Because the bands do not overlap, two machines
-cannot allocate the same `{prefix}-{seq}` for different tasks. The offset lives
-in the local, un-synced config at `~/.config/bloon/config.yaml` under
-`sync.machine_offset`, so it stays per-machine and never travels with the shared
-database.
-
-Assign offsets by role, not by hostname:
-
-| Machine role | Offset |
-|---|---|
-| Origin machine | `0` |
-| Second machine | `1,000,000` |
-| Third machine | `2,000,000` |
-
-Set the offset either way:
-
-```bash
-bloon cloud set-offset 1000000
-bloon cloud setup --machine-offset 1000000
-```
-
-`bloon cloud status` shows the current offset and warns when it is still `0` on a
-machine that participates in a fleet, since `0` is only safe for the origin
-machine.
+Friendly ids are still minted from a local counter (`{prefix}-{seq}`), so two
+machines that create tasks while disconnected can mint the same `{prefix}-{seq}`
+for different tasks. A collision-proof, zero-config allocation scheme (canonical
+UUID plus a hash-derived placeholder display id, no central coordinator and no
+per-machine configuration) is tracked separately and is the going-forward fix.
+Until it lands, bloon makes such collisions non-fatal and repairable rather than
+preventing them at mint time.
 
 A display-id collision is one friendly id naming two different tasks (two
-different UUIDs). It comes from two machines minting the same `{prefix}-{seq}`
-before offsets were in place. An automatic pull that meets an incoming friendly
-id already naming a different local task skips that row, records the collision,
-and continues, so one collision no longer wedges automatic push. Recorded
-collisions appear in `bloon cloud status` under "Display-ID Collisions".
+different UUIDs). An automatic pull that meets an incoming friendly id already
+naming a different local task skips that row, records the collision, and
+continues, so one collision no longer wedges automatic push. Recorded collisions
+appear in `bloon cloud status` under "Display-ID Collisions".
 
 Heal existing collisions with `bloon cloud reconcile`, which renumbers one side
 to a free id while the UUID stays canonical. See

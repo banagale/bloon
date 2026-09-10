@@ -20,40 +20,22 @@ when their UUIDs match, regardless of what friendly id each machine shows.
 
 A display-id collision is one friendly id naming two different tasks (two
 different UUIDs). It happens when two machines mint the same `{prefix}-{seq}`
-independently before the friendly-id offsets described below are in place. Both
-machines start from the same local counter, both allocate `pd-142` for unrelated
-work, then sync brings the second row down and the label `pd-142` now points at
-two distinct UUIDs.
+independently. Both start from the same local counter, both allocate `pd-142` for
+unrelated work, then sync brings the second row down and the label `pd-142` now
+points at two distinct UUIDs.
 
 The UUIDs stay distinct and correct through all of this. Only the human-readable
 label is ambiguous.
 
-## How per-machine offsets prevent new collisions
+## Preventing new collisions
 
-Each machine mints friendly ids from its own disjoint band
-`[offset, offset + 1_000_000)`. Because the bands do not overlap, two machines
-can never allocate the same `{prefix}-{seq}` for different work. The offset is a
-per-machine value stored in the local, un-synced config at
-`~/.config/bloon/config.yaml` under `sync.machine_offset`.
-
-Assign offsets by role, not by hostname:
-
-| Machine role | Offset |
-|---|---|
-| Origin machine | `0` |
-| Second machine | `1,000,000` |
-| Third machine | `2,000,000` |
-
-Set the offset with either command:
-
-```bash
-bloon cloud set-offset 1000000
-bloon cloud setup --machine-offset 1000000
-```
-
-`bloon cloud status` shows the current offset and warns when it is still `0` on a
-machine that participates in a fleet, because `0` is only safe for the origin
-machine.
+Friendly ids are still minted from a local counter, so disconnected machines can
+still mint the same `{prefix}-{seq}`. The going-forward, collision-proof scheme
+is a canonical UUID plus a hash-derived placeholder display id, chosen so it is
+zero-config (no central coordinator, no per-machine setup, and no ballooning
+id length) and safe for wide adoption. That allocation change is tracked
+separately; the rest of this document is how bloon keeps a collision from
+breaking sync and how it heals the ones that occur.
 
 ## How a running client survives a collision
 
