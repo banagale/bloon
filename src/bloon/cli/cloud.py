@@ -931,17 +931,7 @@ def cloud():
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
 @click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
-@click.option(
-    "--machine-offset",
-    type=int,
-    default=None,
-    help=(
-        "This machine's friendly-ID allocation offset (fleet convention: "
-        "device-a=0, device-b=1000000, device-c=2000000). Persisted to the local config. "
-        "Omit to leave the existing offset unchanged."
-    ),
-)
-def setup(server_url: str, api_key: str, machine_offset: int | None) -> None:
+def setup(server_url: str, api_key: str) -> None:
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
 
@@ -962,60 +952,6 @@ def setup(server_url: str, api_key: str, machine_offset: int | None) -> None:
 
     _save_cloud_config({"server_url": server_url, "api_key": api_key})
     console.print(f"[green]Cloud config saved to {CLOUD_CONFIG_PATH}[/green]")
-
-    if machine_offset is not None:
-        from bloon.config import set_machine_offset
-
-        try:
-            path = set_machine_offset(machine_offset)
-        except ValueError as exc:
-            error_console.print(f"[red]{exc}[/red]")
-            raise SystemExit(1)
-        console.print(f"[green]Machine offset set to {machine_offset:,} ({path})[/green]")
-    else:
-        from bloon.config import get_machine_offset
-
-        if get_machine_offset() == 0:
-            console.print(
-                "[yellow]No machine offset set (this machine shares friendly-ID "
-                "band 0). On a multi-machine fleet, set a distinct offset with "
-                "'bloon cloud set-offset' to prevent cross-machine id "
-                "collisions.[/yellow]"
-            )
-
-
-@cloud.command("set-offset")
-@click.argument("offset", type=int)
-def set_offset(offset: int) -> None:
-    """Set this machine's friendly-ID allocation offset.
-
-    Each machine in a Valt-synced fleet mints task ids from its own disjoint
-    band [offset, offset + 1_000_000). Fleet convention: device-a=0,
-    device-b=1000000, device-c=2000000. The offset is stored in this machine's local
-    (un-synced) config and takes effect for the next task created.
-    """
-    from bloon.config import get_machine_offset, set_machine_offset
-
-    try:
-        path = set_machine_offset(offset)
-    except ValueError as exc:
-        error_console.print(f"[red]{exc}[/red]")
-        raise SystemExit(1)
-
-    console.print(f"[green]Machine offset set to {offset:,}[/green]")
-    console.print(f"[dim]Written to {path}[/dim]")
-    if offset == 0:
-        console.print(
-            "[yellow]Offset 0 is the origin band. Ensure no other machine also "
-            "uses 0, or their new ids will collide.[/yellow]"
-        )
-    # Confirm the value round-trips through the resolver the allocator uses.
-    resolved = get_machine_offset()
-    if resolved != offset:
-        error_console.print(
-            f"[yellow]Warning: resolved offset is {resolved:,}, not {offset:,}. "
-            f"A BLOON_MACHINE_OFFSET env var may be overriding the config.[/yellow]"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -1721,58 +1657,46 @@ def _rescan_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
     return found
 
 
-def _next_free_in_band(
-    conn: sqlite3.Connection, prefix: str, offset: int, reserved: set[str]
+def _next_free_id(
+    conn: sqlite3.Connection, prefix: str, reserved: set[str]
 ) -> str:
-    """Lowest free ``{prefix}-{seq}`` in this machine's band, skipping reserved.
+    """Lowest free ``{prefix}-{seq}`` for the project, skipping reserved ids.
 
-    ``reserved`` holds ids already planned this run plus every incoming
-    contested id, so a renumber never lands on an id another collision is about
-    to claim.
+    ``reserved`` holds ids already planned this run plus every incoming contested
+    id, so a renumber never lands on an id another collision is about to claim.
+    Starts from max(highest existing numeric id, the project's next_seq) + 1, so
+    a renumber never reuses the id of a deleted task.
     """
-    from bloon.db import _MACHINE_BAND
-
-    band_hi = offset + _MACHINE_BAND
     digit_start = len(prefix) + 2
     seq_expr = f"CAST(SUBSTR(id, {digit_start}) AS INTEGER)"
     row = conn.execute(
         f"SELECT MAX({seq_expr}) FROM tasks "
-        f"WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*' "
-        f"AND {seq_expr} >= ? AND {seq_expr} < ?",
-        (f"{prefix}-%", digit_start, offset, band_hi),
+        f"WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
+        (f"{prefix}-%", digit_start),
     ).fetchone()
-    base = row[0] if row[0] is not None else offset
+    max_existing = row[0] or 0
 
-    # Honour the project's reserved counter so a renumber never reuses the id of
-    # a deleted task (the same no-reuse guarantee normal allocation gives).
     proj = conn.execute(
         "SELECT next_seq FROM projects WHERE prefix = ?", (prefix,)
     ).fetchone()
-    stored_seq = proj["next_seq"] if proj is not None else offset + 1
-    seq = max(base + 1, stored_seq if offset <= stored_seq < band_hi else offset + 1)
+    stored_seq = proj["next_seq"] if proj is not None else 1
+    seq = max(max_existing + 1, stored_seq)
 
-    while seq < band_hi:
+    while True:
         candidate = f"{prefix}-{seq}"
         if candidate not in reserved and (
             conn.execute("SELECT 1 FROM tasks WHERE id = ?", (candidate,)).fetchone() is None
         ):
             return candidate
         seq += 1
-    raise click.ClickException(
-        f"friendly-ID band [{offset}, {band_hi}) is exhausted for prefix "
-        f"{prefix!r}; cannot allocate a reconcile replacement id"
-    )
 
 
 def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[CollisionRecord]:
-    """Pair each live collision with a free in-band id to move the local side to.
+    """Pair each live collision with a free id to move the local side to.
 
     With ``rescan``, collisions come from an authoritative remote pull-scan;
     otherwise from the records resilient pulls have written.
     """
-    from bloon.config import get_machine_offset
-
-    offset = get_machine_offset()
     collisions = _rescan_id_collisions(conn) if rescan else _detect_id_collisions(conn)
 
     # N-way guard: if two different remote uuids both claim one local id, the
@@ -1794,7 +1718,7 @@ def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[Coll
     plan: list[CollisionRecord] = []
     for c in collisions:
         prefix = c["id"].rsplit("-", 1)[0]
-        new_id = _next_free_in_band(conn, prefix, offset, reserved)
+        new_id = _next_free_id(conn, prefix, reserved)
         reserved.add(new_id)
         plan.append({**c, "new_id": new_id})
     return plan
@@ -2065,15 +1989,7 @@ def status():
     table.add_column("Property", style="bold")
     table.add_column("Value")
 
-    from bloon.config import get_machine_offset
-
-    machine_offset = get_machine_offset()
     table.add_row("Server", config.get("server_url", "?"))
-    table.add_row(
-        "Machine Offset",
-        f"{machine_offset:,}"
-        + ("  [yellow](unset: shares band 0)[/yellow]" if machine_offset == 0 else ""),
-    )
     table.add_row("Sync Cursor", sync_cursor)
     table.add_row("Last Push", _format_relative_datetime(last_push, status_now))
     table.add_row("Last Pull", _format_relative_datetime(last_pull, status_now))

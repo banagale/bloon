@@ -134,7 +134,7 @@ def test_reconcile_dry_run_lists_but_writes_nothing() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         local_uuid = _seed_collision_db(db_path)
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         result = CliRunner().invoke(main, ["cloud", "reconcile", "--json"], env=env)
 
@@ -161,7 +161,7 @@ def test_reconcile_apply_renumbers_backs_up_and_clears_record() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         local_uuid = _seed_collision_db(db_path)
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         result = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--yes"], env=env
@@ -199,7 +199,7 @@ def test_reconcile_apply_json_requires_yes() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         _seed_collision_db(db_path)
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         result = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--json"], env=env
@@ -220,7 +220,7 @@ def test_reconcile_reports_nothing_when_clean() -> None:
             create_project(conn, "test", "te")
             create_task(conn, "te-1", "Only task", "test")
             conn.commit()
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         result = CliRunner().invoke(main, ["cloud", "reconcile"], env=env)
 
@@ -280,7 +280,7 @@ def test_reconcile_rescan_finds_unrecorded_collision(monkeypatch) -> None:
             )
         ]
         monkeypatch.setattr(cloud, "_get_valt_client", lambda: _FakeClient(remote))
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         # Record-based (default) sees nothing; rescan finds it.
         default_run = CliRunner().invoke(main, ["cloud", "reconcile"], env=env)
@@ -335,7 +335,7 @@ def test_reconcile_refuses_n_way_collision_before_any_write() -> None:
             )
             conn.commit()
 
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
         result = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--yes"], env=env
         )
@@ -457,7 +457,7 @@ def test_reconcile_refuses_malformed_payload_before_write() -> None:
             )
             conn.commit()
 
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
         result = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--yes"], env=env
         )
@@ -474,7 +474,7 @@ def test_manual_push_is_blocked_after_reconcile_until_pull() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         _seed_collision_db(db_path)
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         applied = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--yes"], env=env
@@ -537,7 +537,7 @@ def test_detect_skips_collision_already_converged() -> None:
             conn.commit()
             assert cloud._detect_id_collisions(conn) == []
 
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
         result = CliRunner().invoke(main, ["cloud", "reconcile", "--apply", "--yes"], env=env)
         assert result.exit_code == 0, result.output
         with closing(get_connection(db_path)) as conn:
@@ -622,7 +622,7 @@ def test_reconcile_refuses_malformed_optional_field_before_write() -> None:
                 ),
             )
             conn.commit()
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
         result = CliRunner().invoke(
             main, ["cloud", "reconcile", "--apply", "--yes"], env=env
         )
@@ -699,7 +699,7 @@ def test_rescan_skips_collision_already_converged(monkeypatch) -> None:
             )
         ]
         monkeypatch.setattr(cloud, "_get_valt_client", lambda: _FakeClient(remote))
-        env = {"BLOON_DB_PATH": str(db_path), "BLOON_MACHINE_OFFSET": "0"}
+        env = {"BLOON_DB_PATH": str(db_path)}
 
         listing = CliRunner().invoke(
             main, ["cloud", "reconcile", "--rescan", "--json"], env=env

@@ -531,9 +531,12 @@ prevents same-machine parallel `bloon add`, `decompose --execute`, shadow, sync,
 and bootstrap flows from racing on the same `{prefix}-{seq}` value. Explicit-ID
 inserts still exist for migrations, imports, tests, and repair flows.
 
-Across machines, each client mints from its own disjoint offset band so two
-machines never allocate the same `{prefix}-{seq}` (see docs/cloud-sync.md). The
-canonical identity is `tasks.uuid`; the friendly id is a display label.
+Across machines the canonical identity is `tasks.uuid`; the friendly id is a
+display label, so sync matches rows by UUID. Disconnected machines can still mint
+the same `{prefix}-{seq}` for different tasks; a zero-config collision-proof
+scheme (UUID plus a hash-derived placeholder display id) is the going-forward
+fix, and until it lands such collisions are non-fatal and healed by
+`bloon cloud reconcile` (see docs/cloud-sync.md and docs/conflict-reconciliation.md).
 
 ```bash
 # Basic
@@ -1017,16 +1020,18 @@ bloon ready -p contextify
 
 Multi-machine sync is provided by Valt, a server that gives every task row a
 canonical UUID and synchronizes at command boundaries. The database stays local;
-it is not placed in a Dropbox or other file-sync folder. Each machine mints
-friendly ids from a disjoint per-machine offset band so the same `{prefix}-{seq}`
-is never allocated to two different tasks, and `bloon cloud reconcile` heals any
-display-id collisions that predate the offsets.
+it is not placed in a Dropbox or other file-sync folder. The friendly id
+`{prefix}-{seq}` is a display label; sync matches rows by UUID. Disconnected
+machines can still mint the same `{prefix}-{seq}` for different tasks, so bloon
+makes such collisions non-fatal (an automatic pull skips and records them rather
+than wedging) and `bloon cloud reconcile` heals them. A zero-config
+collision-proof allocation scheme (UUID plus a hash-derived placeholder display
+id) is the going-forward fix.
 
-See [Valt cloud sync](cloud-sync.md) for setup, offset configuration, and
-offline behavior, and [Reconciliation](conflict-reconciliation.md) for healing
-display-id collisions. The historical Dropbox single-file sync path (single
-writer, conflict-copy reconciliation) is documented under "Historical" in the
-reconciliation doc.
+See [Valt cloud sync](cloud-sync.md) for setup and offline behavior, and
+[Reconciliation](conflict-reconciliation.md) for healing display-id collisions.
+The historical Dropbox single-file sync path (single writer, conflict-copy
+reconciliation) is documented under "Historical" in the reconciliation doc.
 
 ### Project Path Management
 
