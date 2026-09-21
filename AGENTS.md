@@ -285,7 +285,7 @@ uv run bloon --help           # Run via uv
 uv run pytest                 # Run tests
 
 # Installation (for local use)
-uv tool install -e .          # Install as CLI tool
+uv tool install -e .          # Install as CLI tool without cloud sync
 ```
 
 ## Worktree Sync Discipline
@@ -302,7 +302,7 @@ The propagation chain is:
 1. Commit in worktree (e.g., wb1)
 2. `/wt-sync` pushes to origin/main and syncs all worktrees
 3. Primary main pulls from origin/main
-4. Post-merge hook fires, runs `uv tool install -e . --force`
+4. Post-merge hook fires, reinstalls Bloon, and preserves the installed local Valt source
 5. All projects see updated `bloon` commands
 
 Do NOT run `uv tool install -e .` from a worktree. That would re-point the global binary at the worktree instead of main.
@@ -312,7 +312,7 @@ Do NOT run `uv tool install -e .` from a worktree. That would re-point the globa
 The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 - **pre-push**: Runs syntax and lint checks before pushing to main
-- **post-merge**: Reinstalls bloon via `uv tool install -e . --force` (only on primary main branch, not worktree branches)
+- **post-merge**: Reinstalls Bloon and preserves the local Valt SDK source (only on primary main branch, not worktree branches)
 
 ## Architecture
 
@@ -333,7 +333,7 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 Set it up once per machine:
 
 ```bash
-uv tool install -e ".[cloud]" --force   # add the cloud dependency
+uv tool install -e . --with-editable ../valt --python 3.13 --force
 bloon cloud setup                        # configure server URL and API key
 bloon cloud pull                         # explicit initial reconciliation
 bloon cloud status                       # confirm auto-sync is enabled

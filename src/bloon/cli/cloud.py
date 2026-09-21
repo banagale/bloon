@@ -1,7 +1,4 @@
-"""Bloon cloud sync commands using the Valt SDK.
-
-Requires the 'cloud' extra: pip install bloon[cloud]
-"""
+"""Bloon cloud sync commands using the separately installed Valt SDK."""
 
 import hashlib
 import importlib.util
@@ -42,7 +39,8 @@ def _require_valt(symbol: str = "Valt"):
     except ImportError:
         raise SystemExit(
             "The 'valt' package is required for cloud commands.\n"
-            "Install it with: uv pip install bloon[cloud]"
+            "Install Bloon with the local SDK: uv tool install -e /path/to/bloon "
+            "--with-editable /path/to/valt --python 3.13 --force"
         )
 
 

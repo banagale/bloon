@@ -15,10 +15,9 @@ from bloon import __version__
 def _warn_if_cloud_degraded() -> None:
     """Warn loudly if cloud is configured but the valt package is missing.
 
-    Catches the silent-degradation case where the post-merge hook (or a
-    manual `uv tool install -e .`) reinstalls bloon without the [cloud]
-    extra, leaving cloud config in place but no sync binary. Without this
-    warning, writes accumulate locally and never reach the server.
+    Catches the silent-degradation case where a manual tool reinstall omits
+    the local Valt SDK, leaving cloud config in place but no sync client.
+    Without this warning, writes accumulate locally and never reach the server.
 
     Suppressed when BLOON_SUPPRESS_CLOUD_WARN=1 or during --help/--version.
     """
@@ -35,7 +34,8 @@ def _warn_if_cloud_degraded() -> None:
             f"{cloud_config} but the 'valt' package is not installed. "
             "Writes are going to the local DB only and are NOT syncing "
             "to your server. Reinstall with:\n"
-            '  uv tool install -e ".[cloud]" --force\n'
+            "  uv tool install -e /path/to/bloon --with-editable "
+            "/path/to/valt --python 3.13 --force\n"
             "Suppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
             fg="red",
             err=True,

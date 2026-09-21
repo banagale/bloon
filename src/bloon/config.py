@@ -169,7 +169,7 @@ defaults:
 # Database location
 database:
   path: ~/.local/share/bloon/bloon.db
-  # Multi-machine sync uses Valt (bloon[cloud]), not a shared DB file.
+  # Multi-machine sync uses the separately installed Valt SDK, not a shared DB file.
   # Keep this path local per machine; see docs/cloud-sync.md.
 """
 
