@@ -12,8 +12,22 @@
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 [[ "$BRANCH" != "main" ]] && exit 0
 
+UV_BIN=$(command -v uv 2>/dev/null || true)
+if [[ -z "$UV_BIN" ]]; then
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+        if [[ -x "$candidate" ]]; then
+            UV_BIN="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -z "$UV_BIN" ]]; then
+    echo "Warning: uv was not found; bloon CLI tool was not reinstalled."
+    exit 0
+fi
+
 REPO_ROOT=$(git rev-parse --show-toplevel)
-TOOL_ROOT=$(uv tool dir 2>/dev/null || printf '%s' "$HOME/.local/share/uv/tools")
+TOOL_ROOT=$("$UV_BIN" tool dir 2>/dev/null || printf '%s' "$HOME/.local/share/uv/tools")
 TOOL_LIB="$TOOL_ROOT/bloon/lib"
 CLOUD_CONFIG="$HOME/.config/bloon/cloud.json"
 VALT_SOURCE="${BLOON_VALT_PATH:-}"
@@ -94,7 +108,7 @@ if [[ -n "$VALT_SOURCE" ]]; then
 fi
 
 echo "Reinstalling bloon CLI tool ($INSTALL_LABEL, python: $PYTHON_VERSION)..."
-if uv tool install "${INSTALL_ARGS[@]}" 2>&1; then
+if "$UV_BIN" tool install "${INSTALL_ARGS[@]}" 2>&1; then
     echo "bloon CLI tool updated."
 else
     echo "Warning: bloon CLI tool reinstall failed (non-fatal)."

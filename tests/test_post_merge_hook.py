@@ -9,7 +9,11 @@ HOOK = Path(__file__).parents[1] / ".githooks" / "post-merge"
 
 
 def _run_hook(
-    tmp_path: Path, *, valt_source: Path | None = None, cloud: bool = False
+    tmp_path: Path,
+    *,
+    valt_source: Path | None = None,
+    cloud: bool = False,
+    uv_on_path: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -27,7 +31,8 @@ def _run_hook(
         'elif [[ "$*" == "rev-parse --show-toplevel" ]]; then echo "$FAKE_REPO"; '
         "else exit 2; fi\n"
     )
-    uv_script = fake_bin / "uv"
+    uv_script = fake_bin / "uv" if uv_on_path else home / ".local" / "bin" / "uv"
+    uv_script.parent.mkdir(parents=True, exist_ok=True)
     uv_script.write_text(
         "#!/bin/bash\n"
         'if [[ "$*" == "tool dir" ]]; then echo "$FAKE_TOOL_ROOT"; exit 0; fi\n'
@@ -143,3 +148,13 @@ def test_post_merge_repairs_stale_installed_source_from_sibling(tmp_path):
     _, args = _run_hook(tmp_path)
 
     assert args[-2:] == ["--with-editable", str(sibling_source)]
+
+
+def test_post_merge_finds_uv_outside_non_login_path(tmp_path):
+    valt_source = tmp_path / "valt"
+    valt_source.mkdir()
+    (valt_source / "pyproject.toml").write_text('[project]\nname = "valt"\n')
+
+    _, args = _run_hook(tmp_path, valt_source=valt_source, uv_on_path=False)
+
+    assert args[-2:] == ["--with-editable", str(valt_source)]
