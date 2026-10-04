@@ -156,6 +156,9 @@ bloon view <target> --link           # Print [bl-152](...) to paste into a reply
 bloon serve                          # Foreground live server (Ctrl-C to stop), loopback only
 ```
 
+Focus is stored in the local database under the physical worktree root. Session start reads
+that row; frequently run shell hooks read a derived cache under the user's state directory.
+
 **Targets** for `read`/`view` accept more than an ID, because the common request is spoken
 rather than typed ("open the one we just made", "open its umbrella"):
 

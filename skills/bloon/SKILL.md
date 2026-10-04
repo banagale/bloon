@@ -14,7 +14,7 @@ Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a 
 The `/start` skill runs a decision tree at session start that automatically selects a task:
 
 1. **Queue** (authoritative): If a work queue is set (`bloon queue list`), the next unblocked item is selected
-2. **Focus** (fallback): If no queue, the currently focused task (from `bloon focus`; mirrored in `.claude/current-task`) is validated and resumed
+2. **Focus** (fallback): If no queue, the currently focused task from `bloon status --json` is validated and resumed
 3. **Suggest** (discovery): If no queue and no focus, `bloon suggest` presents ranked candidates for the user to pick
 
 The selected task gets full context loaded (`bloon context --json`) and its `done_when` criteria are turned into TaskCreate items automatically.
@@ -324,7 +324,7 @@ bloon focus bl-75
 **Check current focus:**
 ```bash
 bloon focus          # Show current task
-cat .claude/current-task  # Raw task ID
+bloon status --json | jq -r '.current_focus // empty'  # Focused task ID
 ```
 
 **Clear focus:**

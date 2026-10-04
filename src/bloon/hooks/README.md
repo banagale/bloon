@@ -36,7 +36,7 @@ Sessions are tracked automatically.
 │       │                                                         │
 │       ▼                                                         │
 │  bloon-session-start.sh                                         │
-│    - Reads .claude/current-task                                 │
+│    - Reads worktree focus from bloon's local database           │
 │    - Creates session record in bloon                            │
 │    - Links session to task if focused                           │
 │       │                                                         │
@@ -89,7 +89,7 @@ Also updates session metrics in bloon database.
 Runs at session start (startup and resume events).
 
 - Reads `session_id` and `transcript_path` from JSON stdin
-- Checks `.claude/current-task` for focused task
+- Checks the local database for the worktree's focused task
 - Creates session record via `bloon session start`
 - Returns additional context for Claude
 
@@ -152,5 +152,5 @@ Put hooks in `.claude/settings.local.json` for per-project settings that aren't 
 ### Session not linked to task
 
 1. Ensure `bloon focus <task-id>` was run
-2. Check `.claude/current-task` file exists
+2. Check `bloon status --json` for `current_focus`
 3. Verify task exists: `bloon show <task-id>`

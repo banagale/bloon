@@ -37,10 +37,10 @@ If not installed:
 
 If a task ID was provided as argument (e.g., `/bloon-resume bl-216`), use that.
 
-Otherwise, read from `.claude/current-task`:
+Otherwise, read the current worktree's database focus:
 
 ```bash
-TASK_ID=$(cat .claude/current-task 2>/dev/null)
+TASK_ID=$(bloon status --json 2>/dev/null | jq -r '.current_focus // empty')
 if [ -z "$TASK_ID" ]; then
     echo "NO_TASK"
 fi
@@ -185,7 +185,7 @@ Mark the first incomplete task as `in_progress` in your task tracking.
 | Scenario | Response |
 |----------|----------|
 | Bloon not installed | "Bloon CLI not found. Install: `uv pip install bloon`" |
-| No task ID and no current-task file | "No task to resume. Specify: `/bloon-resume bl-XXX` or set focus with `bloon focus bl-XXX`" |
+| No task ID and no focus | "No task to resume. Specify: `/bloon-resume bl-XXX` or set focus with `bloon focus bl-XXX`" |
 | Task not found | "Task {ID} not found. Check ID with `bloon search`" |
 | `bloon context` fails | Fall back to `bloon show --json`, note degraded context |
 | Task already done | "Task {ID} is already completed. Use `bloon ready -p PROJECT` to find next task." |
@@ -196,7 +196,7 @@ Mark the first incomplete task as `in_progress` in your task tracking.
 User: /bloon-resume bl-216
 
 AI: [runs bloon context bl-216 --json]
-    [parses done_when: "1) skill exists and loads via bloon context; 2) creates TaskCreate items; 3) /start checks current-task"]
+    [parses done_when: "1) skill exists and loads via bloon context; 2) creates TaskCreate items; 3) /start checks focus"]
     [runs bloon focus bl-216]
 
     ## Resuming: Create /bloon-resume skill (bl-216)
@@ -222,7 +222,7 @@ AI: [runs bloon context bl-216 --json]
 
     [TaskCreate: "Create SKILL.md that loads task via bloon context --json" - in_progress]
     [TaskCreate: "Implement automatic TaskCreate from done_when items" - pending]
-    [TaskCreate: "Add .claude/current-task check to /start skill" - pending]
+    [TaskCreate: "Add database focus check to /start skill" - pending]
 ```
 
 ## Key Design Decisions

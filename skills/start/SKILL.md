@@ -107,7 +107,7 @@ This approach lets the AI adapt to any AGENTS.md format (prose, tables, minimal,
 
 After registration completes and data is re-gathered, the decision tree (Step 1.5b) will detect zero tasks via the "Zero Tasks: Bootstrap Offer" gate and handle AGENTS.md section addition and bootstrap automatically. No separate logic needed here.
 
-**IMPORTANT: All paths below are relative to REPO_ROOT.** Use `$REPO_ROOT/.claude/current-task`, not `.claude/current-task`. This prevents breakage when invoked from a subdirectory.
+**IMPORTANT: Gather focus from `REPO_ROOT` so a subdirectory or nested repository resolves to the same worktree root.**
 
 **Gather all data in parallel (single call):**
 
@@ -189,9 +189,9 @@ If `queue` is a non-empty array:
 
 **Focus: Resume current task (no queue or queue fully blocked)**
 
-If `focus.task_id` is set (from `$REPO_ROOT/.claude/current-task`) and `focus.task_json` is valid:
+If `focus.task_id` is set (from the local database) and `focus.task_json` is valid:
 
-**Note on focus source of truth:** `bloon focus` writes `$REPO_ROOT/.claude/current-task`. The file is a cache of bloon's focus state. If they diverge, trust the file (it's what the AI sees at session start). Setting focus via `bloon focus` in Step 1.5c will reconcile them.
+**Note on focus source of truth:** `bloon focus` writes the local database row for the worktree root. `bloon status --json` reads that row; shell hooks use a derived cache that session start refreshes.
 
 1. Parse `focus.task_json` for `status`, `blocked_by`, `updated_at`
 2. **Pre-flight checks:**

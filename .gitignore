@@ -47,7 +47,6 @@ htmlcov/
 
 # Session tracking (local, not committed)
 current.md
-.claude/current-task
 .claude/worktrees/
 progress.md
 settings.local.json

@@ -29,7 +29,7 @@ command -v bloon || echo "BLOON_NOT_INSTALLED"
 
 ```bash
 # Get project from argument or current focus
-PROJECT="${1:-$(bloon show $(cat .claude/current-task 2>/dev/null) --json 2>/dev/null | jq -r '.project')}"
+PROJECT="${1:-$(bloon status --json 2>/dev/null | jq -r '.focus_task.project // empty')}"
 
 # Get all open tasks for project
 bloon list -p "$PROJECT" --json 2>/dev/null

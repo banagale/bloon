@@ -1599,7 +1599,7 @@ Work alignment helps AI agents and users stay focused on declared tasks across s
 
 **Session**: A Claude Code conversation, identified by `session_id`. Sessions have start/end times, link to tasks, and track metrics like context usage and cost.
 
-**Focus**: The current task being worked on, stored in `.claude/current-task`. Set by `bloon focus`, cleared by `bloon unfocus` or when the task is completed.
+**Focus**: The current task being worked on, stored per worktree root in the local database. Set by `bloon focus`, cleared by `bloon unfocus` or when the task is completed.
 
 **Checkpoint**: Progress markers logged during a session (e.g., git commits, state changes). Used for crash recovery since sessions may end abruptly on context exhaustion.
 
@@ -1629,12 +1629,10 @@ CREATE INDEX idx_sessions_started ON sessions(started_at);
 
 | File | Location | Purpose |
 |------|----------|---------|
-| `.claude/current-task` | Per-project | Contains focused task ID (e.g., `bl-75`) |
+| Local `focus` table | Per-worktree | Contains the focused task ID |
+| User state focus cache | Per-worktree | Derived task ID and sanitized title for shell hooks |
 
-The focus file is:
-- Written by `bloon focus <task>`
-- Cleared by `bloon unfocus` or `bloon done <task>` (if task was focused)
-- Read by hooks for session linking and status line display
+The focus row is set by `bloon focus <task>` and cleared by `bloon unfocus` or completion. Session start reads the database; hot-path hooks read the derived cache under the user's state directory.
 
 ### Work Queue
 
@@ -1742,7 +1740,7 @@ bloon queue next
 
 ```bash
 # Focus management
-bloon focus <task>              # Set current task, writes .claude/current-task
+bloon focus <task>              # Set current worktree's local database focus
 bloon unfocus                   # Clear current task focus
 
 # Session tracking
