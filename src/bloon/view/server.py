@@ -540,10 +540,10 @@ class ViewRequestHandler(BaseHTTPRequestHandler):
         self._send_html(HTTPStatus.OK, html)
 
     def _focus_row(self, conn) -> IndexRow | None:
-        from bloon.cli.common import get_current_task
+        from bloon.cli.common import focused_task_id
 
         try:
-            focus_id = get_current_task()
+            focus_id = focused_task_id(conn)
         except Exception:  # pragma: no cover - focus state is advisory
             return None
         if not focus_id:

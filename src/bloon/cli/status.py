@@ -7,6 +7,7 @@
 """
 
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,19 +17,22 @@ import yaml
 from bloon.cli.common import (
     console,
     error_console,
+    focus_root,
+    focused_task_id,
     format_duration,
-    get_current_task,
     get_db,
 )
 from bloon.cli.main import main
 from bloon.config import get_project_from_cwd
 from bloon.db import (
     get_activity,
+    get_focus,
     get_interrupted_sessions,
     get_recent_activity,
     get_subtask_progress,
     get_task,
     get_total_session_time,
+    list_focus,
     list_projects,
     list_tasks,
     queue_list,
@@ -105,7 +109,7 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
     }
 
     # Current focus
-    focus_id = get_current_task()
+    focus_id = focused_task_id(conn)
     if focus_id:
         data["current_focus"] = focus_id
         focus_task = get_task(conn, focus_id)
@@ -474,18 +478,14 @@ def _get_project_config() -> tuple[dict | None, str | None]:
     return config, None
 
 
-def _get_worktree_focus(worktree_path: str) -> str | None:
-    """Get focused task from a worktree's .claude/current-task file."""
-    # Expand ~ in path
+def _get_worktree_focus(worktree_path: str, conn: sqlite3.Connection | None = None) -> str | None:
+    """Get a configured worktree's focus from the local database."""
     path = Path(worktree_path).expanduser()
-    task_file = path / ".claude" / "current-task"
-    if task_file.exists():
-        try:
-            content = task_file.read_text().strip()
-            return content if content else None
-        except OSError:
-            return None
-    return None
+    if not path.is_dir():
+        return None
+    db = conn if conn is not None else get_db()
+    row = get_focus(db, focus_root(path))
+    return row["task_id"] if row else None
 
 
 def get_tasks_focused_elsewhere() -> set[str]:
@@ -494,27 +494,15 @@ def get_tasks_focused_elsewhere() -> set[str]:
     Returns set of task IDs that are focused in other worktrees,
     useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
     """
-    config, _err = _get_project_config()
-    if not config:
-        return set()
-
-    current_path = Path.cwd().resolve()
-    wt_list = config.get("worktrees", [])
-    focused_elsewhere = set()
-
-    for wt in wt_list:
-        wt_path = Path(wt.get("path", "")).expanduser().resolve()
-        # Skip current worktree
-        if wt_path == current_path:
-            continue
-        focus = _get_worktree_focus(wt.get("path", ""))
-        if focus:
-            focused_elsewhere.add(focus)
-
-    return focused_elsewhere
+    current_root = focus_root()
+    return {
+        row["task_id"]
+        for row in list_focus(get_db(), get_project_from_cwd())
+        if row["worktree_root"] != str(current_root) and Path(row["worktree_root"]).is_dir()
+    }
 
 
-def get_worktree_focus_info(conn) -> dict[str, dict]:
+def get_worktree_focus_info(conn: sqlite3.Connection) -> dict[str, dict]:
     """Get focus info for tasks focused in OTHER worktrees (not current one).
 
     Returns dict mapping task_id to info about the worktree where it's focused:
@@ -530,31 +518,28 @@ def get_worktree_focus_info(conn) -> dict[str, dict]:
     Only includes tasks focused in worktrees OTHER than the current one.
     """
     config, _err = _get_project_config()
-    if not config:
-        return {}
+    configured = {}
+    for wt in (config or {}).get("worktrees", []):
+        path = wt.get("path", "")
+        if path and Path(path).expanduser().is_dir():
+            configured[str(focus_root(Path(path).expanduser()))] = wt.get("name")
 
-    current_path = Path.cwd().resolve()
-    wt_list = config.get("worktrees", [])
+    current_root = str(focus_root())
     result = {}
 
-    for wt in wt_list:
-        wt_path = Path(wt.get("path", "")).expanduser().resolve()
-        # Skip current worktree
-        if wt_path == current_path:
+    for row in list_focus(conn, get_project_from_cwd()):
+        root = row["worktree_root"]
+        if root == current_root or not Path(root).is_dir():
             continue
-
-        focus = _get_worktree_focus(wt.get("path", ""))
-        if focus:
-            # Get activity time and staleness
-            last_activity = _get_last_activity_time(conn, focus)
-            time_str, is_stale = _format_worktree_time_ago(last_activity)
-
-            result[focus] = {
-                "worktree_name": wt.get("name", "unknown"),
-                "worktree_path": wt.get("path", ""),
-                "time_ago": time_str,
-                "stale": is_stale,
-            }
+        focus_id = row["task_id"]
+        last_activity = _get_last_activity_time(conn, focus_id)
+        time_str, is_stale = _format_worktree_time_ago(last_activity)
+        result[focus_id] = {
+            "worktree_name": configured.get(root) or Path(root).name,
+            "worktree_path": root,
+            "time_ago": time_str,
+            "stale": is_stale,
+        }
 
     return result
 
@@ -672,7 +657,7 @@ def worktrees(json_output):
             path_exists = expanded_path.exists() and expanded_path.is_dir()
 
         if path_exists:
-            focus = _get_worktree_focus(path)
+            focus = _get_worktree_focus(path, conn)
         else:
             focus = None
 

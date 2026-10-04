@@ -1,10 +1,12 @@
 """Bloon CLI shared utilities and types."""
 
 import csv
+import hashlib
 import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,12 +19,15 @@ from rich.console import Console
 
 from bloon.config import get_db_path
 from bloon.db import (
+    clear_focus,
     create_project,
     get_connection,
+    get_focus,
     get_project,
     init_db,
     list_projects,
     prefix_exists,
+    set_focus,
 )
 
 _SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
@@ -694,64 +699,105 @@ def detect_session_info() -> tuple[str | None, str | None]:
     return None, None
 
 
-def _focus_anchor_dir() -> Path:
-    """Directory that anchors the ``.claude/current-task`` focus file.
-
-    Anchored at the project root, not ``Path.cwd()``, so focus set in a
-    subdirectory is visible from anywhere in the project: the
-    ``project-config.yaml`` directory found walking up from cwd, else the git
-    toplevel, else cwd as a last resort.
-    """
+def focus_root(cwd: Path | str | None = None) -> Path:
+    """Canonical focus scope: nearest project config, git root, then cwd."""
     from bloon.config import find_project_config
 
-    cwd = Path.cwd()
-
-    config_path = find_project_config(cwd)
+    directory = Path(cwd).expanduser().resolve() if cwd is not None else Path.cwd().resolve()
+    if not directory.is_dir():
+        raise ValueError(f"Not a directory: {directory}")
+    config_path = find_project_config(directory)
     if config_path is not None:
-        return config_path.parent
+        return config_path.parent.resolve()
 
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
+            ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
             capture_output=True,
             text=True,
-            cwd=cwd,
         )
         if result.returncode == 0 and result.stdout.strip():
-            return Path(result.stdout.strip())
+            return Path(result.stdout.strip()).resolve()
     except (OSError, subprocess.SubprocessError):
         pass
 
-    return cwd
+    return directory
 
 
-def get_current_task_file() -> Path:
-    """Get path to the project's .claude/current-task focus file."""
-    claude_dir = _focus_anchor_dir() / ".claude"
-    return claude_dir / "current-task"
+def focus_cache_dir() -> Path:
+    """Private derived cache directory, shared with the shell hooks."""
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
+    return base / "bloon" / "focus"
 
 
-def get_current_task() -> str | None:
-    """Read current task from .claude/current-task file."""
-    task_file = get_current_task_file()
-    if task_file.exists():
-        content = task_file.read_text().strip()
-        return content if content else None
-    return None
+def focus_cache_path(root: Path | str) -> Path:
+    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()
+    return focus_cache_dir() / digest
 
 
-def set_current_task(task_id: str) -> None:
-    """Write current task to .claude/current-task file."""
-    task_file = get_current_task_file()
-    task_file.parent.mkdir(parents=True, exist_ok=True)
-    task_file.write_text(task_id + "\n")
+def write_focus_cache(root: Path | str, task_id: str, title: str) -> None:
+    """Atomically replace the two-line cache with restricted permissions."""
+    directory = focus_cache_dir()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.chmod(0o700)
+    safe_title = " ".join("".join(c if c.isprintable() else " " for c in title).split())[:80]
+    fd, temporary = tempfile.mkstemp(prefix=".focus-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(f"{task_id}\n{safe_title}\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, focus_cache_path(root))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
-def clear_current_task() -> None:
-    """Clear .claude/current-task file."""
-    task_file = get_current_task_file()
-    if task_file.exists():
-        task_file.unlink()
+def remove_focus_cache(root: Path | str) -> None:
+    focus_cache_path(root).unlink(missing_ok=True)
+
+
+def refresh_focus_cache(conn: sqlite3.Connection, root: Path | str) -> None:
+    """Reflect committed DB focus into the best-effort shell cache."""
+    try:
+        row = get_focus(conn, root)
+        if row and row["title"] is not None:
+            write_focus_cache(root, row["task_id"], row["title"])
+        else:
+            remove_focus_cache(root)
+    except OSError as exc:
+        print(f"Bloon focus cache update failed: {exc}", file=sys.stderr)
+
+
+def focused_task_id(conn: sqlite3.Connection, cwd: Path | str | None = None) -> str | None:
+    row = get_focus(conn, focus_root(cwd))
+    return row["task_id"] if row else None
+
+
+def set_focus_for_cwd(
+    conn: sqlite3.Connection,
+    task_id: str,
+    cwd: Path | str | None = None,
+    *,
+    commit: bool = True,
+    session_id: str | None = None,
+) -> dict:
+    root = focus_root(cwd)
+    task = set_focus(conn, root, task_id, session_id)
+    if commit:
+        conn.commit()
+        refresh_focus_cache(conn, root)
+    return task
+
+
+def clear_focus_for_cwd(
+    conn: sqlite3.Connection, cwd: Path | str | None = None, *, commit: bool = True
+) -> None:
+    root = focus_root(cwd)
+    clear_focus(conn, root)
+    if commit:
+        conn.commit()
+        refresh_focus_cache(conn, root)
 
 
 # =============================================================================
@@ -1158,10 +1204,12 @@ __all__ = [
     "ensure_project_exists",
     # Session utilities
     "detect_session_info",
-    "get_current_task_file",
-    "get_current_task",
-    "set_current_task",
-    "clear_current_task",
+    "focus_root",
+    "focus_cache_path",
+    "focused_task_id",
+    "set_focus_for_cwd",
+    "clear_focus_for_cwd",
+    "refresh_focus_cache",
     # Session state file
     "get_session_state_dir",
     "get_session_state_file",

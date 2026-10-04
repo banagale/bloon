@@ -5,12 +5,13 @@ import os
 import sqlite3
 import uuid as uuid_module
 import warnings
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +283,15 @@ CREATE TABLE IF NOT EXISTS work_queue (
 CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position);
 CREATE INDEX IF NOT EXISTS idx_work_queue_worktree ON work_queue(worktree_id);
 
+CREATE TABLE IF NOT EXISTS focus (
+    worktree_root TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    set_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    session_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_focus_task ON focus(task_id);
+
 CREATE TABLE IF NOT EXISTS task_aliases (
     old_id TEXT PRIMARY KEY,
     new_id TEXT NOT NULL,
@@ -343,6 +353,82 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")  # 5 second busy timeout
     return conn
+
+
+def _missing_focus_table(exc: sqlite3.OperationalError) -> bool:
+    """Only an older read-only schema may legitimately lack focus."""
+    return "no such table: focus" in str(exc)
+
+
+def get_focus(conn: sqlite3.Connection, root: Path | str) -> dict | None:
+    """Read machine-local focus without requiring a writable or current schema."""
+    try:
+        row = conn.execute(
+            """SELECT f.worktree_root, f.task_id, f.set_at, f.session_id,
+                      t.project, t.title
+                 FROM focus AS f LEFT JOIN tasks AS t ON t.id = f.task_id
+                WHERE f.worktree_root = ?""",
+            (str(root),),
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if _missing_focus_table(exc):
+            return None
+        raise
+    return dict(row) if row else None
+
+
+def list_focus(conn: sqlite3.Connection, project: str | None = None) -> list[dict]:
+    """List local focus rows, deriving project from the current task row."""
+    sql = """SELECT f.worktree_root, f.task_id, f.set_at, f.session_id,
+                    t.project, t.title
+               FROM focus AS f LEFT JOIN tasks AS t ON t.id = f.task_id"""
+    params: tuple[str, ...] = ()
+    if project is not None:
+        sql += " WHERE t.project = ?"
+        params = (project,)
+    try:
+        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+    except sqlite3.OperationalError as exc:
+        if _missing_focus_table(exc):
+            return []
+        raise
+
+
+def set_focus(
+    conn: sqlite3.Connection,
+    root: Path | str,
+    task_id: str,
+    session_id: str | None = None,
+) -> dict:
+    """Set focus in the caller's transaction, using the canonical task ID."""
+    task = get_task(conn, task_id)
+    if task is None:
+        raise ValueError(f"Task {task_id} not found")
+    conn.execute(
+        """INSERT INTO focus (worktree_root, task_id, session_id)
+           VALUES (?, ?, ?)
+           ON CONFLICT(worktree_root) DO UPDATE SET
+             task_id = excluded.task_id,
+             session_id = excluded.session_id,
+             set_at = CURRENT_TIMESTAMP""",
+        (str(root), task["id"], session_id),
+    )
+    return task
+
+
+def clear_focus(conn: sqlite3.Connection, root: Path | str) -> None:
+    """Clear focus in the caller's transaction."""
+    conn.execute("DELETE FROM focus WHERE worktree_root = ?", (str(root),))
+
+
+def _refresh_focus_roots(conn: sqlite3.Connection, roots: list[str]) -> None:
+    """Update derived caches after a task-identity transaction has committed."""
+    if not roots:
+        return
+    from bloon.cli.common import refresh_focus_cache
+
+    for root in set(roots):
+        refresh_focus_cache(conn, root)
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -713,6 +799,18 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         # path already maintains, so there is no separate call to forget.
         conn.execute("DROP TABLE IF EXISTS cloud_dirty")
         conn.execute("UPDATE schema_version SET version = 20")
+
+    if current_version < 21:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS focus (
+                worktree_root TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                set_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                session_id TEXT
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_focus_task ON focus(task_id)")
+        conn.execute("UPDATE schema_version SET version = 21")
 
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
@@ -1248,7 +1346,7 @@ UPDATABLE_COLUMNS = {
 }
 
 
-def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
+def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fields) -> dict | None:
     """Update task fields.
 
     Concurrency contract: atomic status transition logging is guaranteed when
@@ -1337,7 +1435,8 @@ def update_task(conn: sqlite3.Connection, id: str, **fields) -> dict | None:
                 metadata={"from": old_status, "to": new_status},
             )
 
-        conn.commit()
+        if commit:
+            conn.commit()
     except Exception:
         if _started_tx:
             conn.rollback()
@@ -1387,6 +1486,11 @@ def delete_task(conn: sqlite3.Connection, id: str) -> bool:
                 conn.rollback()
             return False
 
+        deleted_ids = {row["id"] for row in rows}
+        affected_roots = [
+            row["worktree_root"] for row in list_focus(conn) if row["task_id"] in deleted_ids
+        ]
+
         if journal_enabled:
             for row in rows:
                 if row["uuid"]:
@@ -1396,8 +1500,13 @@ def delete_task(conn: sqlite3.Connection, id: str) -> bool:
                            VALUES (?, ?, NULL)""",
                         (row["uuid"], row["id"]),
                     )
+        # Some identity rewrite paths temporarily disable foreign keys.
+        # Clear focus explicitly so deletion is correct even on such a connection.
+        for deleted_id in deleted_ids:
+            conn.execute("DELETE FROM focus WHERE task_id = ?", (deleted_id,))
         cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (id,))
         conn.commit()
+        _refresh_focus_roots(conn, affected_roots)
         return cursor.rowcount > 0
     except Exception:
         if started_transaction:
@@ -2123,6 +2232,9 @@ def rename_project(
         (old_name,),
     )
     tasks = [row["id"] for row in cursor.fetchall()]
+    affected_roots = [
+        row["worktree_root"] for row in list_focus(conn) if row["task_id"] in set(tasks)
+    ]
 
     # Build ID mapping: old_id -> new_id
     # Fail-fast if any task doesn't match expected format
@@ -2211,6 +2323,7 @@ def rename_project(
             )
 
         conn.execute("COMMIT")
+        _refresh_focus_roots(conn, affected_roots)
 
     except Exception:
         # Rollback on any error
@@ -2238,6 +2351,7 @@ _TASK_ID_COLUMNS: dict[str, list[str]] = {
     "sessions": ["task_id"],
     "task_work_log": ["task_id"],
     "work_queue": ["task_id"],
+    "focus": ["task_id"],
     # task_aliases.old_id is intentionally excluded: it's a historical lookup
     # key that must survive renames for backward-compatible resolution.
     "task_aliases": ["new_id"],
@@ -2360,6 +2474,8 @@ def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     # Update work_queue
     conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
 
+    conn.execute("UPDATE focus SET task_id = ? WHERE task_id = ?", (new_id, old_id))
+
     # Update task_aliases new_id (where the alias points to).
     # old_id is a historical lookup key and must NOT be updated -- it preserves
     # backward-compatible resolution of stale references.
@@ -2376,74 +2492,27 @@ def get_distinct_projects_from_tasks(conn: sqlite3.Connection) -> list[str]:
 
 
 def update_task_id(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
-    """Update a task's ID and all references to it."""
-    # Temporarily disable foreign keys for this operation
+    """Update a task ID and its references, preserving foreign-key enforcement."""
+    affected_roots = [row["worktree_root"] for row in list_focus(conn) if row["task_id"] == old_id]
+    # This public helper already commits its caller's pending writes. Do that
+    # before toggling the PRAGMA; SQLite ignores the toggle inside a transaction.
+    if conn.in_transaction:
+        conn.commit()
+    fk_state = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    # SQLite changes this setting only when no transaction is active.
     conn.execute("PRAGMA foreign_keys = OFF")
-
-    # Update parent_id references FIRST (before changing the task ID)
-    conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
-
-    # Update blocked_by references (comma-separated list)
-    escaped_old = _escape_like(old_id)
-    cursor = conn.execute(
-        "SELECT id, blocked_by FROM tasks WHERE blocked_by LIKE ? ESCAPE '\\'",
-        (f"%{escaped_old}%",),
-    )
-    rows = cursor.fetchall()  # Fetch all before modifying
-    for row in rows:
-        blocked_list = row["blocked_by"].split(",")
-        updated_list = [new_id if b.strip() == old_id else b for b in blocked_list]
-        conn.execute(
-            "UPDATE tasks SET blocked_by = ? WHERE id = ?",
-            (",".join(updated_list), row["id"]),
-        )
-
-    # Update task_refs
-    conn.execute("UPDATE task_refs SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_comments
-    conn.execute("UPDATE task_comments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_events (legacy table, may be removed in v12)
-    conn.execute("UPDATE task_events SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_activity (unified activity table from v11)
-    conn.execute("UPDATE task_activity SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_links (both source and target)
-    conn.execute(
-        "UPDATE task_links SET source_task_id = ? WHERE source_task_id = ?",
-        (new_id, old_id),
-    )
-    conn.execute(
-        "UPDATE task_links SET target_task_id = ? WHERE target_task_id = ?",
-        (new_id, old_id),
-    )
-
-    # Update task_attachments
-    conn.execute("UPDATE task_attachments SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update sessions
-    conn.execute("UPDATE sessions SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_work_log
-    conn.execute("UPDATE task_work_log SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update work_queue
-    conn.execute("UPDATE work_queue SET task_id = ? WHERE task_id = ?", (new_id, old_id))
-
-    # Update task_aliases new_id (where the alias points to).
-    # old_id is a historical lookup key and must NOT be updated -- it preserves
-    # backward-compatible resolution of stale references.
-    conn.execute("UPDATE task_aliases SET new_id = ? WHERE new_id = ?", (new_id, old_id))
-
-    # Update the task itself
-    conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
-
-    # Re-enable foreign keys
-    conn.execute("PRAGMA foreign_keys = ON")
-
-    conn.commit()
+    try:
+        _update_task_id_refs(conn, old_id, new_id)
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            raise ValueError(f"Task ID rewrite violates {len(violations)} foreign key(s)")
+        conn.commit()
+        _refresh_focus_roots(conn, affected_roots)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {fk_state}")
 
 
 def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: int) -> None:
@@ -2523,6 +2592,8 @@ def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,)).fetchone() is not None:
         raise ValueError(f"target id {new_id} is already in use")
 
+    affected_roots = [row["worktree_root"] for row in list_focus(conn) if row["task_id"] == old_id]
+
     # PRAGMA foreign_keys only takes effect outside a transaction; disabling it
     # avoids a transient self-referential violation while parent_id and the row
     # id are rewritten (mirrors update_task_id's proven approach).
@@ -2531,6 +2602,7 @@ def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
         _update_task_id_refs(conn, old_id, new_id)
         _rewrite_freetext_task_id_refs(conn, old_id, new_id)
         conn.commit()
+        _refresh_focus_roots(conn, affected_roots)
     except Exception:
         conn.rollback()
         raise
@@ -2603,7 +2675,7 @@ def move_task(
 # Comment CRUD operations
 
 
-def add_comment(conn: sqlite3.Connection, task_id: str, body: str) -> int:
+def add_comment(conn: sqlite3.Connection, task_id: str, body: str, *, commit: bool = True) -> int:
     """Add a comment to a task and emit a comment_added event.
 
     Returns the comment ID.
@@ -2617,7 +2689,8 @@ def add_comment(conn: sqlite3.Connection, task_id: str, body: str) -> int:
     # Emit event for audit trail
     add_event(conn, task_id, "comment_added", {"comment_id": comment_id})
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return comment_id
 
 
@@ -2781,6 +2854,8 @@ def add_link(
     source_id: str,
     link_type: str,
     target_id: str,
+    *,
+    commit: bool = True,
 ) -> int:
     """Add a link between tasks.
 
@@ -2812,7 +2887,8 @@ def add_link(
         },
     )
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return link_id
 
 
@@ -4266,6 +4342,8 @@ def queue_add(
 def queue_remove(
     conn: sqlite3.Connection,
     task_id: str,
+    *,
+    commit: bool = True,
 ) -> bool:
     """Remove a task from the work queue.
 
@@ -4273,7 +4351,7 @@ def queue_remove(
     """
     # Use explicit transaction for multi-statement operation
     # All reads and mutations inside transaction to avoid TOCTOU race
-    with conn:
+    with conn if commit else nullcontext():
         cursor = conn.execute("SELECT position FROM work_queue WHERE task_id = ?", (task_id,))
         row = cursor.fetchone()
         if not row:

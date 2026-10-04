@@ -3,28 +3,16 @@
 # Logs commits to the currently focused task
 #
 # Install via: bloon hooks install --git
-# Or manually: cp bloon-git-post-commit.sh .git/hooks/post-commit
+# The installer writes a wrapper so this script can source its sibling library.
 
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"
 
 set -e
 
-# Find the current task from .claude/current-task
-# Walk up from current directory to find project root
-find_current_task() {
-    local dir="$PWD"
-    while [ "$dir" != "/" ]; do
-        if [ -f "$dir/.claude/current-task" ]; then
-            cat "$dir/.claude/current-task" 2>/dev/null | tr -d '[:space:]'
-            return 0
-        fi
-        dir=$(dirname "$dir")
-    done
-    return 1
-}
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
 
-TASK_ID=$(find_current_task)
+TASK_ID=$(bloon_focus_read "$PWD")
 if [ -z "$TASK_ID" ]; then
     # No task focused, nothing to log
     exit 0

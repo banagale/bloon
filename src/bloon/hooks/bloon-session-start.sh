@@ -60,6 +60,9 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
 if [ -z "$SESSION_ID" ]; then
     fail_open "Bloon: No session ID in hook input"
 fi
+if [ -z "$CWD" ] || [ ! -d "$CWD" ]; then
+    fail_open "Bloon: No valid cwd in hook input"
+fi
 
 # ============================================================================
 # Version staleness check (bl-168)
@@ -110,48 +113,26 @@ if [ -n "$BUNDLED_VERSION" ]; then
     fi
 fi
 
-# Check for current task file (set by `bloon focus`)
-TASK_FILE="$CWD/.claude/current-task"
-TASK_ID=""
-
-if [ -f "$TASK_FILE" ]; then
-    TASK_ID=$(cat "$TASK_FILE" | tr -d '[:space:]')
-fi
-
 # ============================================================================
 # Single consolidated bloon call (bl-144 optimization)
 # Replaces 6-8 separate bloon invocations with one
 # ============================================================================
 
-HOOK_ARGS="--session-id \"$SESSION_ID\""
-if [ -n "$TASK_ID" ]; then
-    HOOK_ARGS="$HOOK_ARGS --task-id \"$TASK_ID\""
-fi
+HOOK_ARGS=(--session-id "$SESSION_ID" --cwd "$CWD")
 if [ -n "$TRANSCRIPT_PATH" ]; then
-    HOOK_ARGS="$HOOK_ARGS --transcript \"$TRANSCRIPT_PATH\""
+    HOOK_ARGS+=(--transcript "$TRANSCRIPT_PATH")
 fi
 if [ -n "$MODEL" ]; then
-    HOOK_ARGS="$HOOK_ARGS --model \"$MODEL\""
+    HOOK_ARGS+=(--model "$MODEL")
 fi
 
-HOOK_DATA=$(eval bloon hook session-start $HOOK_ARGS --json 2>/dev/null) || fail_open "Bloon: hook command failed"
+HOOK_DATA=$(bloon hook session-start "${HOOK_ARGS[@]}" --json 2>/dev/null) || fail_open "Bloon: hook command failed"
 
 # Extract data from consolidated response
 TASK_ID=$(echo "$HOOK_DATA" | jq -r '.task_id // empty' 2>/dev/null) || TASK_ID=""
 P0_COUNT=$(echo "$HOOK_DATA" | jq '.p0_tasks | length' 2>/dev/null) || P0_COUNT=0
 HAS_INTERRUPTED=$(echo "$HOOK_DATA" | jq '.interrupted_sessions | length > 0' 2>/dev/null) || HAS_INTERRUPTED="false"
 QUEUE_COUNT=$(echo "$HOOK_DATA" | jq '.queue.count' 2>/dev/null) || QUEUE_COUNT=0
-
-# ============================================================================
-# Stale focus cleanup: if focused task is done, silently clear the marker
-# This prevents false "INTERRUPTED SESSION" warnings when a task was
-# completed in a different session but .claude/current-task still lingers
-# ============================================================================
-
-STALE_FOCUS=$(echo "$HOOK_DATA" | jq -r '.stale_focus // false' 2>/dev/null) || STALE_FOCUS="false"
-if [ "$STALE_FOCUS" = "true" ]; then
-    rm -f "$TASK_FILE" 2>/dev/null || true
-fi
 
 # Build context message
 CONTEXT=""

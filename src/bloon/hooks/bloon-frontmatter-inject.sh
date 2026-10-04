@@ -13,6 +13,8 @@ BLOON_HOOKS_VERSION="0.1.0"
 
 set -e
 
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
+
 INPUT=$(cat)
 FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
@@ -113,19 +115,7 @@ case "$FIRST_LINE" in
     '<!--'*) exit 0 ;;
 esac
 
-# Get focused task if any (walk upward from CWD to find .claude/current-task)
-CURRENT_TASK=""
-# Start from CWD or pwd if CWD is empty
-search_dir="${CWD:-$(pwd)}"
-# Walk upward looking for .claude/current-task
-while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
-    CURRENT_TASK_FILE="${search_dir}/.claude/current-task"
-    if [ -f "$CURRENT_TASK_FILE" ]; then
-        CURRENT_TASK=$(cat "$CURRENT_TASK_FILE" 2>/dev/null | tr -d '[:space:]')
-        [ -n "$CURRENT_TASK" ] && break
-    fi
-    search_dir=$(dirname "$search_dir")
-done
+CURRENT_TASK=$(bloon_focus_read "${CWD:-$PWD}")
 
 # Build frontmatter
 TEMP=$(mktemp)

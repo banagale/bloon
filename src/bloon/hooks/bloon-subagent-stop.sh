@@ -13,6 +13,8 @@ BLOON_HOOKS_VERSION="0.1.0"
 
 set -e
 
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
+
 # Read JSON input
 INPUT=$(cat)
 
@@ -22,25 +24,8 @@ AGENT_ID=$(echo "$INPUT" | jq -r '.agent_id // empty')
 AGENT_TYPE=$(echo "$INPUT" | jq -r '.agent_type // empty')
 TRANSCRIPT_PATH=$(echo "$INPUT" | jq -r '.agent_transcript_path // empty')
 
-# Find the current task from .claude/current-task
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
-if [ -z "$CWD" ]; then
-    CWD="$PWD"
-fi
-
-find_current_task() {
-    local dir="$CWD"
-    while [ "$dir" != "/" ]; do
-        if [ -f "$dir/.claude/current-task" ]; then
-            cat "$dir/.claude/current-task" 2>/dev/null | tr -d '[:space:]'
-            return 0
-        fi
-        dir=$(dirname "$dir")
-    done
-    return 1
-}
-
-TASK_ID=$(find_current_task)
+TASK_ID=$(bloon_focus_read "$CWD")
 if [ -z "$TASK_ID" ]; then
     # No task focused, nothing to log
     exit 0

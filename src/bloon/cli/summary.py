@@ -18,8 +18,8 @@ from bloon.cli.common import (
     TASK_ID,
     console,
     error_console,
+    focused_task_id,
     format_duration,
-    get_current_task,
     get_db,
     get_session_state,
 )
@@ -205,7 +205,7 @@ def summary(task_id, context_pct, attach, json_output):
 
     # Determine task
     if not task_id:
-        task_id = get_current_task()
+        task_id = focused_task_id(conn)
         if not task_id:
             if json_output:
                 click.echo(json.dumps({"error": "No task specified and no focus set"}))

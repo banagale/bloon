@@ -8,10 +8,10 @@ import click
 from bloon.cli.common import (
     console,
     ensure_project_exists,
-    get_current_task,
+    focused_task_id,
     get_db,
     get_git_context,
-    set_current_task,
+    set_focus_for_cwd,
 )
 from bloon.cli.hooks import is_bloon_hook_command
 from bloon.cli.main import main
@@ -419,13 +419,13 @@ def _handle_external_pm_project(
     # already set by the user; autofocus only fills an empty focus.
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
-    existing_focus = get_current_task()
+    existing_focus = focused_task_id(conn)
     should_focus = focus_task and not no_focus and autofocus_enabled and not existing_focus
 
     # Set focus if appropriate
     focus_info = None
     if should_focus:
-        set_current_task(focus_task["id"])
+        set_focus_for_cwd(conn, focus_task["id"])
         focus_info = {
             "task_id": focus_task["id"],
             "title": focus_task["title"],
@@ -516,13 +516,13 @@ def _handle_bloon_only_project(
     # already set by the user; autofocus only fills an empty focus.
     # Use project_config directly since it was loaded from cwd
     autofocus_enabled = _get_autofocus_from_config(project_config)
-    existing_focus = get_current_task()
+    existing_focus = focused_task_id(conn)
     should_focus = focus_task and not no_focus and autofocus_enabled and not existing_focus
 
     # Set focus if appropriate
     focus_info = None
     if should_focus:
-        set_current_task(focus_task["id"])
+        set_focus_for_cwd(conn, focus_task["id"])
         reason = (
             "highest_priority_in_progress"
             if focus_task["status"] == "in_progress"

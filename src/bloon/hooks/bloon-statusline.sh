@@ -30,6 +30,8 @@
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"
 
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
+
 # ANSI color codes
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
@@ -137,27 +139,8 @@ if [ -f "$SESSION_STATE_FILE" ]; then
     esac
 fi
 
-# Get current task from .claude/current-task
-TASK_FILE="$CWD/.claude/current-task"
-TASK_ID=""
-TASK_TITLE=""
-
-if [ -f "$TASK_FILE" ]; then
-    TASK_ID=$(cat "$TASK_FILE" | tr -d '[:space:]')
-
-    # Get task title from bloon (cached to avoid repeated calls)
-    CACHE_FILE="/tmp/bloon-task-$TASK_ID.cache"
-    CACHE_AGE=300  # 5 minutes
-
-    if [ -f "$CACHE_FILE" ] && [ $(($(date +%s) - $(stat -f %m "$CACHE_FILE" 2>/dev/null || echo 0))) -lt $CACHE_AGE ]; then
-        TASK_TITLE=$(cat "$CACHE_FILE")
-    else
-        TASK_TITLE=$(bloon show "$TASK_ID" --json 2>/dev/null | jq -r '.title // empty' | head -c 40)
-        if [ -n "$TASK_TITLE" ]; then
-            echo "$TASK_TITLE" > "$CACHE_FILE"
-        fi
-    fi
-fi
+TASK_ID=$(bloon_focus_read "$CWD")
+TASK_TITLE=$(bloon_focus_title "$CWD")
 
 # Determine context color based on percentage
 CONTEXT_INT=${CONTEXT_PCT%.*}

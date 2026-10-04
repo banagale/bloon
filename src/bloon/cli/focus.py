@@ -5,29 +5,33 @@ import os
 import shutil
 import sys
 from datetime import datetime
+from pathlib import Path
 
 import click
 
 from bloon.cli.common import (
     TASK_ID,
-    clear_current_task,
+    clear_focus_for_cwd,
     console,
     error_console,
+    focus_root,
+    focused_task_id,
     format_duration,
-    get_current_task,
-    get_current_task_file,
     get_db,
-    set_current_task,
+    refresh_focus_cache,
+    set_focus_for_cwd,
     update_session_state,
 )
 from bloon.cli.main import main
 from bloon.db import (
     add_activity,
+    clear_focus,
     get_activity,
     get_session,
     get_subtasks,
     get_task,
     get_total_session_time,
+    list_focus,
     list_sessions,
 )
 
@@ -78,16 +82,35 @@ def time(task_id, json_output):
 @click.argument("task_id", type=TASK_ID, required=False)
 @click.option("--clear", is_flag=True, help="Clear current focus (same as unfocus)")
 @click.option("--none", "clear_none", is_flag=True, help="Clear current focus (alias for --clear)")
+@click.option("--prune", is_flag=True, help="Remove focus for deleted worktree roots")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def focus(task_id, clear, clear_none, json_output):
+def focus(task_id, clear, clear_none, prune, json_output):
     """Set current focus task.
 
-    Writes task ID to .claude/current-task. This file is read by
-    session start hooks to automatically link sessions to tasks.
+    Stores focus for the current worktree in the local database.
 
     \b
     Use --clear or --none to clear focus (same as 'bloon unfocus').
     """
+    if prune:
+        if task_id or clear or clear_none:
+            raise click.UsageError("--prune cannot be combined with a task or --clear")
+        conn = get_db()
+        removed = []
+        for row in list_focus(conn):
+            root = row["worktree_root"]
+            if not Path(root).is_dir():
+                clear_focus(conn, root)
+                removed.append(root)
+        conn.commit()
+        for root in removed:
+            refresh_focus_cache(conn, root)
+        if json_output:
+            click.echo(json.dumps({"pruned": removed}))
+        else:
+            console.print(f"Pruned {len(removed)} stale worktree focus row(s)")
+        return
+
     # Handle --clear / --none: delegate to unfocus logic
     if clear or clear_none:
         if task_id:
@@ -114,7 +137,7 @@ def focus(task_id, clear, clear_none, json_output):
         sys.exit(1)
 
     # Get previous focus for transition logging
-    previous_focus = get_current_task()
+    previous_focus = focused_task_id(conn)
 
     # Log state transition BEFORE updating session state (P0 fix: preserves
     # old started_at for accurate duration calculation)
@@ -125,14 +148,15 @@ def focus(task_id, clear, clear_none, json_output):
     except ImportError:
         pass
 
-    set_current_task(task_id)
-
     # Log focus event (only use session_id if it exists in DB)
     session_id = os.environ.get("CLAUDE_SESSION_ID")
     if session_id and not get_session(conn, session_id):
         session_id = None  # Session not in DB, don't use it
+    task = set_focus_for_cwd(conn, task_id, commit=False, session_id=session_id)
+    task_id = task["id"]
     add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
+    refresh_focus_cache(conn, focus_root())
 
     # Update session state file for status bar (AFTER transition logging)
     update_session_state(
@@ -150,12 +174,11 @@ def focus(task_id, clear, clear_none, json_output):
         output = {
             "task_id": task_id,
             "title": task["title"],
-            "file": str(get_current_task_file()),
+            "worktree_root": str(focus_root()),
         }
         click.echo(json.dumps(output, indent=2))
     else:
         console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
-        console.print(f"  [dim]Wrote to {get_current_task_file()}[/dim]")
 
         # Show context-aware roadmap
         subtasks = get_subtasks(conn, task_id)
@@ -184,10 +207,10 @@ def focus(task_id, clear, clear_none, json_output):
 def unfocus(json_output):
     """Clear current focus task.
 
-    Removes .claude/current-task file. New sessions will not be
-    automatically linked to a task.
+    Clears the local database focus for this worktree.
     """
-    current = get_current_task()
+    conn = get_db()
+    current = focused_task_id(conn)
 
     if current:
         # Log state transition BEFORE clearing focus (P0 fix: preserves
@@ -199,7 +222,7 @@ def unfocus(json_output):
         except ImportError:
             pass
 
-        clear_current_task()
+        clear_focus_for_cwd(conn)
         # Update session state to clear focus (AFTER transition logging)
         update_session_state(
             focus=None,
@@ -211,6 +234,7 @@ def unfocus(json_output):
         else:
             console.print(f"[green]Cleared focus[/green] (was {current})")
     else:
+        refresh_focus_cache(conn, focus_root())
         if json_output:
             click.echo(json.dumps({"cleared": None}))
         else:
@@ -246,7 +270,7 @@ def pulse(task_id, json_output, days):
 
     # Determine task to check
     if not task_id:
-        task_id = get_current_task()
+        task_id = focused_task_id(conn)
         if not task_id:
             if json_output:
                 click.echo(json.dumps({"error": "No task specified and no focus set"}))
@@ -274,7 +298,7 @@ def pulse(task_id, json_output, days):
     alignment = "unknown"
 
     # Signal 1: Is this task currently focused?
-    current_focus = get_current_task()
+    current_focus = focused_task_id(conn)
     is_focused = current_focus == task_id
     if is_focused:
         signals.append(("focus", True, "Task is currently focused"))
@@ -409,7 +433,7 @@ def drift(json_output, update):
     conn = get_db()
 
     # Get current focus
-    focus_id = get_current_task()
+    focus_id = focused_task_id(conn)
 
     if update:
         result = update_drift_state(focus_id, conn)

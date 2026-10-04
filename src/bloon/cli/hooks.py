@@ -542,7 +542,11 @@ def install_git_hook(source_dir: Path, force: bool = False) -> dict:
         return result
 
     try:
-        shutil.copy2(source_path, target_path)
+        # The packaged script sources a sibling library. Keep that relationship
+        # intact when Git calls the hook from its own hooks directory.
+        target_path.write_text(
+            f'#!/bin/bash\nexec /bin/bash {shlex.quote(str(source_path))} "$@"\n'
+        )
         # Make executable
         target_path.chmod(target_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         result["installed"] = True
@@ -1405,11 +1409,11 @@ def hook():
 
 @hook.command("session-start")
 @click.option("--session-id", required=True, help="Claude Code session UUID")
-@click.option("--task-id", help="Current task ID (from .claude/current-task)")
+@click.option("--cwd", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--transcript", help="Path to transcript file")
 @click.option("--model", help="Model name")
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
-def hook_session_start(session_id, task_id, transcript, model, json_output):
+def hook_session_start(session_id, cwd, transcript, model, json_output):
     """Consolidated SessionStart hook data (internal).
 
     Returns all data needed by the SessionStart hook in a single call:
@@ -1431,6 +1435,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         "ok": True,
         "session_id": session_id,
         "task_id": None,
+        "stored_focus": None,
         "warnings": [],
         "p0_tasks": [],
         "interrupted_sessions": [],
@@ -1446,11 +1451,13 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
     }
 
     try:
-        from bloon.cli.common import get_db
+        from bloon.cli.common import focus_root, get_db, refresh_focus_cache
         from bloon.db import (
             add_activity,
+            clear_focus,
             create_session,
             get_comments,
+            get_focus,
             get_interrupted_sessions,
             get_task,
             list_tasks,
@@ -1459,22 +1466,16 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
         )
 
         conn = get_db()
-
-        # Track whether task was explicitly provided vs auto-detected
-        task_from_arg = task_id is not None
-
-        # NOTE: We do NOT fall back to get_current_task() here because:
-        # 1. The shell hook already reads from $CWD/.claude/current-task (project-scoped)
-        # 2. Python's get_current_task() uses Path.cwd() which may differ from hook's CWD
-        # 3. This caused focus to "bleed" across projects (bl-185)
-        # If shell hook didn't find a task, we shouldn't try to find one either.
+        root = focus_root(cwd)
+        stored = get_focus(conn, root)
+        task_id = stored["task_id"] if stored else None
+        result["stored_focus"] = task_id
 
         # Validate task exists if provided
         if task_id:
             task = get_task(conn, task_id)
             if task:
-                # If the focused task is already done, mark as stale focus
-                # so the shell hook can silently clear .claude/current-task
+                # A completed task must not link a new session.
                 if task["status"] == "done":
                     result["stale_focus"] = True
                     result["stale_focus_task"] = {
@@ -1482,6 +1483,9 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                         "title": task["title"],
                         "status": task["status"],
                     }
+                    clear_focus(conn, root)
+                    conn.commit()
+                    result["stored_focus"] = None
                     task_id = None  # Don't link new session to done task
                 else:
                     result["task_id"] = task_id
@@ -1504,8 +1508,8 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                                 "title": parent["title"],
                                 "status": parent["status"],
                             }
-            elif not task_from_arg:
-                # Auto-detected task doesn't exist - add warning
+            else:
+                # Defensive for databases written with foreign keys disabled.
                 result["warnings"].append(
                     {
                         "code": "AUTO_TASK_NOT_FOUND",
@@ -1513,7 +1517,14 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
                         "message": f"Auto-detected task {task_id} not found in database",
                     }
                 )
+                clear_focus(conn, root)
+                conn.commit()
+                result["stored_focus"] = None
                 task_id = None  # Clear so we don't try to link session
+
+        # Only the stored DB focus, never an interrupted-session suggestion,
+        # controls the derived shell cache.
+        refresh_focus_cache(conn, root)
 
         # Check for P0 tasks
         p0_tasks = list_tasks(conn, priority=0, status="open")
@@ -1702,7 +1713,7 @@ def hook_session_start(session_id, task_id, transcript, model, json_output):
 
 
 @hook.command("alignment-update")
-@click.option("--task-id", help="Current task ID (from .claude/current-task)")
+@click.option("--task-id", help="Validated task ID from the focus cache")
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
 def hook_alignment_update(task_id, json_output):
     """Lightweight alignment update for PostToolUse hooks (internal).
@@ -1732,10 +1743,8 @@ def hook_alignment_update(task_id, json_output):
         from bloon.cli.common import get_db
         from bloon.drift import update_drift_state
 
-        # NOTE: We do NOT fall back to get_current_task() here because:
-        # 1. The shell hook should read from $CWD/.claude/current-task (project-scoped)
-        # 2. Python's get_current_task() uses Path.cwd() which may differ from hook's CWD
-        # 3. This caused focus to "bleed" across projects (bl-185)
+        if task_id and not re.fullmatch(r"[a-z][a-z0-9]*-[0-9]+", task_id):
+            raise ValueError("Invalid task ID")
         focus_id = task_id
         result["focus_task_id"] = focus_id
 
@@ -1785,6 +1794,9 @@ def hook_checkpoint_log(task_id, json_output):
 
     try:
         from bloon.drift import log_checkpoint
+
+        if not re.fullmatch(r"[a-z][a-z0-9]*-[0-9]+", task_id):
+            raise ValueError("Invalid task ID")
 
         log_checkpoint(task_id)
         result["logged"] = True

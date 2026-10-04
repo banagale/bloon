@@ -11,8 +11,8 @@ from bloon.cli.common import (
     TASK_ID,
     console,
     error_console,
+    focused_task_id,
     format_duration,
-    get_current_task,
     get_db,
 )
 from bloon.cli.main import main
@@ -50,7 +50,7 @@ def session_start(task_id, session_id, transcript, model, json_output):
     """Start tracking a session.
 
     Called by Claude Code hooks at session start. If TASK_ID is not provided,
-    reads from .claude/current-task.
+    reads the current worktree's database focus.
 
     The session is created with ended_at=NULL. If the session crashes (context
     exhaustion), ended_at remains NULL and can be detected on next start.
@@ -60,9 +60,9 @@ def session_start(task_id, session_id, transcript, model, json_output):
     # Track whether task was explicitly provided vs auto-detected
     task_from_arg = task_id is not None
 
-    # If no task_id provided, try to read from current-task file
+    # If no task_id is provided, use the current worktree's focus.
     if not task_id:
-        task_id = get_current_task()
+        task_id = focused_task_id(conn)
 
     # Validate task exists if provided
     if task_id:
@@ -293,7 +293,7 @@ def session_check(task_id, json_output):
     This indicates a session that crashed (likely due to context exhaustion).
 
     If --task is provided, only checks that task. Otherwise checks
-    .claude/current-task if it exists, or shows all interrupted sessions.
+    the current worktree's focus if set, or shows all interrupted sessions.
 
     Output includes task context and recent work log for resumption.
     """
@@ -302,9 +302,9 @@ def session_check(task_id, json_output):
     # Track whether task was explicitly provided vs auto-detected
     task_from_arg = task_id is not None
 
-    # If no task specified, try to get from current-task file
+    # If no task is specified, use the current worktree's focus.
     if not task_id:
-        task_id = get_current_task()
+        task_id = focused_task_id(conn)
 
     # Validate task exists if auto-detected (don't filter by non-existent task)
     if task_id and not task_from_arg:

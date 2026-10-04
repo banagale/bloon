@@ -11,7 +11,7 @@ silently shows the wrong task:
     The most recently created task **in the cwd-detected project**. ``global``
     scope widens it to every project. Ties break on task ID.
 ``focus``
-    The currently focused task (``.claude/current-task``).
+    The currently focused task in the local database.
 ``parent`` / ``umbrella``
     The **immediate** parent of the base task.
 ``root``
@@ -164,9 +164,9 @@ def resolve_latest(
 
 def resolve_focus(conn: sqlite3.Connection) -> ResolvedTarget:
     """The currently focused task."""
-    from bloon.cli.common import get_current_task
+    from bloon.cli.common import focused_task_id
 
-    focus_id = get_current_task()
+    focus_id = focused_task_id(conn)
     if not focus_id:
         raise TargetResolutionError(
             "No focus task is set. Run `bloon focus <task-id>` first, or name a task explicitly."
@@ -199,9 +199,9 @@ def _resolve_base(
             raise TargetResolutionError(f"Task '{base_task_id}' not found.")
         return base
 
-    from bloon.cli.common import get_current_task
+    from bloon.cli.common import focused_task_id
 
-    focus_id = get_current_task()
+    focus_id = focused_task_id(conn)
     if not focus_id:
         raise TargetResolutionError(
             f"'{target}' is relative to a task, and none was given. "

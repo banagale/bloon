@@ -14,6 +14,8 @@ BLOON_HOOKS_VERSION="0.1.0"
 
 set -e
 
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
+
 # Read JSON input from stdin
 INPUT=$(cat)
 
@@ -60,13 +62,7 @@ if [ -z "$CHECKPOINT_NOTE" ]; then
     exit 0
 fi
 
-# Get current task from file
-TASK_FILE="$CWD/.claude/current-task"
-TASK_ID=""
-
-if [ -f "$TASK_FILE" ]; then
-    TASK_ID=$(cat "$TASK_FILE" | tr -d '[:space:]')
-fi
+TASK_ID=$(bloon_focus_read "$CWD")
 
 # Log the checkpoint if we have a task
 if [ -n "$TASK_ID" ] && [ -n "$CHECKPOINT_NOTE" ]; then

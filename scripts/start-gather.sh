@@ -70,26 +70,14 @@ done
 # The caller may pass a repo name (e.g., "orchestrator-repo") that differs from
 # the bloon project name (e.g., "orchestrator"). Resolve by:
 #   1. Check if --project matches an existing bloon project name exactly
-#   2. If not, try matching via the current-task file prefix
+#   2. If not, use the focused task's project from bloon status
 #   3. If still no match, use the value as-is (best effort)
 if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
     # Check if the project name exists in bloon
     if ! bloon list --project "$PROJECT" --json --limit 1 &>/dev/null 2>&1 || \
        [ "$(bloon list --project "$PROJECT" --json --limit 1 2>/dev/null)" = "[]" ]; then
-        # Project name didn't match. Try resolving from current-task prefix.
-        resolved=""
-        if [ -f "$REPO_ROOT/.claude/current-task" ]; then
-            task_id=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null | tr -d '[:space:]')
-            if [ -n "$task_id" ]; then
-                # Extract prefix (e.g., "or" from "or-134")
-                prefix=$(echo "$task_id" | sed 's/-[0-9]*$//')
-                if [ -n "$prefix" ]; then
-                    # Look up project by prefix
-                    resolved=$(bloon project list --json 2>/dev/null | \
-                        jq -r --arg pfx "$prefix" '.[] | select(.prefix == $pfx) | .name' 2>/dev/null)
-                fi
-            fi
-        fi
+        resolved=$(cd "$REPO_ROOT" && bloon status --json 2>/dev/null | \
+            jq -r '.focus_task.project // empty' 2>/dev/null) || resolved=""
         if [ -n "$resolved" ] && [ "$resolved" != "null" ]; then
             PROJECT="$resolved"
         fi
@@ -158,15 +146,13 @@ if [ "$IS_BLOON" = true ]; then
     ) &
 fi
 
-# 2. Focus check (bloon only, needs REPO_ROOT for .claude/current-task)
+# 2. Focus check (bloon only, scoped from REPO_ROOT)
 if [ "$IS_BLOON" = true ]; then
     (
-        task_id=""
-        if [ -f "$REPO_ROOT/.claude/current-task" ]; then
-            task_id=$(cat "$REPO_ROOT/.claude/current-task" 2>/dev/null | tr -d '[:space:]')
-        fi
+        task_id=$(cd "$REPO_ROOT" && bloon status --json 2>/dev/null | \
+            jq -r '.current_focus // empty' 2>/dev/null) || task_id=""
         if [ -n "$task_id" ]; then
-            echo "\"$task_id\"" > "$TMPDIR_GATHER/focus_task_id.txt"
+            jq -Rn --arg id "$task_id" '$id' > "$TMPDIR_GATHER/focus_task_id.txt"
             task_json=$(bloon show "$task_id" --json 2>/dev/null) || task_json="null"
             echo "$task_json" > "$TMPDIR_GATHER/focus_task_json.json"
         fi

@@ -731,9 +731,20 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
             # resurrected by a later replay/reconcile of a pre-deletion snapshot.
             _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
+                from bloon.cli.common import refresh_focus_cache
+                from bloon.db import list_focus
+
+                roots = [
+                    row["worktree_root"]
+                    for row in list_focus(conn)
+                    if row["task_id"] == local["id"]
+                ]
+                conn.execute("DELETE FROM focus WHERE task_id = ?", (local["id"],))
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
                 conn.commit()
+                for root in roots:
+                    refresh_focus_cache(conn, root)
                 applied += 1
             continue
         task_dict = _entry_to_task_dict(entry)
@@ -1249,9 +1260,20 @@ def pull(full: bool, dry_run: bool):
             # never resurrected by a later replay/reconcile.
             _remove_id_collision_records_for_uuid(conn, task_uuid)
             if local:
+                from bloon.cli.common import refresh_focus_cache
+                from bloon.db import list_focus
+
+                roots = [
+                    row["worktree_root"]
+                    for row in list_focus(conn)
+                    if row["task_id"] == local["id"]
+                ]
+                conn.execute("DELETE FROM focus WHERE task_id = ?", (local["id"],))
                 conn.execute("DELETE FROM tasks WHERE uuid = ?", (task_uuid,))
                 _set_pending_parent(conn, task_uuid, None)
                 conn.commit()
+                for root in roots:
+                    refresh_focus_cache(conn, root)
                 deleted += 1
             continue
 

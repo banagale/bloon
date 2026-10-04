@@ -5,10 +5,7 @@
 # RFC Principle 1: "User NEVER runs bloon focus. That defeats the purpose."
 # This hook calls `bloon focus` directly - no manual action required.
 #
-# Installation:
-# 1. Copy this file to your project's .claude/hooks/ directory
-# 2. Make it executable: chmod +x .claude/hooks/bloon-prompt-detect.sh
-# 3. Add to .claude/settings.json under hooks.UserPromptSubmit
+# Installation: bloon hooks install --project (references the packaged scripts).
 
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"
@@ -17,6 +14,8 @@ BLOON_HOOKS_VERSION="0.1.0"
 # We do NOT use set -e; instead we guard commands and always exit 0
 
 # P0 Fix: Dependency checks - exit cleanly if jq or bloon missing
+source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
+
 command -v jq >/dev/null || exit 0
 command -v bloon >/dev/null || exit 0
 
@@ -27,7 +26,7 @@ INPUT=$(cat)
 PROMPT=$(echo "$INPUT" | jq -r '.prompt // empty' 2>/dev/null)
 CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
 
-# P1 Fix: Default CWD to . if empty to avoid /.claude/current-task
+# Default CWD to the hook process directory if the payload omitted it
 if [ -z "$CWD" ]; then
     CWD="."
 fi
@@ -40,12 +39,7 @@ if [ -z "$PROMPT" ]; then
     exit 0
 fi
 
-# Get current focused task (if any)
-CURRENT_TASK=""
-TASK_FILE="$CWD/.claude/current-task"
-if [ -f "$TASK_FILE" ]; then
-    CURRENT_TASK=$(cat "$TASK_FILE" | tr -d '[:space:]')
-fi
+CURRENT_TASK=$(bloon_focus_read "$CWD")
 
 # Normalize the prompt for flexible matching:
 # - Convert en-dash and em-dash to hyphen (-)
