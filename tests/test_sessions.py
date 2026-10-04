@@ -22,6 +22,7 @@ from bloon.db import (
     get_active_session_for_task,
     get_activity,
     get_connection,
+    get_focus,
     get_next_task_id,
     get_recent_activity,
     get_recent_work_log,
@@ -32,6 +33,17 @@ from bloon.db import (
     list_sessions,
     update_session,
 )
+
+
+def _focus_id(db_path: Path, root: Path) -> str | None:
+    from bloon.cli.common import focus_root
+
+    conn = get_connection(db_path)
+    try:
+        row = get_focus(conn, focus_root(root))
+        return row["task_id"] if row else None
+    finally:
+        conn.close()
 
 
 def _extract_task_id(output: str) -> str:
@@ -671,18 +683,15 @@ def test_cli_focus_unfocus():
         assert result.exit_code == 0
         assert "Focus set to" in result.output
 
-        # Verify file was created
-        task_file = Path(".claude/current-task")
-        assert task_file.exists()
-        assert task_file.read_text().strip() == "te-1"
+        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
+        assert not (Path(tmpdir) / ".claude" / "current-task").exists()
 
         # Unfocus
         result = runner.invoke(main, ["unfocus"])
         assert result.exit_code == 0
         assert "Cleared focus" in result.output
 
-        # File should be removed
-        assert not task_file.exists()
+        assert _focus_id(db_path, Path(tmpdir)) is None
 
 
 def test_cli_focus_json():
@@ -698,7 +707,7 @@ def test_cli_focus_json():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["task_id"] == "te-1"
-        assert "current-task" in data["file"]
+        assert data["worktree_root"] == str(Path(tmpdir).resolve())
 
 
 def test_cli_focus_clear():
@@ -712,14 +721,13 @@ def test_cli_focus_clear():
 
         # Set focus first
         runner.invoke(main, ["focus", "te-1"])
-        task_file = Path(".claude/current-task")
-        assert task_file.exists()
+        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
 
         # Clear with --clear
         result = runner.invoke(main, ["focus", "--clear"])
         assert result.exit_code == 0
         assert "Cleared focus" in result.output
-        assert not task_file.exists()
+        assert _focus_id(db_path, Path(tmpdir)) is None
 
 
 def test_cli_focus_none():
@@ -733,14 +741,13 @@ def test_cli_focus_none():
 
         # Set focus first
         runner.invoke(main, ["focus", "te-1"])
-        task_file = Path(".claude/current-task")
-        assert task_file.exists()
+        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
 
         # Clear with --none
         result = runner.invoke(main, ["focus", "--none"])
         assert result.exit_code == 0
         assert "Cleared focus" in result.output
-        assert not task_file.exists()
+        assert _focus_id(db_path, Path(tmpdir)) is None
 
 
 def test_cli_focus_clear_json():

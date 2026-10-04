@@ -34,6 +34,7 @@ from bloon.db import (
     remove_link,
     resolve_task_alias,
     search_by_ref,
+    set_focus,
     update_task,
     update_task_id,
 )
@@ -3415,6 +3416,8 @@ def test_move_deeply_nested_subtasks():
 
         tg6 = get_task(conn, "tg-6")
         assert tg6["parent_id"] == "tg-5"
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_move_json_output():
@@ -5139,12 +5142,16 @@ def test_worktrees_happy_path_json():
         wt2_dir = Path(tmpdir) / "wt2"
         wt2_dir.mkdir()
 
-        # Give wt1 a focused task
-        claude_dir = wt1_dir / ".claude"
-        claude_dir.mkdir()
-        (claude_dir / "current-task").write_text("bl-42")
-
-        # wt2 has no focus
+        # Each worktree's own config anchors its focus independently.
+        (wt1_dir / "project-config.yaml").write_text("project: testproject\n")
+        (wt2_dir / "project-config.yaml").write_text("project: testproject\n")
+        conn = get_connection(db_path)
+        init_db(conn)
+        create_project(conn, "testproject", "bl")
+        create_task(conn, "bl-42", "Focused task", "testproject")
+        set_focus(conn, wt1_dir.resolve(), "bl-42")
+        conn.commit()
+        conn.close()
 
         # Write project-config.yaml
         config_path = Path(tmpdir) / "project-config.yaml"

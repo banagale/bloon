@@ -61,6 +61,10 @@ def test_hooks_install_fresh():
             # Paths should be absolute, pointing to bloon source
             assert "bloon" in config["statusLine"]["command"]
             assert "/hooks/" in config["statusLine"]["command"]
+            from bloon.cli.hooks import get_hooks_source_dir
+
+            assert (get_hooks_source_dir() / "bloon-focus-lib.sh").is_file()
+            assert str(get_hooks_source_dir() / "bloon-session-start.sh") in json.dumps(config)
 
 
 def test_hooks_install_global_alias(monkeypatch):

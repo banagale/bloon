@@ -286,11 +286,16 @@ class TestDoneAutoAdvanceFocus:
         assert result.exit_code == 0, f"Failed to set focus: {result.output}"
 
     def _get_focus(self, tmpdir):
-        """Helper to read current focus from file."""
-        focus_file = Path(tmpdir) / ".claude" / "current-task"
-        if focus_file.exists():
-            return focus_file.read_text().strip()
-        return None
+        """Read this isolated worktree's database focus."""
+        from bloon.cli.common import focus_root
+        from bloon.db import get_focus
+
+        conn = get_connection(Path(tmpdir) / "bloon.db")
+        try:
+            row = get_focus(conn, focus_root(Path(tmpdir)))
+            return row["task_id"] if row else None
+        finally:
+            conn.close()
 
     def test_done_depth1_presents_candidate(self):
         """Completing a depth-1 task with siblings presents a candidate but leaves focus unset."""
@@ -586,11 +591,16 @@ class TestQueueAuthoritativeFocusAdvance:
         assert result.exit_code == 0, f"Failed to set focus: {result.output}"
 
     def _get_focus(self, tmpdir):
-        """Helper to read current focus from file."""
-        focus_file = Path(tmpdir) / ".claude" / "current-task"
-        if focus_file.exists():
-            return focus_file.read_text().strip()
-        return None
+        """Read this isolated worktree's database focus."""
+        from bloon.cli.common import focus_root
+        from bloon.db import get_focus
+
+        conn = get_connection(Path(tmpdir) / "bloon.db")
+        try:
+            row = get_focus(conn, focus_root(Path(tmpdir)))
+            return row["task_id"] if row else None
+        finally:
+            conn.close()
 
     def test_done_queued_depth0_clears_focus(self):
         """When completing a depth-0 queued task, focus clears (depth 0 always clears)."""

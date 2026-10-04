@@ -75,10 +75,16 @@ def _set_created_at(db_path: Path, task_ids: list[str], value: str) -> None:
     conn.close()
 
 
-def _set_focus(directory: Path, task_id: str) -> None:
-    claude_dir = directory / ".claude"
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    (claude_dir / "current-task").write_text(task_id + "\n")
+def _set_focus(directory: Path, db_path: Path, task_id: str) -> None:
+    from bloon.cli.common import focus_root
+    from bloon.db import get_connection, set_focus
+
+    conn = get_connection(db_path)
+    try:
+        set_focus(conn, focus_root(directory), task_id)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +286,7 @@ def test_latest_in_an_empty_project_reports_no_tasks():
 def test_focus_resolves_the_focused_task(tmp_path, monkeypatch):
     with workspace() as (runner, db_path):
         task_id = _add(runner, "The focused task")
-        _set_focus(tmp_path, task_id)
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
 
         conn = get_connection(db_path)
@@ -295,7 +301,7 @@ def test_focus_resolves_the_focused_task(tmp_path, monkeypatch):
 def test_empty_target_means_focus(tmp_path, monkeypatch):
     with workspace() as (runner, db_path):
         task_id = _add(runner, "The focused task")
-        _set_focus(tmp_path, task_id)
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
 
         conn = get_connection(db_path)
@@ -320,20 +326,22 @@ def test_focus_unset_says_how_to_set_it(tmp_path, monkeypatch):
         assert "bloon focus" in str(excinfo.value)
 
 
-def test_focus_pointing_at_a_deleted_task_is_reported(tmp_path, monkeypatch):
+def test_deleting_a_focused_task_clears_focus(tmp_path, monkeypatch):
     with workspace() as (runner, db_path):
-        _set_focus(tmp_path, "vr-4242")
+        task_id = _add(runner, "A task")
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
-        _add(runner, "A task")
 
         conn = get_connection(db_path)
         try:
+            from bloon.db import delete_task
+
+            assert delete_task(conn, task_id)
             with pytest.raises(TargetResolutionError) as excinfo:
                 resolve_focus(conn)
         finally:
             conn.close()
-        assert "vr-4242" in str(excinfo.value)
-        assert "no longer exists" in str(excinfo.value)
+        assert "No focus task" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
@@ -417,7 +425,7 @@ def test_relative_target_defaults_to_the_focus_task(tmp_path, monkeypatch):
     with workspace() as (runner, db_path):
         root = _add(runner, "Root")
         child = _add(runner, "Child", "--parent", root)
-        _set_focus(tmp_path, child)
+        _set_focus(tmp_path, db_path, child)
         monkeypatch.chdir(tmp_path)
 
         conn = get_connection(db_path)

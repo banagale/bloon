@@ -440,13 +440,17 @@ def test_a_result_matched_on_its_title_needs_no_excerpt():
         assert '<span class="row-note">' not in body.decode()
 
 
-def test_the_focus_task_is_not_repeated_under_recent(monkeypatch):
-    """Focus state lives in ``.claude/current-task`` relative to the cwd, which
-    ``BLOON_DB_PATH`` does not isolate. Setting it for real would rewrite the
-    focus of whatever project the suite is run from."""
+def test_the_focus_task_is_not_repeated_under_recent():
+    """The read-only server reads the focused task from the isolated database."""
     with workspace() as (runner, db_path, _):
         task_id = _add(runner, "The focused one")
-        monkeypatch.setattr("bloon.cli.common.get_current_task", lambda: task_id)
+        from bloon.cli.common import focus_root
+        from bloon.db import get_connection, set_focus
+
+        conn = get_connection(db_path)
+        set_focus(conn, focus_root(), task_id)
+        conn.commit()
+        conn.close()
         with running(db_path) as server:
             _, _, body = request(server, "/")
         text = body.decode()

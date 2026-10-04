@@ -15,13 +15,16 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import cloud, main
+from bloon.cli.common import focus_cache_path, refresh_focus_cache
 from bloon.db import (
     create_project,
     create_task_with_next_id,
     delete_task,
     get_connection,
+    get_focus,
     get_task,
     init_db,
+    set_focus,
 )
 
 
@@ -79,6 +82,25 @@ class FakeClient:
 
 
 AutoEnv = tuple[Path, dict[str, str], FakeSync]
+
+
+def test_remote_tombstone_clears_local_focus_and_cache(auto_env: AutoEnv, tmp_path: Path) -> None:
+    db_path, _env, sync = auto_env
+    conn = get_connection(db_path)
+    task = create_task_with_next_id(conn, "Focused task", "proj")
+    root = tmp_path / "worktree"
+    root.mkdir()
+    set_focus(conn, root, task["id"])
+    conn.commit()
+    refresh_focus_cache(conn, root)
+    assert focus_cache_path(root).exists()
+
+    sync.remote_entries = [FakeEntry(source_id=task["uuid"], is_deleted=True)]
+    applied, complete = cloud._automatic_pull_once(conn)
+    assert (applied, complete) == (1, True)
+    assert get_focus(conn, root) is None
+    assert not focus_cache_path(root).exists()
+    conn.close()
 
 
 @pytest.fixture
@@ -483,6 +505,7 @@ def test_status_reports_unsupported_lock_platform(
     auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_path, _env, _sync = auto_env
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
     original_find_spec = cloud.importlib.util.find_spec
     monkeypatch.setattr(
         cloud.importlib.util,

@@ -92,23 +92,32 @@ class IntegrationEnv:
         return create_session(self.conn, session_id, task_id)
 
     def focus_task(self, task_id: str):
-        """Set the focused task by writing to .claude/current-task."""
-        task_file = self.tmp_path / ".claude" / "current-task"
-        task_file.parent.mkdir(parents=True, exist_ok=True)
-        task_file.write_text(task_id)
+        """Set the isolated worktree's database focus and derived cache."""
+        from bloon.cli.common import focus_root, refresh_focus_cache
+        from bloon.db import set_focus
+
+        root = focus_root(self.tmp_path)
+        set_focus(self.conn, root, task_id)
+        self.conn.commit()
+        refresh_focus_cache(self.conn, root)
 
     def unfocus_task(self):
-        """Clear the focused task."""
-        task_file = self.tmp_path / ".claude" / "current-task"
-        if task_file.exists():
-            task_file.unlink()
+        """Clear the isolated worktree's focus."""
+        from bloon.cli.common import focus_root, refresh_focus_cache
+        from bloon.db import clear_focus
+
+        root = focus_root(self.tmp_path)
+        clear_focus(self.conn, root)
+        self.conn.commit()
+        refresh_focus_cache(self.conn, root)
 
     def read_current_task(self) -> str | None:
-        """Read .claude/current-task file."""
-        task_file = self.tmp_path / ".claude" / "current-task"
-        if task_file.exists():
-            return task_file.read_text().strip()
-        return None
+        """Read the isolated worktree's database focus."""
+        from bloon.cli.common import focus_root
+        from bloon.db import get_focus
+
+        row = get_focus(self.conn, focus_root(self.tmp_path))
+        return row["task_id"] if row else None
 
     def write_artifact(
         self, filename: str, content: str, frontmatter: dict = None, subdir: str = None
@@ -197,6 +206,9 @@ def integration_env(tmp_path):
     # Environment variables for isolation
     env = {
         "BLOON_DB_PATH": str(tmp_path / "test.db"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
+        "BLOON_STATE_DIR": str(tmp_path / "state"),
+        "BLOON_AUTO_SYNC": "0",
         "CLAUDE_SESSION_ID": session_id,
         "CLAUDE_PROJECT_DIR": str(tmp_path),
         # Isolate artifact watcher state

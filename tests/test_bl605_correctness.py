@@ -5,7 +5,7 @@ Covers:
   only done/archived/closed blockers release it.
 - H6/M14: block --by validates real registered-prefix ID shapes and existence,
   rejecting unknown IDs, self-blocks, and cycles.
-- H7: the focus file is anchored at the project root, so focus set in a
+- H7: database focus is anchored at the project root, so focus set in a
   subdirectory is visible from the project root.
 - M8: edit --status accepts only valid statuses (case-insensitive).
 - M9: add --done-when and decompose --define reject whitespace-only criteria.
@@ -21,8 +21,9 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from bloon.cli.common import get_current_task, set_current_task
+from bloon.cli.common import focused_task_id, set_focus_for_cwd
 from bloon.cli.main import main
+from bloon.db import create_project, create_task, get_connection, init_db
 from bloon.ids import is_valid_id
 
 
@@ -153,31 +154,34 @@ def test_block_cycle_rejected():
 
 
 # ---------------------------------------------------------------------------
-# H7: focus file anchored at project root
+# H7: database focus anchored at project root
 # ---------------------------------------------------------------------------
 
 
-def test_focus_file_anchored_at_project_root():
+def test_focus_anchored_at_project_root():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "proj"
         root.mkdir()
         (root / "project-config.yaml").write_text("repo: proj\n")
         deep = root / "src" / "deep"
         deep.mkdir(parents=True)
+        conn = get_connection(Path(tmp) / "test.db")
+        init_db(conn)
+        create_project(conn, "product", "pd")
+        create_task(conn, "pd-1", "Example task", "product")
 
         old_cwd = os.getcwd()
         try:
             os.chdir(deep)
-            set_current_task("pd-1")
-            # Focus is written at the project root, not the subdirectory.
-            assert (root / ".claude" / "current-task").exists()
-            assert not (deep / ".claude" / "current-task").exists()
+            set_focus_for_cwd(conn, "pd-1")
+            assert not (root / ".claude" / "current-task").exists()
 
             # Visible from the project root.
             os.chdir(root)
-            assert get_current_task() == "pd-1"
+            assert focused_task_id(conn) == "pd-1"
         finally:
             os.chdir(old_cwd)
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -295,4 +299,6 @@ def test_init_autofocus_preserves_explicit_focus():
             data = json.loads(result.output)
             # Autofocus must not clobber the explicit focus with the P1 task.
             assert data["focus"] is None or data["focus"]["task_id"] != high
-            assert get_current_task() == other
+            status = runner.invoke(main, ["status", "--json"])
+            assert status.exit_code == 0
+            assert json.loads(status.output)["current_focus"] == other

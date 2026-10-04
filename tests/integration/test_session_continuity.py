@@ -153,8 +153,8 @@ class TestInterruptedSessionDetection:
     def test_no_interrupted_warning_when_task_done(self, integration_env):
         """
         SessionStart hook should NOT warn about interrupted sessions when
-        the task has been completed (status=done). The stale .claude/current-task
-        file should be silently cleared.
+        the task has been completed (status=done). Stale database focus
+        should be cleared.
         """
         from bloon.db import update_task
 

@@ -61,10 +61,16 @@ def _read(runner: CliRunner, *args: str):
     return runner.invoke(main, ["read", *args])
 
 
-def _set_focus(directory: Path, task_id: str) -> None:
-    claude_dir = directory / ".claude"
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    (claude_dir / "current-task").write_text(task_id + "\n")
+def _set_focus(directory: Path, db_path: Path, task_id: str) -> None:
+    from bloon.cli.common import focus_root
+    from bloon.db import get_connection, set_focus
+
+    conn = get_connection(db_path)
+    try:
+        set_focus(conn, focus_root(directory), task_id)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _write_project_config(directory: Path, project: str = PROJECT) -> None:
@@ -184,9 +190,9 @@ def test_markdown_output_contains_no_ansi_escape_bytes():
 
 
 def test_bare_read_defaults_to_the_focus_task(tmp_path, monkeypatch):
-    with workspace() as (runner, _):
+    with workspace() as (runner, db_path):
         task_id = _add(runner, "The focused task")
-        _set_focus(tmp_path, task_id)
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
 
         result = _read(runner, "--no-pager")
@@ -196,9 +202,9 @@ def test_bare_read_defaults_to_the_focus_task(tmp_path, monkeypatch):
 
 
 def test_focus_target_resolves_the_focused_task(tmp_path, monkeypatch):
-    with workspace() as (runner, _):
+    with workspace() as (runner, db_path):
         task_id = _add(runner, "The focused task")
-        _set_focus(tmp_path, task_id)
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
 
         result = _read(runner, "focus", "--markdown")
@@ -247,11 +253,11 @@ def test_latest_accepts_an_explicit_project(tmp_path, monkeypatch):
 
 
 def test_parent_and_umbrella_resolve_the_immediate_parent(tmp_path, monkeypatch):
-    with workspace() as (runner, _):
+    with workspace() as (runner, db_path):
         root = _add(runner, "Root task")
         middle = _add(runner, "Middle task", "--parent", root)
         leaf = _add(runner, "Leaf task", "--parent", middle)
-        _set_focus(tmp_path, leaf)
+        _set_focus(tmp_path, db_path, leaf)
         monkeypatch.chdir(tmp_path)
 
         for target in ("parent", "umbrella"):
@@ -261,11 +267,11 @@ def test_parent_and_umbrella_resolve_the_immediate_parent(tmp_path, monkeypatch)
 
 
 def test_root_resolves_the_topmost_ancestor(tmp_path, monkeypatch):
-    with workspace() as (runner, _):
+    with workspace() as (runner, db_path):
         root = _add(runner, "Root task")
         middle = _add(runner, "Middle task", "--parent", root)
         leaf = _add(runner, "Leaf task", "--parent", middle)
-        _set_focus(tmp_path, leaf)
+        _set_focus(tmp_path, db_path, leaf)
         monkeypatch.chdir(tmp_path)
 
         result = _read(runner, "root", "--markdown")
@@ -341,9 +347,9 @@ def test_latest_without_a_detected_project_says_how_to_widen(tmp_path, monkeypat
 
 
 def test_parent_of_a_top_level_task_is_reported_not_crashed(tmp_path, monkeypatch):
-    with workspace() as (runner, _):
+    with workspace() as (runner, db_path):
         task_id = _add(runner, "A top-level task")
-        _set_focus(tmp_path, task_id)
+        _set_focus(tmp_path, db_path, task_id)
         monkeypatch.chdir(tmp_path)
 
         result = _read(runner, "parent", "--markdown")
