@@ -139,8 +139,9 @@ if [ -f "$SESSION_STATE_FILE" ]; then
     esac
 fi
 
-TASK_ID=$(bloon_focus_read "$CWD")
-TASK_TITLE=$(bloon_focus_title "$CWD")
+bloon_focus_load "$CWD"
+TASK_ID="$BLOON_FOCUS_ID"
+TASK_TITLE="$BLOON_FOCUS_TITLE"
 
 # Determine context color based on percentage
 CONTEXT_INT=${CONTEXT_PCT%.*}

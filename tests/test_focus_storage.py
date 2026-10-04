@@ -160,6 +160,25 @@ def test_cache_permissions_title_and_malformed_id(
     assert _shell_value(lib, "bloon_focus_read", root, os.environ.copy()) == ""
 
 
+def test_shell_title_strips_control_characters_from_a_hand_edited_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Python writer sanitizes, but the shell reader must not trust the file:
+    # the statusline prints the title with escape interpretation.
+    root = tmp_path / "root"
+    root.mkdir()
+    lib = get_hooks_source_dir() / "bloon-focus-lib.sh"
+    write_focus_cache(root, "sa-1", "placeholder")
+    focus_cache_path(root).write_text("sa-1\nA\tB\x1b[31mC\x7fD\n")
+    assert _shell_value(lib, "bloon_focus_title", root, os.environ.copy()) == "AB[31mCD"
+
+
+def test_shell_and_python_roots_terminate_at_filesystem_root() -> None:
+    lib = get_hooks_source_dir() / "bloon-focus-lib.sh"
+    expected = str(focus_root(Path("/")))
+    assert _shell_value(lib, "bloon_focus_root", Path("/"), os.environ.copy()) == expected
+
+
 def test_task_identity_paths_keep_focus_and_foreign_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -700,28 +700,23 @@ def detect_session_info() -> tuple[str | None, str | None]:
 
 
 def focus_root(cwd: Path | str | None = None) -> Path:
-    """Canonical focus scope: nearest project config, git root, then cwd."""
-    from bloon.config import find_project_config
+    """Canonical focus scope, mirrored exactly by ``bloon-focus-lib.sh``.
 
+    The nearest ancestor holding ``project-config.yaml``, else the nearest
+    ancestor holding ``.git`` (a directory, or the file a linked worktree
+    uses), else the directory itself. A plain filesystem walk, not
+    ``git rev-parse``, so the statusline's shell copy needs no subprocess.
+    """
     directory = Path(cwd).expanduser().resolve() if cwd is not None else Path.cwd().resolve()
     if not directory.is_dir():
         raise ValueError(f"Not a directory: {directory}")
-    config_path = find_project_config(directory)
-    if config_path is not None:
-        return config_path.parent.resolve()
-
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return Path(result.stdout.strip()).resolve()
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    return directory
+    git_root: Path | None = None
+    for probe in (directory, *directory.parents):
+        if (probe / "project-config.yaml").is_file():
+            return probe
+        if git_root is None and (probe / ".git").exists():
+            git_root = probe
+    return git_root or directory
 
 
 def focus_cache_dir() -> Path:

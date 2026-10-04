@@ -1,60 +1,87 @@
 #!/usr/bin/env bash
 # Shared, read-only access to the derived worktree focus cache.
+#
+# Hot path: the statusline sources this on every render, so root resolution
+# avoids subshells where it can (parameter expansion instead of dirname) and
+# bloon_focus_load resolves root and cache once for both the ID and the title.
 
-bloon_focus_root() {
+# Internal: set _BLOON_ROOT for a directory. Avoids command substitution so
+# the statusline pays for one pwd -P subshell and one sha256 exec per render.
+_bloon_focus_root_set() {
+    _BLOON_ROOT=""
     local directory="${1:-}"
     [ -n "$directory" ] && [ -d "$directory" ] || return 1
     directory=$(cd "$directory" 2>/dev/null && pwd -P) || return 1
 
-    local probe="$directory"
-    while :; do
+    local probe="$directory" git_root=""
+    while [ -n "$probe" ]; do
         if [ -f "$probe/project-config.yaml" ]; then
-            printf '%s\n' "$probe"
+            _BLOON_ROOT="$probe"
             return 0
         fi
+        if [ -z "$git_root" ] && [ -e "$probe/.git" ]; then
+            git_root="$probe"
+        fi
         [ "$probe" = / ] && break
-        probe=$(dirname "$probe")
+        probe="${probe%/*}"
+        [ -z "$probe" ] && probe=/
     done
-
-    local git_root
-    git_root=$(git -C "$directory" rev-parse --show-toplevel 2>/dev/null) || git_root=""
-    if [ -n "$git_root" ] && [ -d "$git_root" ]; then
-        (cd "$git_root" && pwd -P)
-    else
-        printf '%s\n' "$directory"
-    fi
+    _BLOON_ROOT="${git_root:-$directory}"
 }
 
-bloon_focus_cache_path() {
-    local root="${1:-}" base digest
+# Internal: set _BLOON_CACHE for a root.
+_bloon_focus_cache_set() {
+    _BLOON_CACHE=""
+    local root="${1:-}" digest
     [ -n "$root" ] || return 1
-    base="${XDG_STATE_HOME:-$HOME/.local/state}"
-    if command -v shasum >/dev/null 2>&1; then
-        digest=$(printf '%s' "$root" | shasum -a 256 | cut -d ' ' -f 1)
-    elif command -v sha256sum >/dev/null 2>&1; then
-        digest=$(printf '%s' "$root" | sha256sum | cut -d ' ' -f 1)
+    if command -v sha256sum >/dev/null 2>&1; then
+        digest=$(printf '%s' "$root" | sha256sum)
+    elif command -v shasum >/dev/null 2>&1; then
+        digest=$(printf '%s' "$root" | shasum -a 256)
     else
         return 1
     fi
-    printf '%s/bloon/focus/%s\n' "$base" "$digest"
+    _BLOON_CACHE="${XDG_STATE_HOME:-$HOME/.local/state}/bloon/focus/${digest%% *}"
+}
+
+# Nearest ancestor holding project-config.yaml, else the nearest ancestor
+# holding .git (directory or linked-worktree file), else the directory itself.
+# Mirrors bloon.cli.common.focus_root exactly.
+bloon_focus_root() {
+    _bloon_focus_root_set "${1:-}" || return 1
+    printf '%s\n' "$_BLOON_ROOT"
+}
+
+bloon_focus_cache_path() {
+    _bloon_focus_cache_set "${1:-}" || return 1
+    printf '%s\n' "$_BLOON_CACHE"
+}
+
+# Sets BLOON_FOCUS_ID and BLOON_FOCUS_TITLE (empty when no valid focus).
+bloon_focus_load() {
+    BLOON_FOCUS_ID=""
+    BLOON_FOCUS_TITLE=""
+    local task_id title
+    _bloon_focus_root_set "${1:-}" || return 0
+    _bloon_focus_cache_set "$_BLOON_ROOT" || return 0
+    [ -f "$_BLOON_CACHE" ] || return 0
+    {
+        IFS= read -r task_id || task_id=""
+        IFS= read -r title || title=""
+    } < "$_BLOON_CACHE"
+    [[ "$task_id" =~ ^[a-z][a-z0-9]*-[0-9]+$ ]] || return 0
+    BLOON_FOCUS_ID="$task_id"
+    title="${title//[[:cntrl:]]/}"
+    BLOON_FOCUS_TITLE="${title:0:80}"
 }
 
 bloon_focus_read() {
-    local root path task_id
-    root=$(bloon_focus_root "${1:-}") || return 0
-    path=$(bloon_focus_cache_path "$root") || return 0
-    [ -f "$path" ] || return 0
-    IFS= read -r task_id < "$path" || return 0
-    if [[ "$task_id" =~ ^[a-z][a-z0-9]*-[0-9]+$ ]]; then
-        printf '%s\n' "$task_id"
-    fi
+    bloon_focus_load "${1:-}"
+    [ -n "$BLOON_FOCUS_ID" ] && printf '%s\n' "$BLOON_FOCUS_ID"
+    return 0
 }
 
 bloon_focus_title() {
-    local root path title
-    root=$(bloon_focus_root "${1:-}") || return 0
-    path=$(bloon_focus_cache_path "$root") || return 0
-    [ -n "$(bloon_focus_read "${1:-}")" ] || return 0
-    title=$(sed -n '2p' "$path" 2>/dev/null) || return 0
-    printf '%s' "$title" | tr -d '\000-\037\177' | head -c 80
+    bloon_focus_load "${1:-}"
+    printf '%s' "$BLOON_FOCUS_TITLE"
 }
