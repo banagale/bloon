@@ -26,6 +26,57 @@ rows before the client is allowed to push its local database. Once the database
 is bootstrapped, automatic sync is enabled whenever the cloud config contains a
 server URL and API key.
 
+## Joining another machine
+
+Use the same Bloon revision and local SDK revision as a healthy peer. Keep the
+new database local; do not copy a database without its sync state or point it
+at a shared folder. Obtain the server URL and API key from the existing fleet
+configuration. Different LAN and HTTPS addresses may route to the same server;
+verify that routing before treating an address difference as a separate store.
+
+Run the setup and explicit initial pull above before ordinary task commands.
+An initially empty database records a push boundary before fetching history,
+so historical imports do not become a bulk upload. Local edits made during the
+pull remain pending. A pull never advances this boundary for an existing
+nonempty database, where doing so could hide unsent work.
+
+Projects are local configuration and are not included in task sync. Export their
+names and prefixes from a healthy peer with automatic sync disabled:
+
+```bash
+BLOON_AUTO_SYNC=0 bloon project list --json > /tmp/projects.json
+```
+
+Transfer that file to the new machine, then register each project with its exact
+name and prefix using `BLOON_AUTO_SYNC=0 bloon project add NAME --prefix PREFIX`.
+Do not infer prefixes from names. The task allocator checks imported numeric
+IDs before allocating the next ID. Set checkout paths separately on the new
+machine with `bloon project set-path`; paths on another peer may not exist here.
+
+Finish the local integration and verify it:
+
+```bash
+bloon skills install
+bloon hooks install
+bloon hooks status
+bloon daemon status
+bloon cloud status
+bloon project list
+```
+
+The global hooks installer also installs the macOS artifact-watcher LaunchAgent.
+Ensure the CLI is on the login shell PATH. Verify a disposable task can be
+created, pulled on another peer, then deleted with the deletion pulled back.
+Comments, attachments, and session history do not transfer through task-row sync.
+
+If an existing peer reports every task pending, do not blindly push or move its
+watermark forward. Back up the live database with SQLite's backup API (a plain
+copy can miss WAL changes). Compare local rows with authoritative remote rows
+by UUID, friendly ID, content, and `updated_at`, preserving local-only edits and
+deletions. Rebuild an empty peer and reapply only verified local changes, or
+repair metadata only after proving which rows are already present remotely.
+Keep the original backup and any conflict snapshots until recovery is verified.
+
 ## Normal behavior
 
 For eligible ordinary commands, Bloon:

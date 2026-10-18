@@ -1181,6 +1181,18 @@ def pull(full: bool, dry_run: bool):
     conn.execute("PRAGMA foreign_keys = ON")
 
     if not dry_run:
+        # An empty new peer has no local task edits to upload. Establish its
+        # boundary before network I/O so imported history is not all pending,
+        # while edits made during the pull remain eligible. Keep this boundary
+        # across failed pulls; never advance it for an existing database.
+        boundary = _push_watermark_boundary(_auto_now())
+        if (
+            _get_cloud_state(conn, "push_watermark") is None
+            and _get_cloud_state(conn, "sync_cursor") in (None, "0")
+            and conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is None
+            and not _get_pending_deletes(conn)
+        ):
+            _set_cloud_state(conn, "push_watermark", boundary)
         # Block push BEFORE replay: replay may insert a previously-skipped (and
         # possibly stale) snapshot, which must not be pushable until this pull
         # completes and applies any newer remote version. Then re-insert skipped
