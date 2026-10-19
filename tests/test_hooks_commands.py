@@ -583,28 +583,42 @@ def test_generate_settings_bash_format():
     assert "/test/bloon/hooks/bloon-session-start.sh" in session_start_cmd
 
 
-def test_daemon_plist_uses_source_dir():
+def test_daemon_plist_uses_source_dir(monkeypatch, tmp_path):
     """Test that artifact daemon plist uses source hooks directory (BL-208 regression test).
 
     The daemon plist must point to the source hooks directory, not ~/.claude/hooks/.
     This is a critical regression test for the P0 daemon path bug.
-    """
-    import tempfile
 
+    HOME is redirected to a temp dir so the plist lands outside the real
+    ~/Library/LaunchAgents, and the conftest launchctl stub keeps the real
+    launchd job untouched.
+    """
     from bloon.cli.hooks import get_hooks_source_dir, install_artifact_daemon
 
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     source_dir = get_hooks_source_dir()
 
-    with tempfile.TemporaryDirectory():
-        # Install daemon with source_dir as hooks_dir (the BL-208 fix)
-        install_artifact_daemon(source_dir, source_dir, force=True)
+    install_artifact_daemon(source_dir, source_dir, force=True)
 
-        # The plist should have been created pointing to source_dir
-        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.bloon.artifact-watcher.plist"
+    plist_path = home / "Library" / "LaunchAgents" / "com.bloon.artifact-watcher.plist"
+    assert plist_path.exists()
+    content = plist_path.read_text()
+    # Verify it does NOT contain .claude/hooks (old broken path)
+    assert ".claude/hooks" not in content, "Plist should not reference .claude/hooks"
+    # Verify it DOES contain the source hooks directory
+    assert str(source_dir) in content, f"Plist should reference source dir: {source_dir}"
 
-        if plist_path.exists():
-            content = plist_path.read_text()
-            # Verify it does NOT contain .claude/hooks (old broken path)
-            assert ".claude/hooks" not in content, "Plist should not reference .claude/hooks"
-            # Verify it DOES contain the source hooks directory
-            assert str(source_dir) in content, f"Plist should reference source dir: {source_dir}"
+
+def test_launchctl_is_stubbed_in_suite():
+    """The conftest stub shadows the real launchctl for every test."""
+    import shutil
+    import subprocess
+
+    resolved = shutil.which("launchctl")
+    assert resolved is not None
+    assert "launchctl-stub-bin" in resolved
+    result = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "blocked" in result.stderr
