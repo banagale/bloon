@@ -13,7 +13,7 @@ from typing import Literal, Protocol, cast
 from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,281 @@ BEGIN
 END;
 """
 
+# Content sync change tracking.
+#
+# Comments, refs, links, aliases and attachments are synced as their own Valt
+# kinds. Which rows need pushing is recorded by these triggers in sync_outbox,
+# for the same reason the updated_at trigger exists: a dirty mark that every
+# write path must remember to set is a dirty mark some path forgets (the
+# retired cloud_dirty table had zero writers). The database records it instead.
+#
+# Each outbox row names a (kind, key). The key is the row's sync identity
+# spelled in SQL: a comment's sync_id, a natural key built from task UUIDs for
+# refs/links/attachment links (char(31) separated), an alias's old_id, an
+# attachment's content hash. Push re-reads the row by key; a missing row is
+# pushed as a tombstone.
+#
+# Rows written while applying a pull are not echoed back: the pull holds a row
+# in sync_apply_guard for the duration of its own transaction, so no other
+# connection ever observes it.
+#
+# A re-dirtied key is deleted and re-inserted rather than upserted. That gives
+# it a new seq, so a push that selected the old seq and finishes later cannot
+# clear the newer change, and it sidesteps the outer statement's conflict
+# policy (INSERT OR IGNORE would otherwise silently override the trigger's).
+#
+# Deletes that happen because the owning task was deleted (FK cascade) are not
+# journaled: the task tombstone already removes them on every peer, and
+# journaling them would turn one task delete into hundreds of entries.
+_SYNC_GUARD = "NOT EXISTS (SELECT 1 FROM sync_apply_guard)"
+_US = "char(31)"
+
+
+def _outbox_stmt(kind: str, key_expr: str) -> str:
+    return (
+        f"DELETE FROM sync_outbox WHERE kind = '{kind}' AND key = {key_expr};\n"
+        f"    INSERT INTO sync_outbox (kind, key) SELECT '{kind}', {key_expr}"
+        f" WHERE {key_expr} IS NOT NULL;"
+    )
+
+
+def _task_uuid_sql(id_expr: str) -> str:
+    return f"(SELECT uuid FROM tasks WHERE id = {id_expr})"
+
+
+def _ref_key_sql(row: str) -> str:
+    return (
+        f"{_task_uuid_sql(row + '.task_id')} || {_US} || {row}.ref_type || {_US} || {row}.ref_value"
+    )
+
+
+def _link_key_sql(row: str) -> str:
+    return (
+        f"{_task_uuid_sql(row + '.source_task_id')} || {_US} || "
+        f"{_task_uuid_sql(row + '.target_task_id')} || {_US} || {row}.link_type"
+    )
+
+
+def _task_attachment_key_sql(row: str) -> str:
+    return f"{_task_uuid_sql(row + '.task_id')} || {_US} || {row}.hash"
+
+
+_RANDOM_UUID_SQL = (
+    "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || "
+    "substr(lower(hex(randomblob(2))), 2) || '-' || "
+    "substr('89ab', 1 + (abs(random()) % 4), 1) || "
+    "substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))"
+)
+
+_COMMENT_KEY_SQL = "(SELECT sync_id FROM task_comments WHERE id = NEW.id)"
+
+SYNC_TRIGGERS = f"""
+CREATE TRIGGER IF NOT EXISTS trg_sync_comment_insert
+AFTER INSERT ON task_comments
+FOR EACH ROW
+BEGIN
+    UPDATE task_comments SET sync_id = {_RANDOM_UUID_SQL}
+     WHERE id = NEW.id AND sync_id IS NULL;
+    DELETE FROM sync_outbox
+     WHERE kind = 'comment' AND key = {_COMMENT_KEY_SQL} AND {_SYNC_GUARD};
+    INSERT INTO sync_outbox (kind, key)
+    SELECT 'comment', {_COMMENT_KEY_SQL} WHERE {_SYNC_GUARD};
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_comment_update
+AFTER UPDATE OF body, updated_at ON task_comments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("comment", "NEW.sync_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_comment_delete
+AFTER DELETE ON task_comments
+FOR EACH ROW WHEN {_SYNC_GUARD} AND OLD.sync_id IS NOT NULL
+    AND EXISTS (SELECT 1 FROM tasks WHERE id = OLD.task_id)
+BEGIN
+    {_outbox_stmt("comment", "OLD.sync_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_ref_insert
+AFTER INSERT ON task_refs
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("ref", _ref_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_ref_update
+AFTER UPDATE OF ref_type, ref_value, label, description ON task_refs
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("ref", _ref_key_sql("OLD"))}
+    {_outbox_stmt("ref", _ref_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_ref_delete
+AFTER DELETE ON task_refs
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("ref", _ref_key_sql("OLD"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_link_insert
+AFTER INSERT ON task_links
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("link", _link_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_link_update
+AFTER UPDATE OF link_type ON task_links
+FOR EACH ROW WHEN {_SYNC_GUARD} AND OLD.link_type IS NOT NEW.link_type
+BEGIN
+    {_outbox_stmt("link", _link_key_sql("OLD"))}
+    {_outbox_stmt("link", _link_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_link_delete
+AFTER DELETE ON task_links
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("link", _link_key_sql("OLD"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_task_attachment_insert
+AFTER INSERT ON task_attachments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("task_attachment", _task_attachment_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_task_attachment_update
+AFTER UPDATE OF hash, label, filename, mime_type ON task_attachments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("task_attachment", _task_attachment_key_sql("OLD"))}
+    {_outbox_stmt("task_attachment", _task_attachment_key_sql("NEW"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_task_attachment_delete
+AFTER DELETE ON task_attachments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("task_attachment", _task_attachment_key_sql("OLD"))}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_alias_insert
+AFTER INSERT ON task_aliases
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("alias", "NEW.old_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_alias_update
+AFTER UPDATE ON task_aliases
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("alias", "OLD.old_id")}
+    {_outbox_stmt("alias", "NEW.old_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_alias_delete
+AFTER DELETE ON task_aliases
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("alias", "OLD.old_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_attachment_insert
+AFTER INSERT ON attachments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("attachment", "NEW.hash")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_attachment_delete
+AFTER DELETE ON attachments
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("attachment", "OLD.hash")}
+END;
+"""
+
+# Deterministic identity for comments that predate sync_id. Machines that
+# shared one Dropbox database hold the same historical comments under
+# unrelated autoincrement ids, so a random id per machine would upload every
+# shared comment twice. Deriving the id from (task uuid, created_at, body)
+# gives both machines the same key for the same comment. New comments get a
+# random UUID instead (gen_comment_sync_id), because two identical comments
+# posted in the same second are distinct comments.
+_COMMENT_SYNC_NAMESPACE = uuid_module.UUID("6f1c2a52-8d0e-4c49-9a63-2f3c1b7e5d10")
+
+
+def gen_comment_sync_id() -> str:
+    """Generate a globally unique, device-safe sync ID for a new comment."""
+    return str(uuid_module.uuid4())
+
+
+def _historical_comment_sync_id(task_key: str, created_at: object, body: str, ordinal: int) -> str:
+    name = "\x1f".join((task_key, str(created_at), body))
+    if ordinal:
+        name += f"\x1f{ordinal}"
+    return str(uuid_module.uuid5(_COMMENT_SYNC_NAMESPACE, name))
+
+
+def backfill_comment_sync_ids(conn: sqlite3.Connection) -> int:
+    """Assign deterministic sync ids to comments that have none. No commit.
+
+    Duplicate (task, created_at, body) triples are numbered in local id
+    order, so two machines holding the same duplicated history still agree.
+    """
+    rows = conn.execute(
+        """SELECT c.id, c.task_id, c.created_at, c.body, t.uuid AS task_uuid
+             FROM task_comments c LEFT JOIN tasks t ON t.id = c.task_id
+            WHERE c.sync_id IS NULL
+            ORDER BY c.id"""
+    ).fetchall()
+    if not rows:
+        return 0
+    taken = {
+        r[0] for r in conn.execute("SELECT sync_id FROM task_comments WHERE sync_id IS NOT NULL")
+    }
+    updates = []
+    for row in rows:
+        task_key = row[4] or f"task-id:{row[1]}"
+        ordinal = 0
+        while True:
+            candidate = _historical_comment_sync_id(task_key, row[2], row[3], ordinal)
+            if candidate not in taken:
+                break
+            ordinal += 1
+        taken.add(candidate)
+        updates.append((candidate, row[0]))
+    conn.executemany("UPDATE task_comments SET sync_id = ? WHERE id = ?", updates)
+    return len(updates)
+
+
+def ensure_sync_tracking(conn: sqlite3.Connection) -> None:
+    """Standing invariant for content sync, run on every schema check.
+
+    Idempotent and outside the version gate for the same reason as the
+    updated_at trigger. Runs after the uuid fill in migrate_db, because
+    historical comment ids derive from the owning task's uuid.
+
+    Existing rows are deliberately NOT enqueued: an upgraded machine must not
+    auto-push its whole history. That upload is the explicit, paced
+    ``bloon cloud backfill``.
+    """
+    if conn.execute("SELECT 1 FROM task_comments WHERE sync_id IS NULL LIMIT 1").fetchone():
+        backfill_comment_sync_ids(conn)
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_sync_id ON task_comments(sync_id)")
+    # A guard row is only ever held inside one uncommitted transaction. One
+    # that is visible here was committed by mistake and would silently stop
+    # change tracking, so clear it.
+    if conn.execute("SELECT 1 FROM sync_apply_guard LIMIT 1").fetchone():
+        conn.execute("DELETE FROM sync_apply_guard")
+    conn.executescript(SYNC_TRIGGERS)
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY
@@ -156,6 +431,8 @@ CREATE TABLE IF NOT EXISTS task_comments (
     task_id TEXT NOT NULL,
     body TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    sync_id TEXT,
+    updated_at TEXT,
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
@@ -308,6 +585,19 @@ CREATE TABLE IF NOT EXISTS task_aliases (
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_sync_id ON task_comments(sync_id);
+
+CREATE TABLE IF NOT EXISTS sync_outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    UNIQUE (kind, key)
+);
+
+CREATE TABLE IF NOT EXISTS sync_apply_guard (
+    active INTEGER PRIMARY KEY
+);
 """
 
 
@@ -490,11 +780,15 @@ def init_db(conn: sqlite3.Connection) -> None:
         # Fresh database - run full schema
         conn.executescript(SCHEMA)
         conn.executescript(UPDATED_AT_TRIGGER)
+        conn.executescript(SYNC_TRIGGERS)
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
     else:
         # Existing database - run migrations first, then idempotent schema parts
         migrate_db(conn)
         conn.executescript(SCHEMA)
+        # After SCHEMA, which creates any table a very old database lacked:
+        # the sync triggers need every content table to exist.
+        ensure_sync_tracking(conn)
 
     conn.commit()
 
@@ -896,6 +1190,27 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute("RELEASE migrate_v22")
             raise
         conn.execute("RELEASE migrate_v22")
+
+    # Migration to v23: content sync identity and change tracking.
+    # Self-contained and check-before-alter, so it is safe to renumber and safe
+    # to re-run on a database that already has some of it.
+    if current_version < 23:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(task_comments)")}
+        # No columns means no table yet; SCHEMA creates it with both columns.
+        if cols and "sync_id" not in cols:
+            conn.execute("ALTER TABLE task_comments ADD COLUMN sync_id TEXT")
+        if cols and "updated_at" not in cols:
+            conn.execute("ALTER TABLE task_comments ADD COLUMN updated_at TEXT")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS sync_outbox (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                key TEXT NOT NULL,
+                UNIQUE (kind, key)
+            )"""
+        )
+        conn.execute("CREATE TABLE IF NOT EXISTS sync_apply_guard (active INTEGER PRIMARY KEY)")
+        conn.execute("UPDATE schema_version SET version = 23")
 
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
@@ -2774,8 +3089,8 @@ def add_comment(conn: sqlite3.Connection, task_id: str, body: str, *, commit: bo
     Returns the comment ID.
     """
     cursor = conn.execute(
-        "INSERT INTO task_comments (task_id, body) VALUES (?, ?)",
-        (task_id, body),
+        "INSERT INTO task_comments (task_id, body, sync_id) VALUES (?, ?, ?)",
+        (task_id, body, gen_comment_sync_id()),
     )
     comment_id = cursor.lastrowid
 
@@ -2808,8 +3123,8 @@ def update_comment(conn: sqlite3.Connection, comment_id: int, body: str) -> bool
 
     task_id = row[0]
     conn.execute(
-        "UPDATE task_comments SET body = ? WHERE id = ?",
-        (body, comment_id),
+        "UPDATE task_comments SET body = ?, updated_at = ? WHERE id = ?",
+        (body, datetime.now().isoformat(timespec="milliseconds"), comment_id),
     )
     add_activity(conn, task_id, "comment_edited", metadata={"comment_id": comment_id})
     conn.commit()
