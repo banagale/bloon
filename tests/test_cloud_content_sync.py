@@ -1,0 +1,891 @@
+"""Full-fidelity content sync through Valt.
+
+These tests run the real push/pull code against an in-process stand-in that
+mirrors Valt's server semantics: entries keyed by (producer, source_id) across
+kinds, a content-hash skip, soft-deleted tombstones that keep their last
+content, a 1 MB content limit, kind filters and cursor-ordered paging. Every
+database is a temporary file; nothing reaches a real server or the operator's
+database.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import sqlite3
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from bloon.cli import cloud, cloud_content, main
+from bloon.cli.common import task_to_dict
+from bloon.db import (
+    SCHEMA_VERSION,
+    add_attachment_from_bytes,
+    add_comment,
+    add_link,
+    add_ref,
+    create_project,
+    create_task_with_next_id,
+    delete_comment,
+    delete_task,
+    get_attachment_content,
+    get_connection,
+    init_db,
+    link_attachment,
+    link_primary_attachment,
+    move_task,
+    remove_link,
+    remove_ref,
+    unlink_attachment,
+    update_comment,
+)
+from bloon.sync_registry import (
+    MACHINE_LOCAL_TABLES,
+    SYNCED_TABLES,
+    TASK_ROW_UNSYNCED_GAP,
+)
+
+MAX_CONTENT = 1_048_576
+
+
+class FakeEntry:
+    def __init__(self, **values: object) -> None:
+        self.__dict__.update(values)
+
+
+class FakeValtServer:
+    """In-process Valt with the server's upsert, tombstone and paging rules."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], dict] = {}
+        self.seq = 0
+        self.push_requests = 0
+        self.pull_requests = 0
+
+    # -- push ---------------------------------------------------------------
+    def push(self, entries: list, idempotency_key: str | None = None) -> SimpleNamespace:
+        self.push_requests += 1
+        payload = [e if isinstance(e, dict) else vars(e) for e in entries]
+        seen: set[tuple[str, str]] = set()
+        for e in payload:
+            assert len(e["content"]) <= MAX_CONTENT, "entry exceeds Valt's 1 MB limit"
+            pair = (e["producer"], e["source_id"])
+            assert pair not in seen, f"duplicate source_id in one batch: {pair}"
+            seen.add(pair)
+        created = updated = skipped = deleted = 0
+        for e in payload:
+            key = (e["producer"], e["source_id"])
+            digest = hashlib.sha256(e["content"].encode()).hexdigest()
+            row = self.rows.get(key)
+            if row is not None:
+                if e["is_deleted"] and row["is_deleted"]:
+                    skipped += 1
+                elif e["is_deleted"]:
+                    # Valt keeps the last live content on a soft delete.
+                    self.seq += 1
+                    row.update(is_deleted=True, content_hash=digest, change_seq=self.seq)
+                    deleted += 1
+                elif digest == row["content_hash"]:
+                    skipped += 1
+                else:
+                    self.seq += 1
+                    row.update(
+                        content=e["content"],
+                        metadata=e.get("metadata"),
+                        content_hash=digest,
+                        is_deleted=False,
+                        change_seq=self.seq,
+                    )
+                    updated += 1
+            else:
+                self.seq += 1
+                self.rows[key] = {
+                    "producer": e["producer"],
+                    "kind": e["kind"],
+                    "source_id": e["source_id"],
+                    "content": e["content"],
+                    "metadata": e.get("metadata"),
+                    "content_hash": digest,
+                    "is_deleted": e["is_deleted"],
+                    "change_seq": self.seq,
+                }
+                if e["is_deleted"]:
+                    deleted += 1
+                else:
+                    created += 1
+        return SimpleNamespace(created=created, updated=updated, skipped=skipped, deleted=deleted)
+
+    # -- pull ---------------------------------------------------------------
+    def pull(
+        self,
+        cursor: int = 0,
+        limit: int = 100,
+        producers: list[str] | None = None,
+        kinds: list[str] | None = None,
+    ) -> SimpleNamespace:
+        self.pull_requests += 1
+        rows = sorted(
+            (
+                r
+                for r in self.rows.values()
+                if r["change_seq"] > cursor
+                and (not producers or r["producer"] in producers)
+                and (not kinds or r["kind"] in kinds)
+            ),
+            key=lambda r: r["change_seq"],
+        )
+        page = rows[:limit]
+        return SimpleNamespace(
+            entries=[SimpleNamespace(**r) for r in page],
+            next_cursor=page[-1]["change_seq"] if page else cursor,
+            has_more=len(rows) > limit,
+        )
+
+    def pull_all(
+        self,
+        cursor: int = 0,
+        producers: list[str] | None = None,
+        kinds: list[str] | None = None,
+        batch_size: int = 1000,
+    ) -> tuple[list, int]:
+        out: list = []
+        while True:
+            page = self.pull(cursor=cursor, limit=batch_size, producers=producers, kinds=kinds)
+            out.extend(page.entries)
+            cursor = page.next_cursor
+            if not page.has_more:
+                return out, cursor
+
+    def status(self) -> SimpleNamespace:
+        live = [r for r in self.rows.values() if not r["is_deleted"]]
+        return SimpleNamespace(
+            total_entries=len(live),
+            entries_by_producer={"bloon": len(live)},
+            highest_change_seq=self.seq,
+            devices=[],
+        )
+
+    def live(self, kind: str) -> list[dict]:
+        return [r for r in self.rows.values() if r["kind"] == kind and not r["is_deleted"]]
+
+
+class FakeClient:
+    def __init__(self, server: FakeValtServer) -> None:
+        self.sync = server
+
+    def __enter__(self) -> FakeClient:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+class StaleCursor(Exception):
+    pass
+
+
+@pytest.fixture
+def valt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeValtServer:
+    server = FakeValtServer()
+    config = tmp_path / "cloud.json"
+    config.write_text(json.dumps({"server_url": "http://valt.test", "api_key": "example"}))
+    monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", config)
+    monkeypatch.setattr(cloud, "_get_valt_client", lambda: FakeClient(server))
+    monkeypatch.setattr(cloud, "_get_automatic_valt_client", lambda: FakeClient(server))
+    monkeypatch.setattr(
+        cloud,
+        "_require_valt",
+        lambda symbol="Valt": FakeEntry if symbol == "Entry" else StaleCursor,
+    )
+    monkeypatch.setattr(cloud_content, "_sleep", lambda _s: None)
+    monkeypatch.setattr(cloud, "time", SimpleNamespace(sleep=lambda _s: None))
+    return server
+
+
+def _machine(tmp_path: Path, name: str) -> Path:
+    path = tmp_path / name / "bloon.db"
+    path.parent.mkdir(parents=True)
+    conn = get_connection(path)
+    init_db(conn)
+    conn.close()
+    return path
+
+
+def _cli(db_path: Path, *args: str) -> str:
+    runner = CliRunner(env={"BLOON_DB_PATH": str(db_path), "BLOON_AUTO_SYNC": "0"})
+    result = runner.invoke(main, ["cloud", *args], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _populate(db_path: Path) -> dict:
+    """Exercise every content-bearing table, including edits and blobs of
+    every storage shape: raw inline, zstd inline, chunked inline, external."""
+    rng = random.Random(512)
+    conn = get_connection(db_path)
+    create_project(conn, "project", "pd")
+    create_project(conn, "other", "ot")
+    parent = create_task_with_next_id(conn, "Parent", "project", description="See pd-2")
+    child = create_task_with_next_id(conn, "Child", "project", parent_id=parent["id"])
+    peer = create_task_with_next_id(conn, "Peer", "project")
+    movable = create_task_with_next_id(conn, "Moves", "project")
+
+    first = add_comment(conn, parent["id"], "First comment")
+    add_comment(conn, parent["id"], "Second comment")
+    add_comment(conn, child["id"], "Child comment\nwith lines")
+    update_comment(conn, first, "First comment, edited")
+
+    add_ref(conn, parent["id"], "url", "https://example.test/a", "Spec", "the spec")
+    add_ref(conn, child["id"], "TEAM", "TEAM-123")
+    add_link(conn, peer["id"], "blocks", parent["id"])
+    add_link(conn, parent["id"], "relates_to", child["id"])
+
+    moved = move_task(conn, movable["id"], "other", "ot")
+    moved_id = moved[0][1]
+    add_comment(conn, moved_id, "Comment after the move")
+
+    blobs = {
+        "tiny": b"tiny",
+        "text": ("line of text\n" * 800).encode(),
+        "chunked_inline": rng.randbytes(450 * 1024),
+        "external": rng.randbytes(1_200_000),
+    }
+    hashes = {}
+    for name, data in blobs.items():
+        file_hash, _size, _new = add_attachment_from_bytes(conn, data, db_path)
+        hashes[name] = file_hash
+    link_attachment(conn, parent["id"], hashes["tiny"], None, "tiny.txt", "text/plain")
+    link_attachment(conn, parent["id"], hashes["text"], "notes", "notes.md", "text/markdown")
+    link_primary_attachment(conn, child["id"], hashes["chunked_inline"], "brief.md", "text/plain")
+    link_attachment(conn, moved_id, hashes["external"], None, "big.bin", None)
+    conn.close()
+    return {
+        "parent": parent,
+        "child": child,
+        "peer": peer,
+        "moved_id": moved_id,
+        "hashes": hashes,
+        "blobs": blobs,
+    }
+
+
+def _fingerprint(db_path: Path) -> dict[str, list]:
+    conn = sqlite3.connect(db_path)
+    out: dict[str, list] = {}
+    for table, spec in SYNCED_TABLES.items():
+        if table == "tasks":
+            cols = [
+                r[1]
+                for r in conn.execute("PRAGMA table_info(tasks)")
+                if r[1] not in spec.local_columns
+            ]
+            out[table] = conn.execute(
+                f"SELECT {', '.join(cols)} FROM tasks ORDER BY uuid"
+            ).fetchall()
+        else:
+            assert spec.fingerprint_sql, table
+            out[table] = conn.execute(spec.fingerprint_sql).fetchall()
+    conn.close()
+    return out
+
+
+def _blob_bytes(db_path: Path) -> dict[str, bytes | None]:
+    conn = get_connection(db_path)
+    hashes = [r[0] for r in conn.execute("SELECT hash FROM attachments")]
+    out = {h: get_attachment_content(conn, h, db_path) for h in hashes}
+    conn.close()
+    return out
+
+
+def _outbox(db_path: Path) -> list[tuple]:
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute("SELECT kind, key FROM sync_outbox").fetchall()
+    conn.close()
+    return rows
+
+
+def test_round_trip_reproduces_every_synced_table(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+
+    _cli(a, "pull")  # adopts the (empty) remote and bootstraps content sync
+    _cli(a, "push")
+    assert _outbox(a) == []
+
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+
+    left, right = _fingerprint(a), _fingerprint(b)
+    for table in SYNCED_TABLES:
+        assert left[table], f"fixture left {table} empty"
+        assert left[table] == right[table], f"{table} differs after the round trip"
+    assert _blob_bytes(a) == _blob_bytes(b)
+    assert _blob_bytes(b)[seeded["hashes"]["external"]] == seeded["blobs"]["external"]
+    external = b.parent / "files" / seeded["hashes"]["external"]
+    assert external.read_bytes() == seeded["blobs"]["external"]
+    # Pulled rows are not echoed back as local changes.
+    assert _outbox(b) == []
+
+    # Comments keep their sync identity, never the local autoincrement id.
+    for row in valt.live("comment"):
+        assert row["source_id"].startswith("comment:")
+        assert "id" not in json.loads(row["content"])
+
+
+def test_blobs_are_hex_and_fit_valts_limits(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+
+    chunks = valt.live("attachment_chunk")
+    assert chunks, "large blobs must travel as chunks"
+    for row in valt.live("attachment") + chunks:
+        assert len(row["content"]) <= MAX_CONTENT
+        data = json.loads(row["content"]).get("data")
+        if data:
+            assert set(data) <= set("0123456789abcdef")
+    manifests = {json.loads(r["content"])["hash"]: r for r in valt.live("attachment")}
+    assert set(manifests) == set(seeded["hashes"].values())
+
+
+def test_backfill_is_explicit_paced_and_idempotent(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    _populate(a)
+    conn = sqlite3.connect(a)
+    conn.execute("DELETE FROM sync_outbox")  # as if written before content sync
+    conn.commit()
+    conn.close()
+
+    _cli(a, "pull")
+    _cli(a, "push")
+    assert not valt.live("comment"), "history must not upload without a backfill"
+
+    out = _cli(a, "backfill", "--dry-run")
+    assert "comment" in out
+    assert not valt.live("comment")
+
+    _cli(a, "backfill")
+    uploaded = len(valt.rows)
+    seq = valt.seq
+    assert valt.live("comment") and valt.live("attachment") and valt.live("alias")
+
+    _cli(a, "backfill")  # second run: everything already present and unchanged
+    assert len(valt.rows) == uploaded
+    assert valt.seq == seq
+
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    assert _fingerprint(a) == _fingerprint(b)
+
+
+def test_backfill_requires_content_bootstrap(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    _populate(a)
+    runner = CliRunner(env={"BLOON_DB_PATH": str(a), "BLOON_AUTO_SYNC": "0"})
+    result = runner.invoke(main, ["cloud", "backfill"])
+    assert result.exit_code == 1
+    assert "bloon cloud pull" in result.output
+    assert not valt.rows
+
+
+def test_incremental_changes_and_deletes_propagate(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+
+    conn = get_connection(b)
+    parent_id, child_id = seeded["parent"]["id"], seeded["child"]["id"]
+    comments = conn.execute(
+        "SELECT id, body FROM task_comments WHERE task_id = ? ORDER BY id", (parent_id,)
+    ).fetchall()
+    update_comment(conn, comments[0]["id"], "Edited on the second machine")
+    delete_comment(conn, comments[1]["id"])
+    add_comment(conn, child_id, "New on the second machine")
+    remove_ref(conn, parent_id, "url", "https://example.test/a")
+    add_ref(conn, child_id, "url", "https://example.test/b", "Second")
+    remove_link(conn, parent_id, "relates_to", child_id)
+    unlink_attachment(conn, parent_id, seeded["hashes"]["text"])
+    conn.execute("UPDATE task_aliases SET session_id = 'session-example'")
+    conn.commit()
+    conn.close()
+
+    _cli(b, "push")
+    assert _outbox(b) == []
+    _cli(a, "pull")
+    assert _fingerprint(a) == _fingerprint(b)
+    assert _outbox(a) == []
+
+
+def test_deleted_task_content_is_dropped_not_held(valt: FakeValtServer, tmp_path: Path) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    conn = get_connection(a)
+    delete_task(conn, seeded["peer"]["id"])
+    delete_task(conn, seeded["parent"]["id"])  # cascades to the child
+    conn.close()
+    _cli(a, "push")
+    parent_uuid = seeded["parent"]["uuid"]
+    orphaned = [
+        r for r in valt.live("comment") if json.loads(r["content"])["task_uuid"] == parent_uuid
+    ]
+    assert orphaned, "cascade deletes leave content entries live on the server"
+
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    conn = sqlite3.connect(b)
+    held = conn.execute("SELECT kind, COUNT(*) FROM cloud_pending_content GROUP BY kind").fetchall()
+    conn.close()
+    # Comments, refs and links of deleted tasks are dropped, so nothing is
+    # left waiting on a task that will never arrive.
+    assert held == []
+    assert _fingerprint(a) == _fingerprint(b)
+
+
+def test_upgraded_peer_receives_content_pushed_before_it_upgraded(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    """Content kinds use their own cursors, so a peer whose task cursor is
+    already past newer entries still receives every comment."""
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    conn = get_connection(a)
+    delete_task(conn, seeded["peer"]["id"])
+    conn.close()
+    _cli(a, "push")
+
+    b = _machine(tmp_path, "b")
+    # B is still on a task-only client: its pull reaches the server head
+    # without ever reading the content kinds interleaved in that range.
+    real = cloud._manual_content_pull
+    cloud._manual_content_pull = lambda *_args, **_kw: None
+    try:
+        _cli(b, "pull")
+    finally:
+        cloud._manual_content_pull = real
+    conn = sqlite3.connect(b)
+    cursor = int(
+        conn.execute("SELECT value FROM cloud_state WHERE key = 'sync_cursor'").fetchone()[0]
+    )
+    assert conn.execute("SELECT COUNT(*) FROM task_comments").fetchone()[0] == 0
+    conn.execute("DELETE FROM cloud_task_tombstones")  # old clients kept none
+    conn.commit()
+    conn.close()
+    assert cursor >= max(r["change_seq"] for r in valt.live("comment"))
+
+    _cli(b, "pull")  # upgraded: content streams start at 0 regardless
+    assert _fingerprint(a) == _fingerprint(b)
+    conn = sqlite3.connect(b)
+    # The one-time tombstone scan learned about the task deleted earlier.
+    assert conn.execute(
+        "SELECT 1 FROM cloud_task_tombstones WHERE task_uuid = ?", (seeded["peer"]["uuid"],)
+    ).fetchone()
+    assert conn.execute("SELECT COUNT(*) FROM cloud_pending_content").fetchone()[0] == 0
+    conn.close()
+
+
+def test_automatic_sync_pushes_and_pulls_content(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+
+    monkeypatch.setenv("BLOON_DB_PATH", str(b))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+    conn = get_connection(b)
+    add_comment(conn, seeded["child"]["id"], "Written with automatic sync on")
+    conn.close()
+    cloud._run_automatic_sync("push")
+    assert _outbox(b) == []
+
+    monkeypatch.setenv("BLOON_DB_PATH", str(a))
+    conn = get_connection(a)
+    cloud._set_cloud_state(conn, "auto_sync_last_pull_at", "")
+    conn.close()
+    cloud._run_automatic_sync("pull")
+    conn = sqlite3.connect(a)
+    bodies = [r[0] for r in conn.execute("SELECT body FROM task_comments")]
+    conn.close()
+    assert "Written with automatic sync on" in bodies
+
+
+def test_automatic_content_backlog_does_not_block_task_push(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    conn = get_connection(a)
+    for n in range(cloud_content.AUTO_PUSH_MAX_ENTRIES + 5):
+        add_comment(conn, seeded["child"]["id"], f"bulk {n}", commit=False)
+    conn.commit()
+    conn.execute("UPDATE tasks SET title = 'Renamed' WHERE id = ?", (seeded["peer"]["id"],))
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("BLOON_DB_PATH", str(a))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+    cloud._run_automatic_sync("push")
+    titles = [json.loads(r["content"]).get("title") for r in valt.live("task")]
+    assert "Renamed" in titles
+    assert len(_outbox(a)) == cloud_content.AUTO_PUSH_MAX_ENTRIES + 5
+    _cli(a, "push")  # the paced manual push drains it
+    assert _outbox(a) == []
+
+
+def test_unbootstrapped_machine_does_not_auto_push_content(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    conn = get_connection(a)
+    cloud._ensure_cloud_tables(conn)
+    cloud._set_cloud_state(conn, "bootstrapped", "true")  # task sync only
+    add_comment(conn, seeded["child"]["id"], "pending")
+    conn.close()
+    monkeypatch.setenv("BLOON_DB_PATH", str(a))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+    cloud._run_automatic_sync("push")
+    assert not valt.live("comment")
+    assert _outbox(a)
+
+
+def test_conflicting_comment_edit_keeps_newer_and_logs(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    parent_id = seeded["parent"]["id"]
+
+    def edit(db: Path, body: str) -> None:
+        conn = get_connection(db)
+        cid = conn.execute(
+            "SELECT id FROM task_comments WHERE task_id = ? ORDER BY id LIMIT 1", (parent_id,)
+        ).fetchone()[0]
+        update_comment(conn, cid, body)
+        conn.close()
+
+    edit(b, "older edit on b")
+    time.sleep(0.01)
+    edit(a, "newer edit on a")
+    _cli(b, "push")
+    _cli(a, "pull")  # a's pending edit is newer: kept, conflict logged
+    conn = sqlite3.connect(a)
+    assert conn.execute("SELECT body FROM task_comments WHERE body = 'newer edit on a'").fetchone()
+    assert conn.execute("SELECT 1 FROM cloud_conflicts WHERE resolution = 'local_wins'").fetchone()
+    conn.close()
+    _cli(a, "push")
+    _cli(b, "pull")
+    assert _fingerprint(a) == _fingerprint(b)
+
+
+def test_machine_local_cap_records_attachment_as_missing(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(cloud_content.MAX_ATTACHMENT_ENV, str(1_000_000))
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    big = seeded["hashes"]["external"]
+    assert _blob_bytes(b)[big] is None  # recorded, bytes stayed on machine a
+    left, right = _fingerprint(a), _fingerprint(b)
+    assert left["task_attachments"] == right["task_attachments"]
+
+
+# ---------------------------------------------------------------------------
+# Comment identity and migration
+# ---------------------------------------------------------------------------
+
+
+def _downgrade_to_v21(conn: sqlite3.Connection) -> None:
+    """Strip the content-sync schema so the database looks like one written before it."""
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_sync_%'"
+    ).fetchall():
+        conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("DROP INDEX IF EXISTS idx_comments_sync_id")
+    conn.execute("ALTER TABLE task_comments DROP COLUMN sync_id")
+    conn.execute("ALTER TABLE task_comments DROP COLUMN updated_at")
+    conn.execute("DROP TABLE sync_outbox")
+    conn.execute("DROP TABLE sync_apply_guard")
+    conn.execute("UPDATE schema_version SET version = 21")
+    conn.commit()
+
+
+def test_migration_at_fleet_scale_assigns_ids_without_queuing_history(tmp_path: Path) -> None:
+    path = tmp_path / "bloon.db"
+    conn = get_connection(path)
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    _downgrade_to_v21(conn)
+    task_rows = [
+        (f"pd-{n}", f"00000000-0000-4000-8000-{n:012d}", f"Task {n}", "project")
+        for n in range(1, 13_001)
+    ]
+    conn.executemany("INSERT INTO tasks (id, uuid, title, project) VALUES (?, ?, ?, ?)", task_rows)
+    comment_rows = [(f"pd-{1 + n % 13_000}", f"Comment {n % 9_000}") for n in range(10_000)]
+    # Identical duplicates on one task, as hooks sometimes post.
+    comment_rows += [("pd-1", "Comment 0")] * 3
+    conn.executemany(
+        "INSERT INTO task_comments (task_id, body, created_at) "
+        "VALUES (?, ?, '2026-01-01 00:00:00')",
+        comment_rows,
+    )
+    conn.commit()
+
+    started = time.monotonic()
+    init_db(conn)
+    elapsed = time.monotonic() - started
+
+    assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
+    total, distinct, missing = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT sync_id), SUM(sync_id IS NULL) FROM task_comments"
+    ).fetchone()
+    assert total == distinct == len(comment_rows)
+    assert missing == 0
+    assert conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+    assert elapsed < 30, f"migration took {elapsed:.1f}s"
+
+    ids = dict(conn.execute("SELECT id, sync_id FROM task_comments").fetchall())
+    init_db(conn)  # idempotent: nothing reassigned
+    assert dict(conn.execute("SELECT id, sync_id FROM task_comments").fetchall()) == ids
+
+    # Change tracking is live after the upgrade.
+    add_comment(conn, "pd-2", "after upgrade")
+    assert conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 1
+    conn.close()
+
+
+def test_shared_history_gets_the_same_comment_identity_on_both_machines(
+    tmp_path: Path,
+) -> None:
+    """Machines that shared one Dropbox database hold the same comments under
+    unrelated local ids. Both must derive the same sync key, or a backfill
+    would upload every shared comment twice."""
+    keys = []
+    for name, filler in (("a", 0), ("b", 7)):
+        path = tmp_path / name / "bloon.db"
+        path.parent.mkdir()
+        conn = get_connection(path)
+        init_db(conn)
+        create_project(conn, "project", "pd")
+        _downgrade_to_v21(conn)
+        conn.execute(
+            "INSERT INTO tasks (id, uuid, title, project) "
+            "VALUES ('pd-1', '00000000-0000-4000-8000-000000000001', 'Shared', 'project')"
+        )
+        for _ in range(filler):  # skew the autoincrement ids between machines
+            conn.execute("INSERT INTO task_comments (task_id, body) VALUES ('pd-1', 'x')")
+        conn.execute("DELETE FROM task_comments")
+        conn.execute(
+            "INSERT INTO task_comments (task_id, body, created_at) "
+            "VALUES ('pd-1', 'Shared history', '2026-01-02 03:04:05')"
+        )
+        conn.commit()
+        init_db(conn)
+        keys.append(
+            conn.execute(
+                "SELECT id, sync_id FROM task_comments WHERE body = 'Shared history'"
+            ).fetchone()
+        )
+        conn.close()
+    assert keys[0][0] != keys[1][0]
+    assert keys[0][1] == keys[1][1]
+
+
+def test_new_comments_use_random_sync_ids(tmp_path: Path) -> None:
+    conn = get_connection(tmp_path / "bloon.db")
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    task = create_task_with_next_id(conn, "Task", "project")
+    one = add_comment(conn, task["id"], "same")
+    two = add_comment(conn, task["id"], "same")
+    conn.execute(
+        "INSERT INTO task_comments (task_id, body) VALUES (?, 'raw insert')", (task["id"],)
+    )
+    ids = [r[0] for r in conn.execute("SELECT sync_id FROM task_comments ORDER BY id")]
+    assert len(set(ids)) == 3 and all(ids)
+    assert one != two
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Registry: every table is synced or deliberately machine-local
+# ---------------------------------------------------------------------------
+
+
+def _all_tables(tmp_path: Path) -> set[str]:
+    conn = get_connection(tmp_path / "bloon.db")
+    init_db(conn)
+    cloud._ensure_cloud_tables(conn)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    conn.close()
+    return names
+
+
+def test_every_table_is_synced_or_declared_machine_local(tmp_path: Path) -> None:
+    tables = _all_tables(tmp_path)
+    synced, local = set(SYNCED_TABLES), set(MACHINE_LOCAL_TABLES)
+    assert not synced & local
+    unclassified = tables - synced - local
+    assert not unclassified, (
+        f"new table(s) {sorted(unclassified)}: add a sync kind for them or list them "
+        "in bloon.sync_registry.MACHINE_LOCAL_TABLES with the reason"
+    )
+    stale = (synced | local) - tables
+    assert not stale, f"registry names tables that no longer exist: {sorted(stale)}"
+
+
+def test_every_column_of_a_synced_table_is_carried_or_declared_local(tmp_path: Path) -> None:
+    conn = get_connection(tmp_path / "bloon.db")
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    task = create_task_with_next_id(conn, "Task", "project")
+    entry = cloud._task_to_entry(dict(conn.execute("SELECT * FROM tasks").fetchone()), conn)
+    carried = set(json.loads(entry["content"]))
+    task_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+    missing = task_cols - carried - set(SYNCED_TABLES["tasks"].local_columns)
+    assert not missing, f"task column(s) {sorted(missing)} are neither synced nor declared local"
+    # The gap list must stay honest: once a column travels, drop it from the gap.
+    assert not set(TASK_ROW_UNSYNCED_GAP) & carried
+    assert task["uuid"] in entry["source_id"]
+
+    for table, spec in SYNCED_TABLES.items():
+        if table == "tasks":
+            continue
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        fingerprint = conn.execute(spec.fingerprint_sql).description
+        assert fingerprint is not None
+        # Every non-local column must reach the fingerprint, directly or via
+        # the owning task's uuid (task_id / source_task_id / target_task_id).
+        identity = {"task_id", "source_task_id", "target_task_id"}
+        sql = spec.fingerprint_sql
+        for col in cols - set(spec.local_columns) - identity:
+            if table == "attachments" and col in {"content", "compression", "external_path"}:
+                continue  # storage representation; compared as decoded bytes
+            assert col in sql, f"{table}.{col} is not carried by sync"
+    conn.close()
+
+
+def test_task_entry_still_excludes_focus_and_local_state(tmp_path: Path) -> None:
+    conn = get_connection(tmp_path / "bloon.db")
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    create_task_with_next_id(conn, "Task", "project")
+    row = dict(conn.execute("SELECT * FROM tasks").fetchone())
+    assert set(task_to_dict(row)) <= set(json.loads(cloud._task_to_entry(row, conn)["content"]))
+    conn.close()
+
+
+def test_outbox_survives_a_push_racing_a_newer_edit(tmp_path: Path) -> None:
+    """A row re-dirtied while a push is in flight keeps its newer change."""
+    path = tmp_path / "bloon.db"
+    conn = get_connection(path)
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    task = create_task_with_next_id(conn, "Task", "project")
+    cid = add_comment(conn, task["id"], "v1")
+    selected = conn.execute("SELECT MAX(seq) FROM sync_outbox").fetchone()[0]
+    update_comment(conn, cid, "v2")  # edit lands while the push is "in flight"
+    conn.execute("DELETE FROM sync_outbox WHERE seq <= ?", (selected,))
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 1
+    conn.close()
+    assert os.path.exists(path)
+
+
+def test_automatic_push_leaves_large_attachments_for_manual_push(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    conn = get_connection(a)
+    big = random.Random(1).randbytes(cloud_content.AUTO_PUSH_MAX_BLOB_BYTES + 1)
+    big_hash, _, _ = add_attachment_from_bytes(conn, big, a)
+    link_attachment(conn, seeded["child"]["id"], big_hash, None, "big.bin", None)
+    add_comment(conn, seeded["child"]["id"], "small change")
+    conn.close()
+
+    monkeypatch.setenv("BLOON_DB_PATH", str(a))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+    cloud._run_automatic_sync("push")
+    assert _outbox(a) == [("attachment", big_hash)]
+    conn = get_connection(a)
+    assert "large attachment" in dict(cloud_content.status_rows(conn))["Pending Content (unpushed)"]
+    conn.close()
+
+    _cli(a, "push")
+    assert _outbox(a) == []
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    assert _blob_bytes(b)[big_hash] == big
+    assert _fingerprint(a) == _fingerprint(b)
+
+
+def test_first_pull_keeps_a_record_of_overwritten_shared_history(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+
+    # b holds the same ref with a different label, from before content sync.
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    conn = sqlite3.connect(b)
+    conn.execute("DELETE FROM cloud_state WHERE key = 'content_backfilled_at'")
+    conn.execute(
+        "UPDATE task_refs SET label = 'Local label' WHERE ref_value = 'https://example.test/a'"
+    )
+    conn.execute("DELETE FROM sync_outbox")
+    conn.commit()
+    conn.close()
+
+    conn = get_connection(a)
+    conn.execute(
+        "UPDATE task_refs SET label = 'Remote label' WHERE ref_value = 'https://example.test/a'"
+    )
+    conn.commit()
+    conn.close()
+    _cli(a, "push")
+    _cli(b, "pull")
+
+    conn = sqlite3.connect(b)
+    assert conn.execute(
+        "SELECT label FROM task_refs WHERE ref_value = 'https://example.test/a'"
+    ).fetchone() == ("Remote label",)
+    kept = conn.execute(
+        "SELECT local_snapshot FROM cloud_conflicts "
+        "WHERE resolution = 'server_wins_before_backfill'"
+    ).fetchall()
+    conn.close()
+    assert any("Local label" in row[0] for row in kept)
+    assert seeded

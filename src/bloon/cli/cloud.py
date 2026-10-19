@@ -7,7 +7,6 @@ import os
 import sqlite3
 import tempfile
 import time
-import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -17,6 +16,7 @@ from typing import TYPE_CHECKING, TypedDict
 import click
 from rich.table import Table
 
+from bloon.cli import cloud_content
 from bloon.cli.common import (
     console,
     error_console,
@@ -176,6 +176,7 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
         );
     """)
     _migrate_cloud_deletes(conn)
+    cloud_content.ensure_content_tables(conn)
 
 
 def _migrate_cloud_deletes(conn: sqlite3.Connection) -> None:
@@ -312,12 +313,10 @@ def _clear_deletes(conn: sqlite3.Connection, task_uuids: list[str]) -> None:
         f"DELETE FROM cloud_deletes WHERE task_uuid IN ({placeholders})",
         task_uuids,
     )
+    # Content for these tasks may still arrive from a peer; remember they are
+    # gone so it is dropped rather than held forever awaiting the task.
+    cloud_content.record_task_tombstones(conn, task_uuids)
     conn.commit()
-
-
-def _gen_comment_sync_id() -> str:
-    """Generate a globally unique sync ID for a comment."""
-    return str(uuid.uuid4())
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +730,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
             # even when the task is absent locally, so a deleted task can never be
             # resurrected by a later replay/reconcile of a pre-deletion snapshot.
             _remove_id_collision_records_for_uuid(conn, task_uuid)
+            cloud_content.record_task_tombstones(conn, [task_uuid])
             if local:
                 from bloon.cli.common import refresh_focus_cache
                 from bloon.db import list_focus
@@ -882,6 +882,7 @@ def _run_automatic_sync(phase: str) -> None:
                 if _get_cloud_state(conn, "auto_sync_push_blocked") == "true":
                     return
                 if not _has_pending_auto_push(conn):
+                    _automatic_content_phase(conn, "content_push")
                     return
             _set_cloud_state(conn, "auto_sync_last_attempt_at", _auto_now().isoformat())
             _set_cloud_state(
@@ -889,23 +890,61 @@ def _run_automatic_sync(phase: str) -> None:
                 f"auto_sync_{phase}_last_attempt_at",
                 _auto_now().isoformat(),
             )
+            task_phase_ok = False
             try:
                 if phase == "pull":
                     _automatic_pull_once(conn)
                     _record_auto_success(conn, phase)
                 elif _automatic_push_once(conn):
                     _record_auto_success(conn, phase)
+                task_phase_ok = True
             except (Exception, SystemExit) as exc:
                 _record_auto_failure(conn, phase, exc)
-                click.secho(
-                    "Warning: automatic Valt sync failed; local Bloon work "
-                    f"was preserved ({' '.join(str(exc).split())[:160]}). "
-                    "Use 'bloon cloud status' for recovery details.",
-                    fg="yellow",
-                    err=True,
-                )
+                _warn_auto_failure(exc)
+            if phase == "push" or task_phase_ok:
+                _automatic_content_phase(conn, f"content_{phase}")
     finally:
         _AUTO_SYNC_ACTIVE = False
+
+
+def _warn_auto_failure(exc: BaseException) -> None:
+    click.secho(
+        "Warning: automatic Valt sync failed; local Bloon work "
+        f"was preserved ({' '.join(str(exc).split())[:160]}). "
+        "Use 'bloon cloud status' for recovery details.",
+        fg="yellow",
+        err=True,
+    )
+
+
+def _automatic_content_phase(conn: sqlite3.Connection, phase: str) -> None:
+    """Pull or push content kinds after the task phase.
+
+    Separate backoff keys: a content backlog that needs the paced manual push
+    must not delay task-row sync. Inactive until content sync is bootstrapped
+    by an explicit 'bloon cloud pull'.
+    """
+    from bloon.config import get_db_path
+
+    if not cloud_content.is_bootstrapped(conn) or _auto_backoff_active(conn, phase):
+        return
+    if phase == "content_push" and not cloud_content.has_pending_auto_push(conn):
+        return
+    try:
+        if phase == "content_pull":
+            cloud_content.automatic_pull(conn, _get_automatic_valt_client, get_db_path())
+        else:
+            cloud_content.push_outbox(
+                conn,
+                _get_automatic_valt_client,
+                _require_valt("Entry"),
+                get_db_path(),
+                auto=True,
+            )
+        _record_auto_success(conn, phase)
+    except (Exception, SystemExit) as exc:
+        _record_auto_failure(conn, phase, exc)
+        _warn_auto_failure(exc)
 
 
 def auto_sync_before(command: str) -> None:
@@ -1045,6 +1084,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     pending_deletes = _get_pending_deletes(conn)
     if not tasks and not pending_deletes:
         console.print("[dim]No tasks to push.[/dim]")
+        _manual_content_push(conn, dry_run)
         return
 
     # Collect pending delete tombstones first to enforce exclusivity:
@@ -1077,6 +1117,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         remaining = total - min(len(entries), 10) - min(len(delete_entries), 5)
         if remaining > 0:
             console.print(f"  ... and {remaining} more")
+        _manual_content_push(conn, dry_run)
         return
 
     client = _get_valt_client()
@@ -1142,6 +1183,56 @@ def push(project: str | None, push_all: bool, dry_run: bool):
     except Exception as e:
         error_console.print(f"[red]Push failed: {e}[/red]")
         raise SystemExit(1)
+    _manual_content_push(conn, dry_run)
+
+
+def _manual_content_push(conn: sqlite3.Connection, dry_run: bool) -> None:
+    """Drain the content outbox with paced batches."""
+    from bloon.config import get_db_path
+
+    pending = cloud_content.outbox_count(conn)
+    if not cloud_content.is_bootstrapped(conn):
+        if pending:
+            console.print(
+                f"[dim]{pending} content change(s) wait for content sync; run "
+                "'bloon cloud pull' to enable it.[/dim]"
+            )
+        return
+    if not pending:
+        return
+    if dry_run:
+        console.print(f"[dim]Would push {pending} content change(s)[/dim]")
+        return
+    if _get_cloud_state(conn, "content_push_blocked") == "true":
+        error_console.print(
+            "[yellow]Content push is blocked until 'bloon cloud pull' completes.[/yellow]"
+        )
+        raise SystemExit(1)
+    try:
+        stats = cloud_content.push_outbox(
+            conn,
+            _get_valt_client,
+            _require_valt("Entry"),
+            get_db_path(),
+            auto=False,
+            progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
+        )
+    except SystemExit:
+        raise
+    except Exception as e:
+        error_console.print(f"[red]Content push failed: {e}[/red]")
+        raise SystemExit(1)
+    _set_cloud_state(conn, "content_last_push_at", datetime.now().isoformat())
+    console.print(
+        f"[green]Pushed {stats['entries']} content entries: {stats['created']} created, "
+        f"{stats['updated']} updated, {stats['skipped']} unchanged, "
+        f"{stats['deleted']} deleted[/green]"
+    )
+    if stats["unpushable"]:
+        console.print(
+            f"[yellow]{stats['unpushable']} content row(s) could not be pushed from this "
+            "machine (for example an external attachment file is missing).[/yellow]"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1238,6 +1329,7 @@ def pull(full: bool, dry_run: bool):
         # that are already in sync.
         _set_cloud_state(conn, "bootstrapped", "true")
         _set_cloud_state(conn, "auto_sync_push_blocked", "false")
+        _manual_content_pull(conn, full, cursor)
         return
 
     if dry_run:
@@ -1272,6 +1364,7 @@ def pull(full: bool, dry_run: bool):
             # (see _remove_id_collision_records_for_uuid) so a deleted task is
             # never resurrected by a later replay/reconcile.
             _remove_id_collision_records_for_uuid(conn, task_uuid)
+            cloud_content.record_task_tombstones(conn, [task_uuid])
             if local:
                 from bloon.cli.common import refresh_focus_cache
                 from bloon.db import list_focus
@@ -1382,6 +1475,40 @@ def pull(full: bool, dry_run: bool):
         parts.append(f"{conflicts} conflicts (server wins)")
 
     console.print(f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]")
+    _manual_content_pull(conn, full, cursor)
+
+
+def _manual_content_pull(conn: sqlite3.Connection, full: bool, task_start_cursor: int) -> None:
+    """Pull comments, refs, links, aliases and attachments to the end."""
+    from bloon.config import get_db_path
+
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        client = _get_valt_client()
+        with client:
+            stats = cloud_content.manual_pull(
+                conn,
+                client,
+                get_db_path(),
+                full=full,
+                task_start_cursor=task_start_cursor,
+            )
+    except SystemExit:
+        raise
+    except Exception as e:
+        error_console.print(f"[red]Content pull failed: {e}[/red]")
+        raise SystemExit(1)
+    applied = stats.get(cloud_content.APPLIED, 0) + stats.get("pending_applied", 0)
+    parts = [f"{applied} applied"]
+    for label, key in (
+        ("unchanged", cloud_content.SKIPPED),
+        ("deferred", cloud_content.DEFERRED),
+        ("dropped (task deleted)", cloud_content.DROPPED),
+        ("invalid", cloud_content.INVALID),
+    ):
+        if stats.get(key):
+            parts.append(f"{stats[key]} {label}")
+    console.print(f"[green]Pulled content: {', '.join(parts)}[/green]")
 
 
 def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) -> None:
@@ -1945,6 +2072,51 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
 
 
 @cloud.command()
+@click.option("--dry-run", is_flag=True, help="Count what would be uploaded; change nothing.")
+@click.option(
+    "--kind",
+    "kinds",
+    multiple=True,
+    type=click.Choice(list(cloud_content._BACKFILL_SQL)),
+    help="Limit to one content kind (repeatable).",
+)
+def backfill(dry_run: bool, kinds: tuple[str, ...]) -> None:
+    """Upload existing comments, refs, links, aliases and attachments.
+
+    Content written before content sync existed is never queued implicitly, so
+    an upgrade cannot trigger a surprise bulk upload. Run this once per machine
+    after 'bloon cloud pull'. It is paced to Valt's rate limits, resumable, and
+    idempotent: rows Valt already holds unchanged are skipped.
+    """
+    conn = get_db()
+    _ensure_cloud_tables(conn)
+    counts = cloud_content.backfill_counts(conn)
+    table = Table(title="Content Backfill" + (" (dry run)" if dry_run else ""))
+    table.add_column("Kind", style="bold")
+    table.add_column("Rows", justify="right")
+    for kind in cloud_content._BACKFILL_SQL:
+        if not kinds or kind in kinds:
+            table.add_row(kind, str(counts[kind]))
+    console.print(table)
+    console.print(f"[dim]Attachment bytes on this machine: {counts['attachment_bytes']}[/dim]")
+    if dry_run:
+        return
+    if not _load_cloud_config():
+        error_console.print("[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]")
+        raise SystemExit(1)
+    if not cloud_content.is_bootstrapped(conn):
+        error_console.print(
+            "[yellow]Run 'bloon cloud pull' first so this machine adopts remote "
+            "content before uploading its own.[/yellow]"
+        )
+        raise SystemExit(1)
+    queued = cloud_content.enqueue_backfill(conn, kinds or None)
+    console.print(f"[dim]Queued {queued} new content row(s) for upload[/dim]")
+    _manual_content_push(conn, dry_run=False)
+    _set_cloud_state(conn, "content_backfilled_at", datetime.now().isoformat())
+
+
+@cloud.command()
 def status():
     """Show cloud sync status."""
     conn = get_db()
@@ -2033,6 +2205,8 @@ def status():
             "Display-ID Collisions",
             f"[yellow]{len(id_collisions)} (run 'bloon cloud reconcile')[/yellow]",
         )
+    for label, value in cloud_content.status_rows(conn):
+        table.add_row(label, value)
 
     console.print(table)
 

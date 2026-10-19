@@ -53,6 +53,10 @@ def test_initial_pull_only_baselines_empty_peer(
             other.close()
             return [remote], 1
 
+        def pull(self, **kwargs: object) -> SimpleNamespace:
+            # Content streams: nothing remote yet.
+            return SimpleNamespace(entries=[], next_cursor=0, has_more=False)
+
     monkeypatch.setattr(cloud, "_get_valt_client", Client)
     monkeypatch.setattr(cloud, "_auto_now", lambda: clock)
     runner = CliRunner(env={"BLOON_DB_PATH": str(db_path), "BLOON_AUTO_SYNC": "0"})
