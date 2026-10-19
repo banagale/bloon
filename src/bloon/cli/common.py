@@ -29,6 +29,8 @@ from bloon.db import (
     prefix_exists,
     set_focus,
 )
+from bloon.identity import CLAIM_FIELDS, format_claim, machine_name
+from bloon.identity import detect_session_info as detect_session_info
 
 _SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
@@ -397,6 +399,7 @@ def task_to_dict(
         "updated_at": task["updated_at"],
         "completed_at": task["completed_at"],
     }
+    result.update({key: task.get(key) for key in CLAIM_FIELDS})
     if phase is not None:
         result["phase"] = phase
     if refs is not None:
@@ -511,6 +514,9 @@ def format_tasks_markdown(tasks: list[dict], project: str | None = None) -> str:
 
             lines.append(f"- {checkbox} **{task['id']}** {title}{meta_str}")
 
+            if claim := format_claim(task):
+                lines.append(f"  - Claim: {claim}")
+
             # Add tags as sub-item
             tags = task.get("tags")
             if tags:
@@ -546,6 +552,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
     Uses csv.DictWriter with QUOTE_MINIMAL for proper escaping.
     """
     fieldnames = [
+        *CLAIM_FIELDS,
         "id",
         "title",
         "project",
@@ -591,6 +598,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
             "updated_at": task.get("updated_at") or "",
             "completed_at": task.get("completed_at") or "",
         }
+        row.update({key: task.get(key) or "" for key in CLAIM_FIELDS})
         writer.writerow(row)
 
     return output.getvalue()
@@ -676,29 +684,6 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
 # =============================================================================
 
 
-def detect_session_info() -> tuple[str | None, str | None]:
-    """Detect session ID and source from environment variables.
-
-    Returns (session_id, session_source) tuple.
-    Checks for: CLAUDE_SESSION_ID, CODEX_SESSION_ID, GEMINI_SESSION_ID, etc.
-    """
-    # Map of env var to source name
-    session_env_vars = {
-        "CLAUDE_SESSION_ID": "claude",
-        "CODEX_SESSION_ID": "codex",
-        "GEMINI_SESSION_ID": "gemini",
-        "CURSOR_SESSION_ID": "cursor",
-        "COPILOT_SESSION_ID": "copilot",
-    }
-
-    for env_var, source in session_env_vars.items():
-        session_id = os.environ.get(env_var)
-        if session_id:
-            return session_id, source
-
-    return None, None
-
-
 def focus_root(cwd: Path | str | None = None) -> Path:
     """Canonical focus scope, mirrored exactly by ``bloon-focus-lib.sh``.
 
@@ -727,7 +712,7 @@ def focus_cache_dir() -> Path:
 
 
 def focus_cache_path(root: Path | str) -> Path:
-    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"{machine_name()}\0{root}".encode()).hexdigest()
     return focus_cache_dir() / digest
 
 

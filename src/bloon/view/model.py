@@ -296,6 +296,10 @@ class TaskViewModel:
 
     description: str | None = None
     done_when: str | None = None
+    claimed_machine: str | None = None
+    claimed_session: str | None = None
+    claimed_agent: str | None = None
+    claimed_at: datetime | None = None
     owner: str | None = None
     tags: tuple[str, ...] = ()
     blocked_by_note: str | None = None

@@ -15,6 +15,8 @@ def _isolate_session_state(monkeypatch, tmp_path):
     machine. ``BLOON_STATE_DIR`` points that path at throwaway storage so the
     full suite never touches real state.
     """
+    monkeypatch.setenv("BLOON_DB_PATH", str(tmp_path / "default.db"))
+    monkeypatch.setenv("BLOON_CONFIG_PATH", str(tmp_path / "config.yaml"))
     monkeypatch.setenv("BLOON_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.setenv("BLOON_AUTO_SYNC", "0")

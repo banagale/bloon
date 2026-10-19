@@ -10,8 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
+from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
+
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +134,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     completed_at DATETIME,
     started_at DATETIME,
+    claimed_machine TEXT,
+    claimed_session TEXT,
+    claimed_agent TEXT,
+    claimed_at TEXT,
     FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE
 );
 
@@ -284,10 +290,12 @@ CREATE INDEX IF NOT EXISTS idx_work_queue_position ON work_queue(position);
 CREATE INDEX IF NOT EXISTS idx_work_queue_worktree ON work_queue(worktree_id);
 
 CREATE TABLE IF NOT EXISTS focus (
-    worktree_root TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    worktree_root TEXT NOT NULL,
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     set_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    session_id TEXT
+    session_id TEXT,
+    PRIMARY KEY (machine, worktree_root)
 );
 
 CREATE INDEX IF NOT EXISTS idx_focus_task ON focus(task_id);
@@ -355,43 +363,62 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     return conn
 
 
-def _missing_focus_table(exc: sqlite3.OperationalError) -> bool:
-    """Only an older read-only schema may legitimately lack focus."""
-    return "no such table: focus" in str(exc)
-
-
 def get_focus(conn: sqlite3.Connection, root: Path | str) -> dict | None:
-    """Read machine-local focus without requiring a writable or current schema."""
-    try:
-        row = conn.execute(
-            """SELECT f.worktree_root, f.task_id, f.set_at, f.session_id,
-                      t.project, t.title
-                 FROM focus AS f LEFT JOIN tasks AS t ON t.id = f.task_id
-                WHERE f.worktree_root = ?""",
-            (str(root),),
-        ).fetchone()
-    except sqlite3.OperationalError as exc:
-        if _missing_focus_table(exc):
-            return None
-        raise
-    return dict(row) if row else None
+    """Read this host's focus, including unmigrated read-only databases."""
+    rows = list_focus(conn, root=root)
+    return rows[0] if rows else None
 
 
-def list_focus(conn: sqlite3.Connection, project: str | None = None) -> list[dict]:
-    """List local focus rows, deriving project from the current task row."""
+def list_focus(
+    conn: sqlite3.Connection, project: str | None = None, *, root: Path | str | None = None
+) -> list[dict]:
+    """List only this host's focus; remote filesystem paths are not local paths."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(focus)")}
+    if not columns:
+        return []
+    qualified = "machine" in columns
     sql = """SELECT f.worktree_root, f.task_id, f.set_at, f.session_id,
                     t.project, t.title
                FROM focus AS f LEFT JOIN tasks AS t ON t.id = f.task_id"""
-    params: tuple[str, ...] = ()
+    conditions = []
+    params = []
+    if qualified:
+        conditions.append("f.machine = ?")
+        params.append(machine_name())
     if project is not None:
-        sql += " WHERE t.project = ?"
-        params = (project,)
-    try:
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
-    except sqlite3.OperationalError as exc:
-        if _missing_focus_table(exc):
-            return []
-        raise
+        conditions.append("t.project = ?")
+        params.append(project)
+    if root is not None:
+        conditions.append("f.worktree_root = ?")
+        params.append(str(root))
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    return [dict(row, machine=machine_name()) for row in conn.execute(sql, params)]
+
+
+def claim_task(conn: sqlite3.Connection, task_id: str, session_id: str | None = None) -> None:
+    """Claim atomically in the caller's transaction; same caller is a no-op.
+
+    Claims are advisory attribution, not a lock or heartbeat. Reading a remote
+    claim never acquires it, and terminal tasks cannot be claimed by focus.
+    """
+    task_id = resolve_task_alias(conn, task_id) or task_id
+    values = claim_values(session_id)
+    conn.execute(
+        """UPDATE tasks SET claimed_machine=?, claimed_session=?, claimed_agent=?,
+                  claimed_at=?, updated_at=?
+             WHERE id=? AND status NOT IN ('done', 'closed', 'archived')
+               AND (claimed_machine IS NOT ? OR claimed_session IS NOT ?
+                    OR claimed_agent IS NOT ?)""",
+        (
+            *values.values(),
+            datetime.now().isoformat(),
+            task_id,
+            values["claimed_machine"],
+            values["claimed_session"],
+            values["claimed_agent"],
+        ),
+    )
 
 
 def set_focus(
@@ -401,24 +428,28 @@ def set_focus(
     session_id: str | None = None,
 ) -> dict:
     """Set focus in the caller's transaction, using the canonical task ID."""
+    claim_task(conn, task_id, session_id)
     task = get_task(conn, task_id)
     if task is None:
         raise ValueError(f"Task {task_id} not found")
     conn.execute(
-        """INSERT INTO focus (worktree_root, task_id, session_id)
-           VALUES (?, ?, ?)
-           ON CONFLICT(worktree_root) DO UPDATE SET
+        """INSERT INTO focus (machine, worktree_root, task_id, session_id)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(machine, worktree_root) DO UPDATE SET
              task_id = excluded.task_id,
              session_id = excluded.session_id,
              set_at = CURRENT_TIMESTAMP""",
-        (str(root), task["id"], session_id),
+        (machine_name(), str(root), task["id"], session_id),
     )
     return task
 
 
 def clear_focus(conn: sqlite3.Connection, root: Path | str) -> None:
     """Clear focus in the caller's transaction."""
-    conn.execute("DELETE FROM focus WHERE worktree_root = ?", (str(root),))
+    conn.execute(
+        "DELETE FROM focus WHERE machine = ? AND worktree_root = ?",
+        (machine_name(), str(root)),
+    )
 
 
 def _refresh_focus_roots(conn: sqlite3.Connection, roots: list[str]) -> None:
@@ -811,6 +842,33 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_focus_task ON focus(task_id)")
         conn.execute("UPDATE schema_version SET version = 21")
+
+    if current_version < 22:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+        for column in CLAIM_FIELDS:
+            if column not in columns:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+        focus_columns = {row[1] for row in conn.execute("PRAGMA table_info(focus)")}
+        if "machine" not in focus_columns:
+            conn.execute("ALTER TABLE focus RENAME TO focus_legacy")
+            conn.execute("""
+                CREATE TABLE focus (
+                    machine TEXT NOT NULL,
+                    worktree_root TEXT NOT NULL,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    set_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    session_id TEXT,
+                    PRIMARY KEY (machine, worktree_root)
+                )
+            """)
+            conn.execute(
+                """INSERT INTO focus (machine, worktree_root, task_id, set_at, session_id)
+                   SELECT ?, worktree_root, task_id, set_at, session_id FROM focus_legacy""",
+                (machine_name(),),
+            )
+            conn.execute("DROP TABLE focus_legacy")
+            conn.execute("CREATE INDEX idx_focus_task ON focus(task_id)")
+        conn.execute("UPDATE schema_version SET version = 22")
 
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
@@ -1228,6 +1286,9 @@ def _insert_task_row(
         ),
     )
 
+    if status == "in_progress":
+        claim_task(conn, id)
+
 
 def create_task(
     conn: sqlite3.Connection,
@@ -1397,6 +1458,11 @@ def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fie
             cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
             row = cursor.fetchone()
             old_status = row["status"] if row else None
+
+        if new_status == "in_progress" and old_status != "in_progress":
+            fields.update(claim_values())
+        elif new_status in ("open", *TERMINAL_STATUSES):
+            fields.update(dict.fromkeys(CLAIM_FIELDS))
 
         # Build SET clause; started_at uses SQL CASE to avoid read-then-write race
         set_parts = []

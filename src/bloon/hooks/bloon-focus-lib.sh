@@ -32,12 +32,13 @@ _bloon_focus_root_set() {
 # Internal: set _BLOON_CACHE for a root.
 _bloon_focus_cache_set() {
     _BLOON_CACHE=""
-    local root="${1:-}" digest
+    local root="${1:-}" digest machine
+    machine="${MACHINE_NAME:-$(hostname)}"
     [ -n "$root" ] || return 1
     if command -v sha256sum >/dev/null 2>&1; then
-        digest=$(printf '%s' "$root" | sha256sum)
+        digest=$(printf '%s\0%s' "$machine" "$root" | sha256sum)
     elif command -v shasum >/dev/null 2>&1; then
-        digest=$(printf '%s' "$root" | shasum -a 256)
+        digest=$(printf '%s\0%s' "$machine" "$root" | shasum -a 256)
     else
         return 1
     fi

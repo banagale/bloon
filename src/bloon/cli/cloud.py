@@ -25,6 +25,7 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.db import get_task, list_tasks
+from bloon.identity import CLAIM_FIELDS
 
 if TYPE_CHECKING:
     from valt.client import Valt
@@ -1407,6 +1408,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
         "completed_at": task_dict.get("completed_at"),
     }
 
+    fields.update({key: task_dict.get(key) for key in CLAIM_FIELDS})
     set_clause = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
@@ -1420,6 +1422,7 @@ _REQUIRED_REMOTE_FIELDS = ("id", "title", "project")
 # list/dict value would raise at bind time). Excludes the required string fields,
 # the CSV-joined list fields (tags/blocked_by), and expectations (json-encoded).
 _SCALAR_REMOTE_FIELDS = (
+    *CLAIM_FIELDS,
     "status",
     "priority",
     "due",
@@ -1515,9 +1518,9 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
             tags, blocked_by, parent_id, description, done_when,
             session_id, session_source, state_reason, expectations,
             created_in_session, created_at, updated_at, completed_at,
-            started_at)
+            started_at, claimed_machine, claimed_session, claimed_agent, claimed_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?)""",
+                   ?, ?, ?, ?, ?, ?, ?)""",
         (
             incoming_id,
             task_uuid,
@@ -1546,6 +1549,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
             task_dict.get("updated_at", datetime.now().isoformat()),
             task_dict.get("completed_at"),
             task_dict.get("started_at"),
+            *(task_dict.get(key) for key in CLAIM_FIELDS),
         ),
     )
     # INSERT OR IGNORE is a no-op when the uuid already exists locally (uuid is

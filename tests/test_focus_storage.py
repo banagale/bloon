@@ -23,6 +23,7 @@ from bloon.cli.common import (
 from bloon.cli.hooks import get_hooks_source_dir, install_git_hook
 from bloon.cli.status import get_tasks_focused_elsewhere, get_worktree_focus_info
 from bloon.db import (
+    SCHEMA_VERSION,
     clear_focus,
     create_project,
     create_session,
@@ -279,7 +280,7 @@ def test_v21_migration_adds_focus_without_importing_repository_files(
     old_file.write_text("sa-1")
 
     init_db(conn)
-    assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == 21
+    assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
     assert list_focus(conn) == []
     assert old_file.read_text() == "sa-1"
     conn.close()

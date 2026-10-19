@@ -2073,10 +2073,10 @@ def test_cli_shadow_auto_detect_project():
             )
         )
 
-        # Set HOME to tmpdir so bloon finds our config
+        # Select the temporary config explicitly.
         runner.env = {
             "BLOON_DB_PATH": str(db_path),
-            "HOME": str(tmpdir),
+            "BLOON_CONFIG_PATH": str(bloon_config),
         }
 
         # First, register the project with a prefix
@@ -2487,7 +2487,7 @@ def test_cli_project_list_json_includes_linear_config():
 
         runner.env = {
             "BLOON_DB_PATH": str(db_path),
-            "HOME": str(tmpdir),
+            "BLOON_CONFIG_PATH": str(bloon_config),
         }
 
         # Register the project
@@ -2638,9 +2638,9 @@ def test_get_project_for_linear_team():
             )
         )
 
-        # Save and set HOME
-        old_home = os.environ.get("HOME")
-        os.environ["HOME"] = str(tmpdir)
+        # Select the temporary config explicitly.
+        old_config = os.environ.get("BLOON_CONFIG_PATH")
+        os.environ["BLOON_CONFIG_PATH"] = str(config_dir / "config.yaml")
 
         try:
             # Test finding project by team
@@ -2662,10 +2662,10 @@ def test_get_project_for_linear_team():
             result = get_project_for_linear_team("project-c")
             assert result is None
         finally:
-            if old_home:
-                os.environ["HOME"] = old_home
+            if old_config:
+                os.environ["BLOON_CONFIG_PATH"] = old_config
             else:
-                del os.environ["HOME"]
+                del os.environ["BLOON_CONFIG_PATH"]
 
 
 # =============================================================================

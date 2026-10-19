@@ -18,6 +18,7 @@ from bloon import __version__ as BLOON_VERSION
 from bloon.cli.common import console, error_console, get_db
 from bloon.cli.main import main
 from bloon.db import list_projects
+from bloon.identity import CLAIM_FIELDS
 
 # =============================================================================
 # Constants
@@ -1754,6 +1755,7 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                 else:
                     result["task_id"] = task_id
                     result["focus"] = {
+                        **{key: task.get(key) for key in CLAIM_FIELDS},
                         "id": task["id"],
                         "title": task["title"],
                         "status": task["status"],
@@ -1846,6 +1848,7 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                 task = get_task(conn, sess["task_id"])
                 if task:
                     result["focus"] = {
+                        **{key: task.get(key) for key in CLAIM_FIELDS},
                         "id": task["id"],
                         "title": task["title"],
                         "status": task["status"],

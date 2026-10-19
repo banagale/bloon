@@ -37,6 +37,7 @@ from bloon.db import (
     list_tasks,
     queue_list,
 )
+from bloon.identity import CLAIM_FIELDS, format_claim
 
 
 def _format_time_ago(timestamp_str: str) -> str:
@@ -108,6 +109,12 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
         "filtered_project": project,  # Track what filter is applied
     }
 
+    data["claimed_tasks"] = [
+        {key: task.get(key) for key in ("id", "title", "status", *CLAIM_FIELDS)}
+        for task in list_tasks(conn, project=project)
+        if task.get("claimed_machine")
+    ]
+
     # Current focus
     focus_id = focused_task_id(conn)
     if focus_id:
@@ -120,6 +127,7 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
                 "status": focus_task["status"],
                 "priority": focus_task["priority"],
                 "project": focus_task["project"],
+                **{key: focus_task.get(key) for key in CLAIM_FIELDS},
             }
 
             # Check if focus is on a subtask - show parent progress
@@ -286,6 +294,8 @@ def _render_status(data: dict) -> None:
                 f"[bold cyan]📍 Current Focus:[/bold cyan] "
                 f"{focus['id']} - {focus['title']} ({priority_str})"
             )
+            if claim := format_claim(focus):
+                console.print(f"   Claim: {claim}", markup=False)
             if focus.get("time_spent"):
                 console.print(f"   [dim]Time spent: {focus['time_spent']}[/dim]")
         else:
@@ -295,6 +305,12 @@ def _render_status(data: dict) -> None:
             )
     else:
         console.print("[dim]No current focus set[/dim]")
+
+    claims = [t for t in data["claimed_tasks"] if t["id"] != data["current_focus"]]
+    if claims:
+        console.print("\n[bold]Claimed tasks:[/bold]")
+        for task in claims:
+            console.print(f"   {task['id']}: {format_claim(task)}", markup=False)
 
     # Section 2: Umbrella Progress (if applicable)
     if data["umbrella_progress"]:

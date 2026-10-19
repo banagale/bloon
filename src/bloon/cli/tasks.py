@@ -95,6 +95,7 @@ from bloon.db import (
 from bloon.db import (
     queue_next as db_queue_next,
 )
+from bloon.identity import CLAIM_FIELDS, format_claim
 from bloon.ids import is_valid_id
 
 # =============================================================================
@@ -877,6 +878,10 @@ def list_cmd(
     table.add_column("Pri")
     table.add_column("Tags", style="dim")
 
+    show_claims = any(task.get("claimed_machine") for task in tasks)
+    if show_claims:
+        table.add_column("Claim")
+
     for task in tasks:
         table.add_row(
             task["project"],
@@ -885,6 +890,7 @@ def list_cmd(
             format_date(task["due"]),
             f"P{task['priority']}",
             task["tags"] or "-",
+            *([format_claim(task) or "-"] if show_claims else []),
         )
 
     console.print(table)
@@ -1331,6 +1337,9 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    for key in CLAIM_FIELDS:
+        if task.get(key):
+            console.print(f"{key.replace('_', ' ').capitalize()}: {task[key]}", markup=False)
     if task.get("started_at"):
         console.print(f"[bold]Started:[/bold]  {task['started_at'][:10]}")
     phase = infer_phase(task, has_subtasks=len(subtasks) > 0)

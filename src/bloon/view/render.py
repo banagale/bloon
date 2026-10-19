@@ -527,6 +527,10 @@ class _TaskPage:
         ]
         optional = [
             ("Project", escape_html(task.project)),
+            ("Claimed machine", escape_html(task.claimed_machine or "")),
+            ("Claimed session", escape_html(task.claimed_session or "")),
+            ("Claimed agent", escape_html(task.claimed_agent or "")),
+            ("Claimed at", escape_html(format_stamp(task.claimed_at))),
             ("Owner", escape_html(task.owner or "")),
             ("Due", escape_html(format_day(task.due))),
             ("Deferred to", escape_html(format_day(task.defer))),

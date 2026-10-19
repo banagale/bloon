@@ -94,6 +94,43 @@ excluded so its explicit diagnostic and recovery operations cannot recurse.
 Only task rows and task deletions synchronize today. Comments, references,
 attachments, activity, and other related rows remain local.
 
+## Machine claims and local focus
+
+Tasks carry four nullable claim fields: `claimed_machine`, `claimed_session`,
+`claimed_agent`, and `claimed_at`. They synchronize in the task payload on both
+insertion and update. Session history and focus rows remain local.
+
+Entering `in_progress` (including creation in that state) or setting focus
+records the caller. Machine identity is `$MACHINE_NAME`, falling back to the OS
+hostname. Session identity comes from the runtime's session environment; the
+agent field names that runtime. Missing session/runtime information stays null.
+`claimed_at` is an ISO timestamp with a UTC offset. Creation provenance is separate.
+
+Claims are advisory attribution, not locks, leases, or evidence that a process
+is still running. An explicit focus on another caller's task replaces its claim.
+Repeating focus with the same machine/session/runtime preserves `claimed_at` and
+`updated_at`. Editing an already `in_progress` task does not take over its claim.
+Done, reopen, and other terminal transitions clear all four fields. Unfocus does
+not release a claim; focusing a terminal task does not acquire one. Reading and
+pulling tasks never claim them on behalf of the receiving machine.
+
+Claims use the existing whole-row conflict policy: remote rows apply only when
+`updated_at` is strictly newer. A newer remote row overwriting unpushed local
+changes saves the local snapshot in the conflict log. There is no claim-specific
+merge or heartbeat that changes task timestamps during synchronization.
+
+Focus uses `(machine, worktree_root)` as its key, so identical paths on different
+hosts cannot collide. Schema migration assigns legacy focus rows to the host
+performing the migration and preserves their task, session, and set time. It
+does not backfill task claims or change task timestamps. Keep machine labels
+stable. Focus queries and pruning inspect only the current host's rows; shell
+caches use the same host-qualified identity and are regenerated at session start.
+
+Claim metadata appears in `show`, `list`, `status`, `read`, and `view`.
+`status --json` includes it in `focus_task` and in project-scoped `claimed_tasks`,
+so claims from other machines remain visible without a local focus. The session
+start hook's focus payload and `show --json` preserve it for startup consumers.
+
 ## Friendly-ID allocation and display-id collisions
 
 The canonical sync key is `tasks.uuid`. The friendly id `{prefix}-{seq}` (for

@@ -246,6 +246,10 @@ def build_metadata_lines(tv: TaskViewModel) -> list[str]:
         ("Completed", format_day(tv.completed_at)),
         ("Due", format_day(tv.due)),
         ("Deferred until", format_day(tv.defer)),
+        ("Claimed machine", tv.claimed_machine or ""),
+        ("Claimed session", tv.claimed_session or ""),
+        ("Claimed agent", tv.claimed_agent or ""),
+        ("Claimed at", format_stamp(tv.claimed_at)),
         ("Owner", tv.owner or ""),
         ("Tags", ", ".join(tv.tags)),
     ]

@@ -18,6 +18,7 @@ import pytest
 
 from bloon.db import (
     SCHEMA,
+    SCHEMA_VERSION,
     UPDATED_AT_TRIGGER,
     create_project,
     create_task_with_next_id,
@@ -53,7 +54,7 @@ def _make_db(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     conn.executescript(UPDATED_AT_TRIGGER)
-    conn.execute("INSERT INTO schema_version (version) VALUES (20)")
+    conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
     conn.commit()
     create_project(conn, "proj", "pr")
     return conn
@@ -116,7 +117,11 @@ def two_machines():
     with tempfile.TemporaryDirectory() as tmp:
         a = _make_db(Path(tmp) / "a.db")
         b = _make_db(Path(tmp) / "b.db")
-        yield a, b, FakeValt()
+        try:
+            yield a, b, FakeValt()
+        finally:
+            a.close()
+            b.close()
 
 
 def test_task_created_on_one_machine_reaches_the_other(two_machines):
@@ -142,8 +147,8 @@ def test_closing_a_task_propagates(two_machines):
         _apply(b, entry)
 
     a.execute(
-        "UPDATE tasks SET status='done', completed_at=? WHERE id=?",
-        (datetime.now().isoformat(), task["id"]),
+        "UPDATE tasks SET status='done', completed_at=?, updated_at=? WHERE id=?",
+        (datetime.now().isoformat(), datetime.now().isoformat(), task["id"]),
     )
     a.commit()
 
@@ -192,7 +197,10 @@ def test_stale_remote_does_not_clobber_a_newer_local_edit(two_machines):
 
     stale = valt.pull()[0]
 
-    a.execute("UPDATE tasks SET title='Newer local edit' WHERE id=?", (task["id"],))
+    a.execute(
+        "UPDATE tasks SET title='Newer local edit', updated_at=? WHERE id=?",
+        (datetime.now().isoformat(), task["id"]),
+    )
     a.commit()
     newer_ts = get_task(a, task["id"])["updated_at"]
 
@@ -229,3 +237,117 @@ def test_explicit_updated_at_survives_the_trigger(two_machines):
     a.commit()
 
     assert get_task(a, task["id"])["updated_at"] == "2030-06-01T12:00:00.000"
+
+
+def _pull_claims(conn, valt, monkeypatch):
+    """Use the production pull path against the two-machine fake remote."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from bloon.cli import cloud
+
+    cloud._ensure_cloud_tables(conn)
+
+    class Sync:
+        def pull(self, *, cursor, **kwargs):
+            return SimpleNamespace(
+                entries=[SimpleNamespace(**entry) for entry in valt.pull(cursor)],
+                next_cursor=valt.seq,
+                has_more=False,
+            )
+
+    client = nullcontext()
+    client.sync = Sync()
+    monkeypatch.setattr(cloud, "_get_automatic_valt_client", lambda: client)
+    return cloud._automatic_pull_once(conn)
+
+
+def _push_claims(conn, valt, task_id):
+    from bloon.cli import cloud
+
+    cloud._ensure_cloud_tables(conn)
+    valt.push([cloud._task_to_entry(get_task(conn, task_id), conn)])
+    cloud._set_cloud_state(conn, "push_watermark", datetime.now().isoformat())
+
+
+def test_claim_round_trip_and_clear_without_false_conflicts(two_machines, monkeypatch):
+    from bloon.cli import cloud
+    from bloon.db import get_focus, set_focus, update_task
+    from bloon.identity import CLAIM_FIELDS
+
+    a, b, valt = two_machines
+    monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_SESSION_ID", "session-a")
+    monkeypatch.setenv("MACHINE_NAME", "host-a")
+    task = create_task_with_next_id(a, "Claimed task", "proj", status="in_progress")
+    task_id = task["id"]
+    set_focus(a, "/tmp/example", task_id)
+    a.commit()
+    initial = get_task(a, task_id)
+    _push_claims(a, valt, task_id)
+
+    monkeypatch.setenv("MACHINE_NAME", "host-b")
+    monkeypatch.setenv("CODEX_SESSION_ID", "session-b")
+    assert _pull_claims(b, valt, monkeypatch) == (1, True)
+    arrived = get_task(b, task_id)
+    assert {key: arrived[key] for key in CLAIM_FIELDS} == {
+        key: initial[key] for key in CLAIM_FIELDS
+    }
+    assert arrived["updated_at"] == initial["updated_at"]
+    assert get_focus(b, "/tmp/example") is None
+    # Model the receiving machine's completed initial reconciliation.
+    cloud._set_cloud_state(b, "push_watermark", datetime.now().isoformat())
+    before = get_task(b, task_id)
+    assert _pull_claims(b, valt, monkeypatch) == (0, True)
+    assert get_task(b, task_id) == before
+
+    set_focus(b, "/tmp/example", task_id)
+    b.commit()
+    claimed = get_task(b, task_id)
+    assert claimed["claimed_machine"] == "host-b"
+    assert claimed["claimed_session"] == "session-b"
+    _push_claims(b, valt, task_id)
+    set_focus(b, "/tmp/example", task_id)
+    b.commit()
+    assert get_task(b, task_id)["updated_at"] == claimed["updated_at"]
+    assert not cloud._has_local_changes(b, task_id)
+
+    monkeypatch.setenv("MACHINE_NAME", "host-a")
+    assert _pull_claims(a, valt, monkeypatch) == (1, True)
+    assert get_task(a, task_id)["claimed_machine"] == "host-b"
+    assert get_task(a, task_id)["updated_at"] == claimed["updated_at"]
+    for conn in (a, b):
+        assert conn.execute("SELECT COUNT(*) FROM cloud_conflicts").fetchone()[0] == 0
+
+    for status in ("done", "open"):
+        update_task(a, task_id, status=status)
+        _push_claims(a, valt, task_id)
+        assert _pull_claims(b, valt, monkeypatch) == (1, True)
+        assert get_task(b, task_id)["status"] == status
+        assert all(get_task(b, task_id)[key] is None for key in CLAIM_FIELDS)
+        assert b.execute("SELECT COUNT(*) FROM cloud_conflicts").fetchone()[0] == 0
+        # Normal command-boundary sync pushes imported rows before the next command.
+        _push_claims(b, valt, task_id)
+
+
+def test_competing_claims_follow_existing_newer_remote_conflict_rule(two_machines, monkeypatch):
+    from bloon.db import set_focus
+
+    a, b, valt = two_machines
+    monkeypatch.setenv("MACHINE_NAME", "host-a")
+    task_id = create_task_with_next_id(a, "Concurrent task", "proj")["id"]
+    _push_claims(a, valt, task_id)
+    _pull_claims(b, valt, monkeypatch)
+    set_focus(a, "/tmp/example", task_id)
+    a.commit()
+    local_claim = get_task(a, task_id)
+    monkeypatch.setenv("MACHINE_NAME", "host-b")
+    set_focus(b, "/tmp/example", task_id)
+    b.commit()
+    _push_claims(b, valt, task_id)
+    assert _pull_claims(a, valt, monkeypatch) == (1, True)
+    assert get_task(a, task_id)["claimed_machine"] == "host-b"
+    conflicts = a.execute("SELECT * FROM cloud_conflicts").fetchall()
+    assert len(conflicts) == 1
+    assert json.loads(conflicts[0]["local_snapshot"])["claimed_at"] == local_claim["claimed_at"]
+    assert json.loads(conflicts[0]["remote_snapshot"])["claimed_machine"] == "host-b"
