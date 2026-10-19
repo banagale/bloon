@@ -622,3 +622,154 @@ def test_launchctl_is_stubbed_in_suite():
     result = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
     assert result.returncode == 1
     assert "blocked" in result.stderr
+
+
+def test_hook_command_target_parses_command_lines():
+    """bl-615: a hook command is a command line; find the file it runs."""
+    from bloon.cli.hooks import hook_command_target
+
+    # Direct execution validates argv[0].
+    assert hook_command_target("/path/to/bloon-statusline.sh") == "/path/to/bloon-statusline.sh"
+    assert hook_command_target("/path/to/hook --json") == "/path/to/hook"
+    # Interpreter prefixes validate the script argument.
+    assert hook_command_target("/bin/bash /path/to/hook.sh") == "/path/to/hook.sh"
+    assert hook_command_target("bash -e /path/to/hook.sh --flag") == "/path/to/hook.sh"
+    assert hook_command_target("/bin/sh /path/to/hook.sh") == "/path/to/hook.sh"
+    assert hook_command_target("zsh /path/to/hook.zsh") == "/path/to/hook.zsh"
+    assert hook_command_target("python3 /path/to/hook.py") == "/path/to/hook.py"
+    assert hook_command_target("python3.13 -u /path/to/hook.py") == "/path/to/hook.py"
+    assert hook_command_target("uv run /path/to/hook.py") == "/path/to/hook.py"
+    assert hook_command_target("uv run --with pkg python /path/to/hook.py") == "/path/to/hook.py"
+    # Environment prefixes are skipped.
+    assert hook_command_target("FOO=1 BAR=x /bin/bash /path/to/hook.sh") == "/path/to/hook.sh"
+    assert hook_command_target("/usr/bin/env -i FOO=1 bash /path/to/hook.sh") == "/path/to/hook.sh"
+    # Quoted paths keep their spaces; variables stay unexpanded here.
+    assert hook_command_target('/bin/bash "/tmp/example dir/hook.sh"') == "/tmp/example dir/hook.sh"
+    assert (
+        hook_command_target('"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh')
+        == "$CLAUDE_PROJECT_DIR/.claude/hooks/bloon-session-start.sh"
+    )
+    # Nothing to validate.
+    assert hook_command_target("bash -c 'echo hi'") is None
+    assert hook_command_target("python -m example") is None
+    assert hook_command_target("/bin/bash") is None
+    assert hook_command_target("") is None
+    assert hook_command_target("/bin/bash 'unbalanced") is None
+
+
+def test_check_hook_command_expands_and_validates(tmp_path, monkeypatch):
+    """bl-615: targets expand ~ and $VARS before the existence check."""
+    from bloon.cli.hooks import check_hook_command
+
+    home = tmp_path / "home"
+    hooks_dir = home / "hooks"
+    hooks_dir.mkdir(parents=True)
+    script = hooks_dir / "bloon-statusline.sh"
+    script.write_text("#!/bin/bash\n")
+    monkeypatch.setenv("HOME", str(home))
+
+    assert check_hook_command(f"/bin/bash {script}") == {"target": str(script), "valid": True}
+    assert check_hook_command("/bin/bash ~/hooks/bloon-statusline.sh") == {
+        "target": str(script),
+        "valid": True,
+    }
+    assert check_hook_command(
+        '/bin/bash "$ROOT"/hooks/bloon-statusline.sh', {"ROOT": str(home)}
+    ) == {"target": str(script), "valid": True}
+
+    missing = check_hook_command("/bin/bash ~/hooks/missing.sh")
+    assert missing == {"target": str(hooks_dir / "missing.sh"), "valid": False}
+    # An unset variable is left in place and the path does not resolve.
+    monkeypatch.delenv("UNSET_EXAMPLE_ROOT", raising=False)
+    unset = check_hook_command("/bin/bash $UNSET_EXAMPLE_ROOT/hook.sh")
+    assert unset == {"target": "$UNSET_EXAMPLE_ROOT/hook.sh", "valid": False}
+    # Inline code has no file to check.
+    assert check_hook_command("bash -c 'true'") == {"target": None, "valid": True}
+
+
+def _write_global_settings(home: Path, commands: list[str]) -> None:
+    settings_dir = home / ".claude"
+    settings_dir.mkdir(parents=True)
+    settings = {
+        "statusLine": {"type": "command", "command": commands[0]},
+        "hooks": {
+            "SessionStart": [{"hooks": [{"type": "command", "command": c} for c in commands[1:]]}]
+        },
+    }
+    (settings_dir / "settings.json").write_text(json.dumps(settings))
+
+
+def test_hooks_check_accepts_interpreter_prefixed_commands(tmp_path, monkeypatch):
+    """bl-615 regression: '/bin/bash <script>' is valid when the script exists."""
+    home = tmp_path / "home"
+    hooks_dir = tmp_path / "source dir" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    for name in ("bloon-statusline.sh", "bloon-session-start.sh"):
+        (hooks_dir / name).write_text("#!/bin/bash\nexit 0\n")
+    _write_global_settings(
+        home,
+        [
+            f'/bin/bash "{hooks_dir}/bloon-statusline.sh"',
+            f'/bin/bash "{hooks_dir}/bloon-session-start.sh"',
+        ],
+    )
+    monkeypatch.setenv("HOME", str(home))
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    result = CliRunner().invoke(main, ["hooks", "check", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["global"]["configured"] is True
+    assert data["global"]["paths_valid"] is True
+    assert data["global"]["invalid_paths"] == []
+    assert data["global"]["source_dir"] == str(hooks_dir)
+    assert data["issues"] == []
+
+
+def test_hooks_check_reports_missing_script_not_command(tmp_path, monkeypatch):
+    """bl-615: a missing script is reported by its path, not the whole command."""
+    home = tmp_path / "home"
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    (hooks_dir / "bloon-statusline.sh").write_text("#!/bin/bash\n")
+    _write_global_settings(
+        home,
+        [
+            f"/bin/bash {hooks_dir}/bloon-statusline.sh",
+            f"/bin/bash {hooks_dir}/bloon-session-start.sh",
+        ],
+    )
+    monkeypatch.setenv("HOME", str(home))
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    result = CliRunner().invoke(main, ["hooks", "check", "--json"])
+    data = json.loads(result.output)
+    assert data["global"]["paths_valid"] is False
+    assert data["global"]["invalid_paths"] == [f"{hooks_dir}/bloon-session-start.sh"]
+    assert data["issues"] == ["Global hook paths are invalid"]
+
+
+def test_hooks_check_expands_claude_project_dir(tmp_path, monkeypatch):
+    """bl-615: "$CLAUDE_PROJECT_DIR" in project hooks resolves to the project."""
+    project = tmp_path / "project"
+    hooks_dir = project / ".claude" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    (hooks_dir / "bloon-session-start.sh").write_text("#!/bin/bash\n")
+    command = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh'
+    settings = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (project / ".claude" / "settings.json").write_text(json.dumps(settings))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(main, ["hooks", "check", "--json"])
+    data = json.loads(result.output)
+    assert data["project"]["configured"] is True
+    assert data["project"]["paths_valid"] is True, data["project"]
+    assert data["project"]["source_dir"] == str(hooks_dir)

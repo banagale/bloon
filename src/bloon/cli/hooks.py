@@ -3,6 +3,7 @@
 import copy
 import importlib.resources
 import json
+import os
 import re
 import shlex
 import shutil
@@ -228,6 +229,147 @@ def is_bloon_hook_command(command: str) -> bool:
             return True
 
     return False
+
+
+# Interpreters whose first non-option argument is the script they run, mapped
+# to the flags that mean "the code is inline or a module, not a script file".
+_SHELL_INLINE = frozenset({"-c"})
+SCRIPT_INTERPRETERS: dict[str, frozenset[str]] = {
+    "bash": _SHELL_INLINE,
+    "sh": _SHELL_INLINE,
+    "zsh": _SHELL_INLINE,
+    "dash": _SHELL_INLINE,
+    "ksh": _SHELL_INLINE,
+    "python": frozenset({"-c", "-m"}),
+    "python3": frozenset({"-c", "-m"}),
+    "node": frozenset({"-e", "--eval", "-p", "--print"}),
+    "perl": frozenset({"-e", "-E"}),
+    "ruby": frozenset({"-e"}),
+}
+_VERSIONED_PYTHON = re.compile(r"^python3\.\d+$")
+_ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_VAR_REFERENCE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# `uv run` options that consume the following token as their value.
+_UV_RUN_VALUE_OPTIONS = frozenset(
+    {
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--python",
+        "-p",
+        "--project",
+        "--directory",
+        "--package",
+        "--extra",
+        "--group",
+        "--env-file",
+        "--index",
+        "--default-index",
+    }
+)
+
+
+def _interpreter_inline_flags(token: str) -> frozenset[str] | None:
+    """Return the inline-code flags for an interpreter, or None if not one."""
+    name = Path(token).name
+    if _VERSIONED_PYTHON.match(name):
+        name = "python3"
+    return SCRIPT_INTERPRETERS.get(name)
+
+
+def hook_command_target(command: str) -> str | None:
+    """Return the file a hook command executes, as written in settings.json.
+
+    A configured command is a shell command line, not a path. This skips
+    leading ``VAR=value`` assignments, an ``env`` wrapper, and ``uv run``
+    (with its options), then:
+
+    - if argv[0] is an interpreter (bash, sh, zsh, python, ...), returns the
+      script argument after the interpreter's own flags;
+    - otherwise returns argv[0], the program itself.
+
+    Returns None when there is no file to validate: an empty or unparseable
+    command, or inline code (``bash -c '...'``, ``python -m pkg``).
+    """
+    if not command:
+        return None
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return None
+
+    i = 0
+    while i < len(tokens) and _ENV_ASSIGNMENT.match(tokens[i]):
+        i += 1
+    if i < len(tokens) and Path(tokens[i]).name == "env":
+        i += 1
+        while i < len(tokens) and (tokens[i].startswith("-") or _ENV_ASSIGNMENT.match(tokens[i])):
+            i += 1
+    if i + 1 < len(tokens) and Path(tokens[i]).name == "uv" and tokens[i + 1] == "run":
+        i += 2
+        while i < len(tokens) and tokens[i].startswith("-"):
+            option = tokens[i]
+            i += 1
+            if option in _UV_RUN_VALUE_OPTIONS:
+                i += 1
+    if i >= len(tokens):
+        return None
+
+    inline_flags = _interpreter_inline_flags(tokens[i])
+    if inline_flags is None:
+        return tokens[i]
+
+    i += 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        if tokens[i] in inline_flags:
+            return None
+        i += 1
+    return tokens[i] if i < len(tokens) else None
+
+
+def expand_hook_target(target: str, variables: dict[str, str] | None = None) -> str:
+    """Expand ``$VAR``/``${VAR}`` and ``~`` in a hook target.
+
+    ``variables`` override the process environment. Unknown variables are
+    left in place, so a path that depends on them will not resolve.
+    """
+    values = {**os.environ, **(variables or {})}
+
+    def _substitute(match: re.Match) -> str:
+        name = match.group(1) or match.group(2)
+        return values.get(name, match.group(0))
+
+    return os.path.expanduser(_VAR_REFERENCE.sub(_substitute, target))
+
+
+def check_hook_command(command: str, variables: dict[str, str] | None = None) -> dict:
+    """Validate the file a configured hook command runs.
+
+    Returns ``{"target": <expanded target or None>, "valid": bool}``. A target
+    with a slash must exist on disk; a bare program name must be on PATH. A
+    command with nothing to validate (inline code) is valid with no target.
+    """
+    target = hook_command_target(command)
+    if target is None:
+        return {"target": None, "valid": True}
+    expanded = expand_hook_target(target, variables)
+    if "/" not in expanded:
+        found = shutil.which(expanded)
+        return {"target": found or expanded, "valid": found is not None}
+    return {"target": expanded, "valid": Path(expanded).exists()}
+
+
+def hook_source_dir(command: str, variables: dict[str, str] | None = None) -> str | None:
+    """Return the directory holding the bloon hook script a command runs."""
+    target = hook_command_target(command)
+    if target is None or Path(target).name not in HOOK_BASENAMES:
+        return None
+    return str(Path(expand_hook_target(target, variables)).parent)
+
+
+def _hook_check_variables() -> dict[str, str]:
+    """Variables Claude Code provides to hook commands, for path expansion."""
+    return {"CLAUDE_PROJECT_DIR": os.environ.get("CLAUDE_PROJECT_DIR", str(Path.cwd()))}
 
 
 def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True) -> dict:
@@ -920,7 +1062,10 @@ def hooks_check(json_output):
 
     BL-208: With source-path hooks, staleness is not a concern since hooks
     always run from source. This command verifies that settings.json is
-    configured correctly and that hook paths exist.
+    configured correctly and that the script each hook command runs exists.
+    Commands are parsed as command lines: for '/bin/bash <script>' (or sh,
+    zsh, python, uv run, ...) the script argument is checked, with ~ and
+    $VARS such as $CLAUDE_PROJECT_DIR expanded.
 
     \\b
     Examples:
@@ -929,6 +1074,7 @@ def hooks_check(json_output):
     """
     project_settings = Path.cwd() / ".claude" / "settings.json"
     global_settings = Path.home() / ".claude" / "settings.json"
+    variables = _hook_check_variables()
 
     def check_settings(settings_path: Path, label: str) -> dict:
         """Check settings.json for bloon hook configuration."""
@@ -958,13 +1104,11 @@ def hooks_check(json_output):
             cmd = settings["statusLine"].get("command", "")
             if is_bloon_hook_command(cmd):
                 result["has_statusline"] = True
-                # Extract source directory from command path
-                if "/hooks/" in cmd:
-                    result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
-                # Check if path exists
-                if not Path(cmd).exists():
+                result["source_dir"] = hook_source_dir(cmd, variables)
+                checked = check_hook_command(cmd, variables)
+                if not checked["valid"]:
                     result["paths_valid"] = False
-                    result["invalid_paths"].append(cmd)
+                    result["invalid_paths"].append(checked["target"])
 
         # Check hooks
         if "hooks" in settings:
@@ -974,14 +1118,13 @@ def hooks_check(json_output):
                         cmd = hook.get("command", "")
                         if is_bloon_hook_command(cmd):
                             result["hooks_count"] += 1
-                            # Extract source directory if not already found
-                            if not result["source_dir"] and "/hooks/" in cmd:
-                                result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
-                            # Check if path exists
-                            if not Path(cmd).exists():
+                            if not result["source_dir"]:
+                                result["source_dir"] = hook_source_dir(cmd, variables)
+                            checked = check_hook_command(cmd, variables)
+                            if not checked["valid"]:
                                 result["paths_valid"] = False
-                                if cmd not in result["invalid_paths"]:
-                                    result["invalid_paths"].append(cmd)
+                                if checked["target"] not in result["invalid_paths"]:
+                                    result["invalid_paths"].append(checked["target"])
 
         result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
         return result
@@ -1114,6 +1257,7 @@ def hooks_status(json_output):
     """
     project_dir = Path.cwd() / ".claude"
     global_dir = Path.home() / ".claude"
+    variables = _hook_check_variables()
 
     def check_dir(dir_path: Path) -> dict:
         settings_file = dir_path / "settings.json"
@@ -1143,9 +1287,7 @@ def hooks_status(json_output):
             cmd = settings["statusLine"].get("command", "")
             if is_bloon_hook_command(cmd):
                 result["has_statusline"] = True
-                # Extract source directory from command path
-                if "/hooks/" in cmd:
-                    result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+                result["source_dir"] = hook_source_dir(cmd, variables)
 
         # Check hooks
         if "hooks" in settings:
@@ -1155,9 +1297,8 @@ def hooks_status(json_output):
                         cmd = hook.get("command", "")
                         if is_bloon_hook_command(cmd):
                             result["hooks_count"] += 1
-                            # Extract source directory if not already found
-                            if not result["source_dir"] and "/hooks/" in cmd:
-                                result["source_dir"] = cmd.rsplit("/hooks/", 1)[0] + "/hooks"
+                            if not result["source_dir"]:
+                                result["source_dir"] = hook_source_dir(cmd, variables)
 
         result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
         return result
