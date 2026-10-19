@@ -22,9 +22,17 @@ tool install. If Valt is not a sibling checkout, set `BLOON_VALT_PATH` to its
 path when installing and when running the hook.
 
 The explicit initial pull is a safety gate. It adopts any existing remote task
-rows before the client is allowed to push its local database. Once the database
-is bootstrapped, automatic sync is enabled whenever the cloud config contains a
-server URL and API key.
+rows and content before the client is allowed to push its local database. Once
+the database is bootstrapped, automatic sync is enabled whenever the cloud
+config contains a server URL and API key.
+
+A machine that already has comments, references, links, aliases or attachments
+uploads them once, explicitly, after that pull:
+
+```bash
+bloon cloud backfill --dry-run   # counts per kind and attachment bytes
+bloon cloud backfill             # paced, resumable, idempotent
+```
 
 ## Joining another machine
 
@@ -67,7 +75,8 @@ bloon project list
 The global hooks installer also installs the macOS artifact-watcher LaunchAgent.
 Ensure the CLI is on the login shell PATH. Verify a disposable task can be
 created, pulled on another peer, then deleted with the deletion pulled back.
-Comments, attachments, and session history do not transfer through task-row sync.
+Comments, references, links, aliases and attachments transfer (see
+[Content sync](#content-sync)); session history, activity and focus stay local.
 
 If an existing peer reports every task pending, do not blindly push or move its
 watermark forward. Back up the live database with SQLite's backup API (a plain
@@ -82,17 +91,112 @@ Keep the original backup and any conflict snapshots until recovery is verified.
 For eligible ordinary commands, Bloon:
 
 1. pulls remote task-row changes before the command when the last automatic
-   pull is at least 60 seconds old; and
+   pull is at least 60 seconds old, then one page of each content stream; and
 2. checks for local changes after a successful command, pushing them immediately
-   when task rows or delete tombstones are pending.
+   when task rows, delete tombstones or content changes are pending.
 
 Unconfigured clients do not import Valt, open sync state, or make network
 requests. `bloon read`, `bloon view`, and `bloon serve` retain their read-only
 behavior and do not trigger sync. The `bloon cloud` command group is also
 excluded so its explicit diagnostic and recovery operations cannot recurse.
 
-Only task rows and task deletions synchronize today. Comments, references,
-attachments, activity, and other related rows remain local.
+Task rows, task deletions and task content synchronize. The tables that stay
+on one machine, and why, are listed in `src/bloon/sync_registry.py`.
+
+## Content sync
+
+Comments, references, task links, move aliases, attachment links and
+attachment bytes each travel as their own Valt kind (`comment`, `ref`, `link`,
+`alias`, `task_attachment`, `attachment`, `attachment_chunk`). Valt keys
+entries by producer and `source_id` regardless of kind, so every content
+`source_id` carries its kind as a prefix. Content refers to tasks by UUID and
+is attached to whatever friendly id the task has on the receiving machine.
+
+**Identity.** A comment's sync key is its `sync_id`, never the local
+autoincrement id. New comments get a random UUID. Comments written before
+content sync get a deterministic id derived from the task UUID, `created_at`
+and body, so machines that once shared one Dropbox database agree on the
+identity of their shared history and a backfill from each uploads it once.
+References, links and attachment links are identified by their natural key
+(task UUIDs plus type, value or hash), aliases by their old friendly id, and
+attachment bytes by their SHA-256.
+
+**Change tracking.** Database triggers record each changed row in
+`sync_outbox`, as the `updated_at` trigger does for task rows; no write path
+has to remember to mark anything. Rows applied by a pull are not recorded
+back. Deleting a task removes its content locally and on peers through the
+task tombstone; those cascade deletes are not journaled separately.
+
+**Streams and cursors.** Content is pulled on two streams, attachment bytes
+first and then rows, each with its own cursor. They are separate from the
+task cursor, so a machine upgrading from a task-only client starts them at 0
+and receives content that peers pushed while it was still on the old
+version. Content that arrives before its task, its attachment bytes or all of
+its chunks waits in `cloud_pending_content` and is applied on a later pass.
+Content for a task known to be deleted is dropped. A machine's first content
+pull scans the task stream once for old tombstones so it can tell the two
+apart.
+
+**Backfill.** Upgrading never queues existing history. `bloon cloud backfill`
+does, after `bloon cloud pull`, and pushes it with the same pacing as `bloon
+cloud push`. Valt skips rows it already holds unchanged, so rerunning it is
+safe and an interrupted run resumes where it stopped.
+
+**Automatic limits.** Automatic sync pulls small pages (two blob entries or
+100 rows per stream) because it runs inside ordinary commands with a short
+timeout. It pushes at most 100 content rows and leaves attachments over
+512 KiB for `bloon cloud push`; `bloon cloud status` reports them under
+"Pending Content". Content push has its own retry backoff, so a content
+backlog never delays task-row sync, and it stays blocked until the content
+streams are caught up.
+
+**Conflicts.** Comments use their edit time: a pending local edit that is
+newer than the remote one is kept, otherwise the remote edit wins. Rows with
+no edit time (references, links, attachment links, aliases) keep a pending
+local change over the remote one. Either way the losing version is written to
+`cloud_conflicts`. Until a machine has run its backfill, its history is not
+pending, so a differing remote version replaces it; the replaced row is still
+written to `cloud_conflicts` with resolution `server_wins_before_backfill`.
+
+### Attachments
+
+Attachment bytes are hex encoded. Valt builds a full-text index over every
+entry's content; base64's `+` and `/` would split a blob into thousands of
+junk terms and can exceed Postgres' 1 MB `tsvector` limit, whereas a hex run
+is one over-long token that Postgres skips. Stored bytes travel as they are
+stored: zstd-compressed inline blobs stay compressed. Anything over 384 KiB is
+split into `attachment_chunk` entries so each entry stays under Valt's 1 MB
+content limit. The receiver checks the SHA-256 of the decoded bytes before
+storing them.
+
+Files of 512 KB and up live in `files/` beside the database rather than in
+SQLite. They sync like any other attachment, chunked, up to
+`BLOON_SYNC_MAX_ATTACHMENT_BYTES` (default 64 MiB). Above that cap a file is
+deliberately machine-local: peers receive its hash and size, its task links
+apply, and it reads as `missing` there. An external file that is absent on the
+pushing machine is not uploaded at all.
+
+### Rolling out to an existing fleet
+
+Old and new clients can run side by side. Old clients pull only the `task`
+kind, so they never see content entries, and new clients never depend on an
+old client's cursor. The one thing an old client cannot do is upload its
+content, so finish the rollout on every machine:
+
+1. Land the change on main so each machine's post-merge hook reinstalls Bloon.
+   Opening the database migrates it (schema v22); this assigns comment sync ids
+   and queues nothing.
+2. On each machine, one at a time: `bloon cloud pull`, then `bloon cloud
+   backfill --dry-run`, then `bloon cloud backfill`, then `bloon cloud status`.
+3. After the last machine's backfill, run `bloon cloud pull` once more on each
+   earlier machine to receive what later machines uploaded.
+
+Order between machines does not affect correctness. Start with the machine
+that has the most content, so later machines mostly confirm rows Valt
+already holds.
+
+Tools that read Valt directly must filter by kind: before this change every
+`bloon` entry was a task, and now most are not.
 
 ## Machine claims and local focus
 
@@ -200,7 +304,12 @@ bloon cloud push         # Push immediately with paced retries for large backlog
 ```
 
 `bloon cloud pull --full` is destructive and retains its environment-variable
-safety guard. Follow the command's warning before using it.
+safety guard. Follow the command's warning before using it. It also restarts
+the content streams from 0. `bloon cloud pull --dry-run` previews task rows
+only.
+
+`bloon cloud backfill` uploads existing content once per machine; see
+[Content sync](#content-sync).
 
 Set `BLOON_AUTO_SYNC=0` to disable automatic sync temporarily. When
 `BLOON_DB_PATH` selects an alternate database, automatic sync defaults off to

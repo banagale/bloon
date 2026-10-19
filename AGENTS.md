@@ -331,7 +331,7 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 ## Multi-Machine Sync
 
-**Valt is the recommended sync method.** Each machine keeps its own local database and syncs task rows through a Valt server at command boundaries. There is no shared database file and no single-writer constraint. Two machines can both write; the server keeps identity by UUID, logs server-wins conflicts, hands out disjoint friendly-id ranges, and propagates deletes as tombstones.
+**Valt is the recommended sync method.** Each machine keeps its own local database and syncs task rows, comments, refs, links, aliases and attachments through a Valt server at command boundaries. There is no shared database file and no single-writer constraint. Two machines can both write; the server keeps identity by UUID, logs server-wins conflicts, hands out disjoint friendly-id ranges, and propagates deletes as tombstones.
 
 Set it up once per machine:
 
@@ -339,12 +339,13 @@ Set it up once per machine:
 uv tool install -e . --with-editable ../valt --python 3.13 --force
 bloon cloud setup                        # configure server URL and API key
 bloon cloud pull                         # explicit initial reconciliation
+bloon cloud backfill                     # once per machine: upload existing content
 bloon cloud status                       # confirm auto-sync is enabled
 ```
 
 The initial `bloon cloud pull` is a safety gate: it adopts existing remote rows before the client is allowed to push. After that, eligible commands pull recent changes before running and push pending changes after succeeding. `bloon read`, `bloon view`, and `bloon serve` stay read-only and never sync. Set `BLOON_AUTO_SYNC=0` to pause automatic sync.
 
-See `docs/cloud-sync.md` for the full behavior: offline retry with backoff, paced manual push for large backlogs, and the `bloon cloud status` fields.
+See `docs/cloud-sync.md` for the full behavior: offline retry with backoff, paced manual push for large backlogs, content sync and backfill, and the `bloon cloud status` fields. A new table must be classified as synced or machine-local in `src/bloon/sync_registry.py`; a test enforces it.
 
 **Dropbox shared-DB sync is deprecated (legacy recovery only).** The older method pointed every machine's `database.path` at `~/Dropbox/bloon/bloon.db` and relied on strict single-writer discipline, because SQLite plus Dropbox cannot merge concurrent writes and produced `bloon (*conflicted copy*).db` files. Do not set up new machines this way. If you inherit a Dropbox-synced setup with conflict copies, `docs/conflict-reconciliation.md` explains how to reconcile them before migrating to Valt.
 

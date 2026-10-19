@@ -1028,6 +1028,10 @@ than wedging) and `bloon cloud reconcile` heals them. A zero-config
 collision-proof allocation scheme (UUID plus a hash-derived placeholder display
 id) is the going-forward fix.
 
+Comments, references, links, aliases and attachments sync as their own Valt
+kinds. Every table is classified as synced or machine-local in
+`src/bloon/sync_registry.py`, and a test fails on any table left unclassified.
+
 See [Valt cloud sync](cloud-sync.md) for setup and offline behavior, and
 [Reconciliation](conflict-reconciliation.md) for healing display-id collisions.
 The historical Dropbox single-file sync path (single writer, conflict-copy
@@ -1080,9 +1084,9 @@ The `files/` directory is **relative to the database location** by default:
 files_dir = db_path.parent / "files"
 ```
 
-This keeps the files directory colocated with the database. Attachments stay
-local under Valt sync; only task rows and deletions synchronize today (see
-docs/cloud-sync.md). Examples:
+This keeps the files directory colocated with the database. Valt sync carries
+attachments, including files in `files/` up to a configurable cap; larger files
+are machine-local (see docs/cloud-sync.md). Examples:
 
 | Database Path | Files Directory |
 |---------------|-----------------|

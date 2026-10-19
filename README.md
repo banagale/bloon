@@ -41,7 +41,7 @@ Features for AI-assisted workflows:
 - **Task relationships** - Link related, blocking, or duplicate tasks
 - **JSON output** - Every command supports `--json` for scripting
 - **Shadow tickets** - Private notes layer for external issue trackers
-- **Valt cloud sync** - Automatic offline-first task-row sync during ordinary CLI use
+- **Valt cloud sync** - Automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
 ```
                               +------------------+
@@ -108,7 +108,7 @@ Optional multi-machine task sync is available through Valt. After
 `bloon cloud setup` and the safety-gated initial `bloon cloud pull`, configured
 clients pull periodically at command boundaries and push local task changes
 after successful commands. See [Valt cloud sync](docs/cloud-sync.md) for offline
-semantics, status, recovery commands, and the current task-row-only scope.
+semantics, status, recovery commands, and the one-time `bloon cloud backfill`.
 
 > **Worktree users:** install bloon from your canonical checkout, not a disposable worktree. `uv tool install -e .` remembers the path it was run from.
 
