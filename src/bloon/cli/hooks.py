@@ -1362,10 +1362,131 @@ def daemon():
     pass
 
 
+WATCHER_LABEL = "com.bloon.artifact-watcher"
+
+
+def launchd_gui_target(label: str) -> str:
+    """Return the explicit ``gui/<uid>/<label>`` service target.
+
+    LaunchAgents load into the per-user GUI domain. ``launchctl list`` only
+    looks in the caller's own bootstrap context, which from SSH, a sandboxed
+    agent, or another non-GUI session is not ``gui/<uid>``, so it misses a
+    loaded agent. Naming the domain makes the query context-independent.
+    """
+    return f"gui/{os.getuid()}/{label}"
+
+
+def parse_launchctl_print(output: str) -> dict[str, str]:
+    """Parse the top-level ``key = value`` fields of ``launchctl print <service>``.
+
+    Nested blocks (environment, coalitions, endpoints) are skipped, so a
+    nested ``state = active`` cannot shadow the service's own ``state``.
+    """
+    fields: dict[str, str] = {}
+    depth = 0
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.endswith("{"):
+            depth += 1
+            continue
+        if line.startswith("}"):
+            depth -= 1
+            continue
+        if depth == 1 and " = " in line:
+            key, value = line.split(" = ", 1)
+            fields.setdefault(key.strip(), value.strip())
+    return fields
+
+
+def _leading_int(value: str | None) -> int | None:
+    match = re.match(r"-?\d+", value or "")
+    return int(match.group()) if match else None
+
+
+def query_watcher_status(plist_path: Path) -> dict:
+    """Report the artifact watcher's launchd state from ``gui/<uid>``.
+
+    ``state`` is one of:
+
+    - ``running``: a run is executing now (has a PID).
+    - ``idle``: loaded and waiting for its next interval; healthy when the
+      last run exited 0 or it has not run yet. This is the normal state of a
+      periodic job between runs.
+    - ``failing``: loaded, but the last run exited non-zero.
+    - ``not_loaded``: launchd has no such service in the GUI domain.
+    - ``unknown``: launchctl could not be queried (``error`` has the detail).
+    """
+    target = launchd_gui_target(WATCHER_LABEL)
+    result: dict = {
+        "installed": plist_path.exists(),
+        "loaded": False,
+        "running": False,
+        "healthy": False,
+        "state": "unknown",
+        "service": target,
+        "plist_path": str(plist_path),
+    }
+    try:
+        check = subprocess.run(
+            ["launchctl", "print", target],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        result["error"] = str(e)
+        return result
+
+    if check.returncode != 0:
+        detail = (check.stderr or check.stdout or "").strip()
+        if "could not find service" in detail.lower():
+            result["state"] = "not_loaded"
+        else:
+            result["error"] = detail or f"launchctl print exited {check.returncode}"
+        return result
+
+    fields = parse_launchctl_print(check.stdout)
+    result["loaded"] = True
+    result["launchd_state"] = fields.get("state")
+    pid = _leading_int(fields.get("pid"))
+    if pid is not None:
+        result["pid"] = pid
+    interval = _leading_int(fields.get("run interval"))
+    if interval is not None:
+        result["run_interval_seconds"] = interval
+    runs = _leading_int(fields.get("runs"))
+    if runs is not None:
+        result["runs"] = runs
+    last_exit = fields.get("last exit code")
+    last_exit_code = _leading_int(last_exit)
+    result["last_exit_code"] = last_exit_code
+    if last_exit is not None and last_exit_code is None:
+        result["last_exit"] = last_exit  # e.g. "(never exited)"
+
+    if fields.get("state") == "running" or pid is not None:
+        result["state"] = "running"
+        result["running"] = True
+        result["healthy"] = True
+    elif last_exit_code not in (None, 0):
+        result["state"] = "failing"
+    else:
+        result["state"] = "idle"
+        result["healthy"] = True
+    return result
+
+
 @daemon.command("status")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def daemon_status(json_output):
-    """Check if the artifact watcher daemon is running.
+    """Check whether the artifact watcher is loaded and healthy.
+
+    Queries the per-user GUI launchd domain (launchctl print
+    gui/<uid>/com.bloon.artifact-watcher), so the answer is the same from a
+    GUI terminal, SSH, or an agent sandbox. The watcher is a periodic job:
+    between runs it is idle, which is healthy as long as its last run
+    exited 0.
 
     \b
     Examples:
@@ -1380,48 +1501,50 @@ def daemon_status(json_output):
         return
 
     plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
-
-    result = {
-        "installed": plist_path.exists(),
-        "running": False,
-        "plist_path": str(plist_path),
-    }
-
-    if plist_path.exists():
-        # Check if loaded and running
-        try:
-            check = subprocess.run(
-                ["launchctl", "list", "com.bloon.artifact-watcher"],
-                capture_output=True,
-                text=True,
-            )
-            result["running"] = check.returncode == 0
-            if check.returncode == 0:
-                # Parse PID from output
-                lines = check.stdout.strip().split("\n")
-                if lines:
-                    parts = lines[-1].split()
-                    if len(parts) >= 1 and parts[0] != "-":
-                        result["pid"] = int(parts[0])
-        except Exception:
-            pass
+    result = query_watcher_status(plist_path)
 
     if json_output:
         click.echo(json.dumps(result, indent=2))
         return
 
-    if not result["installed"]:
+    state = result["state"]
+    service = result["service"]
+    domain = service.rsplit("/", 1)[0]
+    if not result["installed"] and not result["loaded"]:
         console.print("[yellow]Artifact watcher not installed[/yellow]")
         console.print("[dim]Run: bloon hooks install --global[/dim]")
         return
 
-    if result["running"]:
-        pid_str = f" (PID: {result.get('pid', '?')})" if result.get("pid") else ""
-        console.print(f"[green]Artifact watcher is running{pid_str}[/green]")
+    interval = result.get("run_interval_seconds")
+    every = f"every {interval}s" if interval else "on demand"
+    runs = result.get("runs")
+    runs_str = f", {runs} runs" if runs is not None else ""
+    if result.get("last_exit_code") is not None:
+        last = f"last exit {result['last_exit_code']}"
     else:
-        console.print("[yellow]Artifact watcher is installed but not running[/yellow]")
-        load_cmd = "launchctl load ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist"
-        console.print(f"[dim]Run: {load_cmd}[/dim]")
+        last = result.get("last_exit", "not run yet")
+
+    if state == "running":
+        console.print(f"[green]Artifact watcher is running (PID: {result['pid']})[/green]")
+        console.print(f"[dim]{service}: {every}{runs_str}[/dim]")
+    elif state == "idle":
+        console.print("[green]Artifact watcher is loaded and idle between runs[/green]")
+        console.print(f"[dim]{service}: {every}, {last}{runs_str}[/dim]")
+    elif state == "failing":
+        console.print(
+            f"[yellow]Artifact watcher is loaded but its last run failed ({last})[/yellow]"
+        )
+        console.print(f"[dim]{service}: {every}{runs_str}[/dim]")
+        console.print("[dim]Run: bloon daemon logs -e[/dim]")
+    elif state == "not_loaded":
+        console.print(f"[yellow]Artifact watcher is installed but not loaded in {domain}[/yellow]")
+        console.print(f"[dim]Run: launchctl bootstrap {domain} {plist_path}[/dim]")
+    else:
+        console.print(f"[yellow]Could not query launchd for {service}[/yellow]")
+        console.print(f"[dim]{result.get('error', 'unknown error')}[/dim]")
+
+    if result["loaded"] and not result["installed"]:
+        console.print(f"[yellow]Plist missing:[/yellow] {plist_path}")
 
 
 @daemon.command("logs")
