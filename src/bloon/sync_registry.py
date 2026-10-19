@@ -26,20 +26,8 @@ class SyncedTable:
     fingerprint_sql: str | None = None
 
 
-# Task-row columns the task serializer does not carry today. Not a decision,
-# a gap: the task-row field list is owned by separate work. Listed so the
-# fidelity tests are explicit about it; the serializer test fails once any of
-# these starts travelling, which is the cue to delete it from this map.
-TASK_ROW_UNSYNCED_GAP: dict[str, str] = {
-    "session_id": "not serialized by the task-row serializer (gap)",
-    "session_source": "not serialized by the task-row serializer (gap)",
-    "state_reason": "not serialized by the task-row serializer (gap)",
-    "expectations": "not serialized by the task-row serializer (gap)",
-    "started_at": "not serialized by the task-row serializer (gap)",
-}
-
 SYNCED_TABLES: dict[str, SyncedTable] = {
-    "tasks": SyncedTable(kind="task", local_columns=dict(TASK_ROW_UNSYNCED_GAP)),
+    "tasks": SyncedTable(kind="task"),
     "task_comments": SyncedTable(
         kind="comment",
         local_columns={"id": "local autoincrement; sync identity is sync_id"},

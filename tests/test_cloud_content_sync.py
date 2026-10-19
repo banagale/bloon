@@ -48,7 +48,6 @@ from bloon.db import (
 from bloon.sync_registry import (
     MACHINE_LOCAL_TABLES,
     SYNCED_TABLES,
-    TASK_ROW_UNSYNCED_GAP,
 )
 
 MAX_CONTENT = 1_048_576
@@ -235,6 +234,25 @@ def _populate(db_path: Path) -> dict:
     child = create_task_with_next_id(conn, "Child", "project", parent_id=parent["id"])
     peer = create_task_with_next_id(conn, "Peer", "project")
     movable = create_task_with_next_id(conn, "Moves", "project")
+
+    conn.execute(
+        """UPDATE tasks SET session_id = ?, session_source = ?, state_reason = ?,
+               expectations = ?, started_at = ?, claimed_machine = ?,
+               claimed_session = ?, claimed_agent = ?, claimed_at = ? WHERE id = ?""",
+        (
+            "session-1",
+            "example",
+            "waiting on review",
+            '{"tests": "pass"}',
+            "2026-01-01T00:00:00",
+            "machine-a",
+            "session-1",
+            "agent",
+            "2026-01-01T00:00:00",
+            parent["id"],
+        ),
+    )
+    conn.commit()
 
     first = add_comment(conn, parent["id"], "First comment")
     add_comment(conn, parent["id"], "Second comment")
@@ -622,7 +640,7 @@ def test_machine_local_cap_records_attachment_as_missing(
 # ---------------------------------------------------------------------------
 
 
-def _downgrade_to_v21(conn: sqlite3.Connection) -> None:
+def _downgrade_to_v22(conn: sqlite3.Connection) -> None:
     """Strip the content-sync schema so the database looks like one written before it."""
     for (name,) in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_sync_%'"
@@ -633,7 +651,7 @@ def _downgrade_to_v21(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE task_comments DROP COLUMN updated_at")
     conn.execute("DROP TABLE sync_outbox")
     conn.execute("DROP TABLE sync_apply_guard")
-    conn.execute("UPDATE schema_version SET version = 21")
+    conn.execute("UPDATE schema_version SET version = 22")
     conn.commit()
 
 
@@ -642,7 +660,7 @@ def test_migration_at_fleet_scale_assigns_ids_without_queuing_history(tmp_path: 
     conn = get_connection(path)
     init_db(conn)
     create_project(conn, "project", "pd")
-    _downgrade_to_v21(conn)
+    _downgrade_to_v22(conn)
     task_rows = [
         (f"pd-{n}", f"00000000-0000-4000-8000-{n:012d}", f"Task {n}", "project")
         for n in range(1, 13_001)
@@ -694,7 +712,7 @@ def test_shared_history_gets_the_same_comment_identity_on_both_machines(
         conn = get_connection(path)
         init_db(conn)
         create_project(conn, "project", "pd")
-        _downgrade_to_v21(conn)
+        _downgrade_to_v22(conn)
         conn.execute(
             "INSERT INTO tasks (id, uuid, title, project) "
             "VALUES ('pd-1', '00000000-0000-4000-8000-000000000001', 'Shared', 'project')"
@@ -771,8 +789,6 @@ def test_every_column_of_a_synced_table_is_carried_or_declared_local(tmp_path: P
     task_cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
     missing = task_cols - carried - set(SYNCED_TABLES["tasks"].local_columns)
     assert not missing, f"task column(s) {sorted(missing)} are neither synced nor declared local"
-    # The gap list must stay honest: once a column travels, drop it from the gap.
-    assert not set(TASK_ROW_UNSYNCED_GAP) & carried
     assert task["uuid"] in entry["source_id"]
 
     for table, spec in SYNCED_TABLES.items():
@@ -889,3 +905,28 @@ def test_first_pull_keeps_a_record_of_overwritten_shared_history(
     conn.close()
     assert any("Local label" in row[0] for row in kept)
     assert seeded
+
+
+def test_older_payload_without_task_extras_keeps_local_values(tmp_path: Path) -> None:
+    """An entry from a client that predates the extras must not null them out."""
+    conn = get_connection(tmp_path / "bloon.db")
+    init_db(conn)
+    create_project(conn, "project", "pd")
+    task = create_task_with_next_id(conn, "Task", "project")
+    conn.execute(
+        "UPDATE tasks SET state_reason = ?, started_at = ? WHERE id = ?",
+        ("blocked upstream", "2026-01-01T00:00:00", task["id"]),
+    )
+    conn.commit()
+    payload = json.loads(
+        cloud._task_to_entry(dict(conn.execute("SELECT * FROM tasks").fetchone()), conn)["content"]
+    )
+    for key in ("session_id", "session_source", "state_reason", "expectations", "started_at"):
+        payload.pop(key)
+    payload["title"] = "Retitled elsewhere"
+    cloud._ensure_cloud_tables(conn)
+    cloud._apply_remote_task(conn, task["id"], payload)
+    row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task["id"],)).fetchone()
+    assert row["title"] == "Retitled elsewhere"
+    assert row["state_reason"] == "blocked upstream"
+    assert row["started_at"] == "2026-01-01T00:00:00"

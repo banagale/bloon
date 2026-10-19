@@ -324,6 +324,18 @@ def _clear_deletes(conn: sqlite3.Connection, task_uuids: list[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Task-row columns carried in the sync payload but not in ``task_to_dict``
+# (which also shapes CLI JSON output). ``expectations`` travels as its stored
+# JSON text.
+_TASK_ROW_SYNC_EXTRAS = (
+    "session_id",
+    "session_source",
+    "state_reason",
+    "expectations",
+    "started_at",
+)
+
+
 def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     """Serialize a bloon task to a Valt entry dict.
 
@@ -339,6 +351,7 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     is what stops one machine's task silently overwriting the other's.
     """
     task_dict = task_to_dict(task)
+    task_dict.update({key: task.get(key) for key in _TASK_ROW_SYNC_EXTRAS})
     task_uuid = task["uuid"]
     task_dict["uuid"] = task_uuid
     content = json.dumps(task_dict, default=str)
@@ -1536,6 +1549,14 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     }
 
     fields.update({key: task_dict.get(key) for key in CLAIM_FIELDS})
+    # Only apply extras the payload carries: an entry pushed by an older client
+    # omits them, and must not null out values this machine already holds.
+    for key in _TASK_ROW_SYNC_EXTRAS:
+        if key in task_dict:
+            value = task_dict[key]
+            if key == "expectations" and isinstance(value, (dict, list)):
+                value = json.dumps(value)
+            fields[key] = value
     set_clause = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
