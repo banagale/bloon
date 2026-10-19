@@ -34,6 +34,7 @@ from bloon.db import (
     list_focus,
     list_sessions,
 )
+from bloon.identity import machine_name
 
 
 @main.command()
@@ -82,9 +83,10 @@ def time(task_id, json_output):
 @click.argument("task_id", type=TASK_ID, required=False)
 @click.option("--clear", is_flag=True, help="Clear current focus (same as unfocus)")
 @click.option("--none", "clear_none", is_flag=True, help="Clear current focus (alias for --clear)")
+@click.option("--no-takeover", is_flag=True, help="Preserve another machine's claim (for hooks)")
 @click.option("--prune", is_flag=True, help="Remove focus for deleted worktree roots")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def focus(task_id, clear, clear_none, prune, json_output):
+def focus(task_id, clear, clear_none, no_takeover, prune, json_output):
     """Set current focus task.
 
     Stores focus for the current worktree in the local database.
@@ -152,11 +154,27 @@ def focus(task_id, clear, clear_none, prune, json_output):
     session_id = os.environ.get("CLAUDE_SESSION_ID")
     if session_id and not get_session(conn, session_id):
         session_id = None  # Session not in DB, don't use it
-    task = set_focus_for_cwd(conn, task_id, commit=False, session_id=session_id)
+    # Serialize the displacement notice with the actual claim change.
+    conn.execute("BEGIN IMMEDIATE")
+    previous_machine = get_task(conn, task_id).get("claimed_machine")
+    task = set_focus_for_cwd(
+        conn, task_id, commit=False, session_id=session_id, takeover=not no_takeover
+    )
+    displaced = (
+        previous_machine
+        if previous_machine
+        and previous_machine != task.get("claimed_machine")
+        and task.get("claimed_machine") == machine_name()
+        else None
+    )
     task_id = task["id"]
     add_activity(conn, task_id, "started", session_id=session_id, note="Focus set")
     conn.commit()
     refresh_focus_cache(conn, focus_root())
+    if displaced:
+        error_console.print(
+            f"Took claim from {' '.join(displaced.split())}", markup=False, no_wrap=True
+        )
 
     # Update session state file for status bar (AFTER transition logging)
     update_session_state(

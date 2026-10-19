@@ -10,6 +10,7 @@ from datetime import datetime
 
 import click
 from rich.table import Table
+from rich.text import Text
 from rich.tree import Tree
 
 from bloon.cli.common import (
@@ -95,7 +96,7 @@ from bloon.db import (
 from bloon.db import (
     queue_next as db_queue_next,
 )
-from bloon.identity import CLAIM_FIELDS, format_claim
+from bloon.identity import CLAIM_FIELDS, format_claim, format_claim_time
 from bloon.ids import is_valid_id
 
 # =============================================================================
@@ -880,7 +881,7 @@ def list_cmd(
 
     show_claims = any(task.get("claimed_machine") for task in tasks)
     if show_claims:
-        table.add_column("Claim")
+        table.add_column("Claim", no_wrap=True, overflow="ellipsis")
 
     for task in tasks:
         table.add_row(
@@ -1339,7 +1340,11 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Status:[/bold]   {task['status']}")
     for key in CLAIM_FIELDS:
         if task.get(key):
-            console.print(f"{key.replace('_', ' ').capitalize()}: {task[key]}", markup=False)
+            value = format_claim_time(task[key]) if key == "claimed_at" else task[key]
+            line = Text()
+            line.append(f"{key.replace('_', ' ').capitalize()}: ", style="bold")
+            line.append(value)
+            console.print(line)
     if task.get("started_at"):
         console.print(f"[bold]Started:[/bold]  {task['started_at'][:10]}")
     phase = infer_phase(task, has_subtasks=len(subtasks) > 0)

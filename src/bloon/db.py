@@ -396,9 +396,16 @@ def list_focus(
     return [dict(row, machine=machine_name()) for row in conn.execute(sql, params)]
 
 
-def claim_task(conn: sqlite3.Connection, task_id: str, session_id: str | None = None) -> None:
+def claim_task(
+    conn: sqlite3.Connection,
+    task_id: str,
+    session_id: str | None = None,
+    *,
+    takeover: bool = False,
+) -> None:
     """Claim atomically in the caller's transaction; same caller is a no-op.
 
+    Foreign claims are preserved unless the caller explicitly requests takeover.
     Claims are advisory attribution, not a lock or heartbeat. Reading a remote
     claim never acquires it, and terminal tasks cannot be claimed by focus.
     """
@@ -408,12 +415,15 @@ def claim_task(conn: sqlite3.Connection, task_id: str, session_id: str | None = 
         """UPDATE tasks SET claimed_machine=?, claimed_session=?, claimed_agent=?,
                   claimed_at=?, updated_at=?
              WHERE id=? AND status NOT IN ('done', 'closed', 'archived')
+               AND (? OR claimed_machine IS NULL OR claimed_machine = ?)
                AND (claimed_machine IS NOT ? OR claimed_session IS NOT ?
                     OR claimed_agent IS NOT ?)""",
         (
             *values.values(),
             datetime.now().isoformat(),
             task_id,
+            takeover,
+            values["claimed_machine"],
             values["claimed_machine"],
             values["claimed_session"],
             values["claimed_agent"],
@@ -426,9 +436,11 @@ def set_focus(
     root: Path | str,
     task_id: str,
     session_id: str | None = None,
+    *,
+    takeover: bool = False,
 ) -> dict:
     """Set focus in the caller's transaction, using the canonical task ID."""
-    claim_task(conn, task_id, session_id)
+    claim_task(conn, task_id, session_id, takeover=takeover)
     task = get_task(conn, task_id)
     if task is None:
         raise ValueError(f"Task {task_id} not found")
@@ -844,15 +856,19 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE schema_version SET version = 21")
 
     if current_version < 22:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
-        for column in CLAIM_FIELDS:
-            if column not in columns:
-                conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
-        focus_columns = {row[1] for row in conn.execute("PRAGMA table_info(focus)")}
-        if "machine" not in focus_columns:
-            conn.execute("ALTER TABLE focus RENAME TO focus_legacy")
+        # A savepoint makes DDL atomic even without an outer transaction, and
+        # also nests safely when an earlier migration already started one.
+        conn.execute("SAVEPOINT migrate_v22")
+        try:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
+            for column in CLAIM_FIELDS:
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+            focus_columns = {row[1] for row in conn.execute("PRAGMA table_info(focus)")}
+            if focus_columns and "machine" not in focus_columns:
+                conn.execute("ALTER TABLE focus RENAME TO focus_legacy")
             conn.execute("""
-                CREATE TABLE focus (
+                CREATE TABLE IF NOT EXISTS focus (
                     machine TEXT NOT NULL,
                     worktree_root TEXT NOT NULL,
                     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -861,14 +877,25 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                     PRIMARY KEY (machine, worktree_root)
                 )
             """)
-            conn.execute(
-                """INSERT INTO focus (machine, worktree_root, task_id, set_at, session_id)
-                   SELECT ?, worktree_root, task_id, set_at, session_id FROM focus_legacy""",
-                (machine_name(),),
-            )
-            conn.execute("DROP TABLE focus_legacy")
-            conn.execute("CREATE INDEX idx_focus_task ON focus(task_id)")
-        conn.execute("UPDATE schema_version SET version = 22")
+            # Recover an interrupted migration from the earlier non-atomic build,
+            # even if it already created the empty host-qualified focus table.
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='focus_legacy'"
+            ).fetchone():
+                conn.execute(
+                    """INSERT INTO focus (machine, worktree_root, task_id, set_at, session_id)
+                       SELECT ?, worktree_root, task_id, set_at, session_id FROM focus_legacy
+                       WHERE true ON CONFLICT(machine, worktree_root) DO NOTHING""",
+                    (machine_name(),),
+                )
+                conn.execute("DROP TABLE focus_legacy")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_focus_task ON focus(task_id)")
+            conn.execute("UPDATE schema_version SET version = 22")
+        except BaseException:
+            conn.execute("ROLLBACK TO migrate_v22")
+            conn.execute("RELEASE migrate_v22")
+            raise
+        conn.execute("RELEASE migrate_v22")
 
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so

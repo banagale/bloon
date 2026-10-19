@@ -552,7 +552,6 @@ def format_tasks_csv(tasks: list[dict]) -> str:
     Uses csv.DictWriter with QUOTE_MINIMAL for proper escaping.
     """
     fieldnames = [
-        *CLAIM_FIELDS,
         "id",
         "title",
         "project",
@@ -568,6 +567,7 @@ def format_tasks_csv(tasks: list[dict]) -> str:
         "created_at",
         "updated_at",
         "completed_at",
+        *CLAIM_FIELDS,
     ]
 
     output = io.StringIO()
@@ -761,9 +761,10 @@ def set_focus_for_cwd(
     *,
     commit: bool = True,
     session_id: str | None = None,
+    takeover: bool = False,
 ) -> dict:
     root = focus_root(cwd)
-    task = set_focus(conn, root, task_id, session_id)
+    task = set_focus(conn, root, task_id, session_id, takeover=takeover)
     if commit:
         conn.commit()
         refresh_focus_cache(conn, root)

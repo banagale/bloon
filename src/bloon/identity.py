@@ -2,14 +2,30 @@
 
 import os
 import socket
+import subprocess
+import sys
 from datetime import UTC, datetime
 
 CLAIM_FIELDS = ("claimed_machine", "claimed_session", "claimed_agent", "claimed_at")
 
 
 def machine_name() -> str:
-    """Use the operator's machine label, falling back to the OS hostname."""
-    return os.environ.get("MACHINE_NAME") or socket.gethostname()
+    """Match the shell: env label, macOS ComputerName, then OS hostname."""
+    if name := os.environ.get("MACHINE_NAME"):
+        return name
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/scutil", "--get", "ComputerName"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if name := result.stdout.rstrip("\n"):
+                return name
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return socket.gethostname()
 
 
 def detect_session_info() -> tuple[str | None, str | None]:
@@ -41,6 +57,32 @@ def claim_values(session_id: str | None = None) -> dict[str, str | None]:
     }
 
 
+def _claim_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    except ValueError:
+        return None
+
+
+def format_claim_time(value: str | None) -> str:
+    """Human-readable local time for the detailed task display."""
+    stamp = _claim_time(value)
+    return stamp.strftime("%b %d, %Y %H:%M %Z") if stamp else (value or "")
+
+
 def format_claim(task: dict) -> str:
-    """Compact attribution for task tables and dashboards."""
-    return " / ".join(str(task[key]) for key in CLAIM_FIELDS if task.get(key))
+    """Single-line machine, runtime and age; full session details stay in show."""
+    parts = [str(task[key]) for key in ("claimed_machine", "claimed_agent") if task.get(key)]
+    if stamp := _claim_time(task.get("claimed_at")):
+        seconds = max(0, int((datetime.now(UTC) - stamp).total_seconds()))
+        if seconds < 60:
+            parts.append("just now")
+        elif seconds < 3600:
+            parts.append(f"{seconds // 60}m ago")
+        elif seconds < 86400:
+            parts.append(f"{seconds // 3600}h ago")
+        else:
+            parts.append(f"{seconds // 86400}d ago")
+    return " / ".join(" ".join(part.split()) for part in parts)

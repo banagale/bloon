@@ -126,7 +126,7 @@ TASK_STATUS=$(echo "$TASK_JSON" | jq -r '.status // empty')
 # P0 Fix: Wrap bloon focus in if-guard, handle failure gracefully
 # Auto-focus: call bloon focus directly (RFC: zero manual overhead)
 HOOK_SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
-if CLAUDE_SESSION_ID="${HOOK_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" bloon focus "$FIRST_TASK" >/dev/null 2>&1; then
+if CLAUDE_SESSION_ID="${HOOK_SESSION_ID:-${CLAUDE_SESSION_ID:-}}" bloon focus "$FIRST_TASK" --no-takeover >/dev/null 2>&1; then
     # Focus succeeded - build success message
     if [ -n "$CURRENT_TASK" ] && [ "$CURRENT_TASK" != "$FIRST_TASK" ]; then
         CONTEXT="Focus switched: $CURRENT_TASK -> $FIRST_TASK${TASK_TITLE:+ ($TASK_TITLE)}"

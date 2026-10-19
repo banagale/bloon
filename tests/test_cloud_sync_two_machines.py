@@ -301,13 +301,13 @@ def test_claim_round_trip_and_clear_without_false_conflicts(two_machines, monkey
     assert _pull_claims(b, valt, monkeypatch) == (0, True)
     assert get_task(b, task_id) == before
 
-    set_focus(b, "/tmp/example", task_id)
+    set_focus(b, "/tmp/example", task_id, takeover=True)
     b.commit()
     claimed = get_task(b, task_id)
     assert claimed["claimed_machine"] == "host-b"
     assert claimed["claimed_session"] == "session-b"
     _push_claims(b, valt, task_id)
-    set_focus(b, "/tmp/example", task_id)
+    set_focus(b, "/tmp/example", task_id, takeover=True)
     b.commit()
     assert get_task(b, task_id)["updated_at"] == claimed["updated_at"]
     assert not cloud._has_local_changes(b, task_id)
@@ -342,7 +342,7 @@ def test_competing_claims_follow_existing_newer_remote_conflict_rule(two_machine
     a.commit()
     local_claim = get_task(a, task_id)
     monkeypatch.setenv("MACHINE_NAME", "host-b")
-    set_focus(b, "/tmp/example", task_id)
+    set_focus(b, "/tmp/example", task_id, takeover=True)
     b.commit()
     _push_claims(b, valt, task_id)
     assert _pull_claims(a, valt, monkeypatch) == (1, True)

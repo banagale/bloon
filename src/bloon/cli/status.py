@@ -295,7 +295,7 @@ def _render_status(data: dict) -> None:
                 f"{focus['id']} - {focus['title']} ({priority_str})"
             )
             if claim := format_claim(focus):
-                console.print(f"   Claim: {claim}", markup=False)
+                console.print(f"   Claim: {claim}", markup=False, no_wrap=True, overflow="ellipsis")
             if focus.get("time_spent"):
                 console.print(f"   [dim]Time spent: {focus['time_spent']}[/dim]")
         else:
@@ -310,7 +310,12 @@ def _render_status(data: dict) -> None:
     if claims:
         console.print("\n[bold]Claimed tasks:[/bold]")
         for task in claims:
-            console.print(f"   {task['id']}: {format_claim(task)}", markup=False)
+            console.print(
+                f"   {task['id']}: {format_claim(task)}",
+                markup=False,
+                no_wrap=True,
+                overflow="ellipsis",
+            )
 
     # Section 2: Umbrella Progress (if applicable)
     if data["umbrella_progress"]:

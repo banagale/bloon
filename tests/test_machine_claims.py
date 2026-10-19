@@ -64,6 +64,11 @@ def test_identity_fallback_and_session_detection(monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("MACHINE_NAME", raising=False)
     monkeypatch.setattr("bloon.identity.socket.gethostname", lambda: "fallback-host")
+
+    def unavailable(*args, **kwargs):
+        raise OSError("ComputerName unavailable")
+
+    monkeypatch.setattr("bloon.identity.subprocess.run", unavailable)
     assert machine_name() == "fallback-host"
     assert detect_session_info() == (None, None)
     monkeypatch.setenv("MACHINE_NAME", "")
@@ -259,8 +264,12 @@ def test_hook_status_preserves_claims_and_does_not_take_over(claims_db, tmp_path
     assert get_task(claims_db, "pd-1")["updated_at"] == before["updated_at"]
 
 
-def test_shell_cache_hostname_fallback_matches_python(tmp_path, monkeypatch):
-    monkeypatch.delenv("MACHINE_NAME", raising=False)
+@pytest.mark.parametrize("label", [None, "", "Example’s Desktop"])
+def test_shell_cache_hostname_fallback_matches_python(tmp_path, monkeypatch, label):
+    if label is None:
+        monkeypatch.delenv("MACHINE_NAME", raising=False)
+    else:
+        monkeypatch.setenv("MACHINE_NAME", label)
     lib = Path(__file__).parents[1] / "src/bloon/hooks/bloon-focus-lib.sh"
     result = subprocess.run(
         ["bash", "-c", 'source "$1"; bloon_focus_cache_path "$2"', "bash", str(lib), str(tmp_path)],
@@ -318,3 +327,202 @@ def test_prompt_hook_attributes_its_payload_session(claims_db, tmp_path):
     assert task["claimed_machine"] == "host-a"
     assert task["claimed_session"] == "hook-session"
     assert task["claimed_agent"] == "claude"
+
+
+@pytest.mark.parametrize("caller", ["helper", "command", "prompt", "init", "done"])
+def test_incidental_focus_preserves_foreign_claim(claims_db, tmp_path, monkeypatch, caller):
+    from bloon.db import queue_add
+
+    conn = claims_db
+    if caller == "done":
+        set_focus(conn, tmp_path / "peer-checkout", "pd-1")
+        conn.commit()
+    else:
+        update_task(conn, "pd-1", status="in_progress")
+    before = get_task(conn, "pd-1")
+    monkeypatch.setenv("MACHINE_NAME", "host-b")
+    monkeypatch.setenv("CODEX_THREAD_ID", "session-b")
+    runner = CliRunner()
+    if caller == "helper":
+        set_focus(conn, tmp_path, "pd-1")
+        conn.commit()
+    elif caller == "command":
+        result = runner.invoke(main, ["focus", "pd-1", "--no-takeover"])
+        assert result.exit_code == 0, result.output
+        assert "Took claim" not in result.output
+    elif caller == "prompt":
+        _run_prompt_hook(tmp_path)
+    elif caller == "init":
+        (tmp_path / "project-config.yaml").write_text("repo: product\ntask:\n  autofocus: true\n")
+        result = runner.invoke(main, ["init", "--json"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["focus"]["task_id"] == "pd-1"
+    else:
+        create_task(conn, "pd-2", "Umbrella", "product")
+        create_task(conn, "pd-3", "Parent", "product", parent_id="pd-2")
+        create_task(conn, "pd-4", "Finishing leaf", "product", parent_id="pd-3")
+        queue_add(conn, "pd-1")
+        set_focus(conn, tmp_path, "pd-4")
+        conn.commit()
+        result = runner.invoke(main, ["done", "pd-4", "--no-git", "--json"])
+        assert result.exit_code == 0, result.output
+    assert get_focus(conn, tmp_path)["task_id"] == "pd-1"
+    assert get_task(conn, "pd-1") == before
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_explicit_focus_takes_over_and_names_displaced_machine(
+    claims_db, tmp_path, monkeypatch, json_output
+):
+    set_focus(claims_db, tmp_path, "pd-1")
+    claims_db.commit()
+    monkeypatch.setenv("MACHINE_NAME", "host-b")
+    args = ["focus", "pd-1"] + (["--json"] if json_output else [])
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == ["Took claim from host-a"]
+    if json_output:
+        assert json.loads(result.stdout)["task_id"] == "pd-1"
+    assert get_task(claims_db, "pd-1")["claimed_machine"] == "host-b"
+    again = CliRunner().invoke(main, args)
+    assert again.exit_code == 0, again.output
+    assert "Took claim" not in again.output
+
+
+def _run_prompt_hook(root):
+    import shutil
+    import sys
+
+    if not shutil.which("jq"):
+        pytest.skip("prompt hook requires jq")
+    hook = Path(__file__).parents[1] / "src/bloon/hooks/bloon-prompt-detect.sh"
+    result = subprocess.run(
+        ["bash", str(hook)],
+        input=json.dumps(
+            {"cwd": str(root), "prompt": "Work on pd-1", "session_id": "hook-session"}
+        ),
+        text=True,
+        capture_output=True,
+        env={**os.environ, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"},
+        check=True,
+    )
+    assert "Focus set" in result.stdout
+
+
+def _legacy_focus(conn, root):
+    conn.execute("DROP TABLE focus")
+    conn.execute("""CREATE TABLE focus (
+        worktree_root TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+        set_at TEXT NOT NULL, session_id TEXT)""")
+    conn.execute("CREATE INDEX idx_focus_task ON focus(task_id)")
+    conn.execute("INSERT INTO focus VALUES (?, 'pd-1', '2020-01-01', 'old-session')", (str(root),))
+    for column in CLAIM_FIELDS:
+        conn.execute(f"ALTER TABLE tasks DROP COLUMN {column}")
+    conn.execute("UPDATE schema_version SET version=21")
+    conn.commit()
+
+
+def test_migration_process_crash_before_copy_is_atomic(claims_db, tmp_path):
+    import sys
+
+    _legacy_focus(claims_db, tmp_path)
+    script = """
+import os
+import sys
+from pathlib import Path
+from bloon.db import get_connection, init_db
+conn = get_connection(Path(sys.argv[1]))
+def interrupt_before_copy(sql):
+    if sql.lstrip().startswith("INSERT INTO focus ("):
+        os._exit(73)
+conn.set_trace_callback(interrupt_before_copy)
+init_db(conn)
+"""
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path / "tasks.db")])
+    assert result.returncode == 73
+    assert claims_db.execute("SELECT version FROM schema_version").fetchone()[0] == 21
+    assert get_focus(claims_db, tmp_path)["session_id"] == "old-session"
+    assert "claimed_machine" not in {
+        row[1] for row in claims_db.execute("PRAGMA table_info(tasks)")
+    }
+    assert not claims_db.execute("PRAGMA table_info(focus_legacy)").fetchall()
+    init_db(claims_db)
+    assert get_focus(claims_db, tmp_path)["session_id"] == "old-session"
+    assert get_focus(claims_db, tmp_path)["machine"] == "host-a"
+    assert claims_db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("created_new_table", [False, True])
+def test_migration_recovers_legacy_table_from_previous_build(
+    claims_db, tmp_path, created_new_table
+):
+    _legacy_focus(claims_db, tmp_path)
+    before = get_task(claims_db, "pd-1")["updated_at"]
+    claims_db.execute("ALTER TABLE focus RENAME TO focus_legacy")
+    if created_new_table:
+        claims_db.execute("""CREATE TABLE focus (
+            machine TEXT NOT NULL, worktree_root TEXT NOT NULL,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            set_at TEXT NOT NULL, session_id TEXT, PRIMARY KEY(machine, worktree_root))""")
+    claims_db.commit()
+    init_db(claims_db)
+    init_db(claims_db)
+    row = get_focus(claims_db, tmp_path)
+    assert row["task_id"] == "pd-1"
+    assert row["session_id"] == "old-session"
+    assert row["set_at"] == "2020-01-01"
+    assert not claims_db.execute("PRAGMA table_info(focus_legacy)").fetchall()
+    assert claims_db.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert get_task(claims_db, "pd-1")["updated_at"] == before
+
+
+def test_claim_displays_are_compact_and_csv_keeps_id_first(claims_db, tmp_path):
+    import csv
+    from datetime import datetime
+
+    from bloon.cli.common import console
+    from bloon.identity import format_claim, format_claim_time
+
+    task = set_focus(claims_db, tmp_path, "pd-1")
+    claims_db.commit()
+    assert format_claim(task) == "host-a / codex / just now"
+    runner = CliRunner()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(console, "width", 80)
+        for args in (["list", "--global"], ["status", "--global"]):
+            result = runner.invoke(main, args)
+            assert result.exit_code == 0, result.output
+            lines = [line for line in result.output.splitlines() if "host-a" in line]
+            assert len(lines) == 1
+            assert "codex" in lines[0]
+            assert "session-a" not in result.output
+            assert task["claimed_at"] not in result.output
+    stamp = "2020-06-01T12:34:56+04:00"
+    expected = datetime.fromisoformat(stamp).astimezone().strftime("%b %d, %Y %H:%M %Z")
+    assert format_claim_time(stamp) == expected
+    result = runner.invoke(main, ["show", "pd-1"])
+    assert result.exit_code == 0, result.output
+    assert format_claim_time(task["claimed_at"]) in result.output
+    assert task["claimed_at"] not in result.output
+    assert "session-a" in result.output
+    csv_result = runner.invoke(main, ["list", "--global", "--format", "csv"])
+    header = next(csv.reader(csv_result.output.splitlines()))
+    assert header[0] == "id"
+    assert header[-4:] == list(CLAIM_FIELDS)
+
+
+def test_macos_computer_name_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("MACHINE_NAME", raising=False)
+    monkeypatch.setattr("bloon.identity.sys.platform", "darwin")
+    monkeypatch.setattr("bloon.identity.socket.gethostname", lambda: "network-host")
+
+    def scutil(args, **kwargs):
+        assert args == ["/usr/sbin/scutil", "--get", "ComputerName"]
+        return SimpleNamespace(stdout="Example’s Desktop\n")
+
+    monkeypatch.setattr("bloon.identity.subprocess.run", scutil)
+    assert machine_name() == "Example’s Desktop"
+    monkeypatch.setenv("MACHINE_NAME", "explicit-host")
+    assert machine_name() == "explicit-host"

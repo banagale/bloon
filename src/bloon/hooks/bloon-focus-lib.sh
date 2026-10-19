@@ -33,7 +33,11 @@ _bloon_focus_root_set() {
 _bloon_focus_cache_set() {
     _BLOON_CACHE=""
     local root="${1:-}" digest machine
-    machine="${MACHINE_NAME:-$(hostname)}"
+    machine="${MACHINE_NAME:-}"
+    if [ -z "$machine" ] && [ "$(uname -s)" = Darwin ]; then
+        machine=$(/usr/sbin/scutil --get ComputerName 2>/dev/null) || machine=""
+    fi
+    [ -n "$machine" ] || machine=$(hostname)
     [ -n "$root" ] || return 1
     if command -v sha256sum >/dev/null 2>&1; then
         digest=$(printf '%s\0%s' "$machine" "$root" | sha256sum)
