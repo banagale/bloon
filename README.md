@@ -181,8 +181,12 @@ You:  /execute bl-NNN                  # drive a defined task to done
 ```bash
 bloon add PROJECT "Title"           # Create task
 bloon show TASK_ID                  # View task details
-bloon edit TASK_ID --priority 0     # Update task
+bloon edit TASK_ID --priority 0     # Update task (prints a before -> after diff)
+bloon edit TASK_ID --add-tag a,b    # Add tags (--rm-tag removes)
+bloon edit TASK_ID --replace-tags a # Overwrite all tags (bare --tags is add-only)
 bloon edit TASK_ID --parent X       # Reparent a task
+bloon history TASK_ID               # Field-level edit history (this machine)
+bloon revert TASK_ID --field tags   # Restore a field's previous value
 bloon done TASK_ID                  # Complete task
 bloon done TASK_ID --wontfix        # Close as not planned
 bloon done TASK_ID --duplicate-of X # Close as duplicate

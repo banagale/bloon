@@ -176,6 +176,13 @@ deliberately machine-local: peers receive its hash and size, its task links
 apply, and it reads as `missing` there. An external file that is absent on the
 pushing machine is not uploaded at all.
 
+### Edit history stays local
+
+`bloon history` and `bloon revert` read `task_activity`, which is
+machine-local. A machine knows the field changes it made itself, not the ones
+it pulled. A revert is an ordinary task edit, so the restored value syncs. See
+`docs/edit-safety.md`.
+
 ### Rolling out to an existing fleet
 
 Old and new clients can run side by side. Old clients pull only the `task`

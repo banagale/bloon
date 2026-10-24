@@ -236,7 +236,7 @@ This is the standard cycle for working with bloon. Follow this order:
 | **Re-sequence** (plans changed) | `bloon queue set ...` to reorder, or `bloon queue clear` + `bloon suggest` |
 | **Switch focus** (interrupted) | `bloon checkpoint` on current task, then `bloon focus bl-XXX` for the new one |
 | **Unblock** | `bloon unblock bl-XXX --from bl-YYY` or `/triage` to review blocked items |
-| **Edit/clarify** | `bloon edit bl-XXX --priority 1 --tags ...` or `bloon comment bl-XXX "context"` |
+| **Edit/clarify** | `bloon edit bl-XXX --priority 1 --add-tag ...` or `bloon comment bl-XXX "context"` |
 | **Review** | `bloon status` for dashboard, `bloon audit` for quality checks |
 
 **Decision tree (canonical for agents):**
@@ -490,6 +490,7 @@ bloon add "Task title" --priority high             # also valid
 - `bloon roadmap` → `bloon tree` (with refs shown by default)
 - `bloon open` / `web` / `browse` / `preview` → `bloon view`
 - `bloon cat` → `bloon read`
+- `bloon undo` → `bloon revert`; `bloon changes` → `bloon history`
 - `bloon serve` has no alias: starting a server is an explicit act
 
 **Complete example with project, priority, and note:**
@@ -645,7 +646,7 @@ bloon add "Task title" -p PROJECT --priority 1               # explicit project
 **Flag reference:**
 - `-p/--project` - Project name (auto-detected from cwd if omitted)
 - `--priority 0-3` - Priority level (0=critical, 3=low)
-- `--tags tag1,tag2` - Comma-separated tags (NOT `--tag`)
+- `--tags tag1,tag2` (or `--tag`) - Comma-separated tags for the new task
 - `--due 2026-01-20` - Due date (ISO format or relative: +7d, tomorrow)
 - `--parent bl-xxxx` - Parent task ID for subtasks
 - `--description "Details"` - Task description
@@ -707,13 +708,50 @@ bloon show bl-xxxx --json       # JSON output (always includes full comments)
 ### Edit a task
 
 ```bash
-bloon edit bl-xxxx --priority 0 --tags urgent
-bloon edit bl-xxxx --add-tag blocked
+bloon edit bl-xxxx --priority 0 --add-tag urgent
+bloon edit bl-xxxx --add-tag release-1.2,triaged   # add tags (comma list or repeat)
+bloon edit bl-xxxx --rm-tag stale                  # remove tags
+bloon edit bl-xxxx --replace-tags cli,ux           # rare: overwrite the whole tag set
 bloon edit bl-xxxx --description "Updated context"
 bloon edit bl-xxxx --parent bl-yyyy    # Make subtask of bl-yyyy
 bloon edit bl-xxxx --parent ""         # Remove parent (make top-level)
 bloon move bl-xxxx otherproject        # Move to different project (ID changes)
 ```
+
+**Tags: use `--add-tag` / `--rm-tag`.** They change only the tags you name.
+`--replace-tags` is the explicit overwrite. A bare `--tags X` is add-only: if
+it would drop a tag the task already has, bloon refuses (exit 1), names the
+tags it would lose, and prints the `--add-tag` and `--replace-tags` commands to
+run instead. Pick the one you meant; do not retry with `--replace-tags` unless
+you really mean to delete the other tags.
+
+**Every edit prints a diff.** Each changed field gets a `field: before -> after`
+line (long description/done_when values are truncated); unchanged fields are
+not shown. `--json` adds a `changes` array of `{field, before, after}`. Read it:
+if a line shows a value disappearing that you meant to keep, undo it at once.
+
+```text
+Updated bl-xxxx
+  tags: cli, ux -> cli, ux, release-1.2  (+release-1.2)
+```
+
+### History and revert
+
+```bash
+bloon history bl-xxxx                     # every recorded field change, newest first
+bloon history bl-xxxx --field done-when --full
+bloon revert bl-xxxx --field tags         # restore tags from before the latest change
+bloon revert bl-xxxx --field done_when --event 418   # undo a specific history event
+```
+
+`--description`, `--done-when`, `--title`, `--parent`, `--owner` and the other
+value flags replace their field; that is their job. They are safe because every
+change made through bloon (edit, revert, `decompose --define`, done, block, ...)
+is recorded with its before and after value. `revert` writes the old value
+back through the normal edit path, so it syncs and prints a diff, and reverting
+twice redoes. It refuses (unless `--force`) when the field changed after the
+event, e.g. through sync. History is **per machine**: it holds edits made on
+this machine, not edits that arrived from another machine through cloud sync.
 
 ### Keeping descriptions current (description vs comments)
 
@@ -1107,7 +1145,7 @@ bloon list --json | jq '[.[] | select(.tags | contains(["linux"]))]'
 |-------|-------|------------|
 | "No such project" | Project not in config | Add to `~/.config/bloon/config.yaml` or `project-config.yaml` |
 | "Task not found" | Invalid task ID | Use `bloon search` to find correct ID |
-| "No such option: --tag" | Wrong flag | Use `--tags` (plural) |
+| "Refusing to replace tags on ..." | Bare `--tags` would drop existing tags | Use the `--add-tag` command it prints; `--replace-tags` only to overwrite |
 | "No such option: --X" | Missing CLI feature | See "Suggesting Missing Features" below |
 
 ### Suggesting Missing Features
@@ -1128,7 +1166,7 @@ bloon add "Add --limit option to list command" -p bloon --priority 2 --tags "ux,
 - No existing task covers it: `bloon search "option-name"`
 
 **When NOT to suggest:**
-- Typos or user error (--tag vs --tags)
+- Typos or user error
 - Already exists in backlog
 - Niche or one-off needs
 

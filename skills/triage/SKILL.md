@@ -67,7 +67,7 @@ bloon edit <task-id> --priority <0-3>
 
 **DEFER** - Not actionable now, add to backlog
 ```bash
-bloon edit <task-id> --priority 3 --tags "backlog"
+bloon edit <task-id> --priority 3 --add-tag backlog
 ```
 
 **CLARIFY** - Needs better definition

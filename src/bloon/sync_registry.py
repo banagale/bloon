@@ -85,7 +85,8 @@ MACHINE_LOCAL_TABLES: dict[str, str] = {
     ),
     "task_events": "deprecated; superseded by task_activity and no longer written",
     "task_activity": (
-        "audit log of state changes and session events on this machine; "
+        "audit log of state changes, field-level edit history (bloon history/revert) "
+        "and session events on this machine; "
         "decision: machine-local (revisit if cross-machine history is wanted)"
     ),
     "sessions": "agent sessions on this machine, with local transcript paths",

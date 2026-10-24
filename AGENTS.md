@@ -139,6 +139,15 @@ bloon hooks status                   # Check installation status
 bloon hooks list                     # List available hooks
 bloon hooks check                    # Validate hook configuration
 
+# Editing, history and revert (docs/edit-safety.md)
+bloon edit <task> --add-tag a,b      # Add tags (--rm-tag removes; both repeatable)
+bloon edit <task> --replace-tags a   # Overwrite all tags; a bare --tags is add-only
+                                     # and refused if it would drop a tag
+                                     # Every edit prints a before -> after diff
+bloon history <task>                 # Field-level changes recorded on this machine
+bloon revert <task> --field tags     # Restore the value before the latest change
+                                     # (--event N for an older one)
+
 # Diagnostics
 bloon doctor                         # Health check: Python, source, skills, AI tools, project
 bloon doctor --json                  # Machine-readable; stable checks[].name keys for AI agents

@@ -605,9 +605,15 @@ bloon edit bl-a1b2 --status in_progress
 bloon edit bl-a1b2 --due 2026-01-20
 bloon edit bl-a1b2 --priority 1
 bloon edit bl-a1b2 --owner alex
-bloon edit bl-a1b2 --tags deadline,urgent  # Replaces all tags
-bloon edit bl-a1b2 --add-tag urgent        # Adds tag
+bloon edit bl-a1b2 --add-tag urgent        # Adds tag (comma list or repeat)
 bloon edit bl-a1b2 --rm-tag finance        # Removes tag
+bloon edit bl-a1b2 --replace-tags deadline,urgent  # Replaces all tags
+bloon edit bl-a1b2 --tags urgent           # Add-only; refused if it would drop a tag
+
+# Every edit prints a per-field before -> after diff; changes are recorded
+bloon history bl-a1b2                      # Field history on this machine
+bloon revert bl-a1b2 --field tags          # Restore the previous value
+# See docs/edit-safety.md for the replace-all audit
 
 # Complete a task
 bloon done bl-a1b2

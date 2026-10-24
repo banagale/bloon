@@ -368,7 +368,7 @@ All improvements below are now documented in the `/bloon` SKILL.md. The skill co
 |---------|--------|-------|
 | `--done-when` field | **Implemented** | Schema column, CLI flag on add/edit, decompose uses it |
 | `audit` command | **Implemented** | `bloon audit -p PROJECT [--json]` |
-| `--tag` alias | Not implemented | Use `--tags` (plural) |
+| `--tag` alias | **Implemented** | On add and edit; on edit a bare `--tags`/`--tag` is add-only (see `docs/edit-safety.md`) |
 | `-q` / `--ids-only` flag | **Implemented** | On list, ready, blocked, search |
 | `bulk-add` | **Implemented** | `bloon bulk-add` from stdin JSON |
 | `bulk done` | **Implemented** | `bloon done bl-1 bl-2 bl-3` (variadic) |
