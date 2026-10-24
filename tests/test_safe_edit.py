@@ -349,3 +349,14 @@ def test_queue_set_reports_what_it_replaced(runner):
     assert "bloon queue set pd-1 pd-2" in result.output
     doc = json.loads(_run(runner, "queue", "set", "pd-1", "-p", "product", "--json").output)
     assert doc["previous"] == ["pd-3"]
+
+
+def test_re_adding_a_ref_keeps_its_description(runner):
+    _add(runner)
+    _run(runner, "ref", "pd-1", "--add", "url:https://example.test/doc|Design notes")
+    _run(runner, "ref", "pd-1", "--add", "url:https://example.test/doc")
+    refs = json.loads(_run(runner, "show", "pd-1", "--json").output)["refs"]
+    assert refs[0]["description"] == "Design notes"
+    _run(runner, "ref", "pd-1", "--add", "url:https://example.test/doc|Revised notes")
+    refs = json.loads(_run(runner, "show", "pd-1", "--json").output)["refs"]
+    assert refs[0]["description"] == "Revised notes"

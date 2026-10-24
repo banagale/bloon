@@ -2402,10 +2402,19 @@ def add_ref(
     label: str | None = None,
     description: str | None = None,
 ) -> None:
-    """Add a reference to a task."""
+    """Add a reference to a task, or update the one already there.
+
+    Re-adding an existing ref only overwrites the label or description the
+    caller passes; ``None`` keeps the stored value (an empty string clears
+    it). ``INSERT OR REPLACE`` used to wipe both whenever shadow, sync or a
+    bare ``bloon ref`` re-added a ref without them.
+    """
     conn.execute(
-        "INSERT OR REPLACE INTO task_refs "
-        "(task_id, ref_type, ref_value, label, description) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO task_refs "
+        "(task_id, ref_type, ref_value, label, description) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT(task_id, ref_type, ref_value) DO UPDATE SET "
+        "label = COALESCE(excluded.label, task_refs.label), "
+        "description = COALESCE(excluded.description, task_refs.description)",
         (task_id, ref_type, ref_value, label, description),
     )
     conn.commit()
