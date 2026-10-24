@@ -1225,6 +1225,9 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         # completion stamp and never be selected again.
         _mark_pushed(conn, push_started_at)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
+        # The paced manual push is the documented recovery for a backlog the
+        # automatic path refused, so it also clears that path's error and backoff.
+        _record_auto_success(conn, "push")
         if not has_bootstrapped:
             _set_cloud_state(conn, "bootstrapped", "true")
 

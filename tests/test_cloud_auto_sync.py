@@ -879,3 +879,22 @@ def test_newer_remote_over_pulled_row_logs_no_false_conflict(auto_env: AutoEnv) 
         assert conn.execute("SELECT COUNT(*) FROM cloud_conflicts").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_manual_push_clears_refused_automatic_backlog_state(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[behavioral:new] Draining a refused backlog by hand resets automatic push state."""
+    db_path, env, sync = auto_env
+    monkeypatch.setattr(cloud, "_get_valt_client", lambda: FakeClient(sync))
+    conn = get_connection(db_path)
+    create_task_with_next_id(conn, "Local work", "proj")
+    cloud._record_auto_failure(conn, "push", RuntimeError("automatic backlog is 311 entries"))
+    conn.close()
+
+    result = CliRunner().invoke(main, ["cloud", "push"], env={**env, "BLOON_AUTO_SYNC": "0"})
+    assert result.exit_code == 0, result.output
+
+    assert _state(db_path, "auto_sync_last_error") == ""
+    assert _state(db_path, "auto_sync_push_retry_count") == "0"
+    assert _state(db_path, "auto_sync_push_next_retry_at") == ""
