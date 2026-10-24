@@ -544,7 +544,7 @@ def test_automatic_sync_pushes_and_pulls_content(
     assert "Written with automatic sync on" in bodies
 
 
-def test_automatic_content_backlog_does_not_block_task_push(
+def test_automatic_content_backlog_drains_without_blocking_task_push(
     valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a = _machine(tmp_path, "a")
@@ -564,8 +564,9 @@ def test_automatic_content_backlog_does_not_block_task_push(
     cloud._run_automatic_sync("push")
     titles = [json.loads(r["content"]).get("title") for r in valt.live("task")]
     assert "Renamed" in titles
-    assert len(_outbox(a)) == cloud_content.AUTO_PUSH_MAX_ENTRIES + 5
-    _cli(a, "push")  # the paced manual push drains it
+    # One bounded batch per command boundary, oldest first.
+    assert len(_outbox(a)) == 5
+    cloud._run_automatic_sync("push")
     assert _outbox(a) == []
 
 

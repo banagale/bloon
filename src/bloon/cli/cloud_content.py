@@ -1091,10 +1091,11 @@ def push_outbox(
     if not rows:
         return stats
     if auto and len(rows) > AUTO_PUSH_MAX_ENTRIES:
-        raise RuntimeError(
-            f"automatic content backlog is {len(rows)} rows; run "
-            "'bloon cloud push' for paced recovery"
-        )
+        # Drain oldest first, one bounded batch per command boundary. The
+        # outbox holds only changes made on this machine (history uploads go
+        # through the explicit backfill), so refusing a larger backlog only
+        # wedged push: it could never shrink without a manual push.
+        rows = rows[:AUTO_PUSH_MAX_ENTRIES]
 
     pacer = _Pacer(PUSH_BURST, PUSH_INTERVAL)
     batch: list[tuple[int, dict]] = []

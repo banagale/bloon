@@ -144,8 +144,9 @@ safe and an interrupted run resumes where it stopped.
 
 **Automatic limits.** Automatic sync pulls small pages (two blob entries or
 100 rows per stream) because it runs inside ordinary commands with a short
-timeout. It pushes at most 100 content rows and leaves attachments over
-512 KiB for `bloon cloud push`; `bloon cloud status` reports them under
+timeout. It pushes at most 100 content rows per command, oldest first, so a
+larger backlog drains over several commands rather than blocking; attachments
+over 512 KiB wait for `bloon cloud push`; `bloon cloud status` reports them under
 "Pending Content". Content push has its own retry backoff, so a content
 backlog never delays task-row sync, and it stays blocked until the content
 streams are caught up.
