@@ -52,7 +52,27 @@ STATE_EVENT_TYPES = {
     "status_changed",
     "priority_changed",
     "assigned",
+    "field_changed",
 }
+
+# Task fields whose edits are recorded as field-level history
+# (``field_changed`` activity with ``from``/``to`` metadata). Status keeps its
+# own ``status_changed`` event, which history readers fold in as field
+# ``status``. task_activity is machine-local (sync_registry.py), so this
+# history covers edits made on this machine only.
+HISTORY_FIELDS = (
+    "title",
+    "priority",
+    "due",
+    "defer",
+    "owner",
+    "tags",
+    "blocked_by",
+    "parent_id",
+    "description",
+    "done_when",
+    "expectations",
+)
 
 # Work events (session-linked) - "note" is a work-log annotation, not task description
 WORK_EVENT_TYPES = {"started", "paused", "resumed", "checkpoint", "note"}
@@ -1498,6 +1518,49 @@ def get_activity(
     return results
 
 
+def get_field_history(
+    conn: sqlite3.Connection,
+    task_id: str,
+    field: str | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Field-level change history for a task, newest first.
+
+    Folds ``field_changed`` rows and ``status_changed`` rows (as field
+    ``status``) into one shape: ``{"event_id", "field", "from", "to",
+    "created_at", "source", "session"}``. Recorded on this machine only.
+    """
+    rows = get_activity(
+        conn,
+        task_id,
+        event_types=["field_changed", "status_changed"],
+        limit=1_000_000,
+    )
+    history = []
+    for row in rows:
+        meta = row.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        name = "status" if row["event_type"] == "status_changed" else meta.get("field")
+        if not name or (field and name != field):
+            continue
+        history.append(
+            {
+                "event_id": row["id"],
+                "field": name,
+                "from": meta.get("from"),
+                "to": meta.get("to"),
+                "created_at": row["created_at"],
+                "source": meta.get("source"),
+                "session": meta.get("session") or row.get("session_id"),
+                "reverted_event": meta.get("reverted_event"),
+            }
+        )
+        if limit and len(history) >= limit:
+            break
+    return history
+
+
 def get_recent_activity(
     conn: sqlite3.Connection,
     session_id: str | None = None,
@@ -1749,8 +1812,21 @@ UPDATABLE_COLUMNS = {
 }
 
 
-def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fields) -> dict | None:
+def update_task(
+    conn: sqlite3.Connection,
+    id: str,
+    *,
+    commit: bool = True,
+    history_meta: dict | None = None,
+    **fields,
+) -> dict | None:
     """Update task fields.
+
+    Every changed field in ``HISTORY_FIELDS`` is recorded as a
+    ``field_changed`` activity row holding its before and after values, so
+    any write through this function can be inspected with ``bloon history``
+    and undone with ``bloon revert``. ``history_meta`` is merged into each
+    of those rows (for example ``{"source": "revert"}``).
 
     Concurrency contract: atomic status transition logging is guaranteed when
     update_task() owns the transaction (the common case). Callers that wrap
@@ -1788,8 +1864,10 @@ def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fie
     # BEGIN IMMEDIATE acquires a write lock before the SELECT, preventing two
     # agents from both reading the same old_status and both emitting the same
     # audit event.
+    history_fields = [f for f in HISTORY_FIELDS if f in fields]
+
     _started_tx = False
-    if new_status and not conn.in_transaction:
+    if (new_status or history_fields) and not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
         _started_tx = True
 
@@ -1800,6 +1878,12 @@ def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fie
             cursor = conn.execute("SELECT status FROM tasks WHERE id = ?", (id,))
             row = cursor.fetchone()
             old_status = row["status"] if row else None
+
+        old_values: dict = {}
+        if history_fields:
+            cols = ", ".join(history_fields)
+            row = conn.execute(f"SELECT {cols} FROM tasks WHERE id = ?", (id,)).fetchone()
+            old_values = dict(row) if row else {}
 
         if new_status == "in_progress" and old_status != "in_progress":
             fields.update(claim_values())
@@ -1840,8 +1924,21 @@ def update_task(conn: sqlite3.Connection, id: str, *, commit: bool = True, **fie
                 conn,
                 task_id=id,
                 event_type="status_changed",
-                metadata={"from": old_status, "to": new_status},
+                metadata={"from": old_status, "to": new_status, **(history_meta or {})},
             )
+
+        if old_values:
+            for name in history_fields:
+                before = old_values.get(name)
+                after = fields[name]
+                if before == after or (before in (None, "") and after in (None, "")):
+                    continue
+                add_activity(
+                    conn,
+                    task_id=id,
+                    event_type="field_changed",
+                    metadata={"field": name, "from": before, "to": after, **(history_meta or {})},
+                )
 
         if commit:
             conn.commit()
@@ -3122,11 +3219,21 @@ def update_comment(conn: sqlite3.Connection, comment_id: int, body: str) -> bool
         return False
 
     task_id = row[0]
+    previous = conn.execute(
+        "SELECT body FROM task_comments WHERE id = ?", (comment_id,)
+    ).fetchone()[0]
     conn.execute(
         "UPDATE task_comments SET body = ?, updated_at = ? WHERE id = ?",
         (body, datetime.now().isoformat(timespec="milliseconds"), comment_id),
     )
-    add_activity(conn, task_id, "comment_edited", metadata={"comment_id": comment_id})
+    # Keep the replaced body so an overwritten comment is recoverable from
+    # `bloon log` on this machine (task_activity is machine-local).
+    add_activity(
+        conn,
+        task_id,
+        "comment_edited",
+        metadata={"comment_id": comment_id, "from": previous},
+    )
     conn.commit()
     return True
 
@@ -3142,8 +3249,16 @@ def delete_comment(conn: sqlite3.Connection, comment_id: int) -> bool:
         return False
 
     task_id = row[0]
+    previous = conn.execute(
+        "SELECT body FROM task_comments WHERE id = ?", (comment_id,)
+    ).fetchone()[0]
     conn.execute("DELETE FROM task_comments WHERE id = ?", (comment_id,))
-    add_activity(conn, task_id, "comment_deleted", metadata={"comment_id": comment_id})
+    add_activity(
+        conn,
+        task_id,
+        "comment_deleted",
+        metadata={"comment_id": comment_id, "body": previous},
+    )
     conn.commit()
     return True
 
