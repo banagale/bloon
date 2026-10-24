@@ -269,8 +269,14 @@ naming a different local task skips that row, records the collision, and
 continues, so one collision no longer wedges automatic push. Recorded collisions
 appear in `bloon cloud status` under "Display-ID Collisions".
 
+Task payloads carry the parent's UUID (`parent_uuid`) beside `parent_id`, and
+a pull resolves the parent by UUID first. A pulled child whose parent id is a
+recorded collision is not linked to the unrelated local task holding that id;
+its link waits for the remote parent.
+
 Heal existing collisions with `bloon cloud reconcile`, which renumbers one side
-to a free id while the UUID stays canonical. See
+to a free id while the UUID stays canonical. Only references written on the
+renumbering machine follow the renumber. See
 [Reconciliation](conflict-reconciliation.md) for how collisions arise and how
 `bloon cloud reconcile` resolves them.
 
@@ -297,6 +303,8 @@ skips rows that still match. A bulk edit on one machine therefore arrives on
 its peers without counting toward their push limit. A local edit restamps the
 row, so it is pushed as usual. A peer that wedged before this fix keeps its
 old backlog; drain it once with `bloon cloud pull` then `bloon cloud push`.
+The records are kept after a push (one per task) because `bloon cloud
+reconcile` uses them to tell pulled references from local ones.
 
 When a pull has another page remaining or fails, Bloon durably blocks automatic
 pushes until a later invocation completes remote reconciliation. This keeps a
