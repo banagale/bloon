@@ -372,6 +372,13 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
         conn, project, show_global, allow_global_fallback=False
     )
 
+    # The queue is not in task history, so print what this replaces: that
+    # line is the recovery path if the replace was a mistake.
+    previous = [
+        row["task_id"]
+        for row in queue_list(conn, project=effective_project, worktree_id=worktree_id)
+    ]
+
     try:
         count = queue_set(
             conn,
@@ -384,7 +391,7 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
 
     if json_output:
         items = queue_list(conn, project=effective_project, worktree_id=worktree_id)
-        click.echo(json.dumps({"set": count, "items": items}, indent=2))
+        click.echo(json.dumps({"set": count, "items": items, "previous": previous}, indent=2))
     else:
         if effective_project:
             console.print(f"[green]Queue set with {count} items for {effective_project}:[/green]")
@@ -393,6 +400,9 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
         for i, tid in enumerate(task_ids):
             task = get_task(conn, tid)
             console.print(f"  {i}. [bold]{tid}[/bold] {task['title']}")
+        if previous and previous != [get_task(conn, t)["id"] for t in task_ids]:
+            restore = " ".join(previous)
+            console.print(f"[dim]Replaced: {restore}  (restore: bloon queue set {restore})[/dim]")
 
 
 @queue.command("move")
