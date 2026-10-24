@@ -9,6 +9,7 @@ import sys
 from datetime import datetime
 
 import click
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from rich.tree import Tree
@@ -43,6 +44,19 @@ from bloon.cli.common import (
     set_focus_for_cwd,
     task_to_dict,
     update_session_state,
+)
+from bloon.cli.history import (
+    compute_changes,
+    edit_history_meta,
+    field_value,
+    format_change,
+    join_tags,
+    parent_error,
+    parse_tag_values,
+    print_changes,
+    short_text,
+    split_tags,
+    tag_guard_hint,
 )
 from bloon.cli.main import main
 from bloon.config import (
@@ -90,7 +104,6 @@ from bloon.db import (
     remove_ref,
     search_by_ref,
     search_tasks,
-    set_expectations,
     update_task,
 )
 from bloon.db import (
@@ -1516,15 +1529,37 @@ def show(task_id, json_output, full):
 @click.option("--defer", help="New defer date")
 @click.option("--priority", type=PRIORITY, help="New priority (0-3, p1, high)")
 @click.option("--owner", help="New owner")
-@click.option("--tags", "--tag", help="Replace all tags")
-@click.option("--add-tag", help="Add a tag")
-@click.option("--rm-tag", help="Remove a tag")
+@click.option(
+    "--add-tag",
+    "add_tags",
+    multiple=True,
+    help="Add tag(s); comma list or repeat the flag",
+)
+@click.option(
+    "--rm-tag",
+    "--remove-tag",
+    "rm_tags",
+    multiple=True,
+    help="Remove tag(s); comma list or repeat the flag",
+)
+@click.option(
+    "--replace-tags",
+    multiple=True,
+    help="Replace ALL tags with this list ('' clears them)",
+)
+@click.option(
+    "--tags",
+    "--tag",
+    "tags",
+    multiple=True,
+    help="Add tags; refused if it would drop a current tag (see --replace-tags)",
+)
 @click.option(
     "--description",
     "--desc",
     callback=file_reference_callback,
     is_eager=False,
-    help="Set task description (use @path to read from file)",
+    help="Replace task description (use @path to read from file)",
 )
 @click.option(
     "--note",
@@ -1537,7 +1572,7 @@ def show(task_id, json_output, full):
     "--done-when",
     callback=file_reference_callback,
     is_eager=False,
-    help="Completion criteria (use @path to read from file)",
+    help="Replace completion criteria (use @path to read from file)",
 )
 @click.option("--parent", type=TASK_ID, help="Set parent task (use empty string to remove)")
 @click.option("--needs-linear", is_flag=True, help="Task expects Linear issue ref")
@@ -1553,9 +1588,10 @@ def edit(
     defer,
     priority,
     owner,
+    add_tags,
+    rm_tags,
+    replace_tags,
     tags,
-    add_tag,
-    rm_tag,
     description,
     done_when,
     parent,
@@ -1565,12 +1601,33 @@ def edit(
     no_needs_pr,
     json_output,
 ):
-    """Edit a task."""
+    """Edit a task and print a before -> after diff of every changed field.
+
+    \b
+    Tags:
+        --add-tag a,b      add tags (repeatable); the normal way to tag
+        --rm-tag a         remove tags (repeatable)
+        --replace-tags a   overwrite the whole tag set ('' clears it)
+        --tags a           add-only: refused if it would drop a current tag
+
+    --title, --description, --done-when, --parent, --owner and the other
+    value flags replace that one field. Every change is recorded on this
+    machine: `bloon history <id>` lists it and
+    `bloon revert <id> --field <name>` restores the earlier value.
+
+    \b
+    Examples:
+        bloon edit bl-12 --add-tag release-1.2
+        bloon edit bl-12 --rm-tag stale --add-tag triaged
+        bloon edit bl-12 --done-when @/tmp/criteria.md
+        bloon edit bl-12 --replace-tags cli,ux
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
     if not task:
         fail(f"Task {task_id} not found", json_output=json_output)
+    task_id = task["id"]
 
     updates = {}
 
@@ -1618,50 +1675,56 @@ def edit(
             # Remove parent (make top-level)
             updates["parent_id"] = None
         else:
-            # Validate parent exists
-            parent_task = get_task(conn, parent)
-            if not parent_task:
-                fail(f"Parent task {parent} not found", json_output=json_output)
-            # Prevent self-parenting
-            if parent == task_id:
-                fail("Task cannot be its own parent", json_output=json_output)
-            # Prevent ancestor cycles: reject if task_id already appears in
-            # the proposed parent's ancestor chain (walking with a visited
-            # set so a pre-existing cycle can't loop forever).
-            visited = {task_id}
-            ancestor = parent_task
-            while ancestor and ancestor.get("parent_id"):
-                ancestor_id = ancestor["parent_id"]
-                if ancestor_id == task_id:
-                    fail(
-                        f"Cannot set parent to {parent}: this would place "
-                        f"{task_id} in its own ancestor chain (cycle)",
-                        json_output=json_output,
-                    )
-                if ancestor_id in visited:
-                    break
-                visited.add(ancestor_id)
-                ancestor = get_task(conn, ancestor_id)
-            updates["parent_id"] = parent
+            error = parent_error(conn, task_id, parent)
+            if error:
+                fail(error, json_output=json_output)
+            updates["parent_id"] = get_task(conn, parent)["id"]
 
-    # Handle tags
-    if tags:
-        updates["tags"] = tags
-    elif add_tag:
-        current_tags = task["tags"].split(",") if task["tags"] else []
-        if add_tag not in current_tags:
-            current_tags.append(add_tag)
-        updates["tags"] = ",".join(current_tags)
-    elif rm_tag:
-        current_tags = task["tags"].split(",") if task["tags"] else []
-        current_tags = [t for t in current_tags if t != rm_tag]
-        updates["tags"] = ",".join(current_tags) if current_tags else None
+    # Handle tags. Only --replace-tags may drop a tag the caller did not name:
+    # a bare --tags reads as "add" to most agents, and used to wipe tag sets.
+    if replace_tags and (tags or add_tags or rm_tags):
+        fail(
+            "--replace-tags sets the whole tag set; do not combine it with "
+            "--tags, --add-tag or --rm-tag",
+            json_output=json_output,
+        )
+    current_tags = split_tags(task["tags"])
+    missing_rm: list[str] = []
+    if replace_tags:
+        updates["tags"] = join_tags(parse_tag_values(replace_tags))
+    elif tags or add_tags or rm_tags:
+        new_tags = list(current_tags)
+        if tags:
+            requested = parse_tag_values(tags)
+            dropped = [t for t in current_tags if t not in requested]
+            if dropped:
+                add_cmd, replace_cmd = tag_guard_hint(task_id, current_tags, requested)
+                fail(
+                    f"Refusing to replace tags on {task_id}: --tags would drop "
+                    f"{', '.join(dropped)}.\n"
+                    f"  To add tags:          {add_cmd}\n"
+                    f"  To replace all tags:  {replace_cmd}",
+                    json_output=json_output,
+                    extra={
+                        "would_drop": dropped,
+                        "current_tags": current_tags,
+                        "add_command": add_cmd,
+                        "replace_command": replace_cmd,
+                    },
+                )
+            new_tags += [t for t in requested if t not in new_tags]
+        new_tags += [t for t in parse_tag_values(add_tags) if t not in new_tags]
+        for tag in parse_tag_values(rm_tags):
+            if tag in new_tags:
+                new_tags.remove(tag)
+            else:
+                missing_rm.append(tag)
+        updates["tags"] = join_tags(new_tags)
 
-    # Handle expectations
-    expectations_changed = needs_linear or needs_pr or no_needs_linear or no_needs_pr
-    if expectations_changed:
+    # Handle expectations (stored as JSON on the task row, so they share the
+    # same update, diff and history path as every other field).
+    if needs_linear or needs_pr or no_needs_linear or no_needs_pr:
         current_expectations = get_expectations(conn, task_id) or {}
-
         if needs_linear:
             current_expectations["needs_linear"] = True
         if needs_pr:
@@ -1670,22 +1733,39 @@ def edit(
             current_expectations.pop("needs_linear", None)
         if no_needs_pr:
             current_expectations.pop("needs_pr", None)
+        updates["expectations"] = json.dumps(current_expectations) if current_expectations else None
 
-        set_expectations(conn, task_id, current_expectations if current_expectations else None)
-
-    if not updates and not expectations_changed:
+    if not updates:
         console.print("[yellow]No changes specified[/yellow]")
         return
 
+    # Skip fields already at the requested value, so a no-op edit does not
+    # bump updated_at and push an unchanged row through sync.
+    updates = {
+        k: v
+        for k, v in updates.items()
+        if not (task.get(k) == v or (task.get(k) in (None, "") and v in (None, "")))
+    }
+
     if updates:
-        updated = update_task(conn, task_id, **updates)
+        updated = update_task(conn, task_id, history_meta=edit_history_meta("edit"), **updates)
     else:
-        updated = get_task(conn, task_id)
+        updated = task
+    changes = compute_changes(task, updated)
 
     if json_output:
-        click.echo(json.dumps(task_to_dict(updated), indent=2))
+        doc = task_to_dict(updated)
+        doc["changes"] = changes
+        if missing_rm:
+            doc["tags_not_present"] = missing_rm
+        click.echo(json.dumps(doc, indent=2))
     else:
-        console.print(f"Updated [green]{task_id}[/green]")
+        if missing_rm:
+            console.print(
+                f"[yellow]Not tagged on {task_id}: {', '.join(missing_rm)}[/yellow]",
+                highlight=False,
+            )
+        print_changes(task_id, changes)
 
 
 @main.command()
@@ -2576,8 +2656,23 @@ def log(task_id, limit, show_all, since, json_output):
             detail = "comment added"
         elif event_type == "comment_edited":
             detail = "comment edited"
+            if metadata.get("from"):
+                detail += escape(f" (was: {short_text(metadata['from'])})")
         elif event_type == "comment_deleted":
             detail = "comment deleted"
+            if metadata.get("body"):
+                detail += escape(f" (was: {short_text(metadata['body'])})")
+        elif event_type == "field_changed" and metadata.get("field"):
+            name = metadata["field"]
+            detail = escape(
+                format_change(
+                    {
+                        "field": name,
+                        "before": field_value(name, metadata.get("from")),
+                        "after": field_value(name, metadata.get("to")),
+                    }
+                )
+            )
         elif event_type == "closed":
             reason = metadata.get("reason", "")
             commit = metadata.get("commit", "")

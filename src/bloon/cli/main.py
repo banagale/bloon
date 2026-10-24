@@ -105,6 +105,8 @@ class AliasedGroup(click.Group):
         "new": "add",
         "update": "edit",
         "modify": "edit",
+        "undo": "revert",
+        "changes": "history",
         "rm": "delete",
         "remove": "delete",
         # Status variations
