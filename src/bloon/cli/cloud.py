@@ -172,9 +172,11 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
         );
         CREATE TABLE IF NOT EXISTS cloud_pending_parents (
             task_uuid TEXT PRIMARY KEY,
-            parent_id TEXT NOT NULL
+            parent_id TEXT NOT NULL,
+            parent_uuid TEXT
         );
     """)
+    _add_column_if_missing(conn, "cloud_pending_parents", "parent_uuid", "TEXT")
     _ensure_remote_applied(conn)
     _migrate_cloud_deletes(conn)
     cloud_content.ensure_content_tables(conn)
@@ -226,16 +228,27 @@ def _set_cloud_state(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    """Add a nullable column to a sync-state table created by an older build."""
+    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if cols and column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
 def _ensure_remote_applied(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS cloud_remote_applied (
             task_uuid TEXT PRIMARY KEY,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            parent_uuid TEXT
         )"""
     )
+    _add_column_if_missing(conn, "cloud_remote_applied", "parent_uuid", "TEXT")
 
 
-def _record_remote_applied(conn: sqlite3.Connection, task_uuid: str) -> None:
+def _record_remote_applied(
+    conn: sqlite3.Connection, task_uuid: str, parent_uuid: str | None = None
+) -> None:
     """Remember that a pull wrote this task row, at the timestamp it now holds.
 
     A pulled row keeps the remote updated_at, which is usually later than the
@@ -243,11 +256,16 @@ def _record_remote_applied(conn: sqlite3.Connection, task_uuid: str) -> None:
     echoed back, logged as a false conflict, and a large incoming batch exceeds
     the automatic push limit and wedges push. A later local edit restamps
     updated_at, so the record stops matching and the row is pending again.
+
+    The record is also the origin evidence ``bloon cloud reconcile`` uses: a
+    row that still matches it holds references the sender wrote, so a renumber
+    of the local side must not drag them along. ``parent_uuid`` is the parent
+    the sender named, when its payload carried one.
     """
     conn.execute(
-        """INSERT OR REPLACE INTO cloud_remote_applied (task_uuid, updated_at)
-           SELECT uuid, updated_at FROM tasks WHERE uuid = ?""",
-        (task_uuid,),
+        """INSERT OR REPLACE INTO cloud_remote_applied (task_uuid, updated_at, parent_uuid)
+           SELECT uuid, updated_at, ? FROM tasks WHERE uuid = ?""",
+        (parent_uuid, task_uuid),
     )
 
 
@@ -394,6 +412,9 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     task_dict.update({key: task.get(key) for key in _TASK_ROW_SYNC_EXTRAS})
     task_uuid = task["uuid"]
     task_dict["uuid"] = task_uuid
+    parent_id, parent_uuid = _outgoing_parent(conn, task)
+    task_dict["parent_id"] = parent_id
+    task_dict["parent_uuid"] = parent_uuid
     content = json.dumps(task_dict, default=str)
 
     metadata = {
@@ -402,8 +423,8 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
         "priority": task["priority"],
         "friendly_id": task["id"],
     }
-    if task.get("parent_id"):
-        metadata["parent_id"] = task["parent_id"]
+    if parent_id:
+        metadata["parent_id"] = parent_id
 
     return {
         "producer": PRODUCER,
@@ -416,6 +437,34 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     }
 
 
+def _outgoing_parent(conn: sqlite3.Connection, task: dict) -> tuple[str | None, str | None]:
+    """The parent link to publish for a task: friendly id plus parent uuid.
+
+    The friendly id is a label that can name a different task on the receiver,
+    so the parent's uuid travels with it and receivers resolve by uuid first.
+    Older receivers ignore the extra key and keep resolving by friendly id.
+
+    A child whose link is still deferred here (``cloud_pending_parents``) has
+    no local parent_id, but it does have a parent. Publishing NULL would erase
+    that link for every peer on the next edit, so the deferred link is sent.
+    """
+    parent_id = task.get("parent_id")
+    if parent_id:
+        row = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (parent_id,)).fetchone()
+        return parent_id, (row["uuid"] if row and row["uuid"] else None)
+    has_pending = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_pending_parents'"
+    ).fetchone()
+    if has_pending and task.get("uuid"):
+        row = conn.execute(
+            "SELECT parent_id, parent_uuid FROM cloud_pending_parents WHERE task_uuid = ?",
+            (task["uuid"],),
+        ).fetchone()
+        if row:
+            return row["parent_id"], row["parent_uuid"]
+    return None, None
+
+
 def _entry_to_task_dict(entry) -> dict | None:
     """Deserialize a Valt SyncEntry to a task dict for local DB insertion."""
     if entry.is_deleted:
@@ -426,9 +475,47 @@ def _entry_to_task_dict(entry) -> dict | None:
         return None
 
 
-def _parent_link_for_remote_task(
-    conn: sqlite3.Connection, task_dict: dict
-) -> tuple[str | None, str | None]:
+class ParentLink(TypedDict):
+    """Where a pulled task's parent link goes: now, or deferred."""
+
+    parent_id: str | None  # link to write into tasks.parent_id now
+    pending_id: str | None  # deferred link, by the sender's friendly id
+    pending_uuid: str | None  # deferred link's parent uuid, when known
+
+
+def _contested_incoming_uuids(conn: sqlite3.Connection, task_id: str) -> set[str]:
+    """Incoming uuids of live recorded collisions on ``task_id``.
+
+    Non-empty means a pulled row that names ``task_id`` most likely means the
+    remote task skipped at that id, not the local task that holds it here.
+    Reads cloud_state directly: this runs mid-write, and the cloud_state
+    helpers run DDL that would commit the caller's open transaction.
+    """
+    try:
+        row = conn.execute("SELECT value FROM cloud_state WHERE key = 'id_collisions'").fetchone()
+    except sqlite3.OperationalError:
+        return set()
+    try:
+        items = json.loads(row["value"]) if row else []
+    except (json.JSONDecodeError, TypeError):
+        return set()
+    holder = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if holder is None:
+        return set()
+    found: set[str] = set()
+    for rec in items if isinstance(items, list) else []:
+        if not isinstance(rec, dict) or rec.get("id") != task_id:
+            continue
+        incoming_uuid = rec.get("incoming_uuid")
+        if not isinstance(incoming_uuid, str) or incoming_uuid == holder["uuid"]:
+            continue
+        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+            continue  # already converged here under another id
+        found.add(incoming_uuid)
+    return found
+
+
+def _parent_link_for_remote_task(conn: sqlite3.Connection, task_dict: dict) -> ParentLink:
     """Return the immediately safe parent and any link that must be deferred.
 
     Valt orders changes by server sequence, not task hierarchy. A child can
@@ -436,22 +523,48 @@ def _parent_link_for_remote_task(
     remote backlog. Keep foreign-key enforcement enabled and insert the child
     temporarily at the root; the intended link is journaled by the caller and
     restored once the parent appears.
+
+    The sender's parent_id is its friendly id, which may name a different task
+    here. A payload carrying ``parent_uuid`` is resolved by uuid alone. An
+    older payload is resolved by friendly id, except when that id is a
+    recorded display-id collision: then the sender meant the remote task that
+    was skipped at that id, so the link waits for it rather than attaching the
+    child to the unrelated local task that holds the label (bl-621).
     """
-    parent_id = task_dict.get("parent_id")
-    if not parent_id:
-        return None, None
-    parent = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (parent_id,)).fetchone()
-    if parent:
-        return parent_id, None
-    return None, parent_id
+    parent_id = task_dict.get("parent_id") or None
+    parent_uuid = task_dict.get("parent_uuid") or None
+    if not parent_id and not parent_uuid:
+        return {"parent_id": None, "pending_id": None, "pending_uuid": None}
+    if parent_uuid:
+        row = conn.execute("SELECT id FROM tasks WHERE uuid = ?", (parent_uuid,)).fetchone()
+        if row:
+            return {"parent_id": row["id"], "pending_id": None, "pending_uuid": None}
+        return {
+            "parent_id": None,
+            "pending_id": parent_id or parent_uuid,
+            "pending_uuid": parent_uuid,
+        }
+    contested = _contested_incoming_uuids(conn, parent_id)
+    if contested:
+        only = next(iter(contested)) if len(contested) == 1 else None
+        return {"parent_id": None, "pending_id": parent_id, "pending_uuid": only}
+    if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (parent_id,)).fetchone():
+        return {"parent_id": parent_id, "pending_id": None, "pending_uuid": None}
+    return {"parent_id": None, "pending_id": parent_id, "pending_uuid": None}
 
 
-def _set_pending_parent(conn: sqlite3.Connection, task_uuid: str, parent_id: str | None) -> None:
+def _set_pending_parent(
+    conn: sqlite3.Connection,
+    task_uuid: str,
+    parent_id: str | None,
+    parent_uuid: str | None = None,
+) -> None:
     """Record or clear a remote parent link as part of the current write."""
     if parent_id:
         conn.execute(
-            "INSERT OR REPLACE INTO cloud_pending_parents (task_uuid, parent_id) VALUES (?, ?)",
-            (task_uuid, parent_id),
+            "INSERT OR REPLACE INTO cloud_pending_parents (task_uuid, parent_id, parent_uuid) "
+            "VALUES (?, ?, ?)",
+            (task_uuid, parent_id, parent_uuid),
         )
     else:
         conn.execute(
@@ -461,13 +574,31 @@ def _set_pending_parent(conn: sqlite3.Connection, task_uuid: str, parent_id: str
 
 
 def _resolve_pending_parent_links(conn: sqlite3.Connection) -> int:
-    """Restore deferred links whose parent rows have reached this machine."""
-    rows = conn.execute(
-        """SELECT pending.task_uuid, pending.parent_id, child.updated_at
+    """Restore deferred links whose parent rows have reached this machine.
+
+    A link with a parent uuid resolves to whatever friendly id that task has
+    here. One without resolves by friendly id, but never while that id is a
+    live recorded collision: the label then names the wrong task.
+    """
+    by_uuid = conn.execute(
+        """SELECT pending.task_uuid, parent.id AS parent_id, child.updated_at
              FROM cloud_pending_parents pending
              JOIN tasks child ON child.uuid = pending.task_uuid
-             JOIN tasks parent ON parent.id = pending.parent_id"""
+             JOIN tasks parent ON parent.uuid = pending.parent_uuid
+            WHERE pending.parent_uuid IS NOT NULL"""
     ).fetchall()
+    by_id = [
+        row
+        for row in conn.execute(
+            """SELECT pending.task_uuid, pending.parent_id, child.updated_at
+                 FROM cloud_pending_parents pending
+                 JOIN tasks child ON child.uuid = pending.task_uuid
+                 JOIN tasks parent ON parent.id = pending.parent_id
+                WHERE pending.parent_uuid IS NULL"""
+        ).fetchall()
+        if not _contested_incoming_uuids(conn, row["parent_id"])
+    ]
+    rows = [*by_uuid, *by_id]
     for row in rows:
         conn.execute(
             "UPDATE tasks SET parent_id = ? WHERE uuid = ?",
@@ -1573,7 +1704,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     if not local:
         raise RuntimeError(f"local task {task_id} disappeared during sync")
     task_uuid = local["uuid"]
-    parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
+    link = _parent_link_for_remote_task(conn, task_dict)
     fields = {
         "title": task_dict.get("title"),
         "project": task_dict.get("project"),
@@ -1584,7 +1715,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
         "owner": task_dict.get("owner"),
         "tags": (",".join(task_dict["tags"]) if task_dict.get("tags") else None),
         "blocked_by": (",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None),
-        "parent_id": parent_id,
+        "parent_id": link["parent_id"],
         "description": task_dict.get("description"),
         "done_when": task_dict.get("done_when"),
         "updated_at": task_dict.get("updated_at", datetime.now().isoformat()),
@@ -1603,8 +1734,8 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     set_clause = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
-    _set_pending_parent(conn, task_uuid, pending_parent_id)
-    _record_remote_applied(conn, task_uuid)
+    _set_pending_parent(conn, task_uuid, link["pending_id"], link["pending_uuid"])
+    _record_remote_applied(conn, task_uuid, task_dict.get("parent_uuid") or None)
     conn.commit()
 
 
@@ -1621,6 +1752,7 @@ _SCALAR_REMOTE_FIELDS = (
     "defer",
     "owner",
     "parent_id",
+    "parent_uuid",
     "description",
     "done_when",
     "session_id",
@@ -1702,7 +1834,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
         )
         return False
 
-    parent_id, pending_parent_id = _parent_link_for_remote_task(conn, task_dict)
+    link = _parent_link_for_remote_task(conn, task_dict)
 
     cur = conn.execute(
         """INSERT OR IGNORE INTO tasks
@@ -1725,7 +1857,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
             task_dict.get("owner"),
             ",".join(task_dict["tags"]) if task_dict.get("tags") else None,
             (",".join(task_dict["blocked_by"]) if task_dict.get("blocked_by") else None),
-            parent_id,
+            link["parent_id"],
             task_dict.get("description"),
             task_dict.get("done_when"),
             task_dict.get("session_id"),
@@ -1750,8 +1882,8 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
     # success, so callers do not treat a uniqueness-ignore as a fresh insert.
     inserted = cur.rowcount > 0
     if inserted:
-        _set_pending_parent(conn, task_uuid, pending_parent_id)
-        _record_remote_applied(conn, task_uuid)
+        _set_pending_parent(conn, task_uuid, link["pending_id"], link["pending_uuid"])
+        _record_remote_applied(conn, task_uuid, task_dict.get("parent_uuid") or None)
     conn.commit()
     return inserted
 
