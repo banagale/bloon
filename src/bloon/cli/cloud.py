@@ -175,6 +175,7 @@ def _ensure_cloud_tables(conn: sqlite3.Connection) -> None:
             parent_id TEXT NOT NULL
         );
     """)
+    _ensure_remote_applied(conn)
     _migrate_cloud_deletes(conn)
     cloud_content.ensure_content_tables(conn)
 
@@ -225,6 +226,44 @@ def _set_cloud_state(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.commit()
 
 
+def _ensure_remote_applied(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS cloud_remote_applied (
+            task_uuid TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+
+
+def _record_remote_applied(conn: sqlite3.Connection, task_uuid: str) -> None:
+    """Remember that a pull wrote this task row, at the timestamp it now holds.
+
+    A pulled row keeps the remote updated_at, which is usually later than the
+    push watermark. Without this record the row looks like a local edit: it is
+    echoed back, logged as a false conflict, and a large incoming batch exceeds
+    the automatic push limit and wedges push. A later local edit restamps
+    updated_at, so the record stops matching and the row is pending again.
+    """
+    conn.execute(
+        """INSERT OR REPLACE INTO cloud_remote_applied (task_uuid, updated_at)
+           SELECT uuid, updated_at FROM tasks WHERE uuid = ?""",
+        (task_uuid,),
+    )
+
+
+# Rows changed here since the last successful push: touched after the
+# watermark and not exactly as a pull left them.
+_LOCALLY_CHANGED = """updated_at >= ? AND NOT EXISTS (
+    SELECT 1 FROM cloud_remote_applied a
+     WHERE a.task_uuid = tasks.uuid AND a.updated_at = tasks.updated_at)"""
+
+
+def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
+    """Advance the push watermark and drop pull records it now covers."""
+    _set_cloud_state(conn, "push_watermark", watermark)
+    conn.execute("DELETE FROM cloud_remote_applied WHERE updated_at < ?", (watermark,))
+
+
 def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
     """Whether a task changed locally since the last successful push.
 
@@ -236,8 +275,9 @@ def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
     watermark = _get_cloud_state(conn, "push_watermark")
     if not watermark:
         return True
+    _ensure_remote_applied(conn)
     row = conn.execute(
-        "SELECT 1 FROM tasks WHERE id = ? AND updated_at >= ?",
+        f"SELECT 1 FROM tasks WHERE id = ? AND {_LOCALLY_CHANGED}",
         (task_id, watermark),
     ).fetchone()
     return row is not None
@@ -805,8 +845,9 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     """Push all pending task rows/tombstones once, without sleeps or retries."""
     watermark = _get_cloud_state(conn, "push_watermark")
     if watermark:
+        _ensure_remote_applied(conn)
         tasks = conn.execute(
-            "SELECT * FROM tasks WHERE updated_at >= ? ORDER BY updated_at",
+            f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
             (watermark,),
         ).fetchall()
     else:
@@ -845,7 +886,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
             client.sync.push(entries=[Entry(**e) for e in entries[offset : offset + 100]])
 
     _clear_deletes(conn, pending_deletes)
-    _set_cloud_state(conn, "push_watermark", push_started_at)
+    _mark_pushed(conn, push_started_at)
     _set_cloud_state(conn, "last_push_at", _auto_now().isoformat())
     return len(entries)
 
@@ -857,10 +898,9 @@ def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
     watermark = _get_cloud_state(conn, "push_watermark")
     if not watermark:
         return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
-    return (
-        conn.execute("SELECT 1 FROM tasks WHERE updated_at >= ? LIMIT 1", (watermark,)).fetchone()
-        is not None
-    )
+    _ensure_remote_applied(conn)
+    row = conn.execute(f"SELECT 1 FROM tasks WHERE {_LOCALLY_CHANGED} LIMIT 1", (watermark,))
+    return row.fetchone() is not None
 
 
 def _run_automatic_sync(phase: str) -> None:
@@ -1085,7 +1125,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         watermark = _get_cloud_state(conn, "push_watermark")
         if watermark:
             rows = conn.execute(
-                "SELECT * FROM tasks WHERE updated_at >= ? ORDER BY updated_at",
+                f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
                 (watermark,),
             ).fetchall()
         else:
@@ -1183,7 +1223,7 @@ def push(project: str | None, push_all: bool, dry_run: bool):
         # never wall-clock-now on completion: a large push is many round trips,
         # and anything edited while it ran would otherwise land before the
         # completion stamp and never be selected again.
-        _set_cloud_state(conn, "push_watermark", push_started_at)
+        _mark_pushed(conn, push_started_at)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         if not has_bootstrapped:
             _set_cloud_state(conn, "bootstrapped", "true")
@@ -1561,6 +1601,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
     _set_pending_parent(conn, task_uuid, pending_parent_id)
+    _record_remote_applied(conn, task_uuid)
     conn.commit()
 
 
@@ -1707,6 +1748,7 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
     inserted = cur.rowcount > 0
     if inserted:
         _set_pending_parent(conn, task_uuid, pending_parent_id)
+        _record_remote_applied(conn, task_uuid)
     conn.commit()
     return inserted
 
@@ -2170,8 +2212,9 @@ def status():
 
     watermark = _get_cloud_state(conn, "push_watermark")
     if watermark:
+        _ensure_remote_applied(conn)
         pending_count = conn.execute(
-            "SELECT COUNT(*) as cnt FROM tasks WHERE updated_at >= ?",
+            f"SELECT COUNT(*) as cnt FROM tasks WHERE {_LOCALLY_CHANGED}",
             (watermark,),
         ).fetchone()["cnt"]
     else:

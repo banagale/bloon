@@ -587,7 +587,8 @@ def test_partial_pull_blocks_push_until_remote_tail_is_reconciled(
 
     assert second.exit_code == 0, second.output
     assert sync.pull_calls == 2
-    assert sync.push_calls
+    # The newer remote row replaced the local one; it is not echoed back.
+    assert sync.push_calls == []
     assert _state(db_path, "sync_cursor") == "101"
     assert _state(db_path, "auto_sync_push_blocked") == "false"
     conn = get_connection(db_path)
@@ -797,3 +798,84 @@ def test_tombstone_invalidates_stored_collision_record(auto_env: AutoEnv) -> Non
         assert get_task(verify, local_a["id"]) is not None
     finally:
         verify.close()
+
+
+def _remote_task(n: int, updated_at: str, title: str | None = None) -> SimpleNamespace:
+    uuid = f"00000000-0000-4000-8000-{n:012d}"
+    payload = {
+        "id": f"pr-{1000 + n}",
+        "uuid": uuid,
+        "title": title or f"Remote task {n}",
+        "project": "proj",
+        "status": "open",
+        "updated_at": updated_at,
+    }
+    return SimpleNamespace(source_id=uuid, content=json.dumps(payload), is_deleted=False)
+
+
+def test_large_pulled_batch_does_not_wedge_automatic_push(auto_env: AutoEnv) -> None:
+    """[behavioral:new] Rows a pull applies are not local changes.
+
+    A peer's bulk edit (more rows than the automatic push limit) arrives with
+    timestamps after this machine's push watermark. Those rows used to count as
+    pending, so the next automatic push refused the backlog and stayed wedged.
+    """
+    db_path, env, sync = auto_env
+    later = (datetime.now() + timedelta(seconds=5)).isoformat()
+    sync.remote_entries = [_remote_task(n, later) for n in range(1, 151)]
+    sync.next_cursor = 150
+
+    result = CliRunner().invoke(main, ["list", "--global"], env=env)
+    assert result.exit_code == 0, result.output
+
+    conn = get_connection(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 150
+        assert not cloud._has_pending_auto_push(conn)
+        assert cloud._get_cloud_state(conn, "auto_sync_last_error") in (None, "")
+        assert sync.push_calls == []
+    finally:
+        conn.close()
+
+
+def test_local_edit_after_pull_is_still_pushed(auto_env: AutoEnv) -> None:
+    """[behavioral:new] A local edit to a pulled row restamps it as pending."""
+    db_path, _env, sync = auto_env
+    later = (datetime.now() + timedelta(seconds=5)).isoformat()
+    sync.remote_entries = [_remote_task(1, later), _remote_task(2, later)]
+    sync.next_cursor = 2
+    conn = get_connection(db_path)
+    try:
+        cloud._automatic_pull_once(conn)
+        assert not cloud._has_pending_auto_push(conn)
+        conn.execute("UPDATE tasks SET title = ? WHERE id = ?", ("Edited here", "pr-1001"))
+        conn.commit()
+        assert cloud._has_local_changes(conn, "pr-1001")
+        assert not cloud._has_local_changes(conn, "pr-1002")
+        assert cloud._automatic_push_once(conn) == 1
+        pushed = json.loads(sync.push_calls[0][0].content)
+        assert pushed["title"] == "Edited here"
+        assert not cloud._has_local_changes(conn, "pr-1002")
+    finally:
+        conn.close()
+
+
+def test_newer_remote_over_pulled_row_logs_no_false_conflict(auto_env: AutoEnv) -> None:
+    """[behavioral:new] Replacing a row this machine only pulled is not a conflict."""
+    db_path, _env, sync = auto_env
+    first = (datetime.now() + timedelta(seconds=5)).isoformat()
+    second = (datetime.now() + timedelta(seconds=10)).isoformat()
+    conn = get_connection(db_path)
+    try:
+        sync.remote_entries = [_remote_task(1, first)]
+        sync.next_cursor = 1
+        cloud._automatic_pull_once(conn)
+        sync.remote_entries = [_remote_task(1, second, title="Renamed on the peer")]
+        sync.next_cursor = 2
+        cloud._automatic_pull_once(conn)
+        assert conn.execute("SELECT title FROM tasks WHERE id = 'pr-1001'").fetchone()[0] == (
+            "Renamed on the peer"
+        )
+        assert conn.execute("SELECT COUNT(*) FROM cloud_conflicts").fetchone()[0] == 0
+    finally:
+        conn.close()

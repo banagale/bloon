@@ -96,6 +96,7 @@ MACHINE_LOCAL_TABLES: dict[str, str] = {
     "cloud_conflicts": "audit log of conflicts resolved on this machine",
     "cloud_deletes": "outgoing task tombstone journal",
     "cloud_pending_parents": "deferred parent links awaiting their parent task",
+    "cloud_remote_applied": "task rows a pull wrote, so they are not pushed back as local edits",
     "cloud_pending_content": "pulled content awaiting its task, blob or chunks",
     "cloud_task_tombstones": "task UUIDs known to be deleted, to drop orphans",
     "sync_outbox": "outgoing content change journal",

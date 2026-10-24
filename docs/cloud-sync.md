@@ -284,6 +284,13 @@ rows). A larger accumulated outbound backlog is left intact with an actionable
 status error; use the paced manual push once to drain it, after which normal
 command-boundary pushes keep up with new work.
 
+Rows a pull applies are not local changes. Bloon records each pulled row with
+the timestamp it was written at, in `cloud_remote_applied`, and push selection
+skips rows that still match. A bulk edit on one machine therefore arrives on
+its peers without counting toward their push limit. A local edit restamps the
+row, so it is pushed as usual. A peer that wedged before this fix keeps its
+old backlog; drain it once with `bloon cloud pull` then `bloon cloud push`.
+
 When a pull has another page remaining or fails, Bloon durably blocks automatic
 pushes until a later invocation completes remote reconciliation. This keeps a
 stale local row from overtaking a newer remote row that has not been read yet.
