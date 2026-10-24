@@ -18,6 +18,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from bloon.cli import cloud
 from bloon.db import (
     add_comment,
@@ -103,6 +105,178 @@ def _row(db: Path, uuid: str) -> sqlite3.Row:
     conn.close()
     assert row is not None, uuid
     return row
+
+
+def _parent_uuid(db: Path, uuid: str) -> str | None:
+    conn = get_connection(db)
+    row = conn.execute(
+        "SELECT p.uuid FROM tasks c LEFT JOIN tasks p ON p.id = c.parent_id WHERE c.uuid = ?",
+        (uuid,),
+    ).fetchone()
+    conn.close()
+    return row[0]
+
+
+def _parent_map(db: Path) -> dict[str, str | None]:
+    conn = get_connection(db)
+    rows = conn.execute(
+        "SELECT c.uuid, p.uuid FROM tasks c LEFT JOIN tasks p ON p.id = c.parent_id"
+    ).fetchall()
+    conn.close()
+    return {r[0]: r[1] for r in rows}
+
+
+def _comment_bodies(db: Path) -> dict[str, str]:
+    conn = get_connection(db)
+    rows = conn.execute("SELECT sync_id, body FROM task_comments").fetchall()
+    conn.close()
+    return {r[0]: r[1] for r in rows}
+
+
+def _reconcile_plan(db: Path) -> dict:
+    out = _cli(db, "reconcile", "--json")
+    (collision,) = json.loads(out)["collisions"]
+    return collision
+
+
+def _refs(collision: dict, verdict: str) -> set[tuple[str, str]]:
+    return {(r["task_uuid"], r["field"]) for r in collision["references"][verdict]}
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["parent-uuid", "legacy-payload"])
+def test_collision_children_end_under_incoming_parent_on_both_machines(
+    valt: FakeValtServer, tmp_path: Path, legacy: bool
+) -> None:
+    s = _seed_collision(tmp_path, valt, legacy=legacy)
+    q, m = s["q"], s["m"]
+    a, a1, q3, b, b1, b2 = (s[k] for k in ("a", "a1", "q3", "b", "b1", "b2"))
+
+    # Pull side: M's children are not linked to Q's pd-1; they wait for M's.
+    for child in (b1, b2):
+        row = _row(q, child["uuid"])
+        assert row["parent_id"] is None
+    conn = get_connection(q)
+    pending = dict(conn.execute("SELECT task_uuid, parent_uuid FROM cloud_pending_parents"))
+    conn.close()
+    assert pending == {b1["uuid"]: b["uuid"], b2["uuid"]: b["uuid"]}
+    assert _parent_uuid(q, a1["uuid"]) == a["uuid"]
+
+    # Dry run sorts every reference by the task it means.
+    plan = _reconcile_plan(q)
+    assert plan["local_uuid"] == a["uuid"] and plan["incoming_uuid"] == b["uuid"]
+    assert _refs(plan, "local") == {
+        (a1["uuid"], "parent_id"),
+        (a1["uuid"], "description"),
+        (a1["uuid"], "comment"),
+        (q3["uuid"], "blocked_by"),
+    }
+    assert _refs(plan, "incoming") == {
+        (b1["uuid"], "description"),
+        (b1["uuid"], "comment"),
+        (b2["uuid"], "blocked_by"),
+    }
+    assert plan["references"]["ambiguous"] == []
+    new_id = plan["new_id"]
+
+    _cli(q, "reconcile", "--apply", "--yes")
+
+    # Q: the local task moved with its own references; M's stayed on pd-1.
+    assert _row(q, a["uuid"])["id"] == new_id
+    assert _row(q, b["uuid"])["id"] == "pd-1"
+    assert _parent_uuid(q, a1["uuid"]) == a["uuid"]
+    assert _parent_uuid(q, b1["uuid"]) == b["uuid"]
+    assert _parent_uuid(q, b2["uuid"]) == b["uuid"]
+    assert _row(q, a1["uuid"])["description"] == f"Part of {new_id}"
+    assert _row(q, q3["uuid"])["blocked_by"] == new_id
+    assert _row(q, b1["uuid"])["description"] == "Part of pd-1"
+    assert _row(q, b2["uuid"])["blocked_by"] == "pd-1"
+    bodies = set(_comment_bodies(q).values())
+    assert {f"Follows {new_id}", "Waiting on pd-1"} <= bodies
+
+    # Converge: Q pulls then pushes, M pulls.
+    _cli(q, "pull")
+    _cli(q, "push")
+    _cli(m, "pull")
+    _cli(q, "pull")
+
+    expected = {
+        a["uuid"]: None,
+        a1["uuid"]: a["uuid"],
+        q3["uuid"]: None,
+        b["uuid"]: None,
+        b1["uuid"]: b["uuid"],
+        b2["uuid"]: b["uuid"],
+    }
+    assert _parent_map(q) == expected
+    assert _parent_map(m) == expected
+    for db in (q, m):
+        assert _row(db, a["uuid"])["id"] == new_id
+        assert _row(db, b["uuid"])["id"] == "pd-1"
+        conn = get_connection(db)
+        assert conn.execute("SELECT COUNT(*) FROM cloud_pending_parents").fetchone()[0] == 0
+        conn.close()
+    assert _row(m, q3["uuid"])["blocked_by"] == new_id
+    assert _row(m, b2["uuid"])["blocked_by"] == "pd-1"
+    assert _comment_bodies(q) == _comment_bodies(m)
+
+
+def test_reconcile_moves_children_a_pre_fix_pull_linked_wrongly(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    """A database already damaged by the old pull heals on reconcile."""
+    s = _seed_collision(tmp_path, valt, legacy=True)
+    q, a, a1, b, b1, b2 = (s[k] for k in ("q", "a", "a1", "b", "b1", "b2"))
+
+    # Reproduce what the old pull did: link M's children to Q's pd-1.
+    conn = get_connection(q)
+    for child in (b1, b2):
+        stamp = conn.execute(
+            "SELECT updated_at FROM tasks WHERE uuid = ?", (child["uuid"],)
+        ).fetchone()[0]
+        conn.execute("UPDATE tasks SET parent_id = 'pd-1' WHERE uuid = ?", (child["uuid"],))
+        conn.execute("UPDATE tasks SET updated_at = ? WHERE uuid = ?", (stamp, child["uuid"]))
+    conn.execute("DELETE FROM cloud_pending_parents")
+    conn.commit()
+    conn.close()
+    assert _parent_uuid(q, b1["uuid"]) == a["uuid"]
+
+    plan = _reconcile_plan(q)
+    assert (b1["uuid"], "parent_id") in _refs(plan, "incoming")
+    assert (b2["uuid"], "parent_id") in _refs(plan, "incoming")
+    assert (a1["uuid"], "parent_id") in _refs(plan, "local")
+
+    _cli(q, "reconcile", "--apply", "--yes")
+
+    assert _parent_uuid(q, a1["uuid"]) == a["uuid"]
+    assert _parent_uuid(q, b1["uuid"]) == b["uuid"]
+    assert _parent_uuid(q, b2["uuid"]) == b["uuid"]
+    # The relink is remote replay, not a local edit to push back.
+    assert _row(q, b1["uuid"])["updated_at"] == _row(s["m"], b1["uuid"])["updated_at"]
+
+
+def test_reference_on_a_pulled_row_edited_here_is_reported_ambiguous(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    s = _seed_collision(tmp_path, valt, legacy=False)
+    q, b, b1 = s["q"], s["b"], s["b1"]
+    conn = get_connection(q)
+    conn.execute("UPDATE tasks SET title = 'Edited here' WHERE uuid = ?", (b1["uuid"],))
+    conn.commit()
+    conn.close()
+
+    plan = _reconcile_plan(q)
+    ambiguous = {(r["task_uuid"], r["field"]) for r in plan["references"]["ambiguous"]}
+    assert (b1["uuid"], "description") in ambiguous
+    reasons = {r["reason"] for r in plan["references"]["ambiguous"]}
+    assert any("edited on this machine" in reason for reason in reasons)
+
+    text = _cli(q, "reconcile")
+    assert "ambiguous" in text
+
+    _cli(q, "reconcile", "--apply", "--yes")
+    # Kept on the contested id, which the incoming task now holds.
+    assert _row(q, b1["uuid"])["description"] == "Part of pd-1"
+    assert _row(q, b["uuid"])["id"] == "pd-1"
 
 
 def test_push_keeps_a_deferred_parent_link(valt: FakeValtServer, tmp_path: Path) -> None:

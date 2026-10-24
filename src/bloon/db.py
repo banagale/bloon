@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import sqlite3
 import uuid as uuid_module
 import warnings
@@ -2934,8 +2935,17 @@ def _audit_old_prefix_refs(conn: sqlite3.Connection, old_prefix: str) -> list[tu
     return leftovers
 
 
-def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
-    """Update all references to a task ID (internal helper, no commit)."""
+def _update_task_id_refs(
+    conn: sqlite3.Connection,
+    old_id: str,
+    new_id: str,
+    keep: "KeepReferences | None" = None,
+) -> None:
+    """Update all references to a task ID (internal helper, no commit).
+
+    ``keep`` names references to leave at ``old_id`` (see KeepReferences).
+    """
+    keep = keep or KeepReferences()
     # Update parent_id references
     conn.execute("UPDATE tasks SET parent_id = ? WHERE parent_id = ?", (new_id, old_id))
 
@@ -2947,8 +2957,12 @@ def _update_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     )
     rows = cursor.fetchall()
     for row in rows:
+        if row["id"] in keep.blocked_by:
+            continue
         blocked_list = row["blocked_by"].split(",")
         updated_list = [new_id if b.strip() == old_id else b for b in blocked_list]
+        if updated_list == blocked_list:
+            continue  # a LIKE hit on a longer id (pr-10 for pr-1); leave the row unstamped
         conn.execute(
             "UPDATE tasks SET blocked_by = ? WHERE id = ?",
             (",".join(updated_list), row["id"]),
@@ -3035,7 +3049,41 @@ def set_project_next_seq(conn: sqlite3.Connection, project_name: str, next_seq: 
     conn.commit()
 
 
-def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id: str) -> int:
+class KeepReferences:
+    """References to an old friendly id that a renumber must leave alone.
+
+    ``bloon cloud reconcile`` renumbers the local side of a display-id
+    collision. A reference that came from the colliding remote machine means
+    the incoming task, which is about to take the old id, so it must keep it.
+    Task ids are the ids before the renumber.
+    """
+
+    def __init__(
+        self,
+        blocked_by: frozenset[str] = frozenset(),
+        text: frozenset[tuple[str, str]] = frozenset(),
+        comments: frozenset[int] = frozenset(),
+    ) -> None:
+        self.blocked_by = blocked_by  # task ids whose blocked_by keeps old_id
+        self.text = text  # (task id, "description" | "done_when")
+        self.comments = comments  # task_comments.id values
+
+
+def task_id_token_pattern(task_id: str) -> re.Pattern[str]:
+    """Regex matching ``task_id`` as an exact token in free text.
+
+    The id must be bounded by a non-alphanumeric (or string edge) on BOTH
+    sides, so ``pr-1`` matches neither ``pr-10`` nor ``pr-1abc``.
+    """
+    return re.compile(r"(?<![0-9A-Za-z])" + re.escape(task_id) + r"(?![0-9A-Za-z])")
+
+
+def _rewrite_freetext_task_id_refs(
+    conn: sqlite3.Connection,
+    old_id: str,
+    new_id: str,
+    keep: KeepReferences | None = None,
+) -> int:
     """Rewrite exact friendly-id tokens in free text, returning rows changed.
 
     Covers task descriptions, done_when, and comment bodies. Matching is
@@ -3045,12 +3093,11 @@ def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id
     hazard from the July reconciliation, where structured columns were rewritten
     but free-text references were left pointing at the wrong task.
     """
-    import re as _re
-
+    keep = keep or KeepReferences()
     # Exact-token match: the id must be bounded by a non-alphanumeric (or string
     # edge) on BOTH sides. A digits-only right boundary would let renumbering
     # te-1 rewrite te-1abc (alpha suffix), corrupting an unrelated token.
-    token = _re.compile(r"(?<![0-9A-Za-z])" + _re.escape(old_id) + r"(?![0-9A-Za-z])")
+    token = task_id_token_pattern(old_id)
     like = f"%{_escape_like(old_id)}%"
     changed = 0
 
@@ -3062,7 +3109,7 @@ def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id
         ).fetchall()
         for row in rows:
             val = row["val"]
-            if not val:
+            if not val or (row["id"], col) in keep.text:
                 continue
             new_val = token.sub(new_id, val)
             if new_val != val:
@@ -3074,7 +3121,7 @@ def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id
     ).fetchall()
     for row in rows:
         body = row["body"]
-        if not body:
+        if not body or row["id"] in keep.comments:
             continue
         new_val = token.sub(new_id, body)
         if new_val != body:
@@ -3084,7 +3131,12 @@ def _rewrite_freetext_task_id_refs(conn: sqlite3.Connection, old_id: str, new_id
     return changed
 
 
-def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+def renumber_task_atomic(
+    conn: sqlite3.Connection,
+    old_id: str,
+    new_id: str,
+    keep: KeepReferences | None = None,
+) -> None:
     """Renumber a task's friendly id, rewriting every reference in one commit.
 
     Used by ``bloon cloud reconcile`` to heal a cross-machine display-id
@@ -3098,6 +3150,9 @@ def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     registered task-id column, and existing aliases that point at the task) plus
     free-text references (descriptions, done_when, comment bodies). The task's
     uuid is untouched and stays the canonical identity throughout.
+
+    ``keep`` exempts references that mean a different task holding ``old_id``
+    on another machine; reconcile works out which those are.
     """
     if old_id == new_id:
         raise ValueError("old_id and new_id are the same")
@@ -3113,8 +3168,8 @@ def renumber_task_atomic(conn: sqlite3.Connection, old_id: str, new_id: str) -> 
     # id are rewritten (mirrors update_task_id's proven approach).
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
-        _update_task_id_refs(conn, old_id, new_id)
-        _rewrite_freetext_task_id_refs(conn, old_id, new_id)
+        _update_task_id_refs(conn, old_id, new_id, keep)
+        _rewrite_freetext_task_id_refs(conn, old_id, new_id, keep)
         conn.commit()
         _refresh_focus_roots(conn, affected_roots)
     except Exception:

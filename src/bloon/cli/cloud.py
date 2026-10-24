@@ -24,7 +24,7 @@ from bloon.cli.common import (
     task_to_dict,
 )
 from bloon.cli.main import main
-from bloon.db import get_task, list_tasks
+from bloon.db import KeepReferences, get_task, list_tasks, task_id_token_pattern
 from bloon.identity import CLAIM_FIELDS
 
 if TYPE_CHECKING:
@@ -67,8 +67,11 @@ class CollisionRecord(TypedDict, total=False):
     Persisted in cloud_state and returned by the detection/plan helpers.
     ``incoming_task`` is the full remote payload, kept so a row skipped behind
     the pull cursor can be re-inserted once its id is freed. ``new_id`` is
-    present only on reconcile plan entries. total=False: a legacy record may
-    lack ``incoming_task`` and detection results carry ``local_title``.
+    present only on reconcile plan entries, as is ``references``: every
+    reference to the contested id sorted into ``local`` (follows the renumber),
+    ``incoming`` (keeps the id) and ``ambiguous`` (kept and reported).
+    total=False: a legacy record may lack ``incoming_task`` and detection
+    results carry ``local_title``.
     """
 
     id: str
@@ -78,6 +81,7 @@ class CollisionRecord(TypedDict, total=False):
     local_title: str | None
     incoming_task: dict | None
     new_id: str
+    references: dict[str, list[dict]]
     seen_at: str
 
 
@@ -277,9 +281,13 @@ _LOCALLY_CHANGED = """updated_at >= ? AND NOT EXISTS (
 
 
 def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
-    """Advance the push watermark and drop pull records it now covers."""
+    """Advance the push watermark.
+
+    Pull records are kept, not pruned: push selection ignores them once the
+    watermark passes, and reconcile needs them to tell pulled references from
+    local ones (one row per task uuid, so the table stays bounded).
+    """
     _set_cloud_state(conn, "push_watermark", watermark)
-    conn.execute("DELETE FROM cloud_remote_applied WHERE updated_at < ?", (watermark,))
 
 
 def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -2031,6 +2039,167 @@ def _next_free_id(conn: sqlite3.Connection, prefix: str, reserved: set[str]) -> 
         seq += 1
 
 
+def _reference_origin(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    parent_field: bool,
+    local_uuid: str,
+    local_was_pulled: bool,
+) -> tuple[str, str]:
+    """Which task a referencing row means by the contested id.
+
+    Returns ``(verdict, reason)`` where verdict is ``local`` (the reference
+    follows the renumbered local task), ``incoming`` (it means the remote task
+    that takes the contested id, so it keeps it) or ``ambiguous`` (kept, and
+    reported). ``row`` carries the referencing task's uuid and updated_at.
+
+    The evidence is ``cloud_remote_applied``: a row that still matches it is
+    exactly as a pull wrote it, so its references are the sender's. A sender
+    that published the parent's uuid settles parent links outright.
+    """
+    rec = conn.execute(
+        "SELECT updated_at, parent_uuid FROM cloud_remote_applied WHERE task_uuid = ?",
+        (row["uuid"],),
+    ).fetchone()
+    if rec is None:
+        return "local", "written on this machine"
+    as_pulled = rec["updated_at"] == row["updated_at"]
+    if parent_field and as_pulled and rec["parent_uuid"]:
+        if rec["parent_uuid"] == local_uuid:
+            return "local", "sender named the local task's uuid"
+        return "incoming", "sender named the incoming task's uuid"
+    if not as_pulled:
+        return "ambiguous", "pulled, then edited on this machine"
+    if local_was_pulled:
+        return "ambiguous", "pulled, and the local task itself also arrived by pull"
+    return "incoming", "as pulled from the colliding machine"
+
+
+def _classify_collision_references(
+    conn: sqlite3.Connection, contested_id: str, local_uuid: str
+) -> dict[str, list[dict]]:
+    """Sort every reference to ``contested_id`` by the task it means.
+
+    Renumbering the local side used to rewrite every reference on every row,
+    so rows pulled from the colliding machine, which mean the incoming task,
+    were dragged onto the renumbered local task (bl-621). See
+    docs/conflict-reconciliation.md for the rule.
+    """
+    out: dict[str, list[dict]] = {"local": [], "incoming": [], "ambiguous": []}
+    local_was_pulled = (
+        conn.execute(
+            "SELECT 1 FROM cloud_remote_applied WHERE task_uuid = ?", (local_uuid,)
+        ).fetchone()
+        is not None
+    )
+    token = task_id_token_pattern(contested_id)
+    like = "%" + contested_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+    def add(row: sqlite3.Row, field: str, *, comment_id: int | None = None) -> None:
+        if row["uuid"] == local_uuid:
+            verdict, reason = "local", "the renumbered task itself"
+        else:
+            verdict, reason = _reference_origin(
+                conn,
+                row,
+                parent_field=field == "parent_id",
+                local_uuid=local_uuid,
+                local_was_pulled=local_was_pulled,
+            )
+        item: dict = {"task_id": row["id"], "task_uuid": row["uuid"], "field": field}
+        if comment_id is not None:
+            item["comment_id"] = comment_id
+            dirty = conn.execute(
+                "SELECT 1 FROM sync_outbox o JOIN task_comments c ON c.sync_id = o.key "
+                "WHERE o.kind = 'comment' AND c.id = ?",
+                (comment_id,),
+            ).fetchone()
+            if dirty:
+                verdict, reason = "local", "comment written on this machine, not yet pushed"
+            else:
+                reason = f"comment on a task {reason}"
+        item["reason"] = reason
+        out[verdict].append(item)
+
+    for row in conn.execute(
+        "SELECT id, uuid, updated_at FROM tasks WHERE parent_id = ? ORDER BY id", (contested_id,)
+    ):
+        add(row, "parent_id")
+    for row in conn.execute(
+        "SELECT id, uuid, updated_at, blocked_by FROM tasks "
+        "WHERE blocked_by LIKE ? ESCAPE '\\' ORDER BY id",
+        (like,),
+    ).fetchall():
+        if contested_id in [b.strip() for b in row["blocked_by"].split(",")]:
+            add(row, "blocked_by")
+    for col in ("description", "done_when"):
+        for row in conn.execute(
+            f"SELECT id, uuid, updated_at, {col} AS val FROM tasks "
+            f"WHERE {col} LIKE ? ESCAPE '\\' ORDER BY id",
+            (like,),
+        ).fetchall():
+            if row["val"] and token.search(row["val"]):
+                add(row, col)
+    for row in conn.execute(
+        "SELECT c.id AS comment_id, c.body, t.id, t.uuid, t.updated_at "
+        "FROM task_comments c JOIN tasks t ON t.id = c.task_id "
+        "WHERE c.body LIKE ? ESCAPE '\\' ORDER BY c.id",
+        (like,),
+    ).fetchall():
+        if row["body"] and token.search(row["body"]):
+            add(row, "comment", comment_id=row["comment_id"])
+    return out
+
+
+def _detach_parent_links(
+    conn: sqlite3.Connection, items: list[dict], contested_id: str, incoming_uuid: str
+) -> None:
+    """Move kept parent links into the pending journal, aimed at the incoming task.
+
+    The rows mean the incoming task, which is inserted at the contested id
+    right after the renumber. Deferring them through cloud_pending_parents
+    (by uuid) instead of leaving a dangling id means the link lands on the
+    incoming task whatever id it ends up holding. Each row keeps its
+    updated_at so it still reads as pulled, not as a local edit to push.
+    """
+    for item in items:
+        if item["field"] != "parent_id":
+            continue
+        row = conn.execute(
+            "SELECT updated_at FROM tasks WHERE uuid = ?", (item["task_uuid"],)
+        ).fetchone()
+        if row is None:
+            continue
+        conn.execute("UPDATE tasks SET parent_id = NULL WHERE uuid = ?", (item["task_uuid"],))
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE uuid = ?",
+            (row["updated_at"], item["task_uuid"]),
+        )
+        _set_pending_parent(conn, item["task_uuid"], contested_id, incoming_uuid)
+    conn.commit()
+
+
+def _keep_references(conn: sqlite3.Connection, items: list[dict]) -> KeepReferences:
+    """The renumber exemptions for references kept at the contested id."""
+    blocked: set[str] = set()
+    text: set[tuple[str, str]] = set()
+    comments: set[int] = set()
+    for item in items:
+        current = conn.execute(
+            "SELECT id FROM tasks WHERE uuid = ?", (item["task_uuid"],)
+        ).fetchone()
+        if current is None:
+            continue
+        if item["field"] == "blocked_by":
+            blocked.add(current["id"])
+        elif item["field"] in ("description", "done_when"):
+            text.add((current["id"], item["field"]))
+        elif item["field"] == "comment":
+            comments.add(item["comment_id"])
+    return KeepReferences(frozenset(blocked), frozenset(text), frozenset(comments))
+
+
 def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[CollisionRecord]:
     """Pair each live collision with a free id to move the local side to.
 
@@ -2060,7 +2229,8 @@ def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[Coll
         prefix = c["id"].rsplit("-", 1)[0]
         new_id = _next_free_id(conn, prefix, reserved)
         reserved.add(new_id)
-        plan.append({**c, "new_id": new_id})
+        references = _classify_collision_references(conn, c["id"], c["local_uuid"] or "")
+        plan.append({**c, "new_id": new_id, "references": references})
     return plan
 
 
@@ -2111,6 +2281,24 @@ def _backup_db_before_reconcile() -> Path:
     return dest
 
 
+def _print_reference_plan(item: CollisionRecord) -> None:
+    """Say which references to a contested id move and which stay."""
+    refs = item.get("references") or {"local": [], "incoming": [], "ambiguous": []}
+    console.print(
+        f"{item['id']}: {len(refs['local'])} reference(s) follow the local task to "
+        f"{item['new_id']}, {len(refs['incoming'])} stay with the incoming task, "
+        f"{len(refs['ambiguous'])} ambiguous"
+    )
+    for ref in refs["ambiguous"]:
+        where = ref["field"]
+        if ref.get("comment_id") is not None:
+            where = f"comment {ref['comment_id']}"
+        console.print(
+            f"  [yellow]ambiguous[/yellow] {ref['task_id']} {where}: {ref['reason']}; "
+            f"kept at {item['id']}"
+        )
+
+
 @cloud.command()
 @click.option("--apply", "apply_changes", is_flag=True, help="Write changes (default: dry-run).")
 @click.option("--yes", is_flag=True, help="Skip the confirmation prompt (requires --apply).")
@@ -2127,9 +2315,12 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
     machines (different uuids). This lists each collision with both sides' uuid
     and title, then, with --apply, renumbers the LOCAL side to a free id in this
     machine's band so the incoming task can take the contested id. The uuid is
-    kept canonical and all references (parent_id, blocked_by, free-text) are
-    rewritten atomically. Dry-run by default; --apply backs up the shared DB and
-    prompts before writing.
+    kept canonical. References (parent_id, blocked_by, free text) written on
+    this machine follow the renumbered task; references pulled from the
+    colliding machine mean the incoming task and keep the id. References whose
+    origin cannot be told are kept and listed as ambiguous for review.
+    Dry-run by default; --apply backs up the shared DB and prompts before
+    writing.
 
     By default collisions come from what resilient pulls have already recorded.
     Use --rescan to pull the full remote corpus and find collisions that predate
@@ -2170,6 +2361,8 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
                 item["new_id"],
             )
         console.print(table)
+        for item in plan:
+            _print_reference_plan(item)
 
     if not apply_changes:
         console.print(
@@ -2229,24 +2422,37 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
     conn.execute("PRAGMA foreign_keys = ON")
     results = []
     for item in plan:
-        # 1. Move the local task off the contested id (frees the id, uuid kept).
-        renumber_task_atomic(conn, item["id"], item["new_id"])
-        # 2. Insert the incoming task under the now-free id so the fleet
+        # 1. References that mean the incoming task keep the contested id:
+        #    parent links wait in the pending journal for the incoming task,
+        #    and the renumber leaves the rest alone.
+        refs = item["references"]
+        kept = refs["incoming"] + refs["ambiguous"]
+        _detach_parent_links(conn, kept, item["id"], item["incoming_uuid"])
+        # 2. Move the local task off the contested id (frees the id, uuid kept).
+        renumber_task_atomic(conn, item["id"], item["new_id"], _keep_references(conn, kept))
+        # 3. Insert the incoming task under the now-free id so the fleet
         #    converges immediately, instead of hoping a later pull replays a row
         #    that is already behind the cursor.
         inserted = _insert_remote_task(conn, item["incoming_task"], item["incoming_uuid"])
-        # 3. Advance next_seq past the id we just minted, so it is never reused.
+        # 4. Advance next_seq past the id we just minted, so it is never reused.
         prefix, seq = item["new_id"].rsplit("-", 1)
         conn.execute(
             "UPDATE projects SET next_seq = MAX(next_seq, ?) WHERE prefix = ?",
             (int(seq) + 1, prefix),
         )
-        # 4. Drop the record only once the incoming row is safely local.
+        # 5. Drop the record only once the incoming row is safely local.
         if inserted:
             _remove_id_collision_record(conn, item["id"], item["incoming_uuid"])
         conn.commit()
         results.append(
-            {"old_id": item["id"], "new_id": item["new_id"], "incoming_inserted": inserted}
+            {
+                "old_id": item["id"],
+                "new_id": item["new_id"],
+                "incoming_inserted": inserted,
+                "references_followed": len(refs["local"]),
+                "references_kept": len(refs["incoming"]),
+                "ambiguous": refs["ambiguous"],
+            }
         )
 
     _resolve_pending_parent_links(conn)
@@ -2261,6 +2467,12 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
         )
     else:
         console.print(f"[green]Renumbered {len(results)} local task(s).[/green]")
+        if any(r["ambiguous"] for r in results):
+            console.print(
+                "[yellow]Ambiguous references were left on the contested id (the "
+                "incoming task). Check each one listed above and point it at the "
+                "renumbered id if it meant the local task.[/yellow]"
+            )
         console.print(
             "[yellow]Automatic push is blocked until you pull. Run, in order:[/yellow]\n"
             "  bloon cloud pull   # applies any newer remote version over the "
