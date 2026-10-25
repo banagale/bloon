@@ -91,7 +91,9 @@ Keep the original backup and any conflict snapshots until recovery is verified.
 For eligible ordinary commands, Bloon:
 
 1. pulls remote task-row changes before the command when the last automatic
-   pull is at least 60 seconds old, then one page of each content stream; and
+   pull is at least 60 seconds old, then content for up to about two seconds
+   (on every command while content is catching up; see
+   [Catching up](#catching-up-on-a-large-backlog)); and
 2. checks for local changes after a successful command, pushing them immediately
    when task rows, delete tombstones or content changes are pending.
 
@@ -142,14 +144,61 @@ does, after `bloon cloud pull`, and pushes it with the same pacing as `bloon
 cloud push`. Valt skips rows it already holds unchanged, so rerunning it is
 safe and an interrupted run resumes where it stopped.
 
-**Automatic limits.** Automatic sync pulls small pages (two blob entries or
-100 rows per stream) because it runs inside ordinary commands with a short
-timeout. It pushes at most 100 content rows per command, oldest first, so a
-larger backlog drains over several commands rather than blocking; attachments
-over 512 KiB wait for `bloon cloud push`; `bloon cloud status` reports them under
-"Pending Content". Content push has its own retry backoff, so a content
-backlog never delays task-row sync, and it stays blocked until the content
-streams are caught up.
+**Automatic limits.** Automatic sync starts with small pages (two blob
+entries or 100 rows) because it runs inside ordinary commands with a short
+timeout, and grows them toward the manual page size (16 blobs or 250 rows)
+while the entries are small. It pushes at most 100 content rows per command,
+oldest first, so a larger backlog drains over several commands rather than
+blocking; attachments over 512 KiB wait for `bloon cloud push`; `bloon cloud
+status` reports them under "Pending Content". Content push has its own retry
+backoff, so a content backlog never delays task-row sync.
+
+### Catching up on a large backlog
+
+A local content change is never pushed while a newer remote version of the
+same row may still be unpulled. Valt keeps one row per `source_id` and a push
+replaces it unconditionally, so pushing ahead of the tail would erase the
+peer's newer version with no record on either side. The conflict rules above
+only work if the remote version is applied first.
+
+Before this was fixed the block covered all content and lifted only when a
+command found every stream at its end, while an automatic pull took one small
+page per stream at most once a minute. A peer behind another machine's
+backfill (tens of thousands of rows, thousands of attachments) needed
+hundreds or thousands of commands to catch up, and its own comments,
+references and attachments sat unpushed the whole time.
+
+Three changes make catch-up finish in a bounded number of commands without
+weakening that rule:
+
+- **Time budget.** An automatic pull keeps taking pages until about two
+  seconds have passed. Each stream still gets at least one page, so a command
+  spends at most the budget plus one page per stream. Rows are pulled before
+  attachments because they are cheap and release most local changes.
+- **Every command while behind.** Task rows are still pulled at most once a
+  minute, but while content is catching up each eligible command continues it.
+- **Per-stream block.** The rows stream and the attachment stream carry
+  disjoint kinds, so a row can only be superseded by an entry on its own
+  stream. Each stream's block lifts as soon as that stream reaches its end:
+  comments, references, links, attachment links and aliases push while
+  attachment bytes are still arriving. A row also waits while a pulled entry
+  for the same key is deferred in `cloud_pending_content`, because that remote
+  version has been read but not yet weighed against the local change.
+
+Narrowing further, to individual keys, was considered and rejected. Knowing
+whether the unpulled tail holds a newer version of one key means reading the
+tail, and Valt has no lookup by `source_id`. Treating rows that were created
+here and never pushed as safe is true for new comments, whose ids are random,
+but not for references, links and aliases, whose natural keys another machine
+can produce independently.
+
+`bloon cloud status` shows the catch-up: "Content Sync" names the streams
+still catching up and since when, "Pending Content" counts the local changes
+waiting for it, and the remote section's "Content Backlog" gives an upper
+bound on how far behind each stream is (Valt's change sequence counts every
+kind, so the true number is smaller). Past 1,000 changes it suggests `bloon
+cloud pull`, which pulls everything in one paced run and releases every held
+change at once.
 
 **Conflicts.** Comments use their edit time: a pending local edit that is
 newer than the remote one is kept, otherwise the remote edit wins. Rows with
@@ -310,6 +359,8 @@ reconcile` uses them to tell pulled references from local ones.
 When a pull has another page remaining or fails, Bloon durably blocks automatic
 pushes until a later invocation completes remote reconciliation. This keeps a
 stale local row from overtaking a newer remote row that has not been read yet.
+Content applies the same rule per stream; see
+[Catching up](#catching-up-on-a-large-backlog).
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
