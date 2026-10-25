@@ -127,12 +127,13 @@ class TestCheckpointCommand:
 class TestGitCommitLogging:
     """Test git commit auto-logging (bl-116)."""
 
-    @pytest.mark.xfail(reason="bl-116: git post-commit hook not implemented")
     def test_git_hook_install_command(self, integration_env):
         """
         RED TEST (bl-116): bloon hooks install --git should exist.
         """
-        exit_code, stdout, stderr = integration_env.run_bloon("hooks", "install", "--git")
+        exit_code, stdout, stderr = integration_env.run_bloon(
+            "hooks", "install", "--project", "--git"
+        )
 
         # Command should exist
         assert exit_code == 0, f"--git flag should exist: {stderr}"
