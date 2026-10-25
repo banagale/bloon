@@ -485,11 +485,8 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
         plist_content = plist_content.replace("__HOME__", home_dir)
         plist_content = plist_content.replace("__HOOKS_DIR__", str(hooks_dir))
 
-        # Unload existing daemon if running
-        subprocess.run(
-            ["launchctl", "unload", str(plist_dest)],
-            capture_output=True,
-        )
+        # Unload existing daemon if running (not-loaded is fine)
+        launchd_bootout(WATCHER_LABEL)
 
         # Write customized plist
         with open(plist_dest, "w") as f:
@@ -497,17 +494,12 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
 
         result["installed"] = True
 
-        # Load the daemon
-        load_result = subprocess.run(
-            ["launchctl", "load", str(plist_dest)],
-            capture_output=True,
-            text=True,
-        )
-
-        if load_result.returncode == 0:
+        # Load the daemon into the per-user GUI domain
+        outcome, detail = launchd_bootstrap(plist_dest)
+        if outcome in ("loaded", "already_loaded"):
             result["loaded"] = True
         else:
-            result["error"] = f"Failed to load daemon: {load_result.stderr}"
+            result["error"] = f"Failed to load daemon: {detail}"
 
     except Exception as e:
         result["error"] = str(e)
@@ -1478,6 +1470,78 @@ def query_watcher_status(plist_path: Path) -> dict:
     return result
 
 
+def launchd_bootstrap(plist_path: Path) -> tuple[str, str]:
+    """Load the watcher plist into ``gui/<uid>`` with ``launchctl bootstrap``.
+
+    Returns ``(outcome, detail)`` where outcome is ``loaded``,
+    ``already_loaded`` or ``failed``. Bootstrap reports an already-loaded
+    service as exit 5 ("Input/output error"), which is indistinguishable from
+    a real I/O failure, so a non-zero exit is confirmed with ``launchctl
+    print`` before it is called a failure.
+    """
+    domain = f"gui/{os.getuid()}"
+    try:
+        run = subprocess.run(
+            ["launchctl", "bootstrap", domain, str(plist_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return "failed", str(e)
+    if run.returncode == 0:
+        return "loaded", ""
+    detail = (run.stderr or run.stdout or "").strip() or f"launchctl exited {run.returncode}"
+    if run.returncode == 5 or "already" in detail.lower() or "input/output error" in detail.lower():
+        try:
+            check = subprocess.run(
+                ["launchctl", "print", launchd_gui_target(WATCHER_LABEL)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "failed", detail
+        if check.returncode == 0:
+            return "already_loaded", detail
+    return "failed", detail
+
+
+def launchd_bootout(label: str) -> tuple[str, str]:
+    """Unload a service from ``gui/<uid>`` with ``launchctl bootout``.
+
+    Returns ``(outcome, detail)`` where outcome is ``stopped``,
+    ``not_loaded`` (exit 3 "No such process", or 113 "Could not find
+    service") or ``failed``.
+    """
+    try:
+        run = subprocess.run(
+            ["launchctl", "bootout", launchd_gui_target(label)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        return "failed", str(e)
+    if run.returncode == 0:
+        return "stopped", ""
+    detail = (run.stderr or run.stdout or "").strip() or f"launchctl exited {run.returncode}"
+    lowered = detail.lower()
+    if run.returncode in (3, 113) or "no such process" in lowered or "could not find" in lowered:
+        return "not_loaded", detail
+    return "failed", detail
+
+
+def _print_watcher_state(plist_path: Path) -> None:
+    status = query_watcher_status(plist_path)
+    line = f"State: {status['state']}"
+    if status.get("pid") is not None:
+        line += f" (pid {status['pid']})"
+    if status.get("error"):
+        line += f" - {status['error']}"
+    console.print(f"[dim]{line}[/dim]")
+
+
 @daemon.command("status")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def daemon_status(json_output):
@@ -1596,7 +1660,8 @@ def daemon_logs(lines, follow, errors):
 def daemon_start():
     """Start the artifact watcher daemon.
 
-    Loads the launchd plist if not already running.
+    Bootstraps the launchd plist into the per-user GUI domain if not
+    already loaded.
     """
     if sys.platform != "darwin":
         error_console.print("[red]Daemon is only supported on macOS[/red]")
@@ -1609,26 +1674,22 @@ def daemon_start():
         console.print("[dim]Run: bloon hooks install --global[/dim]")
         return
 
-    result = subprocess.run(
-        ["launchctl", "load", str(plist_path)],
-        capture_output=True,
-        text=True,
-    )
-
-    if result.returncode == 0:
+    outcome, detail = launchd_bootstrap(plist_path)
+    if outcome == "loaded":
         console.print("[green]Artifact watcher started[/green]")
+    elif outcome == "already_loaded":
+        console.print("[yellow]Artifact watcher is already running[/yellow]")
     else:
-        if "already loaded" in result.stderr.lower():
-            console.print("[yellow]Artifact watcher is already running[/yellow]")
-        else:
-            error_console.print(f"[red]Failed to start: {result.stderr}[/red]")
+        error_console.print(f"[red]Failed to start: {detail}[/red]")
+        return
+    _print_watcher_state(plist_path)
 
 
 @daemon.command("stop")
 def daemon_stop():
     """Stop the artifact watcher daemon.
 
-    Unloads the launchd plist.
+    Boots the service out of the per-user GUI domain.
     """
     if sys.platform != "darwin":
         error_console.print("[red]Daemon is only supported on macOS[/red]")
@@ -1640,19 +1701,13 @@ def daemon_stop():
         error_console.print("[red]Artifact watcher not installed[/red]")
         return
 
-    result = subprocess.run(
-        ["launchctl", "unload", str(plist_path)],
-        capture_output=True,
-        text=True,
-    )
-
-    if result.returncode == 0:
+    outcome, detail = launchd_bootout(WATCHER_LABEL)
+    if outcome == "stopped":
         console.print("[green]Artifact watcher stopped[/green]")
+    elif outcome == "not_loaded":
+        console.print("[yellow]Artifact watcher was not running[/yellow]")
     else:
-        if "could not find" in result.stderr.lower():
-            console.print("[yellow]Artifact watcher was not running[/yellow]")
-        else:
-            error_console.print(f"[red]Failed to stop: {result.stderr}[/red]")
+        error_console.print(f"[red]Failed to stop: {detail}[/red]")
 
 
 # =============================================================================
