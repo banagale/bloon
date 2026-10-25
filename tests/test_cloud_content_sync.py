@@ -931,3 +931,191 @@ def test_older_payload_without_task_extras_keeps_local_values(tmp_path: Path) ->
     assert row["title"] == "Retitled elsewhere"
     assert row["state_reason"] == "blocked upstream"
     assert row["started_at"] == "2026-01-01T00:00:00"
+
+
+# ---------------------------------------------------------------------------
+# Catching up on a large remote backlog
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    """Fake monotonic clock: every pull request costs a fixed amount of time."""
+
+    def __init__(self, server: FakeValtServer, per_pull: float) -> None:
+        self.now = 0.0
+        real_pull = server.pull
+
+        def pull(*args: object, **kwargs: object) -> SimpleNamespace:
+            self.now += per_pull
+            return real_pull(*args, **kwargs)
+
+        server.pull = pull  # type: ignore[method-assign]
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _command() -> None:
+    """One ordinary command boundary: pull before, push after."""
+    cloud._run_automatic_sync("pull")
+    cloud._run_automatic_sync("push")
+
+
+def _edit_comment(db_path: Path, sync_id: str, body: str) -> None:
+    conn = get_connection(db_path)
+    cid = conn.execute("SELECT id FROM task_comments WHERE sync_id = ?", (sync_id,)).fetchone()[0]
+    update_comment(conn, cid, body)
+    conn.close()
+
+
+def _remote_comment(valt: FakeValtServer, sync_id: str) -> str:
+    return json.loads(valt.rows[("bloon", f"comment:{sync_id}")]["content"])["body"]
+
+
+def _remote_bodies(valt: FakeValtServer) -> set[str]:
+    return {json.loads(r["content"])["body"] for r in valt.live("comment")}
+
+
+def test_peer_behind_a_large_backlog_pushes_in_bounded_commands_without_stale_overwrite(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    conn = sqlite3.connect(a)
+    shared = conn.execute(
+        "SELECT sync_id FROM task_comments WHERE body = 'First comment, edited'"
+    ).fetchone()[0]
+    conn.close()
+
+    # b edits a shared comment first; a edits it later, behind a backfill-sized
+    # burst, so the newer remote version sits deep in b's unpulled tail.
+    _edit_comment(b, shared, "older edit on b")
+    time.sleep(0.01)
+    backlog = 15 * cloud_content.ROWS.auto_page_limit
+    conn = get_connection(a)
+    for n in range(backlog):
+        add_comment(conn, seeded["child"]["id"], f"backfill {n}", commit=False)
+    conn.commit()
+    conn.close()
+    _edit_comment(a, shared, "newer edit on a")
+    _cli(a, "push")
+    assert _remote_comment(valt, shared) == "newer edit on a"
+
+    conn = get_connection(b)
+    add_comment(conn, seeded["parent"]["id"], "written on b while behind")
+    conn.close()
+
+    monkeypatch.setattr(cloud_content, "_monotonic", _Clock(valt, per_pull=0.5))
+    monkeypatch.setenv("BLOON_DB_PATH", str(b))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+
+    _command()
+    conn = get_connection(b)
+    assert cloud_content.catching_up(conn)
+    assert "catching up on comments" in dict(cloud_content.status_rows(conn))["Content Sync"]
+    conn.close()
+    # Still behind on rows: b's edit must not have overwritten a's newer one,
+    # and its new comment waits rather than racing the tail.
+    assert _remote_comment(valt, shared) == "newer edit on a"
+    assert "written on b while behind" not in _remote_bodies(valt)
+
+    commands = 1
+    while "written on b while behind" not in _remote_bodies(valt):
+        _command()
+        commands += 1
+        assert commands <= 3, "catch-up should take a bounded number of commands"
+    # One automatic page per command would have needed 15 or more commands,
+    # each at most once a minute.
+    assert commands < backlog // cloud_content.ROWS.auto_page_limit
+
+    assert _remote_comment(valt, shared) == "newer edit on a"
+    conn = sqlite3.connect(b)
+    assert conn.execute(
+        "SELECT body FROM task_comments WHERE sync_id = ?", (shared,)
+    ).fetchone() == ("newer edit on a",)
+    assert conn.execute(
+        "SELECT 1 FROM cloud_conflicts WHERE resolution = 'server_wins' "
+        "AND local_snapshot LIKE '%older edit on b%'"
+    ).fetchone()
+    conn.close()
+    conn = get_connection(b)
+    assert not cloud_content.catching_up(conn)
+    conn.close()
+    assert _outbox(b) == []
+
+
+def test_rows_push_while_attachments_are_still_catching_up(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _machine(tmp_path, "a")
+    seeded = _populate(a)
+    _cli(a, "pull")
+    _cli(a, "push")
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+
+    conn = get_connection(a)
+    for n in range(60):
+        file_hash, _, _ = add_attachment_from_bytes(conn, f"note {n}".encode(), a)
+        link_attachment(conn, seeded["child"]["id"], file_hash, None, f"n{n}.txt", None)
+    conn.close()
+    _cli(a, "push")
+
+    conn = get_connection(b)
+    add_comment(conn, seeded["parent"]["id"], "row change on b")
+    local_hash, _, _ = add_attachment_from_bytes(conn, b"attached on b", b)
+    conn.close()
+
+    monkeypatch.setattr(cloud_content, "_monotonic", _Clock(valt, per_pull=0.5))
+    monkeypatch.setattr(cloud_content, "CATCHUP_SUGGEST_PULL_CHANGES", 5)
+    monkeypatch.setenv("BLOON_DB_PATH", str(b))
+    monkeypatch.setenv("BLOON_AUTO_SYNC", "1")
+
+    _command()
+    conn = get_connection(b)
+    assert [s.name for s in cloud_content.blocked_streams(conn)] == ["blobs"]
+    rows = dict(cloud_content.status_rows(conn))
+    assert "catching up on attachments" in rows["Content Sync"]
+    assert "1 wait for catch-up" in rows["Pending Content (unpushed)"]
+    _label, value, suggest = cloud_content.backlog_row(conn, valt.seq)
+    assert suggest and "bloon cloud pull" in value
+    conn.close()
+    # The rows stream reached its end, so the comment went out; the blob waits.
+    assert "row change on b" in _remote_bodies(valt)
+    assert ("bloon", f"attachment:{local_hash}") not in valt.rows
+    assert _outbox(b) == [("attachment", local_hash)]
+
+    status = CliRunner(env={"BLOON_DB_PATH": str(b), "BLOON_AUTO_SYNC": "0"}).invoke(
+        main, ["cloud", "status"], catch_exceptions=False
+    )
+    assert "catching up" in status.output
+    assert "bloon cloud pull" in status.output
+
+    for _ in range(3):
+        _command()
+        if not _outbox(b):
+            break
+    assert _outbox(b) == []
+    assert ("bloon", f"attachment:{local_hash}") in valt.rows
+    _cli(a, "pull")
+    assert _fingerprint(a)["task_attachments"] == _fingerprint(b)["task_attachments"]
+
+
+def test_single_flag_block_from_an_older_client_still_holds_every_stream(
+    tmp_path: Path,
+) -> None:
+    db = _machine(tmp_path, "a")
+    conn = get_connection(db)
+    cloud._ensure_cloud_tables(conn)
+    create_project(conn, "project", "pd")
+    task = create_task_with_next_id(conn, "Task", "project")
+    add_comment(conn, task["id"], "pending")
+    cloud._set_cloud_state(conn, "content_bootstrapped", "true")
+    cloud._set_cloud_state(conn, "content_push_blocked", "true")
+    assert len(cloud_content.blocked_streams(conn)) == len(cloud_content.STREAMS)
+    assert not cloud_content.has_pending_auto_push(conn)
+    conn.close()

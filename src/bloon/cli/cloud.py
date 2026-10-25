@@ -1066,6 +1066,11 @@ def _run_automatic_sync(phase: str) -> None:
                     last_pull is not None
                     and (_auto_now() - last_pull).total_seconds() < _AUTO_PULL_INTERVAL_SECONDS
                 ):
+                    # Task rows are fresh enough, but a content catch-up keeps
+                    # going on every command so held-back pushes are released
+                    # in a bounded number of commands, not one page a minute.
+                    if cloud_content.catching_up(conn):
+                        _automatic_content_phase(conn, "content_pull")
                     return
                 # Until this pull reaches a terminal page, pushing could
                 # overwrite a newer version that is still in the remote tail.
@@ -1398,9 +1403,12 @@ def _manual_content_push(conn: sqlite3.Connection, dry_run: bool) -> None:
     if dry_run:
         console.print(f"[dim]Would push {pending} content change(s)[/dim]")
         return
-    if _get_cloud_state(conn, "content_push_blocked") == "true":
+    if not cloud_content.has_pending_auto_push(conn):
+        # Everything queued belongs to a stream still catching up (or waits
+        # on a deferred remote version); pushing it could erase newer remote
+        # versions that have not been read yet.
         error_console.print(
-            "[yellow]Content push is blocked until 'bloon cloud pull' completes.[/yellow]"
+            f"[yellow]{pending} content change(s) wait until 'bloon cloud pull' completes.[/yellow]"
         )
         raise SystemExit(1)
     try:
@@ -1427,6 +1435,11 @@ def _manual_content_push(conn: sqlite3.Connection, dry_run: bool) -> None:
         console.print(
             f"[yellow]{stats['unpushable']} content row(s) could not be pushed from this "
             "machine (for example an external attachment file is missing).[/yellow]"
+        )
+    if stats["waiting_for_pull"]:
+        console.print(
+            f"[yellow]{stats['waiting_for_pull']} content change(s) wait until "
+            "'bloon cloud pull' completes.[/yellow]"
         )
 
 
@@ -2616,7 +2629,9 @@ def status():
             "Display-ID Collisions",
             f"[yellow]{len(id_collisions)} (run 'bloon cloud reconcile')[/yellow]",
         )
-    for label, value in cloud_content.status_rows(conn):
+    for label, value in cloud_content.status_rows(
+        conn, lambda value: _format_relative_datetime(value, status_now)
+    ):
         table.add_row(label, value)
 
     console.print(table)
@@ -2635,6 +2650,12 @@ def status():
         remote_table.add_row("Bloon Entries", str(bloon_entries))
         remote_table.add_row("Total Entries", str(remote_status.total_entries))
         remote_table.add_row("Highest Seq", str(remote_status.highest_change_seq))
+        backlog_label, backlog_value, suggest_pull = cloud_content.backlog_row(
+            conn, remote_status.highest_change_seq
+        )
+        remote_table.add_row(
+            backlog_label, f"[yellow]{backlog_value}[/yellow]" if suggest_pull else backlog_value
+        )
 
         if remote_status.devices:
             devices = ", ".join(d.name for d in remote_status.devices)

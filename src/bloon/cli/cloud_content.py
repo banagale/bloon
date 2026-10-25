@@ -91,6 +91,22 @@ STREAMS = (
     Stream("blobs", "content_cursor_blobs", BLOB_KINDS, 16, 2),
     Stream("rows", "content_cursor_rows", ROW_KINDS, 250, 100),
 )
+BLOBS, ROWS = STREAMS
+STREAM_LABELS = {"blobs": "attachments", "rows": "comments, refs, links and aliases"}
+
+# Automatic catch-up. A command keeps pulling pages until this much wall-clock
+# time has passed, so a peer behind a large backfill catches up in tens of
+# commands rather than thousands. Every stream still gets at least one page.
+# Rows go first: they are cheap and unblock most local changes.
+AUTO_PULL_BUDGET_SECONDS = 2.0
+AUTO_STREAM_ORDER = (ROWS, BLOBS)
+# Automatic pages start at auto_page_limit and grow toward page_limit while the
+# entries are small, aiming at about this many content bytes per page.
+AUTO_PAGE_TARGET_BYTES = 1_500_000
+# 'bloon cloud status' suggests an explicit pull past this many remote changes.
+CATCHUP_SUGGEST_PULL_CHANGES = 1000
+LEGACY_BLOCK_KEY = "content_push_blocked"
+CATCHUP_SINCE_KEY = "content_catchup_since"
 
 # Raw bytes per entry. Hex doubles it: 768 KiB plus a small JSON envelope stays
 # under Valt's 1,048,576-character content limit.
@@ -122,8 +138,9 @@ INVALID = "invalid"
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
-# Seam for tests: pacing sleeps go through this.
+# Seams for tests: pacing sleeps and the catch-up clock go through these.
 _sleep: Callable[[float], None] = time.sleep
+_monotonic: Callable[[], float] = time.monotonic
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +178,43 @@ def _set_state(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 def is_bootstrapped(conn: sqlite3.Connection) -> bool:
     return _get_state(conn, "content_bootstrapped") == "true"
+
+
+# Push safety. Valt keeps one row per source_id and a push replaces it
+# unconditionally, so pushing a key whose newer remote version is still in the
+# unpulled tail would erase that version with no record anywhere. The block is
+# per stream: the two streams carry disjoint kinds, so a key can only be
+# superseded by entries on its own stream, and a caught-up rows stream lets
+# comments, refs, links and aliases push while attachments are still behind.
+
+
+def _block_key(stream: Stream) -> str:
+    return f"content_push_blocked_{stream.name}"
+
+
+def blocked_streams(conn: sqlite3.Connection) -> list[Stream]:
+    """Streams whose local changes must wait for a pull to reach the end."""
+    # A database last written by a single-flag client may be mid catch-up.
+    legacy = _get_state(conn, LEGACY_BLOCK_KEY) == "true"
+    return [s for s in STREAMS if legacy or _get_state(conn, _block_key(s)) == "true"]
+
+
+def catching_up(conn: sqlite3.Connection) -> bool:
+    return is_bootstrapped(conn) and bool(blocked_streams(conn))
+
+
+def _block_all(conn: sqlite3.Connection) -> None:
+    for stream in STREAMS:
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_state (key, value) VALUES (?, 'true')",
+            (_block_key(stream),),
+        )
+    conn.execute("DELETE FROM cloud_state WHERE key = ?", (LEGACY_BLOCK_KEY,))
+    conn.commit()
+
+
+def _unblock(conn: sqlite3.Connection, stream: Stream) -> None:
+    _set_state(conn, _block_key(stream), "false")
 
 
 def record_task_tombstones(conn: sqlite3.Connection, task_uuids: Iterable[str]) -> None:
@@ -924,6 +978,15 @@ def _pull_page(client: Any, cursor: int, kinds: Iterable[str], limit: int) -> An
     return client.sync.pull(cursor=cursor, limit=limit, producers=[PRODUCER], kinds=list(kinds))
 
 
+def _next_limit(stream: Stream, entries: list[Any], current: int) -> int:
+    """Grow an automatic page toward page_limit while entries are small."""
+    if not entries:
+        return current
+    size = sum(len(getattr(e, "content", None) or "") for e in entries)
+    average = max(1, size // len(entries))
+    return max(stream.auto_page_limit, min(stream.page_limit, AUTO_PAGE_TARGET_BYTES // average))
+
+
 def pull_stream(
     conn: sqlite3.Connection,
     client: Any,
@@ -934,14 +997,20 @@ def pull_stream(
     pacer: _Pacer | None = None,
     max_pages: int | None = None,
     limit: int | None = None,
+    deadline: float | None = None,
+    adaptive: bool = False,
 ) -> bool:
-    """Pull a stream page by page. Returns True when the stream is exhausted."""
+    """Pull a stream page by page. Returns True when the stream is exhausted.
+
+    With a deadline it stops after the first page that ends past it, so a
+    command spends at most the budget plus one page per stream.
+    """
     pages = 0
     page_limit = limit or stream.page_limit
     while True:
         cursor = int(_get_state(conn, stream.cursor_key) or "0")
 
-        def fetch(cursor: int = cursor) -> Any:
+        def fetch(cursor: int = cursor, page_limit: int = page_limit) -> Any:
             return _pull_page(client, cursor, stream.kinds, page_limit)
 
         page = pacer.call(fetch) if pacer else fetch()
@@ -955,6 +1024,10 @@ def pull_stream(
             return True
         if max_pages is not None and pages >= max_pages:
             return False
+        if deadline is not None and _monotonic() >= deadline:
+            return False
+        if adaptive:
+            page_limit = _next_limit(stream, list(page.entries), page_limit)
 
 
 def scan_task_tombstones(conn: sqlite3.Connection, client: Any, pacer: _Pacer) -> int:
@@ -1002,39 +1075,57 @@ def manual_pull(
         _set_state(conn, "content_backfilled_at", datetime.now().isoformat())
     if not is_bootstrapped(conn) and task_start_cursor > 0:
         stats["task_tombstones_scanned"] = scan_task_tombstones(conn, client, pacer)
-    _set_state(conn, "content_push_blocked", "true")
+    _block_all(conn)
     for stream in STREAMS:
         pull_stream(conn, client, stream, db_path, stats, pacer=pacer)
+        _unblock(conn, stream)
     retry_pending(conn, db_path, stats)
     _set_state(conn, "content_bootstrapped", "true")
-    _set_state(conn, "content_push_blocked", "false")
+    conn.execute("DELETE FROM cloud_state WHERE key = ?", (CATCHUP_SINCE_KEY,))
+    conn.commit()
     return stats
 
 
 def automatic_pull(
-    conn: sqlite3.Connection, client_factory: Callable[[], Any], db_path: Path
+    conn: sqlite3.Connection,
+    client_factory: Callable[[], Any],
+    db_path: Path,
+    *,
+    budget: float = AUTO_PULL_BUDGET_SECONDS,
 ) -> bool:
-    """One page per stream at a command boundary. True when caught up."""
+    """Catch up within a time budget at a command boundary. True when caught up.
+
+    Each stream's push block is lifted as soon as that stream reaches its end,
+    so a machine far behind on attachments still pushes its row changes.
+    """
     if not is_bootstrapped(conn):
         return True
-    _set_state(conn, "content_push_blocked", "true")
+    _block_all(conn)
     stats: dict[str, int] = {}
     complete = True
+    deadline = _monotonic() + budget
     client = client_factory()
     with client:
-        for stream in STREAMS:
-            complete &= pull_stream(
+        for stream in AUTO_STREAM_ORDER:
+            done = pull_stream(
                 conn,
                 client,
                 stream,
                 db_path,
                 stats,
-                max_pages=1,
                 limit=stream.auto_page_limit,
+                deadline=deadline,
+                adaptive=True,
             )
+            if done:
+                _unblock(conn, stream)
+            complete &= done
     retry_pending(conn, db_path, stats)
     if complete:
-        _set_state(conn, "content_push_blocked", "false")
+        conn.execute("DELETE FROM cloud_state WHERE key = ?", (CATCHUP_SINCE_KEY,))
+        conn.commit()
+    elif _get_state(conn, CATCHUP_SINCE_KEY) is None:
+        _set_state(conn, CATCHUP_SINCE_KEY, datetime.now().isoformat())
     return complete
 
 
@@ -1047,12 +1138,39 @@ def outbox_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0]
 
 
+def _pushable_rows(conn: sqlite3.Connection, limit: int | None = None) -> list[sqlite3.Row]:
+    """Outbox rows that cannot overwrite a remote version not yet applied here.
+
+    A row waits while its stream is catching up, and also while a pulled
+    entry for the same key is deferred in cloud_pending_content: that remote
+    version has been read but not yet weighed against the local change.
+    """
+    blocked = [k for s in blocked_streams(conn) for k in s.kinds]
+    where = f"WHERE kind NOT IN ({','.join('?' for _ in blocked)})" if blocked else ""
+    deferred = {
+        r[0]
+        for r in conn.execute(
+            "SELECT source_id FROM cloud_pending_content WHERE kind != ?", (CHUNK,)
+        )
+    }
+    query = f"SELECT seq, kind, key FROM sync_outbox {where} ORDER BY seq"
+    out: list[sqlite3.Row] = []
+    for row in conn.execute(query, blocked):
+        if deferred and source_id_for(row[1], row[2]) in deferred:
+            continue
+        out.append(row)
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+def waiting_for_pull(conn: sqlite3.Connection) -> int:
+    """Outbox rows held back until a pull catches up."""
+    return outbox_count(conn) - len(_pushable_rows(conn))
+
+
 def has_pending_auto_push(conn: sqlite3.Connection) -> bool:
-    return (
-        is_bootstrapped(conn)
-        and _get_state(conn, "content_push_blocked") != "true"
-        and conn.execute("SELECT 1 FROM sync_outbox LIMIT 1").fetchone() is not None
-    )
+    return is_bootstrapped(conn) and bool(_pushable_rows(conn, limit=1))
 
 
 def large_blobs_waiting(conn: sqlite3.Connection) -> int:
@@ -1078,7 +1196,7 @@ def push_outbox(
     The client is opened only when there is something to send, so an outbox
     holding nothing pushable makes no network request.
     """
-    rows = conn.execute("SELECT seq, kind, key FROM sync_outbox ORDER BY seq").fetchall()
+    rows = _pushable_rows(conn)
     stats = {
         "entries": 0,
         "created": 0,
@@ -1087,6 +1205,7 @@ def push_outbox(
         "deleted": 0,
         "unpushable": 0,
         "deferred_large": 0,
+        "waiting_for_pull": outbox_count(conn) - len(rows),
     }
     if not rows:
         return stats
@@ -1221,7 +1340,9 @@ def enqueue_backfill(conn: sqlite3.Connection, kinds: Iterable[str] | None = Non
 # ---------------------------------------------------------------------------
 
 
-def status_rows(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+def status_rows(
+    conn: sqlite3.Connection, format_time: Callable[[str], str] | None = None
+) -> list[tuple[str, str]]:
     pending = conn.execute(
         "SELECT kind, COUNT(*) FROM cloud_pending_content GROUP BY kind ORDER BY kind"
     ).fetchall()
@@ -1237,13 +1358,22 @@ def status_rows(conn: sqlite3.Connection) -> list[tuple[str, str]]:
 
     if is_bootstrapped(conn):
         state = "enabled"
-        if _get_state(conn, "content_push_blocked") == "true":
-            state += ", push blocked until pull completes"
+        behind = blocked_streams(conn)
+        if behind:
+            names = " and ".join(STREAM_LABELS[s.name] for s in behind)
+            state += f", catching up on {names}"
+            since = _get_state(conn, CATCHUP_SINCE_KEY)
+            if since:
+                state += f" (since {format_time(since) if format_time else since})"
+            state += "; their local changes push once it finishes"
     else:
         state = "awaiting 'bloon cloud pull', then 'bloon cloud backfill'"
     cursors = ", ".join(f"{s.name} {_get_state(conn, s.cursor_key) or '0'}" for s in STREAMS)
     large = large_blobs_waiting(conn)
     unpushed = summary(outbox)
+    waiting = waiting_for_pull(conn) if is_bootstrapped(conn) else 0
+    if waiting:
+        unpushed += f"; {waiting} wait for catch-up"
     if large:
         unpushed += f"; {large} large attachment(s) wait for 'bloon cloud push'"
     return [
@@ -1253,3 +1383,24 @@ def status_rows(conn: sqlite3.Connection) -> list[tuple[str, str]]:
         ("Deferred Content (pulled)", summary(pending)),
         ("Last Backfill", _get_state(conn, "content_backfilled_at") or "never"),
     ]
+
+
+def backlog_row(conn: sqlite3.Connection, highest_change_seq: int) -> tuple[str, str, bool]:
+    """(label, value, suggest_pull) for the remote status table.
+
+    Valt's change sequence counts every kind and producer, so the gap from a
+    stream's cursor is an upper bound on what that stream still has to pull.
+    """
+    if not is_bootstrapped(conn):
+        return ("Content Backlog", "content sync not enabled", False)
+    behind = blocked_streams(conn)
+    if not behind:
+        return ("Content Backlog", "caught up", False)
+    gaps = [
+        (s, max(0, highest_change_seq - int(_get_state(conn, s.cursor_key) or "0"))) for s in behind
+    ]
+    text = ", ".join(f"{STREAM_LABELS[s.name]} up to {gap:,} change(s) behind" for s, gap in gaps)
+    large = max(gap for _, gap in gaps) > CATCHUP_SUGGEST_PULL_CHANGES
+    if large:
+        text += "; run 'bloon cloud pull' to finish now"
+    return ("Content Backlog", text, large)
