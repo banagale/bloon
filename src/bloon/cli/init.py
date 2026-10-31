@@ -6,6 +6,7 @@ from pathlib import Path
 import click
 
 from bloon.cli.common import (
+    PROJECT_PREFIX,
     console,
     ensure_project_exists,
     focused_task_id,
@@ -26,7 +27,13 @@ from bloon.config import (
     register_project_in_config,
     suggest_project_prefix,
 )
-from bloon.db import add_ref, create_task_with_next_id, list_projects
+from bloon.db import (
+    add_ref,
+    create_task_with_next_id,
+    get_project,
+    infer_project_prefix,
+    list_projects,
+)
 from bloon.external_pm import (
     find_stale_shadows,
     get_external_pm_config,
@@ -115,7 +122,7 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: boo
             click.echo(json.dumps({"ok": False, "error": str(e)}))
         else:
             console.print(f"[red]Error:[/red] {e}")
-        return 1
+        raise click.exceptions.Exit(1) from e
 
 
 def _init_impl(
@@ -166,7 +173,7 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
 
     # Suggest prefix
     existing_prefixes = _get_existing_prefixes()
-    suggested_prefix = suggest_project_prefix(settings["repo"], existing_prefixes)
+    suggested_prefix = _suggest_registration_prefix(settings["repo"], existing_prefixes)
 
     # Check AGENTS.md status (needed for both dry-run and creation flows)
     agents_md_status = _check_agents_md_status(cwd)
@@ -237,15 +244,18 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
                 settings["worktrees"][0]["landing_branch"] = settings["canonical_branch"]
 
             while True:
-                suggested_prefix = suggest_project_prefix(settings["repo"], existing_prefixes)
-                prefix_input = click.prompt("  Task prefix", default=suggested_prefix)
-                prefix_input = prefix_input.lower()
+                suggested_prefix = _suggest_registration_prefix(settings["repo"], existing_prefixes)
+                prefix_input = click.prompt(
+                    "  Task prefix", default=suggested_prefix, type=PROJECT_PREFIX
+                )
                 if prefix_input not in existing_prefixes:
                     suggested_prefix = prefix_input
                     break
                 console.print(f"  [red]Prefix '{prefix_input}' already in use. Try another.[/red]")
 
             console.print()
+
+    suggested_prefix = PROJECT_PREFIX.convert(suggested_prefix, None, None)
 
     # Create comprehensive config file
     config_path = create_comprehensive_project_config(cwd, settings)
@@ -304,6 +314,20 @@ def _display_settings_summary(settings: dict, prefix: str) -> None:
     console.print(f"  remote:           {settings['remote']}")
     if settings.get("worktrees"):
         console.print(f"  path:             {settings['worktrees'][0]['path']}")
+
+
+def _suggest_registration_prefix(project: str, existing_prefixes: list[str]) -> str:
+    """Keep imported or registered identity ahead of a name-based suggestion."""
+    conn = get_db()
+    try:
+        existing = get_project(conn, project)
+        if existing:
+            return existing["prefix"]
+        return infer_project_prefix(conn, project) or suggest_project_prefix(
+            project, existing_prefixes
+        )
+    finally:
+        conn.close()
 
 
 def _get_existing_prefixes() -> list[str]:

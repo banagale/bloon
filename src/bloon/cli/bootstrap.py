@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from bloon.cli.common import (
+    PROJECT_PREFIX,
     console,
     ensure_project_exists,
     error_console,
@@ -449,7 +450,7 @@ def _create_tasks_bulk(
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("--yes", is_flag=True, help="Skip confirmation prompt")
 @click.option("-p", "--project", help="Target project (default: auto-detect)")
-@click.option("--prefix", help="Task prefix for new projects")
+@click.option("--prefix", type=PROJECT_PREFIX, help="Task prefix for new projects")
 def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     """Seed project task list from existing docs or candidate file.
 
@@ -466,11 +467,18 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     """
     import os
 
-    if not scan and not input_file:
+    from_stdin = not scan and not input_file
+    if from_stdin:
         # Check stdin
         if sys.stdin.isatty():
             error_console.print("[red]Must specify --scan or --file, or pipe JSON via stdin[/red]")
             sys.exit(1)
+
+        if not yes and not dry_run and not json_output:
+            raise click.UsageError(
+                "Use --yes to create tasks from stdin, or --dry-run to preview; "
+                "stdin is reserved for task data."
+            )
 
     # Resolve project
     if not project:
@@ -480,9 +488,6 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
             sys.exit(1)
 
     conn = get_db()
-
-    # Ensure project exists
-    ensure_project_exists(conn, project, prefix)
 
     # Gather candidates
     candidates = []
@@ -503,7 +508,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
             error_console.print(f"[red]Error reading file: {e}[/red]")
             sys.exit(1)
 
-    if not scan and not input_file:
+    if from_stdin:
         # Read from stdin
         try:
             stdin_data = sys.stdin.read()
@@ -561,6 +566,9 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
         if not click.confirm(f"\nCreate {len(unique)} task(s) in '{project}'?"):
             console.print("[dim]Cancelled.[/dim]")
             return
+
+    # Register only when creating, never while previewing or parsing input.
+    ensure_project_exists(conn, project, prefix, allow_prompt=not from_stdin)
 
     # Create tasks
     session_id = os.environ.get("CLAUDE_SESSION_ID")

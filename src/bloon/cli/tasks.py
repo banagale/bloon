@@ -16,6 +16,7 @@ from rich.tree import Tree
 
 from bloon.cli.common import (
     PRIORITY,
+    PROJECT_PREFIX,
     TASK_ID,
     clear_focus_for_cwd,
     console,
@@ -281,7 +282,7 @@ def get_task_status_icon(task: dict, conn) -> str:
 @click.argument("title_extra", required=False, default=None)
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
 @click.option("--title", "title_opt", default=None, help="Task title (alternative to positional)")
-@click.option("--prefix", help="Project prefix (only used if project is new)")
+@click.option("--prefix", type=PROJECT_PREFIX, help="Project prefix (only used if project is new)")
 @click.option("--due", help="Due date (YYYY-MM-DD, +7d, tomorrow)")
 @click.option("--defer", help="Defer until date")
 @click.option("--priority", type=PRIORITY, help="Priority (0-3, p1, high, urgent)")
@@ -497,7 +498,7 @@ def add(
 
 @main.command("bulk-add")
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
-@click.option("--prefix", help="Project prefix (only used if project is new)")
+@click.option("--prefix", type=PROJECT_PREFIX, help="Project prefix (only used if project is new)")
 @click.option("--json", "json_output", is_flag=True, help="Output created task IDs as JSON")
 def bulk_add(project, prefix, json_output):
     """Add multiple tasks from stdin (JSON array).
@@ -527,9 +528,6 @@ def bulk_add(project, prefix, json_output):
             )
             sys.exit(1)
 
-    # Ensure project is registered (prompts for prefix if new)
-    ensure_project_exists(conn, project, prefix)
-
     # Read from stdin
     stdin_data = sys.stdin.read().strip()
     if not stdin_data:
@@ -549,6 +547,9 @@ def bulk_add(project, prefix, json_output):
     if not isinstance(tasks_data, list):
         console.print("[red]Error: Input must be a JSON/YAML array of task objects[/red]")
         sys.exit(1)
+
+    # Never let registration consume task data, even on a terminal.
+    ensure_project_exists(conn, project, prefix, allow_prompt=False)
 
     created_ids = []
     failed = []
@@ -4416,7 +4417,7 @@ def context(task_id, json_output, markdown_output):
 @click.option(
     "-p", "--project", help="Project name (for --create, auto-detected from team if not provided)"
 )
-@click.option("--prefix", help="Project prefix (only used if project is new)")
+@click.option("--prefix", type=PROJECT_PREFIX, help="Project prefix (only used if project is new)")
 @click.option("-t", "--title", help="Override title (default: fetched from Linear)")
 @click.option("--description", "--desc", help="Task description (for --create)")
 @click.option(

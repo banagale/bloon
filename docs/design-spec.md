@@ -393,14 +393,17 @@ No project configuration found.
 Project setup:
   Repository name: [auto-detected from git remote or directory name]
   Description: [prompt]
-  Task prefix: [suggest first 2 chars, validate uniqueness]
+  Task prefix: [reuse registered/imported prefix, otherwise suggest from name]
 
 Create project-config.yaml? [Y/n]
 ```
 
 **Actions:**
 1. Detect git remote URL or use directory name as default repo name
-2. Prompt for repo name, description, prefix (unless `--yes`)
+2. Prompt for repo name, description, prefix (unless `--yes`). Recover a missing
+   registration from existing numeric task IDs before suggesting a prefix from
+   the name. Validate prefixes as a letter followed by letters or digits; see
+   [local registration after sync](cloud-sync.md#setup-and-initial-reconciliation).
 3. Create `project-config.yaml` in cwd
 4. Register project in `~/.config/bloon/config.yaml` with path
 5. Offer to create first task (unless `--yes` which skips)

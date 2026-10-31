@@ -24,6 +24,7 @@ from bloon.db import (
     get_connection,
     get_focus,
     get_project,
+    infer_project_prefix,
     init_db,
     list_projects,
     prefix_exists,
@@ -31,6 +32,7 @@ from bloon.db import (
 )
 from bloon.identity import CLAIM_FIELDS, format_claim, machine_name
 from bloon.identity import detect_session_info as detect_session_info
+from bloon.ids import normalize_prefix
 
 _SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
@@ -177,6 +179,21 @@ class TaskIdType(click.ParamType):
 
 
 TASK_ID = TaskIdType()
+
+
+class ProjectPrefixType(click.ParamType):
+    """Validate prefixes at CLI boundaries, including interactive prompts."""
+
+    name = "prefix"
+
+    def convert(self, value: str, param: click.Parameter | None, ctx: click.Context | None) -> str:
+        try:
+            return normalize_prefix(value)
+        except ValueError as exc:
+            self.fail(str(exc), param, ctx)
+
+
+PROJECT_PREFIX = ProjectPrefixType()
 
 
 # =============================================================================
@@ -636,14 +653,41 @@ def get_git_context() -> dict | None:
 # =============================================================================
 
 
-def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
-    """Ensure a project exists, prompting for prefix if needed."""
+def resolve_project_prefix(
+    conn: sqlite3.Connection,
+    project_name: str,
+    prefix: str | None = None,
+    *,
+    allow_prompt: bool = True,
+) -> str:
+    """Resolve registration without writes; stdin consumers must forbid prompts."""
+    if prefix is not None:
+        prefix = PROJECT_PREFIX.convert(prefix, None, None)
     existing = get_project(conn, project_name)
     if existing:
-        return  # Already exists
+        return PROJECT_PREFIX.convert(existing["prefix"], None, None)
+
+    if prefix is None:
+        try:
+            prefix = infer_project_prefix(conn, project_name)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+
+    if prefix is not None:
+        return prefix
+
+    if not allow_prompt:
+        raise click.UsageError(
+            f"Project '{project_name}' needs a prefix. Specify --prefix; "
+            "stdin is reserved for task data."
+        )
 
     # Generate default prefix (first 2 chars)
     default_prefix = project_name[:2].lower()
+    try:
+        default_prefix = normalize_prefix(default_prefix)
+    except ValueError:
+        default_prefix = "pr"
 
     # Check if default is available, find alternative if not
     if prefix_exists(conn, default_prefix):
@@ -653,14 +697,24 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
                 default_prefix = alt
                 break
 
-    # Use provided prefix or prompt
-    if prefix:
-        use_prefix = prefix.lower()
-    else:
-        use_prefix = click.prompt(
-            f"New project '{project_name}'. Choose prefix", default=default_prefix
-        )
-        use_prefix = use_prefix.lower()
+    return click.prompt(
+        f"New project '{project_name}'. Choose prefix",
+        default=default_prefix,
+        type=PROJECT_PREFIX,
+    )
+
+
+def ensure_project_exists(
+    conn: sqlite3.Connection,
+    project_name: str,
+    prefix: str | None = None,
+    *,
+    allow_prompt: bool = True,
+) -> None:
+    """Register locally, recovering synced IDs before considering a prompt."""
+    use_prefix = resolve_project_prefix(conn, project_name, prefix, allow_prompt=allow_prompt)
+    if get_project(conn, project_name):
+        return
 
     # Validate prefix not in use
     if prefix_exists(conn, use_prefix):
@@ -672,6 +726,7 @@ def ensure_project_exists(conn, project_name: str, prefix: str = None) -> None:
         console.print(
             f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]"
         )
+        console.print("Specify --prefix with an unused value.")
         sys.exit(1)
 
     # Create project
@@ -1164,6 +1219,7 @@ __all__ = [
     "PriorityType",
     "TaskIdType",
     "PRIORITY",
+    "PROJECT_PREFIX",
     "TASK_ID",
     # Database
     "get_db",
@@ -1183,6 +1239,7 @@ __all__ = [
     "get_git_context",
     # Project utilities
     "ensure_project_exists",
+    "resolve_project_prefix",
     # Session utilities
     "detect_session_info",
     "focus_root",

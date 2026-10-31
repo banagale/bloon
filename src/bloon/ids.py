@@ -17,6 +17,24 @@ _LEGACY_HASH_RE = re.compile(r"^bl-[0-9a-f]{4}$")
 _FRIENDLY_RE = re.compile(r"^[a-z][a-z0-9]*-[0-9]+$")
 
 
+def normalize_prefix(prefix: str) -> str:
+    """Validate a project prefix before it can be stored or used to mint IDs."""
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", prefix):
+        raise ValueError(
+            "Invalid project prefix: use --prefix with an ASCII letter followed "
+            "by letters or digits (no whitespace or punctuation)."
+        )
+    return prefix.lower()
+
+
+def parse_friendly_id(task_id: str) -> tuple[str, int] | None:
+    """Split a numeric task ID; malformed and hash-style IDs have no sequence."""
+    if not _FRIENDLY_RE.fullmatch(task_id):
+        return None
+    prefix, sequence = task_id.rsplit("-", 1)
+    return prefix, int(sequence)
+
+
 def is_valid_id(id: str, prefixes: set[str] | None = None) -> bool:
     """Return True if ``id`` has the shape of a bloon task ID.
 

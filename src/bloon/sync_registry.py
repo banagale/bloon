@@ -80,8 +80,9 @@ MACHINE_LOCAL_TABLES: dict[str, str] = {
     "schema_version": "per-database migration state",
     "sqlite_sequence": "SQLite internal autoincrement bookkeeping",
     "projects": (
-        "local registration with machine-specific checkout paths; prefixes are "
-        "re-registered per machine (docs/cloud-sync.md)"
+        "local checkout paths and allocation counters; missing registrations "
+        "recover prefix and sequence from synced numeric task IDs when creating "
+        "tasks or registering a project (docs/cloud-sync.md)"
     ),
     "task_events": "deprecated; superseded by task_activity and no longer written",
     "task_activity": (

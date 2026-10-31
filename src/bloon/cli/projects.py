@@ -7,7 +7,7 @@ from pathlib import Path
 import click
 from rich.table import Table
 
-from bloon.cli.common import console, get_db
+from bloon.cli.common import PROJECT_PREFIX, console, get_db, resolve_project_prefix
 from bloon.cli.main import main
 from bloon.config import find_project_config, get_project_settings, load_project_config
 from bloon.db import (
@@ -62,7 +62,9 @@ def project():
 
 @project.command("add")
 @click.argument("name")
-@click.option("--prefix", help="Project prefix for task IDs (default: first 2 chars)")
+@click.option(
+    "--prefix", type=PROJECT_PREFIX, help="Project prefix for task IDs (default: first 2 chars)"
+)
 @click.option("--force", is_flag=True, help="Register even if project-config.yaml points elsewhere")
 def project_add(name, prefix, force):
     """Register a new project with a prefix for task IDs.
@@ -134,23 +136,7 @@ def project_add(name, prefix, force):
         )
         return
 
-    # Generate default prefix (first 2 chars)
-    default_prefix = name[:2].lower()
-
-    # If prefix not provided, prompt for it
-    if not prefix:
-        # Check if default is available
-        if prefix_exists(conn, default_prefix):
-            # Find an available alternative
-            for i in range(1, 100):
-                alt = f"{default_prefix[0]}{i}"
-                if not prefix_exists(conn, alt):
-                    default_prefix = alt
-                    break
-
-        prefix = click.prompt("Project prefix", default=default_prefix)
-
-    prefix = prefix.lower()
+    prefix = resolve_project_prefix(conn, name, prefix)
 
     # Validate prefix not in use
     if prefix_exists(conn, prefix):
@@ -395,8 +381,9 @@ def project_migrate(dry_run):
                             default_prefix = alt
                             break
 
-                prefix = click.prompt(f"Prefix for '{proj_name}'", default=default_prefix)
-                prefix = prefix.lower()
+                prefix = click.prompt(
+                    f"Prefix for '{proj_name}'", default=default_prefix, type=PROJECT_PREFIX
+                )
 
                 if prefix_exists(conn, prefix):
                     console.print(
@@ -530,7 +517,11 @@ def project_delete(name, force, yes):
 @project.command("rename")
 @click.argument("old_name")
 @click.argument("new_name")
-@click.option("--prefix", help="New prefix for task IDs (default: first 2 chars of new name)")
+@click.option(
+    "--prefix",
+    type=PROJECT_PREFIX,
+    help="New prefix for task IDs (default: first 2 chars of new name)",
+)
 @click.option("--force", is_flag=True, help="Skip confirmation prompt")
 @click.option("--json", "json_output", is_flag=True, help="Output results as JSON")
 def project_rename(old_name, new_name, prefix, force, json_output):
@@ -559,10 +550,10 @@ def project_rename(old_name, new_name, prefix, force, json_output):
     old_prefix = old_project["prefix"]
 
     # Determine new prefix
-    if not prefix:
+    if prefix is None:
         prefix = new_name[:2].lower()
 
-    prefix = prefix.lower()
+    prefix = PROJECT_PREFIX.convert(prefix, None, None)
 
     # Validate prefix is at least 2 chars
     if len(prefix) < 2:

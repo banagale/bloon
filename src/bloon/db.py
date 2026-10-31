@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol, cast
 
 from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
+from bloon.ids import normalize_prefix, parse_friendly_id
 
 # Schema version - increment when schema changes
 SCHEMA_VERSION = 23
@@ -2489,14 +2490,45 @@ def create_project(
     name: str,
     prefix: str,
 ) -> dict:
-    """Create a new project with a unique prefix."""
+    """Register a local project, continuing past any imported numeric IDs."""
+    prefix = normalize_prefix(prefix)
     now = datetime.now().isoformat()
     conn.execute(
-        "INSERT INTO projects (name, prefix, next_seq, created_at) VALUES (?, ?, 1, ?)",
-        (name, prefix, now),
+        "INSERT INTO projects (name, prefix, next_seq, created_at) VALUES (?, ?, ?, ?)",
+        (name, prefix, _max_task_sequence(conn, prefix) + 1, now),
     )
     conn.commit()
     return get_project(conn, name)
+
+
+def infer_project_prefix(conn: sqlite3.Connection, name: str) -> str | None:
+    """Recover a missing local registration from unambiguous numeric task IDs.
+
+    Include completed and archived tasks. Never guess from the project name
+    when tasks exist: mixed prefixes or only nonnumeric IDs need --prefix.
+    """
+    rows = conn.execute("SELECT id FROM tasks WHERE project = ?", (name,)).fetchall()
+    if not rows:
+        return None
+    prefixes = {parsed[0] for row in rows if (parsed := parse_friendly_id(row["id"]))}
+    if len(prefixes) != 1:
+        raise ValueError(
+            f"Cannot infer a unique prefix for project '{name}' from existing task IDs. "
+            "Specify --prefix explicitly."
+        )
+    return prefixes.pop()
+
+
+def _max_task_sequence(conn: sqlite3.Connection, prefix: str) -> int:
+    """Find the highest wholly numeric suffix, excluding legacy hash IDs."""
+    offset = len(prefix) + 2
+    row = conn.execute(
+        "SELECT MAX(CAST(SUBSTR(id, ?) AS INTEGER)) FROM tasks "
+        "WHERE id LIKE ? AND SUBSTR(id, ?) != '' "
+        "AND SUBSTR(id, ?) NOT GLOB '*[^0-9]*'",
+        (offset, f"{prefix}-%", offset, offset),
+    ).fetchone()
+    return row[0] or 0
 
 
 def get_project(conn: sqlite3.Connection, name: str) -> dict | None:
@@ -2552,16 +2584,10 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     if not project:
         raise ValueError(f"Project {project_name} not registered")
 
-    prefix = project["prefix"]
+    prefix = normalize_prefix(project["prefix"])
     seq = project["next_seq"]
 
-    # Find the actual max sequence number in use (GLOB excludes hash-style ids).
-    cursor = conn.execute(
-        "SELECT MAX(CAST(SUBSTR(id, ?) AS INTEGER)) FROM tasks "
-        "WHERE id LIKE ? AND SUBSTR(id, ?) GLOB '[0-9]*'",
-        (len(prefix) + 2, f"{prefix}-%", len(prefix) + 2),
-    )
-    max_existing = cursor.fetchone()[0] or 0
+    max_existing = _max_task_sequence(conn, prefix)
 
     # Use whichever is higher: the counter or max_existing + 1
     if max_existing >= seq:
@@ -2720,6 +2746,8 @@ def rename_project(
         ValueError: If old project not found, new name/prefix already exists,
                    or there would be ID collisions
     """
+    new_prefix = normalize_prefix(new_prefix)
+
     # Get old project
     old_project = get_project(conn, old_name)
     if not old_project:

@@ -48,8 +48,19 @@ so historical imports do not become a bulk upload. Local edits made during the
 pull remain pending. A pull never advances this boundary for an existing
 nonempty database, where doing so could hide unsent work.
 
-Projects are local configuration and are not included in task sync. Export their
-names and prefixes from a healthy peer with automatic sync disabled:
+Projects are local configuration and are not included in task sync. Their rows
+contain machine-specific checkout paths and local allocation counters; syncing
+those rows would copy unusable paths and overwrite another machine's counter.
+Task rows carry both the project name and friendly ID. Task creation,
+`bloon project add`, and `bloon init` recover a missing local registration
+from those IDs: one distinct numeric-ID prefix is adopted, and `next_seq` starts
+above the highest existing numeric suffix for that prefix. Completed and
+archived tasks count too. Nonnumeric IDs do not supply a sequence; mixed
+numeric prefixes or no usable IDs require an explicit `--prefix`.
+
+Empty projects have no task IDs to recover from. To register them, or to
+resolve ambiguous imported IDs, export registrations from a healthy peer
+with automatic sync disabled:
 
 ```bash
 BLOON_AUTO_SYNC=0 bloon project list --json > /tmp/projects.json
@@ -57,9 +68,22 @@ BLOON_AUTO_SYNC=0 bloon project list --json > /tmp/projects.json
 
 Transfer that file to the new machine, then register each project with its exact
 name and prefix using `BLOON_AUTO_SYNC=0 bloon project add NAME --prefix PREFIX`.
-Do not infer prefixes from names. The task allocator checks imported numeric
-IDs before allocating the next ID. Set checkout paths separately on the new
-machine with `bloon project set-path`; paths on another peer may not exist here.
+Do not infer prefixes from names. Prefixes must start with an ASCII letter and
+contain only letters and digits; uppercase input is stored lowercase. Set
+checkout paths separately on the new machine with `bloon project set-path`.
+
+Commands that consume task data from stdin never prompt for a prefix on that
+stream. For a new project without recoverable IDs, supply `--prefix`:
+
+```bash
+bloon bulk-add -p product --prefix pd < tasks.json
+bloon bootstrap -p product --prefix pd --yes < candidates.json
+```
+
+Without a recoverable or explicit prefix, creation fails before writing any
+project or task rows. Malformed input is also rejected before registration.
+`bootstrap` requires `--yes` for stdin-driven creation; `--dry-run` or `--json`
+without `--yes` previews candidates without registration or confirmation.
 
 Finish the local integration and verify it:
 
