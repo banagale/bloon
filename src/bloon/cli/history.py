@@ -82,10 +82,12 @@ def split_tags(value: str | None) -> list[str]:
 def parse_tag_values(values: Iterable[str]) -> list[str]:
     """Flatten repeated and comma-separated tag options into one ordered list."""
     tags: list[str] = []
+    seen: set[str] = set()
     for value in values:
         for part in (value or "").split(","):
             tag = part.strip()
-            if tag and tag not in tags:
+            if tag and tag.lower() not in seen:
+                seen.add(tag.lower())
                 tags.append(tag)
     return tags
 

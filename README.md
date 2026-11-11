@@ -213,7 +213,7 @@ bloon ready                         # Unblocked tasks ready to work
 bloon ready -p PROJECT              # Filter by project
 bloon ready --tags urgent           # Filter by tags
 bloon list                          # All open tasks
-bloon list --status done            # Completed tasks
+bloon list --status done            # Completed tasks (open, in_progress, done, archived, closed)
 bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --include-parents      # Also show parents (hidden by default when their children are listed)
 bloon tree bl-1 --all              # Whole hierarchy including done children
@@ -254,7 +254,7 @@ bloon unlink A blocks B             # Remove link
 
 ```bash
 bloon ref TASK --add "url:https://...|Description"  # Add with description
-bloon ref TASK --add linear:PROJ-123               # Add without description
+bloon ref TASK --add linear:PROJ-123               # Add without description (types: linear, github, gh, url, pr, branch, commit, file, doc, markdown, md)
 bloon ref TASK --add github:org/repo#42             # GitHub issue
 bloon ref TASK --rm url:https://old-link.com        # Remove reference
 bloon ref TASK                                      # List references
@@ -325,7 +325,7 @@ bloon unblock TASK_ID --from "..."  # Remove external blocker
 
 ```bash
 bloon project list                  # List projects
-bloon project add NAME --prefix XX  # Register project
+bloon project add NAME --prefix XX  # Register project (name: letters, digits, . _ -)
 bloon project migrate               # Migrate task IDs after prefix change
 bloon project set-path NAME PATH    # Set filesystem path (cwd detection needs project-config.yaml: run bloon init there)
 bloon project detect-path NAME      # Auto-detect project path

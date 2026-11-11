@@ -466,7 +466,7 @@ def add(
         due=due,
         defer=defer,
         owner=owner,
-        tags=tags,
+        tags=join_tags(parse_tag_values([tags])) if tags else None,
         parent_id=parent,
         description=description,
         done_when=done_when,
@@ -513,9 +513,11 @@ def _prepare_bulk_row(task_data, priority_type) -> dict:
     if isinstance(tags, (list, tuple)):
         if not all(isinstance(t, str) for t in tags):
             raise ValueError("tags must be strings")
-        tags = ",".join(t.strip() for t in tags if t.strip())
+        tags = join_tags(parse_tag_values(tags))
     elif tags is not None and not isinstance(tags, str):
         raise ValueError("tags must be a list of strings or a comma-separated string")
+    elif isinstance(tags, str):
+        tags = join_tags(parse_tag_values([tags]))
 
     priority = task_data.get("priority")
     if priority is not None:
@@ -709,7 +711,12 @@ def bulk_add(project, prefix, json_output):
 @click.argument("project_arg", required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
-@click.option("--status", help="Filter by status")
+@click.option(
+    "--status",
+    type=click.Choice(["open", "in_progress", "done", "archived", "closed"], case_sensitive=False),
+    callback=lambda ctx, param, value: value.lower() if value else value,
+    help="Filter by status (open, in_progress, done, archived, closed)",
+)
 @click.option("--owner", help="Filter by owner")
 @click.option("--priority", type=PRIORITY, help="Filter by priority (0-3, p1, high)")
 @click.option(
@@ -2536,6 +2543,9 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         bloon ref bl-1 https://example.com        (auto-detects as url)
         bloon ref bl-1 --add "linear:PROJ-123"   (explicit form)
     """
+    if add_ref_str and rm_ref_str:
+        raise click.UsageError("--add and --rm cannot be used together; run them separately.")
+
     conn = get_db()
 
     task = get_task(conn, task_id)

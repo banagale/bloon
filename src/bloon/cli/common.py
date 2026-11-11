@@ -297,6 +297,34 @@ def format_duration(seconds: int) -> str:
 # =============================================================================
 
 
+PROJECT_NAME_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+
+# Reference types accepted by `ref`, `add --ref` and `--add`.
+KNOWN_REF_TYPES = (
+    "linear",
+    "github",
+    "gh",
+    "url",
+    "pr",
+    "branch",
+    "commit",
+    "file",
+    "doc",
+    "markdown",
+    "md",
+)
+
+
+def validate_project_name(name: str) -> str:
+    """Reject empty or oddly-shaped project names with the allowed pattern."""
+    if not re.fullmatch(PROJECT_NAME_PATTERN, name or ""):
+        raise click.UsageError(
+            f"Invalid project name {name!r}: use 1-64 letters, digits, '.', '_' or '-', "
+            f"starting with a letter or digit (pattern {PROJECT_NAME_PATTERN})."
+        )
+    return name
+
+
 def parse_ref(ref_str: str) -> tuple[str, str]:
     """Parse ref string into (type, value). Auto-detects type when no prefix given.
 
@@ -313,6 +341,14 @@ def parse_ref(ref_str: str) -> tuple[str, str]:
     # URLs contain colons, so check for http prefix before splitting on colon
     if ":" in ref_str and not ref_str.startswith("http"):
         ref_type, ref_value = ref_str.split(":", 1)
+        ref_type = ref_type.strip().lower()
+        ref_value = ref_value.strip()
+        if ref_type not in KNOWN_REF_TYPES:
+            raise click.BadParameter(
+                f"Unknown reference type {ref_type!r}. Known types: {', '.join(KNOWN_REF_TYPES)}"
+            )
+        if not ref_value:
+            raise click.BadParameter(f"Reference {ref_type}: needs a value")
         return ref_type, ref_value
 
     # Auto-detection for common patterns
@@ -709,6 +745,8 @@ def resolve_project_prefix(
     existing = get_project(conn, project_name)
     if existing:
         return PROJECT_PREFIX.convert(existing["prefix"], None, None)
+
+    validate_project_name(project_name)
 
     if prefix is None:
         try:
