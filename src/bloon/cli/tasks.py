@@ -2500,7 +2500,7 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         ref_type, ref_value = parse_ref(reference)
         add_ref(conn, task_id, ref_type, ref_value, description=description)
         desc_display = f" ({description})" if description else ""
-        console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+        console.print(f"Added \\[{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
 
     elif add_ref_str:
         # Parse: split on FIRST pipe only (description can contain pipes)
@@ -2511,12 +2511,12 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         ref_type, ref_value = parse_ref(ref_part)
         add_ref(conn, task_id, ref_type, ref_value, description=desc)
         desc_display = f" ({desc})" if desc else ""
-        console.print(f"Added [{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+        console.print(f"Added \\[{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
 
     elif rm_ref_str:
         ref_type, ref_value = parse_ref(rm_ref_str)
         if remove_ref(conn, task_id, ref_type, ref_value):
-            console.print(f"Removed [{ref_type}] {ref_value} from [green]{task_id}[/green]")
+            console.print(f"Removed \\[{ref_type}] {ref_value} from [green]{task_id}[/green]")
         else:
             console.print("[yellow]Reference not found[/yellow]")
 
@@ -2531,7 +2531,7 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
             desc_str = f" ({r['description']})" if r.get("description") else ""
-            console.print(f"  [{r['ref_type']}] {r['ref_value']}{label}{desc_str}")
+            console.print(f"  \\[{r['ref_type']}] {r['ref_value']}{label}{desc_str}")
 
 
 @main.command()
@@ -4556,6 +4556,7 @@ def context(task_id, json_output, markdown_output):
                     "type": r["ref_type"],
                     "value": r["ref_value"],
                     "label": r["label"],
+                    "description": r.get("description"),
                 }
                 for r in refs
             ],
@@ -4723,9 +4724,6 @@ def shadow(
             console.print(f"[dim]        team: {team_prefix}[/dim]")
             sys.exit(1)
 
-    # Ensure project is registered (prompts for prefix if new)
-    ensure_project_exists(conn, project, prefix)
-
     # Fetch title from Linear if not provided
     if not title:
         try:
@@ -4758,6 +4756,9 @@ def shadow(
         except json.JSONDecodeError:
             console.print(f"[red]Error: Could not parse Linear response for {linear_id}[/red]")
             sys.exit(1)
+
+    # Register the project only now, so a failed create leaves no side effects
+    ensure_project_exists(conn, project, prefix)
 
     # Get defaults
     priority = get_default_priority()
@@ -4856,7 +4857,10 @@ def sync(project, status_opt, create, json_output):
                 err = {"error": "no_project", "message": "No project specified and none detected"}
                 click.echo(json.dumps(err))
             else:
-                console.print("[red]Error: No project specified and none detected from cwd[/red]")
+                console.print(
+                    "[red]Error: No project specified and none detected from cwd. "
+                    "Use -p/--project.[/red]"
+                )
             sys.exit(1)
 
     # Get project settings and external PM config

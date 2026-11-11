@@ -543,7 +543,11 @@ Bloon can serve as a private notes layer for external issue trackers like Linear
 
 ```bash
 # Create a shadow ticket linked to a Linear issue
-bloon shadow PROJ-9008 -p product
+# (the title is fetched with the linearis CLI; without it, pass --title)
+bloon shadow PROJ-9008 --create -p product --title "Rate limit batch endpoint"
+
+# Look up the existing shadow later (without --create this only searches)
+bloon shadow PROJ-9008
 
 # Add private notes that stay local
 bloon comment pd-1 "Research: consider reference-capture approach"

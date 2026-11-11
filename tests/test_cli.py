@@ -6094,3 +6094,46 @@ def test_alias_cli_show_formerly():
         assert result.exit_code == 0
         assert "Formerly" in result.output
         assert "sr-1" in result.output
+
+
+def test_cli_shadow_failed_create_leaves_project_unregistered():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path), "PATH": ""}
+        result = runner.invoke(
+            main, ["shadow", "PROJ-9999", "--create", "-p", "example", "--prefix", "ex"]
+        )
+        assert result.exit_code == 1
+        listing = runner.invoke(main, ["project", "list"])
+        assert "example" not in listing.output
+
+
+def test_cli_ref_output_shows_type_and_search_matches_refs():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        result = runner.invoke(main, ["add", "Task", "-p", "example", "--prefix", "ex"])
+        task_id = _extract_task_id(result.output)
+        added = runner.invoke(main, ["ref", task_id, "--add", "github:example/repo#42"])
+        assert "[github] example/repo#42" in added.output
+        runner.invoke(main, ["ref", task_id, "https://example.test/spec", "Design spec"])
+        listed = runner.invoke(main, ["ref", task_id])
+        assert "[github] example/repo#42" in listed.output
+        assert "[url] https://example.test/spec (Design spec)" in listed.output
+        for query in ("example/repo#42", "github:example/repo#42", "example.test/spec"):
+            found = runner.invoke(main, ["search", "-p", "example", query, "--json"])
+            assert task_id in found.output, query
+        ctx = json.loads(runner.invoke(main, ["context", task_id, "--json"]).output)
+        top = {r["value"]: r["description"] for r in ctx["refs"]}
+        assert top["https://example.test/spec"] == "Design spec"
+
+
+def test_cli_sync_no_project_hints_at_p_flag():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        with runner.isolated_filesystem(temp_dir=tmpdir):
+            result = runner.invoke(main, ["sync"])
+        assert result.exit_code == 1
+        assert "-p" in result.output
