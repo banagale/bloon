@@ -391,6 +391,9 @@ def add(
             hint='Use: bloon add "TITLE" or bloon add --title "TITLE"',
         )
 
+    if not title or not title.strip():
+        raise click.UsageError("Title cannot be empty or whitespace-only.")
+
     # Auto-detect project from cwd if not provided
     if not project:
         project = get_project_from_cwd()
@@ -2559,8 +2562,10 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
     conn = get_db()
 
     # Resolve @path for the positional message argument
-    if message:
-        message = resolve_file_reference(message)
+    if message is not None:
+        message = resolve_file_reference(message) if message else message
+        if not message.strip():
+            raise click.UsageError("Comment text cannot be empty or whitespace-only.")
 
     task = get_task(conn, task_id)
     if not task:
@@ -2677,6 +2682,9 @@ def checkpoint(task_id, message, json_output):
     Example:
         bloon checkpoint bl-123 "Completed API implementation, starting tests"
     """
+    if not message.strip():
+        raise click.UsageError("Checkpoint text cannot be empty or whitespace-only.")
+
     conn = get_db()
 
     task = get_task(conn, task_id)
