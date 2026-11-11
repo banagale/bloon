@@ -52,7 +52,7 @@ If in a bloon-managed project (check for `project-config.yaml` or `bloon focus` 
 
 ```bash
 # Use REPO_ROOT from Step 1 (already computed)
-# Tier 1: bloon CLI is installed (for global P0 alerts, TM backup, continuation docs)
+# Tier 1: bloon CLI is installed (for global P0 alerts and continuation docs)
 BLOON_AVAILABLE=false
 if command -v bloon &>/dev/null; then
     BLOON_AVAILABLE=true
@@ -69,7 +69,7 @@ fi
 
 **If BLOON_AVAILABLE is true but BLOON_PROJECT is false** (bloon installed but no project-config.yaml):
 
-1. Still run `start-gather.sh` WITHOUT `--bloon` flag (gets TM backup and continuation docs)
+1. Still run `start-gather.sh` WITHOUT `--bloon` flag (gets continuation docs)
 2. **Offer inline registration:** Run `bloon init --dry-run --json` and present the detected settings to the user:
 
    ```bash
@@ -133,12 +133,11 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 - `worktree_context` (object|null): Worktree name, path, branches, siblings
 - `worktree_status` (string|null): Multi-line sync status table
 - `p0_alerts` (array): P0 priority tasks across all projects
-- `tm_backup` (string|null): Time Machine backup status line
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
 
 **Error handling:** If `start-gather.sh` fails entirely, fall back to running individual commands. If individual fields within the JSON are null or empty arrays, treat that signal as absent and fall through to the next branch. The script handles per-call failures internally, returning null/empty for failed calls while still providing results from successful ones.
 
-**IMPORTANT: Do NOT re-run commands that `start-gather.sh` already handles.** The script gathers all of the following in parallel: queue, focus, suggestions, recent done/created tasks, worktree context/status, P0 alerts, Time Machine backup status, and continuation docs. Always use the corresponding field from the JSON you already read instead of running a separate bash command. Specifically, do NOT run `check_tm_backup.sh` separately or use `jq` to extract individual fields. Only fall back to individual commands if `start-gather.sh` itself fails entirely (returns empty/invalid JSON).
+**IMPORTANT: Do NOT re-run commands that `start-gather.sh` already handles.** The script gathers all of the following in parallel: queue, focus, suggestions, recent done/created tasks, worktree context/status, P0 alerts, and continuation docs. Always use the corresponding field from the JSON you already read instead of running a separate bash command. Specifically, do NOT use `jq` to extract individual fields. Only fall back to individual commands if `start-gather.sh` itself fails entirely (returns empty/invalid JSON).
 
 #### 1.5b: Decision Tree (queue > focus > suggest)
 
@@ -324,9 +323,8 @@ ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -3
 
 ### Step 5: Present Summary
 
-Include P0 alerts and Time Machine status from the JSON in the summary:
+Include P0 alerts from the JSON in the summary:
 - **P0 alerts:** If `p0_alerts` is a non-empty array, display only P0 tasks for the **current project**. Cross-project P0s are noise when you're focused on one repo. If no P0s exist for the current project, skip this section entirely.
-- **Time Machine backup:** If `tm_backup` is non-empty, include the backup status. If the last backup is more than 24 hours old, highlight it as a warning.
 
 For worktree-managed projects:
 
@@ -365,7 +363,6 @@ Worktree {name} has unpushed commits. Run your worktree sync command to share ch
 ### Continuation Available
 {If continuation doc found: path and when saved}
 
-{tm_backup status if available}
 
 ---
 
@@ -376,9 +373,9 @@ Ready to proceed. Use `/handoff {path}` to resume previous context, or describe 
 
 For standard git projects (no `.worktrees.json`):
 
-**If `start-gather.sh` was run** (BLOON_AVAILABLE was true in Step 1.5a), use `/tmp/start-data.json` for TM backup and continuation docs. Do NOT re-run those commands individually.
+**If `start-gather.sh` was run** (BLOON_AVAILABLE was true in Step 1.5a), use `/tmp/start-data.json` for continuation docs. Do NOT re-run those commands individually.
 
-**If `start-gather.sh` was NOT run** (bloon not installed), fall back to individual commands for TM backup and continuation docs only.
+**If `start-gather.sh` was NOT run** (bloon not installed), fall back to individual commands for continuation docs only.
 
 1. **Get git status** (always needed, not gathered by start-gather.sh):
    ```bash
@@ -386,7 +383,7 @@ For standard git projects (no `.worktrees.json`):
    git log --oneline -5
    ```
 
-2. **Read `/tmp/start-data.json`** (if it exists from Step 1.5a) for `tm_backup` and `continuation_docs`. If it doesn't exist, fall back to individual commands.
+2. **Read `/tmp/start-data.json`** (if it exists from Step 1.5a) for `continuation_docs`. If it doesn't exist, fall back to individual commands.
 
 3. **Present summary:**
    ```markdown
@@ -403,7 +400,6 @@ For standard git projects (no `.worktrees.json`):
    ### Continuation Available
    {If continuation_docs non-empty: path and when saved}
 
-   {tm_backup status if available}
 
    ---
 

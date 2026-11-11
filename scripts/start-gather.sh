@@ -105,7 +105,6 @@ echo '[]'   > "$TMPDIR_GATHER/recent_created.json"
 echo 'null' > "$TMPDIR_GATHER/worktree_context.json"
 echo 'null' > "$TMPDIR_GATHER/worktree_status.txt"
 echo '[]'   > "$TMPDIR_GATHER/p0_alerts.json"
-echo 'null' > "$TMPDIR_GATHER/tm_backup.txt"
 echo 'null' > "$TMPDIR_GATHER/continuation_docs.txt"
 
 # --- Helper: validate JSON or return fallback ---
@@ -213,18 +212,7 @@ if [ "$IS_BLOON" = true ]; then
     ) &
 fi
 
-# 10. Time Machine backup check (always, no dependencies)
-(
-    tm_script="$HOME/code/projects/agent-setup/utils/check_tm_backup.sh"
-    if [ -x "$tm_script" ]; then
-        result=$("$tm_script" 2>/dev/null) || result=""
-        if [ -n "$result" ]; then
-            echo "$result" > "$TMPDIR_GATHER/tm_backup.txt"
-        fi
-    fi
-) &
-
-# 11. Continuation docs (always, uses REPO_ROOT to derive project name)
+# 10. Continuation docs (always, uses REPO_ROOT to derive project name)
 (
     project_name="$(basename "$REPO_ROOT")"
     # Strip worktree suffixes (-wb1, -wb2, etc.) to get canonical project name
@@ -295,7 +283,6 @@ read_as_json_string() {
 
 FOCUS_TASK_ID=$(cat "$TMPDIR_GATHER/focus_task_id.txt")
 WORKTREE_STATUS=$(read_as_json_string "$TMPDIR_GATHER/worktree_status.txt")
-TM_BACKUP=$(read_as_json_string "$TMPDIR_GATHER/tm_backup.txt")
 CONTINUATION_DOCS=$(read_as_json_string "$TMPDIR_GATHER/continuation_docs.txt")
 
 jq -n \
@@ -308,7 +295,6 @@ jq -n \
     --slurpfile worktree_context "$TMPDIR_GATHER/worktree_context.json" \
     --argjson worktree_status "$WORKTREE_STATUS" \
     --slurpfile p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
-    --argjson tm_backup "$TM_BACKUP" \
     --argjson continuation_docs "$CONTINUATION_DOCS" \
     '{
         queue: $queue[0],
@@ -322,6 +308,5 @@ jq -n \
         worktree_context: $worktree_context[0],
         worktree_status: $worktree_status,
         p0_alerts: $p0_alerts[0],
-        tm_backup: $tm_backup,
         continuation_docs: $continuation_docs
     }'
