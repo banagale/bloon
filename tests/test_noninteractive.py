@@ -11,7 +11,7 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
-from bloon.db import create_project, create_task_with_next_id, get_connection, init_db
+from bloon.db import create_project, create_task_with_next_id, get_connection, get_task, init_db
 
 
 @pytest.fixture
@@ -155,3 +155,15 @@ def test_other_confirmations_name_their_flag(env) -> None:
     result = runner.invoke(main, ["project", "delete", "alpha"])
     assert result.exit_code != 0
     assert "--yes" in result.output
+
+
+def test_delete_without_tty_names_force(env) -> None:
+    runner, conn, _ = env
+    create_project(conn, "alpha", "al")
+    task_id = _task(conn, "alpha", "Item")
+    result = runner.invoke(main, ["delete", task_id])
+    assert result.exit_code != 0
+    assert "--force" in result.output
+    assert get_task(conn, task_id) is not None
+    assert runner.invoke(main, ["delete", task_id, "--yes"]).exit_code == 0
+    assert get_task(conn, task_id) is None

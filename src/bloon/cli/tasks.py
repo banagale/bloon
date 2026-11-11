@@ -2304,7 +2304,14 @@ def archive(task_id):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.option("--force", is_flag=True, help="Skip confirmation (never implies --recursive)")
+@click.option(
+    "--force",
+    "--yes",
+    "-y",
+    "force",
+    is_flag=True,
+    help="Skip confirmation (never implies --recursive)",
+)
 @click.option(
     "--recursive",
     "-r",
@@ -2348,7 +2355,7 @@ def delete(task_id, force, recursive, dry_run):
                 f"Delete task {task_id}: {task['title']} and {len(descendants)} "
                 f"descendant(s)?{listing}\nProceed"
             )
-        if not click.confirm(prompt):
+        if not confirm_or_fail(prompt, "--force"):
             return
 
     delete_task(conn, task_id)
