@@ -716,7 +716,11 @@ def bulk_add(project, prefix, json_output):
 )
 @click.option("--recursive", is_flag=True, help="Include all descendants (requires --parent)")
 @click.option("--all", "show_all", is_flag=True, help="Include done/archived")
-@click.option("--include-parents", is_flag=True, help="Show parent tasks")
+@click.option(
+    "--include-parents",
+    is_flag=True,
+    help="Show parent tasks (hidden by default whenever a listed task is their child)",
+)
 @click.option("--session", help="Filter by session ID")
 @click.option("--source", help="Filter by session source (claude, codex, gemini, etc.)")
 @click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
@@ -783,6 +787,10 @@ def list_cmd(
     """List tasks.
 
     By default, auto-detects project from cwd. Use --global to show all projects.
+
+    A task that has children in the result is hidden so each piece of work
+    appears once; pass --include-parents to show organizer tasks too, or use
+    `bloon tree` to see a whole hierarchy.
 
     \b
     Use --has-attachments to show only tasks with attached files.
@@ -2157,8 +2165,20 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                 last_focus_change=datetime.now().isoformat(),
             )
 
+        # When this was the last open child, the parent is ready to close.
+        ready_parent = None
+        parent_id = task.get("parent_id")
+        if parent_id and not dry_run:
+            parent = get_task(conn, parent_id)
+            if parent and parent["status"] not in ("done", "archived", "closed"):
+                siblings = get_subtasks(conn, parent_id)
+                if all(c["status"] in ("done", "archived", "closed") for c in siblings):
+                    ready_parent = parent_id
+
         if json_output:
             output = task_to_dict(updated)
+            if ready_parent:
+                output["parent_ready_to_close"] = ready_parent
             if git_context:
                 output["git_context"] = git_context
             if focus_change:
@@ -2208,6 +2228,12 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                 root_id = current["id"] if current else task["parent_id"]
 
                 display_tree_from(conn, root_id, highlight=task_id)
+
+            if ready_parent:
+                console.print(
+                    f"\n[green]All subtasks of {ready_parent} are done.[/green] "
+                    f"Close it with: [bold]bloon done {ready_parent}[/bold]"
+                )
 
         succeeded.append(task_id)
 
@@ -3306,7 +3332,7 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 @click.option(
     "--refresh",
     is_flag=True,
-    help="Regenerate: delete pending subtasks, preserve completed",
+    help="Match done_when items to existing subtasks, create only new ones, delete stale pending",
 )
 @click.option(
     "--define",
@@ -3321,22 +3347,23 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 def decompose(task_id, execute, refresh, define_criteria, json_output):
     """Decompose a task's done_when into subtasks.
 
-    Parses done_when criteria into individual items, assesses clarity,
-    and optionally creates subtasks.
+      Parses done_when criteria into individual items, assesses clarity,
+      and optionally creates subtasks.
 
-    \b
-    Default: preview mode (shows what would be created)
-    --execute: actually create subtasks
-    --refresh: delete pending subtasks, regenerate from done_when
-    --define: set done_when criteria first, then decompose
+      \b
+      Default: preview mode (shows what would be created)
+      --execute: actually create subtasks
+      --refresh: match done_when items to existing subtasks, create only new
+    items, delete pending subtasks that match no item (preview shows both)
+      --define: set done_when criteria first, then decompose
 
-    \b
-    Examples:
-        bloon decompose bl-123              # Preview
-        bloon decompose bl-123 --execute    # Create subtasks
-        bloon decompose bl-123 --refresh    # Regenerate pending
-        bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
-        bloon decompose bl-123 --json       # Machine-readable
+      \b
+      Examples:
+          bloon decompose bl-123              # Preview
+          bloon decompose bl-123 --execute    # Create subtasks
+          bloon decompose bl-123 --refresh    # Regenerate pending
+          bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
+          bloon decompose bl-123 --json       # Machine-readable
     """
     conn = get_db()
 
@@ -3414,21 +3441,27 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             console.print(f"[red]{msg}[/red]")
         sys.exit(1)
 
-    # Handle --refresh: validate flags
-    if refresh and pending:
-        if not execute:
-            if json_output:
-                click.echo(
-                    json.dumps(
-                        {
-                            "error": "--refresh requires --execute",
-                            "hint": "bloon decompose {task_id} --refresh --execute",
-                        }
-                    )
-                )
-            else:
-                console.print("[red]--refresh requires --execute to take effect[/red]")
-            sys.exit(1)
+    # Under --refresh, match each criterion to an existing subtask (completed
+    # or pending) by normalized title. Matched criteria are not recreated.
+    # Pending subtasks that match no criterion (and are not a configured
+    # closing subtask) are the ones --refresh deletes.
+    def _norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    existing_by_title: dict[str, dict] = {}
+    for sub in completed + pending:
+        existing_by_title.setdefault(_norm(sub["title"]), sub)
+    closing_prefixes = {c["title"].split(":")[0] + ":" for c in get_closing_subtasks()}
+    to_delete: list[dict] = []
+    if refresh:
+        item_keys = {_norm(i["title"]) for i in items}
+        to_delete = [
+            sub
+            for sub in pending
+            if _norm(sub["title"]) not in item_keys
+            and not any(sub["title"].startswith(cp) for cp in closing_prefixes)
+        ]
+    delete_ids = {sub["id"] for sub in to_delete}
 
     # Build output
     output = {
@@ -3437,8 +3470,10 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         "item_count": len(items),
         "items": [],
         "existing_completed": len(completed),
-        "existing_pending": len(pending) if not refresh else 0,
+        "existing_pending": len(pending),
     }
+    if refresh:
+        output["will_delete"] = [sub["id"] for sub in to_delete]
 
     clarity_icons = {"clear": "✓", "vague": "?", "mixed": "~"}
 
@@ -3449,6 +3484,10 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             "description": item.get("description"),
             "clarity": item["clarity"],
         }
+        if refresh:
+            match = existing_by_title.get(_norm(item["title"]))
+            entry["existing"] = match["id"] if match else None
+            entry["new"] = match is None
         output["items"].append(entry)
 
     if execute:
@@ -3460,11 +3499,13 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         # Note: DB helpers commit individually (each calls conn.commit()).
         # True atomicity would require refactoring all helpers to defer commits.
         # The duplicate guard above prevents the most common footgun.
-        if refresh and pending:
-            for s in pending:
-                delete_task(conn, s["id"])
+        for sub in to_delete:
+            delete_task(conn, sub["id"])
 
-        for item in items:
+        created_by_index: dict[int, str] = {}
+        for idx, item in enumerate(items):
+            if refresh and _norm(item["title"]) in existing_by_title:
+                continue
             created = create_task_with_next_id(
                 conn,
                 title=item["title"],
@@ -3475,6 +3516,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 created_in_session=session_id,
             )
             created_ids.append(created["id"])
+            created_by_index[idx] = created["id"]
 
         # Auto-create closing subtasks. Source of truth is
         # `task.decompose.closing_subtasks` in project-config.yaml; if
@@ -3482,7 +3524,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         # (review + documentation) for backcompat. Empty list = opt-out.
         closing_subtasks = get_closing_subtasks()
         # Only check completed subtasks for dedup (pending were deleted during refresh)
-        surviving = completed if refresh else (completed + pending)
+        surviving = [sub for sub in completed + pending if sub["id"] not in delete_ids]
         existing_titles = {s["title"] for s in surviving} | {item["title"] for item in items}
         for closing in closing_subtasks:
             title = closing["title"]
@@ -3519,8 +3561,10 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
 
     if completed:
         console.print(f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]")
-    if refresh and pending:
-        console.print(f"[dim]  {len(pending)} pending subtask(s) removed[/dim]")
+    if refresh and to_delete:
+        verb = "removed" if execute else "will be removed"
+        ids = ", ".join(sub["id"] for sub in to_delete)
+        console.print(f"[dim]  {len(to_delete)} pending subtask(s) {verb}: {ids}[/dim]")
 
     console.print()
     for i, item in enumerate(items):
@@ -3532,8 +3576,13 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         }.get(item["clarity"], "white")
 
         prefix = ""
-        if execute:
-            prefix = f"[green]{output['created'][i]}[/green] "
+        entry = output["items"][i]
+        if refresh and not entry["new"]:
+            prefix = f"[dim]({entry['existing']} exists, kept)[/dim] "
+        elif execute:
+            prefix = f"[green]{created_by_index[i]}[/green] "
+        elif refresh:
+            prefix = "[green](new)[/green] "
 
         console.print(f"  [{clarity_color}]{icon}[/{clarity_color}] {prefix}{item['title']}")
         if item.get("description"):
@@ -3541,7 +3590,8 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 console.print(f"      [dim]{desc_line}[/dim]")
 
     if not execute:
-        console.print(f"\n[dim]Run with --execute to create {len(items)} subtask(s)[/dim]")
+        n_new = sum(1 for e in output["items"] if e.get("new", True))
+        console.print(f"\n[dim]Run with --execute to create {n_new} subtask(s)[/dim]")
 
     console.print()
 
@@ -4024,7 +4074,12 @@ def display_tree_from(
 @click.argument("task_id_arg", type=TASK_ID, required=False, default=None)
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
-@click.option("--all", "show_all", is_flag=True, help="Include done/archived tasks")
+@click.option(
+    "--all",
+    "show_all",
+    is_flag=True,
+    help="Include done/archived tasks (done children are hidden without it)",
+)
 @click.option("--from", "from_task", type=TASK_ID, help="Show subtree from this task")
 @click.option("--no-refs", is_flag=True, help="Hide external references")
 @click.option("--depth", type=int, help="Limit tree depth")
@@ -4052,6 +4107,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
       bloon tree --global           # Show all projects
       bloon tree -p myproject       # Filter to specific project
       bloon tree --from bl-75       # Show subtree (flag form)
+      bloon tree bl-75 --all        # Include done children
       bloon tree --depth 1          # Show only top-level tasks
       bloon tree --no-refs          # Hide external references
       bloon tree --json             # JSON output for scripting

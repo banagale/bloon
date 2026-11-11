@@ -5478,7 +5478,7 @@ def test_decompose_execute():
 
 
 def test_decompose_refresh():
-    """Test --refresh deletes pending subtasks and regenerates."""
+    """Test --refresh reuses matching subtasks instead of duplicating them."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -5511,8 +5511,12 @@ def test_decompose_refresh():
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["existing_completed"] == 1
-        # 2 done_when items recreated + 2 closing subtasks (Review + Documentation)
-        assert len(data["created"]) == 4
+        # Both items already have a subtask (one done, one pending) and the
+        # closing subtasks survive, so nothing is recreated.
+        assert data["created"] == []
+        subs = json.loads(runner.invoke(main, ["subtasks", "pr-1", "--json"]).output)
+        titles = [t["title"] for t in subs]
+        assert len(titles) == len(set(titles)) == 4
 
 
 def test_decompose_no_done_when_guidance():

@@ -215,6 +215,8 @@ bloon ready --tags urgent           # Filter by tags
 bloon list                          # All open tasks
 bloon list --status done            # Completed tasks
 bloon list --sort priority          # Sort by priority, due, newest, title
+bloon list --include-parents      # Also show parents (hidden by default when their children are listed)
+bloon tree bl-1 --all              # Whole hierarchy including done children
 bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon blocked                       # Tasks with blockers
 bloon search "keyword"              # Search titles, descriptions, and comments
