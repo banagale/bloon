@@ -3497,8 +3497,9 @@ def test_move_child_force_proceeds():
         assert "Moved" in result.output
 
 
-def test_move_parent_confirms_cascade():
+def test_move_parent_confirms_cascade(monkeypatch):
     """Moving a parent with subtasks requires confirmation."""
+    monkeypatch.setattr("bloon.cli.common.stdin_is_interactive", lambda: True)
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -4428,8 +4429,9 @@ def test_project_delete_with_tasks_force():
         assert "Task 2" in result.output
 
 
-def test_project_delete_interactive_confirm():
+def test_project_delete_interactive_confirm(monkeypatch):
     """Test interactive confirmation for project delete."""
+    monkeypatch.setattr("bloon.cli.common.stdin_is_interactive", lambda: True)
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"

@@ -19,6 +19,7 @@ from bloon.cli.common import (
     PROJECT_PREFIX,
     TASK_ID,
     clear_focus_for_cwd,
+    confirm_or_fail,
     console,
     detect_session_info,
     ensure_project_exists,
@@ -1906,7 +1907,7 @@ def move(task_id, target_project, json_output, force, yes):
         )
         for st in subtasks:
             console.print(f"  {st['id']}: {st['title']}")
-        if not click.confirm(f"Move all {len(subtasks) + 1} tasks to {target_project}?"):
+        if not confirm_or_fail(f"Move all {len(subtasks) + 1} tasks to {target_project}?", "--yes"):
             return
 
     # Get target project prefix

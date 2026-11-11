@@ -13,6 +13,7 @@ from bloon.cli.common import (
     get_db,
     get_git_context,
     set_focus_for_cwd,
+    stdin_is_interactive,
 )
 from bloon.cli.hooks import is_bloon_hook_command
 from bloon.cli.main import main
@@ -171,6 +172,11 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     # Auto-detect comprehensive settings
     settings = detect_project_settings(cwd)
 
+    # A project already registered at this path keeps its name and prefix.
+    bound = _find_project_at_path(cwd)
+    if bound:
+        settings["repo"] = bound["name"]
+
     # Suggest prefix
     existing_prefixes = _get_existing_prefixes()
     suggested_prefix = _suggest_registration_prefix(settings["repo"], existing_prefixes)
@@ -223,6 +229,10 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     console.print()
 
     if not yes:
+        if not stdin_is_interactive():
+            raise click.UsageError(
+                "init needs confirmation and stdin is not a terminal. Re-run with --yes."
+            )
         choice = click.prompt(
             "Create project-config.yaml with these settings?",
             type=click.Choice(["Y", "n", "edit"], case_sensitive=False),
@@ -328,6 +338,25 @@ def _suggest_registration_prefix(project: str, existing_prefixes: list[str]) -> 
         )
     finally:
         conn.close()
+
+
+def _find_project_at_path(path: Path) -> dict | None:
+    """Return the registered project whose stored path is this directory."""
+    target = path.resolve()
+    conn = get_db()
+    try:
+        for proj in list_projects(conn):
+            stored = proj.get("path")
+            if not stored:
+                continue
+            try:
+                if Path(stored).expanduser().resolve() == target:
+                    return proj
+            except OSError:
+                continue
+    finally:
+        conn.close()
+    return None
 
 
 def _get_existing_prefixes() -> list[str]:
@@ -492,6 +521,11 @@ def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
     console.print(f"  - [bold]NOT[/bold] modify any {pm_type} issues")
     console.print()
 
+    if not stdin_is_interactive():
+        raise click.UsageError(
+            "Confirmation required (external PM sync) and stdin is not a terminal. "
+            "Re-run with --yes."
+        )
     response = click.prompt(
         "Proceed?", type=click.Choice(["Y", "n"], case_sensitive=False), default="Y"
     )

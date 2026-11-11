@@ -8,6 +8,7 @@ import click
 
 from bloon.cli.common import (
     TASK_ID,
+    confirm_or_fail,
     console,
     error_console,
     fail,
@@ -102,9 +103,21 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
             # Only stamp worktree when task belongs to cwd project
             task = get_task(conn, tid)
             task_wt = worktree_id if task and task.get("project") == detected_project else None
-            position = queue_add(conn, tid, top=top, worktree_id=task_wt)
+            queue_add(conn, tid, top=top, worktree_id=task_wt)
             title = task["title"] if task else tid
-            added.append({"task_id": tid, "title": title, "position": position})
+            task_project = task.get("project") if task else None
+            position = _view_index(conn, tid, task_project, task_wt)
+            added.append(
+                {
+                    "task_id": tid,
+                    "title": title,
+                    "position": position,
+                    "project": task_project,
+                    "other_project": bool(
+                        task_project and detected_project and task_project != detected_project
+                    ),
+                }
+            )
         except ValueError as e:
             failed.append({"task_id": tid, "error": str(e)})
             if not json_output:
@@ -121,9 +134,17 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
     else:
         for item in added:
             pos_str = "front" if item["position"] == 0 else f"position {item['position']}"
+            project_note = f" of project {item['project']}" if item["project"] else ""
             console.print(
-                f"[green]Added to queue[/green] ({pos_str}): {item['task_id']} - {item['title']}"
+                f"[green]Added to queue[/green]{project_note} ({pos_str}): "
+                f"{item['task_id']} - {item['title']}"
             )
+            if item["other_project"]:
+                console.print(
+                    f"[dim]{item['task_id']} belongs to {item['project']}, not this directory's "
+                    f"project ({detected_project}); see it with "
+                    f"`bloon queue list -p {item['project']}` or `--global`.[/dim]"
+                )
 
     # Nonzero exit on any failure (including partial failure of a multi-ID add).
     if failed:
@@ -185,6 +206,7 @@ def queue_list_cmd(project, show_global, json_output):
     effective_project, worktree_id = _resolve_queue_scope(conn, project, show_global)
 
     items = queue_list(conn, project=effective_project, worktree_id=worktree_id)
+    _renumber_view(items)
 
     if json_output:
         for item in items:
@@ -324,7 +346,7 @@ def queue_clear_cmd(project, show_global, json_output, yes):
             "[dim]Tip: 'bloon queue set <ids...>' atomically"
             " replaces the queue without clearing first.[/dim]"
         )
-        if not click.confirm(f"Clear {scope} from the queue?"):
+        if not confirm_or_fail(f"Clear {scope} from the queue?", "--yes"):
             console.print("[dim]Cancelled[/dim]")
             return
 
@@ -409,8 +431,10 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
 @click.argument("task_id", type=TASK_ID)
 @click.argument("pos_arg", type=int, required=False, default=None)
 @click.option("--to", "position", type=int, default=None, help="Target position")
+@click.option("--top", "--front", "top", is_flag=True, help="Move to the front (position 0)")
+@click.option("--bottom", "--end", "bottom", is_flag=True, help="Move to the end of the queue")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def queue_move_cmd(task_id, pos_arg, position, json_output):
+def queue_move_cmd(task_id, pos_arg, position, top, bottom, json_output):
     """Move a task to a different position in the queue.
 
     \b
@@ -418,23 +442,50 @@ def queue_move_cmd(task_id, pos_arg, position, json_output):
         bloon queue move bl-125 0         # Move to front
         bloon queue move bl-125 --to 0    # Same (flag form)
         bloon queue move bl-125 --to 3    # Move to position 3
+        bloon queue move bl-125 --top     # Move to the front
+        bloon queue move bl-125 --bottom  # Move to the end
+
+    Positions are those shown by `queue list` for the same view (the current
+    project, or all projects outside a project directory).
     """
-    # Accept position as positional arg or --to flag
-    if pos_arg is not None and position is not None:
+    # Accept position as positional arg, --to, --top or --bottom
+    given = [x for x in (pos_arg is not None or position is not None, top, bottom) if x]
+    if len(given) > 1 or (pos_arg is not None and position is not None):
         fail(
-            "Specify position as argument or --to, not both",
+            "Specify one of: POSITION, --to, --top, --bottom",
             json_output=json_output,
         )
     position = pos_arg if pos_arg is not None else position
-    if position is None:
+    if top:
+        position = 0
+    if position is None and not bottom:
         fail(
-            "Position required: bloon queue move TASK_ID POSITION",
+            "Position required: bloon queue move TASK_ID POSITION (or --top / --bottom)",
             json_output=json_output,
         )
+    if position is not None and position < 0:
+        fail(f"Position must be non-negative, got {position}", json_output=json_output)
     conn = get_db()
 
+    # Positions are per view, so translate to the stored (global) position.
+    effective_project, worktree_id = _resolve_queue_scope(conn, None, False)
+    view = queue_list(conn, project=effective_project, worktree_id=worktree_id)
+    ids = [row["task_id"] for row in view]
+    if task_id not in ids:
+        fail(
+            f"{task_id} is not in the queue"
+            + (f" for project {effective_project}" if effective_project else ""),
+            json_output=json_output,
+            style="yellow",
+        )
+    if bottom:
+        position = len(view) - 1
+    position = min(position, len(view) - 1)
+    stored_target = view[position]["position"]
+
     try:
-        final_position = queue_reorder(conn, task_id, position)
+        queue_reorder(conn, task_id, stored_target)
+        final_position = _view_index(conn, task_id, effective_project, worktree_id)
     except ValueError as e:
         fail(str(e), json_output=json_output)
 
@@ -490,6 +541,23 @@ def _resolve_queue_scope(
     raise click.UsageError(
         "No project specified and none detected from cwd. Use -p/--project or --global."
     )
+
+
+def _renumber_view(items: list[dict]) -> None:
+    """Replace stored positions with contiguous 0-based positions for this view."""
+    for index, item in enumerate(items):
+        item["position"] = index
+
+
+def _view_index(
+    conn: sqlite3.Connection,
+    task_id: str,
+    project: str | None,
+    worktree_id: str | None,
+) -> int | None:
+    """Position of a task within the (project, worktree) view of the queue."""
+    ids = [row["task_id"] for row in queue_list(conn, project=project, worktree_id=worktree_id)]
+    return ids.index(task_id) if task_id in ids else None
 
 
 def _render_queue_flat(conn, items: list[dict]) -> None:

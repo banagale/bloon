@@ -7,7 +7,14 @@ from pathlib import Path
 import click
 from rich.table import Table
 
-from bloon.cli.common import PROJECT_PREFIX, console, get_db, resolve_project_prefix
+from bloon.cli.common import (
+    PROJECT_PREFIX,
+    confirm_or_fail,
+    console,
+    get_db,
+    resolve_project_prefix,
+    stdin_is_interactive,
+)
 from bloon.cli.main import main
 from bloon.config import find_project_config, get_project_settings, load_project_config
 from bloon.db import (
@@ -261,7 +268,10 @@ def project_set_path(name, path):
     """Set the filesystem path for a project.
 
     PATH must be an existing directory. The command will also check for
-    project-config.yaml in the directory.
+    project-config.yaml in the directory. Setting a path does not make
+    commands detect the project from that directory; that needs a
+    project-config.yaml there (`bloon init` creates one and reuses this
+    project when the path matches).
     """
     conn = get_db()
 
@@ -279,6 +289,11 @@ def project_set_path(name, path):
     console.print(f"Set path for [cyan]{name}[/cyan]: {path}")
     if has_config:
         console.print("[dim]Found project-config.yaml[/dim]")
+    else:
+        console.print(
+            "[dim]Commands detect the current project from project-config.yaml, "
+            "not from this path. Run `bloon init` in that directory to create it.[/dim]"
+        )
 
 
 @project.command("detect-path")
@@ -371,6 +386,12 @@ def project_migrate(dry_run):
         console.print()
 
         if not dry_run:
+            if not stdin_is_interactive():
+                raise click.UsageError(
+                    "migrate asks for a prefix per project and stdin is not a terminal. "
+                    "Register each with: bloon project add NAME --prefix XX, "
+                    "or preview with --dry-run."
+                )
             for proj_name in unregistered:
                 default_prefix = proj_name[:2].lower()
                 # Find available prefix
@@ -503,7 +524,7 @@ def project_delete(name, force, yes):
         else:
             msg = f"Delete project '{name}'?"
 
-        if not click.confirm(msg):
+        if not confirm_or_fail(msg, "--yes"):
             console.print("[dim]Cancelled[/dim]")
             return
 
@@ -606,7 +627,7 @@ def project_rename(old_name, new_name, prefix, force, json_output):
             console.print("This operation cannot be undone.")
             console.print()
 
-        if not click.confirm("Proceed with rename?"):
+        if not confirm_or_fail("Proceed with rename?", "--force"):
             console.print("[dim]Cancelled[/dim]")
             return
 

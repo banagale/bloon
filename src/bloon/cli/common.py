@@ -653,6 +653,49 @@ def get_git_context() -> dict | None:
 # =============================================================================
 
 
+def stdin_is_interactive() -> bool:
+    """True when stdin is a terminal a person can answer prompts on."""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def confirm_or_fail(message: str, skip_flag: str, *, default: bool = False) -> bool:
+    """Ask for confirmation, or fail fast naming the flag that skips it.
+
+    Without a TTY a prompt can only hang or abort, so say how to proceed.
+    """
+    if not stdin_is_interactive():
+        raise click.UsageError(
+            f"Confirmation required ({message.strip()}). Re-run with {skip_flag}."
+        )
+    return click.confirm(message, default=default)
+
+
+_PRIORITY_WORDS = {
+    "0",
+    "1",
+    "2",
+    "3",
+    "p0",
+    "p1",
+    "p2",
+    "p3",
+    "high",
+    "urgent",
+    "critical",
+    "low",
+    "medium",
+    "normal",
+}
+
+
+def looks_like_priority(value: str) -> bool:
+    """True when a value passed as a project name is probably a priority."""
+    return value.strip().lower() in _PRIORITY_WORDS
+
+
 def resolve_project_prefix(
     conn: sqlite3.Connection,
     project_name: str,
@@ -676,10 +719,25 @@ def resolve_project_prefix(
     if prefix is not None:
         return prefix
 
+    if looks_like_priority(project_name):
+        raise click.UsageError(
+            f"'{project_name}' looks like a priority, not a project name. "
+            f"Use --priority {project_name} to set priority "
+            "(-p is the project). To create a project with this name, "
+            "register it first with: bloon project add NAME --prefix XX"
+        )
+
     if not allow_prompt:
         raise click.UsageError(
             f"Project '{project_name}' needs a prefix. Specify --prefix; "
             "stdin is reserved for task data."
+        )
+
+    if not stdin_is_interactive():
+        raise click.UsageError(
+            f"Project '{project_name}' is not registered and stdin is not a terminal. "
+            f"Specify --prefix to create it (e.g. --prefix {project_name[:2].lower()}), "
+            "or register it with: bloon project add NAME --prefix XX"
         )
 
     # Generate default prefix (first 2 chars)

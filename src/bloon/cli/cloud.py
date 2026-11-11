@@ -18,6 +18,7 @@ from rich.table import Table
 
 from bloon.cli import cloud_content
 from bloon.cli.common import (
+    confirm_or_fail,
     console,
     error_console,
     get_db,
@@ -2410,8 +2411,8 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
         if as_json:
             error_console.print("[red]--apply with --json requires --yes (cannot prompt).[/red]")
             raise SystemExit(1)
-        if not click.confirm(
-            f"Renumber {len(plan)} local task(s) in the shared fleet DB?", default=False
+        if not confirm_or_fail(
+            f"Renumber {len(plan)} local task(s) in the shared fleet DB?", "--yes"
         ):
             console.print("Aborted. No changes written.")
             return

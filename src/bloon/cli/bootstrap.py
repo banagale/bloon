@@ -9,6 +9,7 @@ import click
 
 from bloon.cli.common import (
     PROJECT_PREFIX,
+    confirm_or_fail,
     console,
     ensure_project_exists,
     error_console,
@@ -590,7 +591,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     # Confirm (interactive only)
     if not yes:
         _display_candidates(unique, skipped)
-        if not click.confirm(f"\nCreate {len(unique)} task(s) in '{project}'?"):
+        if not confirm_or_fail(f"Create {len(unique)} task(s) in '{project}'?", "--yes"):
             console.print("[dim]Cancelled.[/dim]")
             return
 

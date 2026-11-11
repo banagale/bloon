@@ -271,9 +271,10 @@ def test_cli_rename_rejects_invalid_prefix_without_changes(
 
 
 def test_interactive_registration_reprompts_for_invalid_prefix(
-    registration_db: tuple[CliRunner, sqlite3.Connection],
+    registration_db: tuple[CliRunner, sqlite3.Connection], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner, conn = registration_db
+    monkeypatch.setattr("bloon.cli.common.stdin_is_interactive", lambda: True)
     result = runner.invoke(main, ["project", "add", "product"], input="[\np d\nPD\n")
     assert result.exit_code == 0, result.output
     assert "Invalid project prefix" in result.output

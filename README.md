@@ -188,7 +188,7 @@ You:  /execute bl-NNN                  # drive a defined task to done
 
 ```bash
 bloon add "Title"                   # Create task (project from cwd)
-bloon add -p PROJECT "Title"        # Create task in a named project
+bloon add -p PROJECT "Title"        # Create task in a named project (-p is the project; use --priority for priority)
 bloon show TASK_ID                  # View task details
 bloon edit TASK_ID --priority 0     # Update task (prints a before -> after diff)
 bloon edit TASK_ID --add-tag a,b    # Add tags (--rm-tag removes)
@@ -309,8 +309,8 @@ bloon queue add TASK_ID             # Append to the queue (--top for the front)
 bloon queue set A B C               # Replace the whole queue in order
 bloon queue list                    # Show the queue
 bloon queue next                    # Next unblocked task
-bloon queue move TASK_ID 1          # Reorder
-bloon queue remove TASK_ID          # Remove (queue clear empties it)
+bloon queue move TASK_ID 1          # Reorder (--top, --bottom; positions as shown by queue list)
+bloon queue remove TASK_ID          # Remove (queue clear --yes empties it)
 bloon suggest                       # Top candidates for this project (--global, --limit)
 ```
 
@@ -327,7 +327,7 @@ bloon unblock TASK_ID --from "..."  # Remove external blocker
 bloon project list                  # List projects
 bloon project add NAME --prefix XX  # Register project
 bloon project migrate               # Migrate task IDs after prefix change
-bloon project set-path NAME PATH    # Set filesystem path
+bloon project set-path NAME PATH    # Set filesystem path (cwd detection needs project-config.yaml: run bloon init there)
 bloon project detect-path NAME      # Auto-detect project path
 ```
 
