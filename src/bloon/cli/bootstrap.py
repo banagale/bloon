@@ -192,7 +192,17 @@ def _scan_markdown_file(path: Path, filename: str, *, config_file: bool = False)
     if not config_file:
         candidates.extend(_extract_checkboxes(text, source))
         candidates.extend(_extract_goal_sections(text, source))
-    return candidates
+    # The same line can match several extractors (a checkbox under a TODO
+    # header); report each title once per file, keeping the first match.
+    seen: set[str] = set()
+    unique = []
+    for c in candidates:
+        key = c["title"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(c)
+    return unique
 
 
 def _extract_doc_priority(text: str) -> int:
@@ -283,8 +293,11 @@ def _scan_inbox_dir(inbox_path: Path) -> list[dict]:
     return candidates
 
 
-def _scan_project(path: Path) -> list[dict]:
-    """Scan project directory for task candidates."""
+def _scan_project(path: Path, scanned: list[str] | None = None) -> list[dict]:
+    """Scan project directory for task candidates.
+
+    If ``scanned`` is given, the names of the files read are appended to it.
+    """
     candidates = []
 
     # Config files: only extract explicit [HIGH]/[LOW] priority items
@@ -310,12 +323,16 @@ def _scan_project(path: Path) -> list[dict]:
                 continue
             seen_paths.add(real)
             is_config = filename in config_files
+            if scanned is not None:
+                scanned.append(filename)
             candidates.extend(_scan_markdown_file(filepath, filename, config_file=is_config))
 
     # Scan inbox/ directory
     inbox = path / "inbox"
     if inbox.is_dir():
         candidates.extend(_scan_inbox_dir(inbox))
+        if scanned is not None:
+            scanned.append("inbox/")
 
     return candidates
 
@@ -491,10 +508,14 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
 
     # Gather candidates
     candidates = []
+    scanned_files: list[str] = []
 
     if scan:
         scan_path = Path.cwd()
-        candidates.extend(_scan_project(scan_path))
+        candidates.extend(_scan_project(scan_path, scanned_files))
+        if not json_output:
+            shown = ", ".join(scanned_files) if scanned_files else "(none found)"
+            console.print(f"[dim]Scanned: {shown}[/dim]")
 
     if input_file:
         try:
@@ -523,7 +544,12 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
 
     if not candidates:
         if json_output:
-            empty = {"candidates": [], "skipped": [], "message": "No candidates found"}
+            empty = {
+                "candidates": [],
+                "skipped": [],
+                "scanned": scanned_files,
+                "message": "No candidates found",
+            }
             click.echo(json.dumps(empty))
         else:
             console.print("[dim]No task candidates found.[/dim]")
@@ -538,6 +564,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
         output = {
             "candidates": unique,
             "skipped": [{"title": s["title"], "reason": s.get("skip_reason", "")} for s in skipped],
+            "scanned": scanned_files,
             "total_found": len(candidates),
             "unique": len(unique),
             "duplicates": len(skipped),

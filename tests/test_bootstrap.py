@@ -332,3 +332,28 @@ def test_bootstrap_symlink_dedup():
         # Should only appear once despite two file paths
         matching = [c for c in data["candidates"] if "widget" in c["title"].lower()]
         assert len(matching) == 1
+
+
+def test_bootstrap_scan_reports_each_todo_once_and_names_files():
+    runner, tmpdir = _make_runner()
+    _setup_project(runner)
+    (Path(tmpdir) / "README.md").write_text(
+        "# Example\n## TODO\n- [ ] Add dark mode\n- [ ] Write parser tests\n"
+    )
+    import os
+
+    old = os.getcwd()
+    os.chdir(tmpdir)
+    try:
+        result = runner.invoke(main, ["bootstrap", "--scan", "--dry-run", "-p", "testproj"])
+        as_json = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    finally:
+        os.chdir(old)
+    assert result.exit_code == 0, result.output
+    assert "Scanned: README.md" in result.output
+    assert "Skipped" not in result.output
+    assert "2 task(s) would be created" in result.output
+    data = json.loads(as_json.output)
+    assert data["scanned"] == ["README.md"]
+    assert data["duplicates"] == 0
+    assert len(data["candidates"]) == 2
