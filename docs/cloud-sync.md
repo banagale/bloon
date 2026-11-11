@@ -6,20 +6,22 @@ work while no `bloon` command is running.
 
 ## Setup and initial reconciliation
 
-Install Bloon with the local Valt checkout, configure the server, then perform
-the initial pull explicitly:
+Sync needs a [Valt](https://github.com/banagale/valt) server that you host;
+Valt's README covers running one. Install Bloon with the Valt client, configure
+the server URL and API key, then perform the initial pull explicitly:
 
 ```bash
-uv tool install -e . --with-editable ../valt --python 3.13 --force
+uv tool install --python 3.13 git+https://github.com/banagale/bloon --with git+https://github.com/banagale/valt
 bloon cloud setup
 bloon cloud pull
 bloon cloud status
 ```
 
-Valt is not published on PyPI, so Bloon's public package metadata does not
-declare it. The post-merge hook preserves the local Valt source recorded by the
-tool install. If Valt is not a sibling checkout, set `BLOON_VALT_PATH` to its
-path when installing and when running the hook.
+Valt is not published on PyPI, so Bloon's package metadata does not declare
+it; install it alongside with `--with`. For an editable setup from local
+checkouts, use `uv tool install -e . --with-editable /path/to/valt --python 3.13`.
+The repository's post-merge hook preserves that local Valt source on reinstall;
+set `BLOON_VALT_PATH` when Valt is not a sibling checkout.
 
 The explicit initial pull is a safety gate. It adopts any existing remote task
 rows and content before the client is allowed to push its local database. Once

@@ -41,7 +41,7 @@ Features for AI-assisted workflows:
 - **Task relationships** - Link related, blocking, or duplicate tasks
 - **JSON output** - Every command supports `--json` for scripting
 - **Shadow tickets** - Private notes layer for external issue trackers
-- **Valt cloud sync** - Automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
+- **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
 ```
                               +------------------+
@@ -105,8 +105,15 @@ If slash commands don't appear, run `bloon skills status` to verify the symlinks
 
 Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
 
-Optional multi-machine task sync is available through Valt. After
-`bloon cloud setup` and the safety-gated initial `bloon cloud pull`, configured
+Optional multi-machine task sync runs through [Valt](https://github.com/banagale/valt),
+a sync server you host yourself. Install bloon with the Valt client alongside it:
+
+```bash
+uv tool install --python 3.13 git+https://github.com/banagale/bloon --with git+https://github.com/banagale/valt
+```
+
+After `bloon cloud setup` (your server URL and API key) and the safety-gated
+initial `bloon cloud pull`, configured
 clients pull periodically at command boundaries and push local task changes
 after successful commands. See [Valt cloud sync](docs/cloud-sync.md) for offline
 semantics, status, recovery commands, and the one-time `bloon cloud backfill`.

@@ -324,7 +324,7 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 Set it up once per machine:
 
 ```bash
-uv tool install -e . --with-editable /path/to/valt --python 3.13 --force
+uv tool install -e . --with-editable /path/to/valt --python 3.13 --force   # or --with git+https://github.com/banagale/valt
 bloon cloud setup                        # configure server URL and API key
 bloon cloud pull                         # explicit initial reconciliation
 bloon cloud backfill                     # once per machine: upload existing content
