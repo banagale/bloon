@@ -204,7 +204,7 @@ class RefView:
         """Visible text for the ref, without its type.
 
         The rail prints ``ref_type`` in its own column, so repeating it here
-        rendered every ref twice over: ``github  github:agency-ai/repo#123``.
+        rendered every ref twice over: ``github  github:example/repo#123``.
         """
         return self.label or self.ref_value
 

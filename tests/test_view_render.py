@@ -230,7 +230,7 @@ def test_a_ref_does_not_print_its_type_twice():
     task = make_task(refs=(RefView("github", "example/repo#123", None, None),))
     rail = _rail_refs(render(task))
     assert ">example/repo#123<" in rail
-    assert "github:agency-ai" not in rail
+    assert "github:example" not in rail
 
 
 def test_an_opaque_url_ref_shows_what_it_is_rather_than_its_address():
