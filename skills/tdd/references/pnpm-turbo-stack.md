@@ -15,7 +15,7 @@ Merged from the single-agent `commands/tdd.md`.
   1. `pnpm --filter <package-name> test '<relative/path/to/file.test.ts>'`
   2. From inside the app directory: `cd apps/<app> && pnpm test '<file>'` (add `--grep "<pattern>"`
      and cap workers where supported).
-- Always wrap file paths in quotes (e.g. `pnpm --filter @example/example-app test
+- Always wrap file paths in quotes (e.g. `pnpm --filter @example/web test
   'app/api/v1/[...path]/route.test.ts'`).
 - The red agent and green agent run only their narrow one-file command first; broaden only to the
   **named adjacent test files** touched by or covering the change, an explicit file list recorded

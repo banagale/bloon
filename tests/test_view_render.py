@@ -235,7 +235,7 @@ def test_a_ref_does_not_print_its_type_twice():
 
 def test_an_opaque_url_ref_shows_what_it_is_rather_than_its_address():
     """A ~240px rail cannot show a UUID URL, and the UUID says nothing anyway."""
-    url = "https://chatgpt.com/c/<id>"
+    url = "https://chatgpt.com/c/00000000-0000-4000-8000-000000000000"
     described = RefView("url", url, None, "ChatGPT review loop (2 iterations, approved)")
     bare = RefView("url", url, None, None)
 

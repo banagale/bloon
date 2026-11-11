@@ -756,7 +756,7 @@ $ bloon edit bl-q7r8 --status in_progress
 
 ### Workflow 3: Cross-Project Dependency
 
-example-app planning depends on consulting contract decision.
+example-app launch depends on a pending vendor decision.
 
 ```bash
 # Create the blocking decision task
