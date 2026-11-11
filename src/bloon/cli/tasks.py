@@ -496,6 +496,45 @@ def add(
             )
 
 
+def _prepare_bulk_row(task_data, priority_type) -> dict:
+    """Validate and normalise one bulk-add row. Raises ValueError on a bad row."""
+    if not isinstance(task_data, dict):
+        raise ValueError("not a valid object")
+    title = task_data.get("title")
+    if not title or not isinstance(title, str):
+        raise ValueError("missing title")
+
+    tags = task_data.get("tags")
+    if isinstance(tags, (list, tuple)):
+        if not all(isinstance(t, str) for t in tags):
+            raise ValueError("tags must be strings")
+        tags = ",".join(t.strip() for t in tags if t.strip())
+    elif tags is not None and not isinstance(tags, str):
+        raise ValueError("tags must be a list of strings or a comma-separated string")
+
+    priority = task_data.get("priority")
+    if priority is not None:
+        try:
+            priority = priority_type.convert(priority, None, None)
+        except click.ClickException as e:
+            raise ValueError(e.format_message()) from e
+
+    try:
+        due = parse_date(task_data["due"]) if task_data.get("due") else None
+        defer = parse_date(task_data["defer"]) if task_data.get("defer") else None
+    except Exception as e:
+        raise ValueError(f"invalid date: {e}") from e
+
+    return {
+        **task_data,
+        "title": title,
+        "tags": tags or None,
+        "priority": priority,
+        "due": due,
+        "defer": defer,
+    }
+
+
 @main.command("bulk-add")
 @click.option("-p", "--project", help="Project name (default: auto-detect from cwd)")
 @click.option("--prefix", type=PROJECT_PREFIX, help="Project prefix (only used if project is new)")
@@ -508,8 +547,12 @@ def bulk_add(project, prefix, json_output):
     Reads JSON from stdin with format:
     [{"title": "Task 1", "priority": 1}, {"title": "Task 2"}]
 
-    Supported fields: title (required), priority, due, defer, owner, tags,
-    parent, description, done_when
+    Supported fields: title (required), priority, due, defer, owner, tags
+    (array or comma string), parent, description, done_when
+
+    Every row is validated first; if any row is invalid nothing is created
+    and the command exits 1. A parent must be an existing task or one
+    created earlier in the same array.
     """
     import yaml  # Support YAML as well
 
@@ -551,26 +594,48 @@ def bulk_add(project, prefix, json_output):
     # Never let registration consume task data, even on a terminal.
     ensure_project_exists(conn, project, prefix, allow_prompt=False)
 
+    # Validate every row before inserting anything, so a bad row cannot leave
+    # earlier rows committed.
+    from bloon.cli.common import PRIORITY
+
+    prepared = []
+    invalid = []
+    for i, task_data in enumerate(tasks_data):
+        try:
+            prepared.append((i, _prepare_bulk_row(task_data, PRIORITY)))
+        except ValueError as e:
+            invalid.append((i, str(e)))
+
+    if invalid:
+        if json_output:
+            output = {
+                "created": [],
+                "failed": [{"index": i, "reason": r} for i, r in invalid],
+                "total_created": 0,
+                "total_failed": len(invalid),
+                "note": "no tasks were created",
+            }
+            click.echo(json.dumps(output, indent=2))
+        else:
+            console.print(f"[red]Invalid input, no tasks were created ({len(invalid)} bad):[/red]")
+            for i, reason in invalid:
+                console.print(f"  index {i}: {escape(reason)}")
+        sys.exit(1)
+
     created_ids = []
     failed = []
 
-    for i, task_data in enumerate(tasks_data):
-        if not isinstance(task_data, dict):
-            failed.append((i, "not a valid object"))
-            continue
-
-        title = task_data.get("title")
-        if not title:
-            failed.append((i, "missing title"))
-            continue
-
+    for i, task_data in prepared:
+        title = task_data["title"]
         try:
             # Get fields with defaults
-            priority = task_data.get("priority", get_default_priority())
+            priority = task_data["priority"]
+            if priority is None:
+                priority = get_default_priority()
             owner = task_data.get("owner", get_default_owner())
-            due = parse_date(task_data.get("due")) if task_data.get("due") else None
-            defer = parse_date(task_data.get("defer")) if task_data.get("defer") else None
-            tags = task_data.get("tags")
+            due = task_data["due"]
+            defer = task_data["defer"]
+            tags = task_data["tags"]
             parent = task_data.get("parent")
             description = task_data.get("description")
             done_when = task_data.get("done_when")
@@ -624,9 +689,12 @@ def bulk_add(project, prefix, json_output):
                 console.print(f"  {task_id}")
 
         if failed:
-            console.print(f"[red]Failed {len(failed)} tasks:[/red]")
+            console.print(
+                f"[red]Failed {len(failed)} tasks "
+                f"({len(created_ids)} created before the failure):[/red]"
+            )
             for i, reason in failed:
-                console.print(f"  index {i}: {reason}")
+                console.print(f"  index {i}: {escape(reason)}")
 
     if failed:
         sys.exit(1)
