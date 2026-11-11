@@ -13,7 +13,7 @@ from rich.table import Table
 from bloon.cli.common import (
     TASK_ID,
     console,
-    error_console,
+    fail,
     format_size,
     get_db,
 )
@@ -180,21 +180,17 @@ def attachment_add(
     # Validate task exists
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Validate input
     if from_stdin and file:
-        console.print("[red]Error: Cannot use both FILE and --stdin[/red]")
-        sys.exit(1)
+        fail("Error: Cannot use both FILE and --stdin")
 
     if not from_stdin and not file:
-        console.print("[red]Error: Must provide FILE or --stdin[/red]")
-        sys.exit(1)
+        fail("Error: Must provide FILE or --stdin")
 
     if from_stdin and not name:
-        console.print("[red]Error: --name is required with --stdin[/red]")
-        sys.exit(1)
+        fail("Error: --name is required with --stdin")
 
     # --primary / --label conflict check. --primary and --label primary are
     # equivalent and silently accepted; --primary with any other --label is
@@ -203,11 +199,10 @@ def attachment_add(
     # below.
     primary_requested = is_primary or label == "primary"
     if is_primary and label is not None and label != "primary":
-        console.print(
-            f'[red]Error: --primary conflicts with --label "{label}". '
-            f"Use --primary OR --label primary, not both with a different value.[/red]"
+        fail(
+            f'Error: --primary conflicts with --label "{label}". '
+            f"Use --primary OR --label primary, not both with a different value."
         )
-        sys.exit(1)
 
     try:
         if from_stdin:
@@ -278,8 +273,7 @@ def attachment_add(
                 console.print(f"Demoted {demoted} existing primary attachment(s) on {task_id}")
 
     except Exception as e:
-        console.print(f"[red]Error attaching file: {e}[/red]")
-        sys.exit(1)
+        fail(f"Error attaching file: {e}")
 
 
 @attachment.command("list")
@@ -299,14 +293,12 @@ def attachment_list(task_id, json_output, show_all, short):
         atts = get_all_attachments(conn, db_path)
     else:
         if not task_id:
-            console.print("[red]Error: Must provide TASK_ID or --all[/red]")
-            sys.exit(1)
+            fail("Error: Must provide TASK_ID or --all")
 
         # Validate task exists
         task = get_task(conn, task_id)
         if not task:
-            console.print(f"[red]Task {task_id} not found[/red]")
-            sys.exit(1)
+            fail(f"Task {task_id} not found")
 
         atts = get_task_attachments(conn, task_id, db_path)
 
@@ -392,14 +384,12 @@ def attachment_remove(task_id, hash_prefix):
     # Validate task exists
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Look up hash by prefix
     full_hash, error = lookup_attachment_by_prefix(conn, hash_prefix)
     if error:
-        console.print(f"[red]Error: {error}[/red]")
-        sys.exit(1)
+        fail(f"Error: {error}")
 
     # Unlink
     if unlink_attachment(conn, task_id, full_hash):
@@ -428,8 +418,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
     # Look up hash by prefix
     full_hash, error = lookup_attachment_by_prefix(conn, hash_prefix)
     if error:
-        console.print(f"[red]Error: {error}[/red]")
-        sys.exit(1)
+        fail(f"Error: {error}")
 
     # Get attachment content
     content = get_attachment_content(conn, full_hash, db_path)
@@ -437,14 +426,10 @@ def attachment_export(hash_prefix, dest, task_id, force):
         # Check if attachment exists but file is missing
         att = get_attachment(conn, full_hash)
         if att is None:
-            console.print(f"[red]Attachment {hash_prefix} not found[/red]")
-        else:
-            files_dir = get_files_dir(db_path)
-            expected_path = files_dir / att["external_path"]
-            console.print(
-                f"[red]Attachment file missing from disk; expected: {expected_path}[/red]"
-            )
-        sys.exit(1)
+            fail(f"Attachment {hash_prefix} not found")
+        files_dir = get_files_dir(db_path)
+        expected_path = files_dir / att["external_path"]
+        fail(f"Attachment file missing from disk; expected: {expected_path}")
 
     # Determine destination path
     dest_path = Path(dest)
@@ -459,8 +444,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
             )
             row = cursor.fetchone()
             if row is None:
-                console.print(f"[red]Attachment {hash_prefix} not linked to task {task_id}[/red]")
-                sys.exit(1)
+                fail(f"Attachment {hash_prefix} not linked to task {task_id}")
             export_filename = row["filename"]
         else:
             # Check how many different names this attachment has
@@ -472,18 +456,14 @@ def attachment_export(hash_prefix, dest, task_id, force):
             names = [r["filename"] for r in cursor.fetchall()]
 
             if len(names) == 0:
-                console.print(
-                    "[red]No filename recorded for this attachment; provide explicit filename[/red]"
-                )
-                sys.exit(1)
+                fail("No filename recorded for this attachment; provide explicit filename")
             elif len(names) == 1:
                 export_filename = names[0]
             else:
-                console.print(
-                    f"[red]Attachment has multiple names: {', '.join(names)}; "
-                    "use --task or explicit filename[/red]"
+                fail(
+                    f"Attachment has multiple names: {', '.join(names)}; "
+                    "use --task or explicit filename"
                 )
-                sys.exit(1)
 
         # The stored filename is untrusted task data: an attachment linked with
         # a name like ``../../x`` or ``/etc/x`` would otherwise escape the
@@ -497,18 +477,16 @@ def attachment_export(hash_prefix, dest, task_id, force):
         safe_name = sanitize_filename(export_filename)
         candidate = dest_dir / safe_name
         if candidate.resolve().parent != dest_dir.resolve():
-            console.print(
-                f"[red]Refusing to export outside {dest_dir}: "
-                f"filename {export_filename!r} escapes the destination.[/red]"
+            fail(
+                f"Refusing to export outside {dest_dir}: "
+                f"filename {export_filename!r} escapes the destination."
             )
-            sys.exit(1)
         dest_path = candidate
 
     # Check if destination exists. ``lexists`` so a pre-existing symlink counts
     # as present and is not silently followed.
     if os.path.lexists(dest_path) and not force:
-        console.print(f"[red]Destination exists: {dest_path}. Use --force to overwrite.[/red]")
-        sys.exit(1)
+        fail(f"Destination exists: {dest_path}. Use --force to overwrite.")
 
     # Write via a temp file in the destination directory, then atomically
     # rename it into place. ``os.replace`` swaps the directory entry itself, so
@@ -518,8 +496,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
     try:
         tmp_fd, tmp_name = tempfile.mkstemp(dir=dest_path.parent, prefix=".bloon-export-")
     except OSError as exc:
-        console.print(f"[red]Could not write to {dest_path.parent}: {exc}[/red]")
-        sys.exit(1)
+        fail(f"Could not write to {dest_path.parent}: {exc}")
     try:
         with os.fdopen(tmp_fd, "wb") as handle:
             handle.write(content)
@@ -529,8 +506,7 @@ def attachment_export(hash_prefix, dest, task_id, force):
             os.unlink(tmp_name)
         except OSError:
             pass
-        console.print(f"[red]Could not write to {dest_path}: {exc}[/red]")
-        sys.exit(1)
+        fail(f"Could not write to {dest_path}: {exc}")
     console.print(f"Exported to [green]{dest_path}[/green] ({format_size(len(content))})")
 
 
@@ -585,21 +561,18 @@ def attachment_show(identifier, filename, force):
         full_hash, error = lookup_attachment_by_prefix(conn, identifier)
 
     if error:
-        error_console.print(f"[red]Error: {error}[/red]")
-        sys.exit(1)
+        fail(f"Error: {error}")
 
     # Get content
     content = get_attachment_content(conn, full_hash, db_path)
     if content is None:
-        error_console.print("[red]Attachment content not found[/red]")
-        sys.exit(1)
+        fail("Attachment content not found")
 
     if not force and _stdout_is_tty() and b"\x00" in content[:8192]:
-        error_console.print(
-            "[red]Refusing to write binary content to a terminal.[/red] "
+        fail(
+            "Refusing to write binary content to a terminal. "
             "Use 'bloon attachment export HASH DEST', redirect stdout, or pass --force."
         )
-        sys.exit(1)
 
     # Write to stdout (binary mode)
     sys.stdout.buffer.write(content)
@@ -820,13 +793,9 @@ def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
     try:
         recommendation = _recommend_context_budget(task_id)
     except LookupError:
-        error_console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
     except Exception as exc:  # noqa: BLE001 - CLI boundary for machine helper
-        error_console.print(
-            f"[red]Error recommending budget for {task_id}: {type(exc).__name__}: {exc}[/red]"
-        )
-        sys.exit(1)
+        fail(f"Error recommending budget for {task_id}: {type(exc).__name__}: {exc}")
 
     if json_output:
         click.echo(json.dumps(recommendation, indent=2))
@@ -869,8 +838,7 @@ def attachment_dump(task_id: str, budget: int) -> None:
 
     task = get_task(conn, task_id)
     if not task:
-        error_console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     actual_id = task["id"]
     title = task.get("title") or ""

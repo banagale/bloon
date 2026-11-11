@@ -14,6 +14,7 @@ from bloon.cli.common import (
     clear_focus_for_cwd,
     console,
     error_console,
+    fail,
     focus_root,
     focused_task_id,
     format_duration,
@@ -50,7 +51,7 @@ def time(task_id, json_output):
     task = get_task(conn, task_id)
     if not task:
         if json_output:
-            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
@@ -116,24 +117,20 @@ def focus(task_id, clear, clear_none, no_takeover, prune, json_output):
     # Handle --clear / --none: delegate to unfocus logic
     if clear or clear_none:
         if task_id:
-            error_console.print("[red]Cannot specify both a task ID and --clear/--none[/red]")
-            sys.exit(1)
+            fail("Cannot specify both a task ID and --clear/--none")
         ctx = click.get_current_context()
         ctx.invoke(unfocus, json_output=json_output)
         return
 
     if not task_id:
-        error_console.print(
-            "[red]Missing task ID. Use 'bloon focus <task-id>' or 'bloon focus --clear'[/red]"
-        )
-        sys.exit(1)
+        fail("Missing task ID. Use 'bloon focus <task-id>' or 'bloon focus --clear'")
 
     conn = get_db()
 
     task = get_task(conn, task_id)
     if not task:
         if json_output:
-            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
@@ -291,7 +288,7 @@ def pulse(task_id, json_output, days):
         task_id = focused_task_id(conn)
         if not task_id:
             if json_output:
-                click.echo(json.dumps({"error": "No task specified and no focus set"}))
+                click.echo(json.dumps({"error": "No task specified and no focus set"}), err=True)
             else:
                 error_console.print("[red]No task specified and no focus set[/red]")
                 console.print("[dim]Use: bloon pulse <task-id> or bloon focus <task-id>[/dim]")
@@ -300,7 +297,7 @@ def pulse(task_id, json_output, days):
     task = get_task(conn, task_id)
     if not task:
         if json_output:
-            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)

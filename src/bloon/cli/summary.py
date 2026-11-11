@@ -208,7 +208,7 @@ def summary(task_id, context_pct, attach, json_output):
         task_id = focused_task_id(conn)
         if not task_id:
             if json_output:
-                click.echo(json.dumps({"error": "No task specified and no focus set"}))
+                click.echo(json.dumps({"error": "No task specified and no focus set"}), err=True)
             else:
                 error_console.print("[red]No task specified and no focus set[/red]")
             sys.exit(1)
@@ -216,7 +216,7 @@ def summary(task_id, context_pct, attach, json_output):
     task = get_task(conn, task_id)
     if not task:
         if json_output:
-            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)

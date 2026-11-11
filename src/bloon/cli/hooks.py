@@ -1560,7 +1560,7 @@ def daemon_status(json_output):
     """
     if sys.platform != "darwin":
         if json_output:
-            click.echo(json.dumps({"error": "Daemon only supported on macOS"}))
+            click.echo(json.dumps({"error": "Daemon only supported on macOS"}), err=True)
         else:
             error_console.print("[red]Daemon is only supported on macOS[/red]")
         return

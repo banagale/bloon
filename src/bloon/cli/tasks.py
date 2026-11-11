@@ -571,18 +571,16 @@ def bulk_add(project, prefix, json_output):
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print("[red]Error: No project specified and none detected from cwd.[/red]")
-            console.print(
-                "[dim]Use -p/--project to specify, or run from a "
-                "directory with project-config.yaml.[/dim]"
+            fail(
+                "Error: No project specified and none detected from cwd.",
+                hint="Use -p/--project to specify, or run from a directory "
+                "with project-config.yaml.",
             )
-            sys.exit(1)
 
     # Read from stdin
     stdin_data = sys.stdin.read().strip()
     if not stdin_data:
-        console.print("[red]Error: No input provided on stdin[/red]")
-        sys.exit(1)
+        fail("Error: No input provided on stdin")
 
     # Try to parse as JSON first, then YAML
     try:
@@ -591,12 +589,10 @@ def bulk_add(project, prefix, json_output):
         try:
             tasks_data = yaml.safe_load(stdin_data)
         except Exception as e:
-            console.print(f"[red]Error: Failed to parse input as JSON or YAML: {e}[/red]")
-            sys.exit(1)
+            fail(f"Error: Failed to parse input as JSON or YAML: {e}")
 
     if not isinstance(tasks_data, list):
-        console.print("[red]Error: Input must be a JSON/YAML array of task objects[/red]")
-        sys.exit(1)
+        fail("Error: Input must be a JSON/YAML array of task objects")
 
     # Never let registration consume task data, even on a terminal.
     ensure_project_exists(conn, project, prefix, allow_prompt=False)
@@ -841,8 +837,7 @@ def list_cmd(
 
     # Validate --format and --json are mutually exclusive
     if output_format and json_output:
-        console.print("[red]Error: --format and --json are mutually exclusive[/red]")
-        sys.exit(1)
+        fail("Error: --format and --json are mutually exclusive")
 
     # Handle --json as shorthand for --format json
     if json_output:
@@ -854,15 +849,13 @@ def list_cmd(
 
     # Validate --recursive requires --parent
     if recursive and not parent_filter:
-        console.print("[red]Error: --recursive requires --parent[/red]")
-        sys.exit(1)
+        fail("Error: --recursive requires --parent")
 
     # Validate parent exists if specified
     if parent_filter:
         parent_task = get_task(conn, parent_filter)
         if not parent_task:
-            console.print(f"[red]Error: Parent task {parent_filter} not found[/red]")
-            sys.exit(1)
+            fail(f"Error: Parent task {parent_filter} not found")
 
     # Parse --sort option
     sort_field = None
@@ -881,15 +874,11 @@ def list_cmd(
         # Validate sort field
         if sort_field not in SORT_FIELDS:
             valid = ", ".join(sorted(SORT_FIELDS.keys()))
-            console.print(f"[red]Error: Invalid sort field '{sort_field}'. Valid: {valid}[/red]")
-            sys.exit(1)
+            fail(f"Error: Invalid sort field '{sort_field}'. Valid: {valid}")
 
         # Validate sort direction
         if sort_direction not in ("asc", "desc"):
-            console.print(
-                f"[red]Error: Invalid sort direction '{sort_direction}'. Use 'asc' or 'desc'[/red]"
-            )
-            sys.exit(1)
+            fail(f"Error: Invalid sort direction '{sort_direction}'. Use 'asc' or 'desc'")
 
     # Normalize tags: accept both repeated --tag flags and comma-separated values
     tag_list: list[str] | None = None
@@ -1825,7 +1814,12 @@ def edit(
         updates["expectations"] = json.dumps(current_expectations) if current_expectations else None
 
     if not updates:
-        console.print("[yellow]No changes specified[/yellow]")
+        if json_output:
+            doc = task_to_dict(task)
+            doc["changes"] = {}
+            click.echo(json.dumps(doc, indent=2))
+        else:
+            console.print("[yellow]No changes specified[/yellow]")
         return
 
     # Skip fields already at the requested value, so a no-op edit does not
@@ -1882,32 +1876,25 @@ def move(task_id, target_project, json_output, force, yes):
     # Verify source task exists
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Verify target project exists
     target = get_project(conn, target_project)
     if not target:
-        console.print(f"[red]Project '{target_project}' not found[/red]")
-        console.print("[dim]Use 'bloon project list' to see available projects[/dim]")
-        sys.exit(1)
+        fail(
+            f"Project '{target_project}' not found",
+            hint="Use 'bloon project list' to see available projects",
+        )
 
     # Check 1: Is this a child task?
     if task["parent_id"] and not force:
         parent = get_task(conn, task["parent_id"])
         if parent and parent["project"] != target_project:
-            console.print(
-                f"[yellow]{task_id}[/yellow] is a child of "
-                f"[yellow]{parent['id']}[/yellow] ({parent['title']})."
+            fail(
+                f"{task_id} is a child of {parent['id']} ({parent['title']}).",
+                hint=f"Move the parent tree instead: bloon move {parent['id']} {target_project}\n"
+                "Or use --force to move just this task (and its descendants).",
             )
-            console.print(
-                f"Move the parent tree instead: "
-                f"[green]bloon move {parent['id']} {target_project}[/green]"
-            )
-            console.print(
-                "Or use [bold]--force[/bold] to move just this task (and its descendants)."
-            )
-            sys.exit(1)
 
     # Check 2: Does this task have subtasks?
     subtasks = get_subtasks(conn, task["id"])
@@ -2327,8 +2314,7 @@ def reopen(task_id):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     update_task(conn, task_id, status="open", completed_at=None)
     console.print(f"Reopened [green]{task_id}[/green]")
@@ -2342,8 +2328,7 @@ def archive(task_id):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     update_task(conn, task_id, status="archived")
     console.print(f"Archived [green]{task_id}[/green]")
@@ -2376,8 +2361,7 @@ def delete(task_id, force, recursive, dry_run):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     descendants = list_descendants(conn, task["id"])
 
@@ -2425,8 +2409,7 @@ def block(task_id, by):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     by_norm = by.strip()
     if not by_norm:
@@ -2469,11 +2452,9 @@ def block(task_id, by):
             if "UNIQUE constraint failed" in str(e):
                 console.print(f"[yellow]{task_id} is already blocked by {by_norm}[/yellow]")
             else:
-                console.print(f"[red]Error: {e}[/red]")
-                sys.exit(1)
+                fail(f"Error: {e}")
         except Exception as e:
-            console.print(f"[red]Error: {e}[/red]")
-            sys.exit(1)
+            fail(f"Error: {e}")
     else:
         # Freeform blocker (external dependency) in blocked_by column
         if "," in by_norm:
@@ -2496,8 +2477,7 @@ def unblock(task_id, from_blocker):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     from_norm = from_blocker.strip()
     if not from_norm:
@@ -2550,8 +2530,7 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     if reference and not add_ref_str:
         # Positional argument: auto-detect type and add
@@ -2616,8 +2595,7 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     def _resolve_comment_number(num):
         """Resolve per-task comment number to global ID.
@@ -2637,12 +2615,10 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
     if delete is not None:
         global_id = _resolve_comment_number(delete)
         if global_id is None:
-            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
-            sys.exit(1)
+            fail(f"Comment #{delete} not found on {task_id}")
         ok = delete_comment(conn, global_id)
         if not ok:
-            console.print(f"[red]Comment #{delete} not found on {task_id}[/red]")
-            sys.exit(1)
+            fail(f"Comment #{delete} not found on {task_id}")
         if json_output:
             click.echo(json.dumps({"deleted": delete, "task_id": task_id}))
         else:
@@ -2651,18 +2627,13 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
 
     if edit is not None:
         if not message:
-            console.print(
-                "[red]New text required: bloon comment <task> --edit <num> 'new text'[/red]"
-            )
-            sys.exit(1)
+            fail("New text required: bloon comment <task> --edit <num> 'new text'")
         global_id = _resolve_comment_number(edit)
         if global_id is None:
-            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
-            sys.exit(1)
+            fail(f"Comment #{edit} not found on {task_id}")
         ok = update_comment(conn, global_id, message)
         if not ok:
-            console.print(f"[red]Comment #{edit} not found on {task_id}[/red]")
-            sys.exit(1)
+            fail(f"Comment #{edit} not found on {task_id}")
         if json_output:
             click.echo(json.dumps({"edited": edit, "task_id": task_id, "body": message}))
         else:
@@ -2736,8 +2707,7 @@ def checkpoint(task_id, message, json_output):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Get session ID from environment (set by Claude Code)
     # Only use it if the session exists in DB (FK constraint)
@@ -2793,8 +2763,7 @@ def log(task_id, limit, show_all, since, json_output):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Get activity from unified table
     if show_all:
@@ -2902,8 +2871,7 @@ def commits(task_id, limit, show_all, json_output):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Get checkpoint events from activity log
     if show_all:
@@ -2962,8 +2930,7 @@ def subtasks(task_id, phases_only, json_output):
 
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     all_subtasks = get_subtasks(conn, task_id)
 
@@ -3433,9 +3400,9 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
     task = get_task(conn, task_id)
     if not task:
         if json_output:
-            click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+            click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
         else:
-            console.print(f"[red]Task {task_id} not found[/red]")
+            error_console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
     # Resolve alias
@@ -3476,11 +3443,12 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                         "error": "Could not parse any items from done_when",
                         "done_when": done_when,
                     }
-                )
+                ),
+                err=True,
             )
         else:
-            console.print("[red]Could not parse any items from done_when[/red]")
-            console.print(f"[dim]Raw text: {done_when}[/dim]")
+            error_console.print("[red]Could not parse any items from done_when[/red]")
+            error_console.print(f"[dim]Raw text: {done_when}[/dim]")
         sys.exit(1)
 
     # Assess clarity for each item
@@ -3499,9 +3467,9 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             "Use --refresh --execute to regenerate."
         )
         if json_output:
-            click.echo(json.dumps({"error": msg}))
+            click.echo(json.dumps({"error": msg}), err=True)
         else:
-            console.print(f"[red]{msg}[/red]")
+            error_console.print(f"[red]{msg}[/red]")
         sys.exit(1)
 
     # Under --refresh, match each criterion to an existing subtask (completed
@@ -3691,22 +3659,19 @@ def link(source_id, link_type, target_id):
     # Validate source task exists
     source_task = get_task(conn, source_id)
     if not source_task:
-        console.print(f"[red]Task {source_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {source_id} not found")
 
     # Validate target task exists
     target_task = get_task(conn, target_id)
     if not target_task:
-        console.print(f"[red]Task {target_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {target_id} not found")
 
     # Normalize link type (relates-to -> relates_to)
     normalized_type = link_type.replace("-", "_")
 
     if normalized_type not in VALID_LINK_TYPES:
         valid = ", ".join(sorted(VALID_LINK_TYPES))
-        console.print(f"[red]Invalid link type: {link_type}. Valid types: {valid}[/red]")
-        sys.exit(1)
+        fail(f"Invalid link type: {link_type}. Valid types: {valid}")
 
     if normalized_type == "blocks":
         if source_id == target_id:
@@ -3734,8 +3699,7 @@ def link(source_id, link_type, target_id):
         if "UNIQUE constraint failed" in str(e):
             console.print("[yellow]Link already exists[/yellow]")
         else:
-            console.print(f"[red]Error: {e}[/red]")
-            sys.exit(1)
+            fail(f"Error: {e}")
 
 
 @main.command()
@@ -3751,8 +3715,7 @@ def unlink(source_id, link_type, target_id):
 
     if normalized_type not in VALID_LINK_TYPES:
         valid = ", ".join(sorted(VALID_LINK_TYPES))
-        console.print(f"[red]Invalid link type: {link_type}. Valid types: {valid}[/red]")
-        sys.exit(1)
+        fail(f"Invalid link type: {link_type}. Valid types: {valid}")
 
     removed = remove_link(conn, source_id, normalized_type, target_id)
 
@@ -3913,9 +3876,10 @@ def audit(project_arg, project, json_output):
     if not project:
         project = get_project_from_cwd()
         if not project:
-            console.print("[red]Error: No project specified.[/red]")
-            console.print("[dim]Use: bloon audit PROJECT or bloon audit -p PROJECT[/dim]")
-            sys.exit(1)
+            fail(
+                "Error: No project specified.",
+                hint="Use: bloon audit PROJECT or bloon audit -p PROJECT",
+            )
 
     # Get all open tasks for project
     tasks = list_tasks(
@@ -4050,8 +4014,7 @@ def display_tree_from(
     if root_id:
         root_task = get_task(conn, root_id)
         if not root_task:
-            console.print(f"[red]Task {root_id} not found[/red]")
-            return
+            fail(f"Task {root_id} not found")
 
         # Get all descendants using existing tasks list
         descendants = get_all_descendants(conn, root_id, tasks)
@@ -4189,8 +4152,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
     """
     # Accept task ID as positional arg or --from flag
     if task_id_arg and from_task:
-        console.print("[red]Specify task ID as argument or --from, not both[/red]")
-        sys.exit(1)
+        fail("Specify task ID as argument or --from, not both")
     if task_id_arg:
         from_task = task_id_arg
     from bloon.config import get_project_from_cwd
@@ -4232,10 +4194,10 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
         root_task = get_task(conn, from_task)
         if not root_task:
             if json_output:
-                click.echo(json.dumps({"error": f"Task {from_task} not found"}))
+                click.echo(json.dumps({"error": f"Task {from_task} not found"}), err=True)
             else:
-                console.print(f"[red]Task {from_task} not found[/red]")
-            return
+                error_console.print(f"[red]Task {from_task} not found[/red]")
+            sys.exit(1)
 
         # Get all descendants using existing tasks list
         descendants = get_all_descendants(conn, from_task, tasks)
@@ -4493,8 +4455,7 @@ def context(task_id, json_output, markdown_output):
     # Get task
     task = get_task(conn, task_id)
     if not task:
-        console.print(f"[red]Task {task_id} not found[/red]")
-        sys.exit(1)
+        fail(f"Task {task_id} not found")
 
     # Get comments and refs
     comments = get_comments(conn, task_id)
@@ -4705,8 +4666,7 @@ def shadow(
     if existing_shadow:
         task = get_task(conn, existing_shadow)
         if not task:
-            console.print(f"[red]Error: Shadow task {existing_shadow} not found in database[/red]")
-            sys.exit(1)
+            fail(f"Error: Shadow task {existing_shadow} not found in database")
 
         # Handle focus flag
         if focus:
@@ -4766,9 +4726,7 @@ def shadow(
             click.echo(json.dumps({"found": False, "external_id": external_id}))
             sys.exit(1)
         else:
-            console.print(f"[yellow]No shadow found for {external_id}[/yellow]")
-            console.print("[dim]Use --create to create one[/dim]")
-            sys.exit(1)
+            fail(f"No shadow found for {external_id}", hint="Use --create to create one")
 
     # --- Creation mode (--create flag) ---
 
@@ -4779,25 +4737,18 @@ def shadow(
     if not project:
         # Extract team prefix from linear_id (e.g., "PROJ" from "PROJ-9008")
         if "-" not in linear_id:
-            console.print(
-                f"[red]Error: Invalid Linear ID format '{linear_id}'. "
-                "Expected format: TEAM-123[/red]"
-            )
-            sys.exit(1)
+            fail(f"Error: Invalid Linear ID format '{linear_id}'. Expected format: TEAM-123")
 
         team_prefix = linear_id.split("-")[0].upper()
         project = get_project_for_linear_team(team_prefix)
 
         if not project:
-            console.print(f"[red]Error: No project found with Linear team '{team_prefix}'[/red]")
-            console.print(
-                "[dim]To configure a project for this team, add to project-config.yaml:[/dim]"
+            fail(
+                f"Error: No project found with Linear team '{team_prefix}'",
+                hint="To configure a project for this team, add to project-config.yaml:\n"
+                "  task:\n    external:\n      linear:\n"
+                f"        team: {team_prefix}",
             )
-            console.print("[dim]  task:[/dim]")
-            console.print("[dim]    external:[/dim]")
-            console.print("[dim]      linear:[/dim]")
-            console.print(f"[dim]        team: {team_prefix}[/dim]")
-            sys.exit(1)
 
     # Fetch title from Linear if not provided
     if not title:
@@ -4809,28 +4760,21 @@ def shadow(
                 timeout=30,
             )
             if result.returncode != 0:
-                console.print(f"[red]Error fetching Linear issue: {result.stderr.strip()}[/red]")
-                sys.exit(1)
+                fail(f"Error fetching Linear issue: {result.stderr.strip()}")
 
             import json as json_module
 
             issue_data = json_module.loads(result.stdout)
             linear_title = issue_data.get("title", "")
             if not linear_title:
-                console.print(
-                    f"[red]Error: Could not get title from Linear issue {linear_id}[/red]"
-                )
-                sys.exit(1)
+                fail(f"Error: Could not get title from Linear issue {linear_id}")
             title = f"Shadow: {linear_title}"
         except subprocess.TimeoutExpired:
-            console.print(f"[red]Error: Timeout fetching Linear issue {linear_id}[/red]")
-            sys.exit(1)
+            fail(f"Error: Timeout fetching Linear issue {linear_id}")
         except FileNotFoundError:
-            console.print("[red]Error: linearis CLI not found. Install it or provide --title[/red]")
-            sys.exit(1)
+            fail("Error: linearis CLI not found. Install it or provide --title")
         except json.JSONDecodeError:
-            console.print(f"[red]Error: Could not parse Linear response for {linear_id}[/red]")
-            sys.exit(1)
+            fail(f"Error: Could not parse Linear response for {linear_id}")
 
     # Register the project only now, so a failed create leaves no side effects
     ensure_project_exists(conn, project, prefix)
@@ -4944,7 +4888,7 @@ def sync(project, status_opt, create, json_output):
 
     if not pm_config:
         if json_output:
-            click.echo(json.dumps({"error": "no_external_pm", "project": project}))
+            click.echo(json.dumps({"error": "no_external_pm", "project": project}), err=True)
         else:
             console.print(f"[yellow]No external PM configured for project '{project}'[/yellow]")
         sys.exit(0)
@@ -5005,8 +4949,8 @@ def sync(project, status_opt, create, json_output):
 
         # Handle unshadowed issues
         if not unshadowed_result.success:
-            console.print(f"[red]Error querying external PM:[/red] {unshadowed_result.error}")
-            console.print("[dim]Cannot determine unshadowed issues[/dim]")
+            error_console.print(f"[red]Error querying external PM:[/red] {unshadowed_result.error}")
+            error_console.print("[dim]Cannot determine unshadowed issues[/dim]")
         elif unshadowed_result.issues:
             console.print(f"[yellow]Unshadowed issues ({len(unshadowed_result.issues)}):[/yellow]")
             for issue in unshadowed_result.issues:

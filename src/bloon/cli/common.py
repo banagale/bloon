@@ -87,6 +87,11 @@ def fail(
         hint: Optional follow-up guidance shown dimmed in non-JSON mode.
         extra: Additional keys merged into the JSON error document.
     """
+    if not json_output:
+        # Commands that take --json get the JSON error shape without having
+        # to thread the flag through every failure site.
+        ctx = click.get_current_context(silent=True)
+        json_output = bool(ctx and (ctx.params.get("json_output") or ctx.params.get("as_json")))
     if json_output:
         doc: dict = {"error": message}
         if extra:

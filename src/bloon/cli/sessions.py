@@ -71,7 +71,7 @@ def session_start(task_id, session_id, transcript, model, json_output):
             if task_from_arg:
                 # User explicitly provided a task that doesn't exist - fail
                 if json_output:
-                    click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+                    click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
                 else:
                     error_console.print(f"[red]Task {task_id} not found[/red]")
                 sys.exit(1)
@@ -123,7 +123,7 @@ def session_end(session_id, context_pct, cost, json_output):
     sess = get_session(conn, session_id)
     if not sess:
         if json_output:
-            click.echo(json.dumps({"error": f"Session {session_id} not found"}))
+            click.echo(json.dumps({"error": f"Session {session_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Session {session_id} not found[/red]")
         sys.exit(1)
@@ -174,7 +174,7 @@ def session_update(session_id, task_id, context_pct, cost, json_output):
     sess = get_session(conn, session_id)
     if not sess:
         if json_output:
-            click.echo(json.dumps({"error": f"Session {session_id} not found"}))
+            click.echo(json.dumps({"error": f"Session {session_id} not found"}), err=True)
         else:
             error_console.print(f"[red]Session {session_id} not found[/red]")
         sys.exit(1)
@@ -186,7 +186,7 @@ def session_update(session_id, task_id, context_pct, cost, json_output):
         task = get_task(conn, task_id)
         if not task:
             if json_output:
-                click.echo(json.dumps({"error": f"Task {task_id} not found"}))
+                click.echo(json.dumps({"error": f"Task {task_id} not found"}), err=True)
             else:
                 error_console.print(f"[red]Task {task_id} not found[/red]")
             sys.exit(1)

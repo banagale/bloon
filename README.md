@@ -39,7 +39,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Every command supports `--json` for scripting
+- **JSON output** - Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 

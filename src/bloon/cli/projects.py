@@ -11,6 +11,8 @@ from bloon.cli.common import (
     PROJECT_PREFIX,
     confirm_or_fail,
     console,
+    error_console,
+    fail,
     get_db,
     resolve_project_prefix,
     stdin_is_interactive,
@@ -277,8 +279,7 @@ def project_set_path(name, path):
 
     project = get_project(conn, name)
     if not project:
-        console.print(f"[red]Project '{name}' not found[/red]")
-        sys.exit(1)
+        fail(f"Project '{name}' not found")
 
     # Check for project-config.yaml
     config_path = Path(path) / "project-config.yaml"
@@ -312,8 +313,7 @@ def project_detect_path(name, do_set):
 
     project = get_project(conn, name)
     if not project:
-        console.print(f"[red]Project '{name}' not found[/red]")
-        sys.exit(1)
+        fail(f"Project '{name}' not found")
 
     # Search locations
     search_paths = [
@@ -331,10 +331,12 @@ def project_detect_path(name, do_set):
             break
 
     if not found_path:
-        console.print(f"[yellow]Could not find directory for '{name}'[/yellow]")
-        console.print("[dim]Searched: " + ", ".join(str(p) for p in search_paths) + "[/dim]")
-        console.print(f"Use 'bloon project set-path {name} /path/to/project' to set manually")
-        sys.exit(1)
+        fail(
+            f"Could not find directory for '{name}'",
+            hint="Searched: "
+            + ", ".join(str(p) for p in search_paths)
+            + f"\nUse 'bloon project set-path {name} /path/to/project' to set manually",
+        )
 
     # Check for project-config.yaml
     config_path = found_path / "project-config.yaml"
@@ -506,16 +508,16 @@ def project_delete(name, force, yes):
 
     proj = get_project(conn, name)
     if not proj:
-        console.print(f"[red]Project '{name}' not found[/red]")
-        sys.exit(1)
+        fail(f"Project '{name}' not found")
 
     # Check for existing tasks
     task_count = count_tasks_for_project(conn, name)
 
     if task_count > 0 and not force:
-        console.print(f"[yellow]Project '{name}' has {task_count} task(s).[/yellow]")
-        console.print("Use [cyan]--force[/cyan] to delete anyway (tasks will be orphaned).")
-        sys.exit(1)
+        fail(
+            f"Project '{name}' has {task_count} task(s).",
+            hint="Use --force to delete anyway (tasks will be orphaned).",
+        )
 
     # Confirm deletion
     if not yes:
@@ -563,9 +565,9 @@ def project_rename(old_name, new_name, prefix, force, json_output):
     old_project = get_project(conn, old_name)
     if not old_project:
         if json_output:
-            click.echo(json.dumps({"error": f"Project '{old_name}' not found"}))
+            click.echo(json.dumps({"error": f"Project '{old_name}' not found"}), err=True)
         else:
-            console.print(f"[red]Project '{old_name}' not found[/red]")
+            error_console.print(f"[red]Project '{old_name}' not found[/red]")
         sys.exit(1)
 
     old_prefix = old_project["prefix"]
@@ -579,9 +581,9 @@ def project_rename(old_name, new_name, prefix, force, json_output):
     # Validate prefix is at least 2 chars
     if len(prefix) < 2:
         if json_output:
-            click.echo(json.dumps({"error": "Prefix must be at least 2 characters"}))
+            click.echo(json.dumps({"error": "Prefix must be at least 2 characters"}), err=True)
         else:
-            console.print("[red]Prefix must be at least 2 characters[/red]")
+            error_console.print("[red]Prefix must be at least 2 characters[/red]")
         sys.exit(1)
 
     # Check if new name already exists (unless same as old)
@@ -589,9 +591,9 @@ def project_rename(old_name, new_name, prefix, force, json_output):
         existing = get_project(conn, new_name)
         if existing:
             if json_output:
-                click.echo(json.dumps({"error": f"Project '{new_name}' already exists"}))
+                click.echo(json.dumps({"error": f"Project '{new_name}' already exists"}), err=True)
             else:
-                console.print(f"[red]Project '{new_name}' already exists[/red]")
+                error_console.print(f"[red]Project '{new_name}' already exists[/red]")
             sys.exit(1)
 
     # Check if new prefix already exists (unless same as old)
@@ -601,7 +603,7 @@ def project_rename(old_name, new_name, prefix, force, json_output):
                 if p["prefix"] == prefix:
                     if json_output:
                         msg = f"Prefix '{prefix}' already used by project '{p['name']}'"
-                        click.echo(json.dumps({"error": msg}))
+                        click.echo(json.dumps({"error": msg}), err=True)
                     else:
                         console.print(
                             f"[red]Prefix '{prefix}' already used by project '{p['name']}'[/red]"
@@ -658,7 +660,7 @@ def project_rename(old_name, new_name, prefix, force, json_output):
 
     except ValueError as e:
         if json_output:
-            click.echo(json.dumps({"error": str(e)}))
+            click.echo(json.dumps({"error": str(e)}), err=True)
         else:
-            console.print(f"[red]Error: {e}[/red]")
+            error_console.print(f"[red]Error: {e}[/red]")
         sys.exit(1)

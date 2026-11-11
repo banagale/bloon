@@ -1,6 +1,7 @@
 """Bloon CLI main group definition."""
 
 import importlib.util
+import json
 import os
 import sys
 import warnings
@@ -67,6 +68,20 @@ def _log_cli_error(
         )
     except Exception:
         pass  # Never let error logging break the CLI
+
+
+def _raise_json_error_if_requested(args: list[str], exc: click.ClickException) -> None:
+    """Under --json, report a Click error as the shared JSON error shape on stderr.
+
+    Usage errors (bad values, missing arguments) are raised by Click itself, so
+    they bypass ``fail()``. Re-emit them here so a ``--json`` caller always gets
+    one JSON document on stderr and nothing on stdout.
+    """
+    if "--json" not in args:
+        return
+    doc = {"error": exc.format_message()}
+    click.echo(json.dumps(doc), err=True)
+    sys.exit(exc.exit_code)
 
 
 class AliasedGroup(click.Group):
@@ -243,6 +258,7 @@ class AliasedGroup(click.Group):
         - Keyboard interrupts (click.Abort)
         """
         args = self._get_cli_args(ctx)
+        invoked_args = list(args)
         command = args[0] if args else "unknown"
         auto_sync = command not in self._AUTO_SYNC_EXCLUDED
         try:
@@ -267,6 +283,7 @@ class AliasedGroup(click.Group):
         except click.UsageError as e:
             args = self._get_cli_args(ctx)
             _log_cli_error(args, str(e.format_message()), exit_code=2, exception_type="UsageError")
+            _raise_json_error_if_requested(invoked_args, e)
             raise
         except (click.Abort, click.exceptions.Exit, KeyboardInterrupt, BrokenPipeError):
             raise  # Normal control flow, not errors
@@ -278,6 +295,7 @@ class AliasedGroup(click.Group):
                 exit_code=e.exit_code,
                 exception_type=type(e).__name__,
             )
+            _raise_json_error_if_requested(invoked_args, e)
             raise
         except SystemExit as e:
             if e.code and e.code != 0:

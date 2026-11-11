@@ -649,7 +649,7 @@ def worktrees(json_output):
 
         if json_output:
             error_type = config_error.split(":")[0] if ":" in config_error else config_error
-            click.echo(json.dumps({"error": error_msg, "error_type": error_type}))
+            click.echo(json.dumps({"error": error_msg, "error_type": error_type}), err=True)
         else:
             error_console.print(f"[red]{error_msg}[/red]")
         return
@@ -657,7 +657,7 @@ def worktrees(json_output):
     wt_list = config.get("worktrees", [])
     if not wt_list:
         if json_output:
-            click.echo(json.dumps({"error": "No worktrees configured"}))
+            click.echo(json.dumps({"error": "No worktrees configured"}), err=True)
         else:
             console.print("[dim]No worktrees configured in project-config.yaml[/dim]")
         return

@@ -120,7 +120,7 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: boo
         return 0 if result.get("ok", True) else 1
     except Exception as e:
         if json_output:
-            click.echo(json.dumps({"ok": False, "error": str(e)}))
+            click.echo(json.dumps({"ok": False, "error": str(e)}), err=True)
         else:
             console.print(f"[red]Error:[/red] {e}")
         raise click.exceptions.Exit(1) from e

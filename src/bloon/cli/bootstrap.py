@@ -12,7 +12,7 @@ from bloon.cli.common import (
     confirm_or_fail,
     console,
     ensure_project_exists,
-    error_console,
+    fail,
     get_db,
 )
 from bloon.cli.main import main
@@ -489,8 +489,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     if from_stdin:
         # Check stdin
         if sys.stdin.isatty():
-            error_console.print("[red]Must specify --scan or --file, or pipe JSON via stdin[/red]")
-            sys.exit(1)
+            fail("Must specify --scan or --file, or pipe JSON via stdin")
 
         if not yes and not dry_run and not json_output:
             raise click.UsageError(
@@ -502,8 +501,7 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
     if not project:
         project = get_project_from_cwd()
         if not project:
-            error_console.print("[red]Could not detect project. Use -p/--project.[/red]")
-            sys.exit(1)
+            fail("Could not detect project. Use -p/--project.")
 
     conn = get_db()
 
@@ -523,12 +521,10 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
             with open(input_file) as f:
                 file_candidates = json.load(f)
             if not isinstance(file_candidates, list):
-                error_console.print("[red]JSON file must contain a list[/red]")
-                sys.exit(1)
+                fail("JSON file must contain a list")
             candidates.extend(file_candidates)
         except (json.JSONDecodeError, OSError) as e:
-            error_console.print(f"[red]Error reading file: {e}[/red]")
-            sys.exit(1)
+            fail(f"Error reading file: {e}")
 
     if from_stdin:
         # Read from stdin
@@ -536,12 +532,10 @@ def bootstrap(scan, input_file, dry_run, json_output, yes, project, prefix):
             stdin_data = sys.stdin.read()
             stdin_candidates = json.loads(stdin_data)
             if not isinstance(stdin_candidates, list):
-                error_console.print("[red]Stdin JSON must be a list[/red]")
-                sys.exit(1)
+                fail("Stdin JSON must be a list")
             candidates.extend(stdin_candidates)
         except json.JSONDecodeError as e:
-            error_console.print(f"[red]Invalid JSON from stdin: {e}[/red]")
-            sys.exit(1)
+            fail(f"Invalid JSON from stdin: {e}")
 
     if not candidates:
         if json_output:

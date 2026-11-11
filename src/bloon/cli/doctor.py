@@ -930,7 +930,7 @@ def doctor(json_output: bool, quiet: bool, strict: bool) -> None:
         outcome = _run_all_checks(Path.cwd())
     except Exception as exc:  # pragma: no cover - safety net
         if json_output:
-            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+            click.echo(json.dumps({"ok": False, "error": str(exc)}, indent=2), err=True)
         else:
             console.print(f"[red]bloon doctor crashed: {exc}[/red]")
         raise SystemExit(2) from exc
