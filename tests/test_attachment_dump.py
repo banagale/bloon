@@ -728,3 +728,70 @@ def test_recommend_budget_ignores_invalid_config_override(monkeypatch, yaml_valu
         data = json.loads(result.output)
         assert data["budget"] == BASELINE_CONTEXT_BUDGET
         assert data["signals"]["config_override"] is None
+
+
+def test_dump_includes_done_when_and_counts_it_in_budget():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        result = runner.invoke(
+            main,
+            [
+                "add",
+                "Criteria",
+                "-p",
+                "product",
+                "--prefix",
+                "dm",
+                "--done-when",
+                "- first\n- second",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        task_id = _extract_task_id(result.output)
+        notes = Path(tmpdir) / "notes.md"
+        notes.write_text("Z" * 300)
+        runner.invoke(main, ["attachment", "add", task_id, str(notes)])
+
+        out = runner.invoke(main, ["attachment", "dump", task_id, "--budget", "100"]).output
+        assert "### Done when" in out
+        assert "- first\n- second" in out
+        assert "- Done when: included" in out
+        # done_when (16 bytes) leaves 84 bytes for the attachment body.
+        assert out.count("Z") <= 84
+        assert "(truncated at budget)" in out
+
+
+def test_dump_html_reason_is_not_binary():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        task_id = _make_task(runner, "Html skip")
+        page = Path(tmpdir) / "page.html"
+        page.write_text("<p>hi</p>")
+        runner.invoke(main, ["attachment", "add", task_id, str(page)])
+
+        out = runner.invoke(main, ["attachment", "dump", task_id]).output
+        assert "page.html" in out
+        assert "skipped: not inlined: unsafe markup" in out
+        assert "skipped: binary" not in out
+
+
+def test_show_refuses_binary_on_tty_unless_forced(monkeypatch):
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        task_id = _make_task(runner, "Binary show")
+        blob = Path(tmpdir) / "blob.bin"
+        blob.write_bytes(b"\x89PNG\x00\x01\x02")
+        result = runner.invoke(main, ["attachment", "add", task_id, str(blob)])
+        assert result.exit_code == 0, result.output
+
+        piped = runner.invoke(main, ["attachment", "show", task_id, "blob.bin"])
+        assert piped.exit_code == 0, piped.output
+
+        monkeypatch.setattr("bloon.cli.attachments._stdout_is_tty", lambda: True)
+        refused = runner.invoke(main, ["attachment", "show", task_id, "blob.bin"])
+        assert refused.exit_code == 1
+        forced = runner.invoke(main, ["attachment", "show", task_id, "blob.bin", "--force"])
+        assert forced.exit_code == 0, forced.output

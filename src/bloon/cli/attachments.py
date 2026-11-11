@@ -537,7 +537,8 @@ def attachment_export(hash_prefix, dest, task_id, force):
 @attachment.command("show")
 @click.argument("identifier")
 @click.argument("filename", required=False)
-def attachment_show(identifier, filename):
+@click.option("--force", is_flag=True, help="Write binary content even when stdout is a terminal")
+def attachment_show(identifier, filename, force):
     """Output attachment content to stdout.
 
     IDENTIFIER can be:
@@ -593,6 +594,13 @@ def attachment_show(identifier, filename):
         error_console.print("[red]Attachment content not found[/red]")
         sys.exit(1)
 
+    if not force and _stdout_is_tty() and b"\x00" in content[:8192]:
+        error_console.print(
+            "[red]Refusing to write binary content to a terminal.[/red] "
+            "Use 'bloon attachment export HASH DEST', redirect stdout, or pass --force."
+        )
+        sys.exit(1)
+
     # Write to stdout (binary mode)
     sys.stdout.buffer.write(content)
 
@@ -619,6 +627,17 @@ def attachment_migrate_compress(json_output: bool) -> None:
         f"Compressed [green]{stats['compressed']}[/green] attachment(s) "
         f"from {before} to {after} (saved {saved})"
     )
+
+
+def _stdout_is_tty() -> bool:
+    return sys.stdout.isatty()
+
+
+def _is_unsafe_markup(filename: str | None, mime_type: str | None) -> bool:
+    """True for HTML/SVG attachments, which are never inlined into context."""
+    name = (filename or "").lower()
+    mime = (mime_type or "").lower()
+    return name.endswith((".html", ".htm", ".svg")) or mime in ("text/html", "image/svg+xml")
 
 
 def _is_text_like(filename: str | None, mime_type: str | None) -> bool:
@@ -829,7 +848,7 @@ def attachment_recommend_budget(task_id: str, json_output: bool) -> None:
 def attachment_dump(task_id: str, budget: int) -> None:
     """Emit a deterministic markdown document with task context.
 
-    Assembles the task's description, substantive comments (body length
+    Assembles the task's description, done_when, substantive comments (body length
     at or above ``DUMP_SUBSTANTIVE_COMMENT_MIN_CHARS``, newest-first, capped
     at ``DUMP_MAX_COMMENTS``), and text-like attachment bodies into a single
     markdown document for consumption by ``/execute``'s Step 2b-5b.
@@ -838,6 +857,8 @@ def attachment_dump(task_id: str, budget: int) -> None:
     injected. Over-budget attachments are truncated at the remaining budget
     with a ``(truncated at budget)`` marker. Description content is always
     included, even if it alone exceeds the budget (with a manifest note).
+    done_when is always included and counts toward the budget. HTML and SVG
+    attachments are never inlined (listed as "not inlined: unsafe markup").
 
     The output is terminated by a ``### Bloon context manifest`` section that
     enumerates every loaded, truncated, or skipped item with byte counts.
@@ -913,6 +934,11 @@ def attachment_dump(task_id: str, budget: int) -> None:
     # byte length of the normalized text). This is a conservative proxy for
     # the downstream prompt size the orchestrator has to manage.
     budget_used = 0
+    done_when_raw = task.get("done_when") or ""
+    done_when = done_when_raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    done_when_included = bool(done_when)
+    if done_when_included:
+        budget_used += len(done_when.encode("utf-8"))
     description_included = bool(description)
     description_note: str | None = None
     if description_included:
@@ -939,6 +965,8 @@ def attachment_dump(task_id: str, budget: int) -> None:
             reason = "binary"
             if entry.get("mime_type"):
                 reason = f"binary ({entry['mime_type']})"
+            if _is_unsafe_markup(entry["filename"], entry.get("mime_type")):
+                reason = f"not inlined: unsafe markup ({entry.get('mime_type') or 'html'})"
             entry["reason"] = reason
             continue
 
@@ -986,6 +1014,13 @@ def attachment_dump(task_id: str, budget: int) -> None:
         lines.append("### Description")
         lines.append("")
         lines.append(description)
+        lines.append("")
+
+    # Done-when section
+    if done_when_included:
+        lines.append("### Done when")
+        lines.append("")
+        lines.append(done_when)
         lines.append("")
 
     # Comments section
@@ -1065,6 +1100,8 @@ def attachment_dump(task_id: str, budget: int) -> None:
             label_part = f", label={entry['label']}" if entry.get("label") else ""
             lines.append(f"- Attachment: {name}{label_part} ({detail})")
 
+    if done_when_included:
+        lines.append("- Done when: included")
     lines.append(f"- Budget: {budget_used} of {budget} bytes used")
 
     click.echo("\n".join(lines))

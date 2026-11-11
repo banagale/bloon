@@ -267,8 +267,8 @@ bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes
 bloon attachment list TASK              # List attachments
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
 bloon attachment export HASH ~/out      # Export to file
-bloon attachment show HASH              # Output content to stdout
-bloon attachment dump TASK              # Assemble description + comments +
+bloon attachment show HASH              # Output content to stdout (binary refused on a terminal; --force)
+bloon attachment dump TASK              # Assemble description + done_when + comments +
                                         # text attachments + manifest for
                                         # /execute subagent context loading
 bloon attachment dump TASK --budget 8192  # Override CLI default (12288/12KB)
