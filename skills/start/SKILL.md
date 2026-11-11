@@ -132,14 +132,13 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 - `recent_created` (array): Recently created tasks
 - `worktree_context` (object|null): Worktree name, path, branches, siblings
 - `worktree_status` (string|null): Multi-line sync status table
-- `current_md` (string|null): Contents of current.md
 - `p0_alerts` (array): P0 priority tasks across all projects
 - `tm_backup` (string|null): Time Machine backup status line
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
 
 **Error handling:** If `start-gather.sh` fails entirely, fall back to running individual commands. If individual fields within the JSON are null or empty arrays, treat that signal as absent and fall through to the next branch. The script handles per-call failures internally, returning null/empty for failed calls while still providing results from successful ones.
 
-**IMPORTANT: Do NOT re-run commands that `start-gather.sh` already handles.** The script gathers all of the following in parallel: queue, focus, suggestions, recent done/created tasks, worktree context/status, current.md, P0 alerts, Time Machine backup status, and continuation docs. Always use the corresponding field from the JSON you already read instead of running a separate bash command. Specifically, do NOT run `check_tm_backup.sh` separately or use `jq` to extract individual fields. Only fall back to individual commands if `start-gather.sh` itself fails entirely (returns empty/invalid JSON).
+**IMPORTANT: Do NOT re-run commands that `start-gather.sh` already handles.** The script gathers all of the following in parallel: queue, focus, suggestions, recent done/created tasks, worktree context/status, P0 alerts, Time Machine backup status, and continuation docs. Always use the corresponding field from the JSON you already read instead of running a separate bash command. Specifically, do NOT run `check_tm_backup.sh` separately or use `jq` to extract individual fields. Only fall back to individual commands if `start-gather.sh` itself fails entirely (returns empty/invalid JSON).
 
 #### 1.5b: Decision Tree (queue > focus > suggest)
 
@@ -284,7 +283,7 @@ Once a TARGET_TASK is selected (from any state above):
 
 Continue with the remaining session start steps (worktree context, etc.) AFTER this bloon section. The bloon decision tree runs first so the user immediately knows what they're working on.
 
-**Ordering rationale:** Sync status appears first (right after the header) because stale or dirty worktrees affect which code the AI is actually running, which can invalidate everything downstream. After sync status, the bloon decision tree runs next because "what am I working on?" is the highest-value question. The full order is: header, sync status (brief, with actionable recommendations), bloon decision tree, sibling activity, continuation docs. **Guardrail:** If worktree context (Steps 2-5) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
+**Ordering rationale:** Sync status appears first (right after the header) because stale or dirty worktrees affect which code the AI is actually running, which can invalidate everything downstream. After sync status, the bloon decision tree runs next because "what am I working on?" is the highest-value question. The full order is: header, sync status (brief, with actionable recommendations), bloon decision tree, continuation docs. **Guardrail:** If worktree context (Steps 2-4) later reveals a conflict (sibling worktree working on same task or area), surface it immediately after the summary and suggest coordination.
 
 ### Step 2: Get Worktree Context (if worktree-managed)
 
@@ -295,7 +294,6 @@ If `worktree_context` is non-null, parse it for:
 - Landing branch
 - Canonical branch
 - List of sibling worktrees
-- Path to `current.md` if present
 
 If `worktree_context` is null and the project is worktree-managed, fall back to running `wt-context.sh` directly.
 
@@ -310,16 +308,7 @@ This shows sync state for all worktrees:
 
 If `worktree_status` is empty and the project is worktree-managed, fall back to running `wt-status.sh --no-fetch` directly.
 
-### Step 4: Read Work Tracking
-
-**This data is already in `/tmp/start-data.json`** (the `current_md` field). Do NOT read `current.md` again.
-
-If `current_md` is non-empty, internalize:
-- Active work for the current worktree
-- What sibling worktrees are working on
-- Any potential conflicts or coordination needs
-
-### Step 5: Check for Continuation Docs
+### Step 4: Check for Continuation Docs
 
 **This data is already in `/tmp/start-data.json`** (the `continuation_docs` field). Do NOT run a separate `ls` command.
 
@@ -333,7 +322,7 @@ PROJECT_NAME="$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")"
 ls -t /tmp/continuation-${PROJECT_NAME}*.md 2>/dev/null | head -3
 ```
 
-### Step 6: Present Summary
+### Step 5: Present Summary
 
 Include P0 alerts and Time Machine status from the JSON in the summary:
 - **P0 alerts:** If `p0_alerts` is a non-empty array, display only P0 tasks for the **current project**. Cross-project P0s are noise when you're focused on one repo. If no P0s exist for the current project, skip this section entirely.
@@ -372,9 +361,6 @@ Worktree {name} has unpushed commits. Run your worktree sync command to share ch
 {end if}
 
 {Bloon decision tree output: What to Work On / Resuming task / etc.}
-
-### Sibling Activity
-{Sections from current_md for other worktrees, brief}
 
 ### Continuation Available
 {If continuation doc found: path and when saved}
@@ -430,7 +416,6 @@ For standard git projects (no `.worktrees.json`):
 - **`/bloon-resume` (utility):** Use `/bloon-resume bl-XXX` mid-session to switch to a specific task. The /start skill handles session-start task selection; /bloon-resume handles mid-session task switching.
 - **`/shadow` (new work):** When the next thing to work on is a problem or a tracker issue without a bloon task yet, `/shadow` turns it into an enriched shadow (brief + verification-mode-tagged `done_when`) ready for `/execute`. Use it instead of picking an existing task when you need to create the task first.
 - **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
-- **Reads `current.md`:** Does NOT automatically update it (that's a user/explicit operation)
 - **Uses worktree scripts:** Leverages your existing worktree tooling
 - **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `suggest`, `focus`, `unfocus`
 
@@ -442,7 +427,7 @@ For standard git projects (no `.worktrees.json`):
 4. **Auto-set focus:** Decision tree auto-sets focus on selected task. Opt out via `--no-focus` flag or `task.autofocus: false` in project-config.yaml
 5. **Queue is authoritative:** If a queue exists, it takes priority over whatever was previously focused
 6. **Offers, doesn't force (Branch 3 only):** When suggesting candidates (no queue, no focus), waits for user to pick
-7. **Highlights conflicts:** If current.md shows sibling working on same area, surface this
+7. **Highlights conflicts:** If worktree context shows a sibling working on the same task or area, surface this
 
 ## Example Output
 
@@ -469,10 +454,6 @@ All worktrees synced with main.
 **Refs:** bl-221 (Design/audit task)
 
 **Next Action:** Add bloon project detection to /start skill
-
-### Sibling Activity
-- wb2: bl-130 (idle)
-- wb3: no focus
 ```
 
 ### Example 2: No focus, suggest candidates (with sync issue)

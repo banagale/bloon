@@ -104,7 +104,6 @@ echo '[]'   > "$TMPDIR_GATHER/recent_done.json"
 echo '[]'   > "$TMPDIR_GATHER/recent_created.json"
 echo 'null' > "$TMPDIR_GATHER/worktree_context.json"
 echo 'null' > "$TMPDIR_GATHER/worktree_status.txt"
-echo 'null' > "$TMPDIR_GATHER/current_md.txt"
 echo '[]'   > "$TMPDIR_GATHER/p0_alerts.json"
 echo 'null' > "$TMPDIR_GATHER/tm_backup.txt"
 echo 'null' > "$TMPDIR_GATHER/continuation_docs.txt"
@@ -206,14 +205,6 @@ if [ "$IS_WORKTREE" = true ]; then
     ) &
 fi
 
-# 8. current.md (needs REPO_ROOT)
-(
-    if [ -f "$REPO_ROOT/current.md" ]; then
-        # Store raw content; will be converted to JSON string by jq later
-        cp "$REPO_ROOT/current.md" "$TMPDIR_GATHER/current_md.txt"
-    fi
-) &
-
 # 9. P0 alerts (bloon only, global scope)
 if [ "$IS_BLOON" = true ]; then
     (
@@ -304,7 +295,6 @@ read_as_json_string() {
 
 FOCUS_TASK_ID=$(cat "$TMPDIR_GATHER/focus_task_id.txt")
 WORKTREE_STATUS=$(read_as_json_string "$TMPDIR_GATHER/worktree_status.txt")
-CURRENT_MD=$(read_as_json_string "$TMPDIR_GATHER/current_md.txt")
 TM_BACKUP=$(read_as_json_string "$TMPDIR_GATHER/tm_backup.txt")
 CONTINUATION_DOCS=$(read_as_json_string "$TMPDIR_GATHER/continuation_docs.txt")
 
@@ -317,7 +307,6 @@ jq -n \
     --slurpfile recent_created "$TMPDIR_GATHER/recent_created.json" \
     --slurpfile worktree_context "$TMPDIR_GATHER/worktree_context.json" \
     --argjson worktree_status "$WORKTREE_STATUS" \
-    --argjson current_md "$CURRENT_MD" \
     --slurpfile p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
     --argjson tm_backup "$TM_BACKUP" \
     --argjson continuation_docs "$CONTINUATION_DOCS" \
@@ -332,7 +321,6 @@ jq -n \
         recent_created: $recent_created[0],
         worktree_context: $worktree_context[0],
         worktree_status: $worktree_status,
-        current_md: $current_md,
         p0_alerts: $p0_alerts[0],
         tm_backup: $tm_backup,
         continuation_docs: $continuation_docs
