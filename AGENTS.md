@@ -2,6 +2,8 @@
 
 **File note:** `CLAUDE.md` is a symlink to this file (`AGENTS.md`). Always edit `AGENTS.md` directly.
 
+This is the contributor and agent guide for the bloon repository. Maintainers may keep machine-specific instructions in a gitignored `CLAUDE.local.md` at the repo root. Claude Code loads it automatically; other agents should read it too when it exists.
+
 ## Project Overview
 
 Bloon is a CLI-first cross-project task manager. It provides a unified view of tasks across multiple projects with support for due dates, dependencies, tags, and external references.
@@ -12,7 +14,7 @@ Bloon is a CLI-first cross-project task manager. It provides a unified view of t
 - Tasks reference external docs, not replace them
 - No daemon, no sync complexity
 
-**"No daemon" is load-bearing, and the reading surface honors it.** `bloon read` and `bloon view` run and exit. `bloon serve` runs in the foreground until Ctrl-C. Nothing auto-starts in the background, nothing survives its invoking command, and there is no PID file, idle watchdog, or orphan reaping anywhere in the viewer. An earlier design proposed a detached auto-starting server and argued it "was not really a daemon"; two independent external reviews called that rationalization and they were right. If always-live task URLs are ever wanted, the intended path is launchd socket activation (the OS owns the socket and supervises the process), adopted as an explicit, documented amendment to this principle rather than smuggled in under a redefinition of the word.
+**The reading surface depends on "no daemon" and honors it.** `bloon read` and `bloon view` run and exit. `bloon serve` runs in the foreground until Ctrl-C. Nothing auto-starts in the background, nothing survives its invoking command, and there is no PID file, idle watchdog, or orphan reaping anywhere in the viewer. An earlier design proposed a detached auto-starting server and argued it "was not really a daemon"; two independent external reviews called that rationalization and they were right. If always-live task URLs are ever wanted, the intended path is launchd socket activation (the OS owns the socket and supervises the process), adopted as an explicit, documented amendment to this principle rather than smuggled in under a redefinition of the word.
 
 **CLI design principle: Be flexible on syntax, strict on semantics.**
 
@@ -56,10 +58,6 @@ bloon list -p other                  # Shows 'other' project tasks
 ```
 
 Commands with cwd auto-detection: `add`, `list`, `ready`, `blocked`, `search`, `tree`, `status`, `sync`.
-
-**Do not build backward compatibility.**
-
-**Do not create PRs.** Commit directly to main. Do not create PRs or feature branches unless specifically requested.
 
 ## Command Groups
 
@@ -192,7 +190,7 @@ markdown link whose destination is guaranteed to resolve, so paste that instead:
 
 ```
 $ bloon view bl-152 --link
-[bl-152](file:///Users/user/.local/state/bloon/view/bl-152.html)
+[bl-152](file:///Users/you/.local/state/bloon/view/bl-152.html)
 ```
 
 `--link` always writes the artifact and emits a `file:` URI, and that choice is the point of
@@ -297,34 +295,15 @@ uv run bloon --help           # Run via uv
 uv run pytest                 # Run tests
 
 # Installation (for local use)
-uv tool install -e .          # Install as CLI tool without cloud sync
+uv tool install -e .          # Editable install, no cloud sync
 ```
-
-## Worktree Sync Discipline
-
-**Always run `/wt-sync` after committing to a worktree's main branch.** This propagates changes to all other worktrees and primary main. Without this, other worktrees and projects using `bloon` directly will not see new commands or fixes.
-
-This is especially important for bloon because other projects depend on the globally installed CLI. Stale versions cause "No such command" errors that are confusing to diagnose.
-
-## Global CLI Tool Install
-
-Bloon is installed globally via `uv tool install -e .` at `/Users/user/.local/bin/bloon`. The editable install always points at the **primary main worktree** (`~/code/projects/bloon`), not at secondary worktrees.
-
-The propagation chain is:
-1. Commit in worktree (e.g., wb1)
-2. `/wt-sync` pushes to origin/main and syncs all worktrees
-3. Primary main pulls from origin/main
-4. Post-merge hook fires, reinstalls Bloon, and preserves the installed local Valt source
-5. All projects see updated `bloon` commands
-
-Do NOT run `uv tool install -e .` from a worktree. That would re-point the global binary at the worktree instead of main.
 
 ## Git Hooks
 
 The repo uses `.githooks/` (configured via `core.hooksPath`):
 
 - **pre-push**: Runs syntax and lint checks before pushing to main
-- **post-merge**: Reinstalls Bloon and preserves the local Valt SDK source (only on primary main branch, not worktree branches)
+- **post-merge**: Maintainer convenience that reinstalls an editable tool install after pulls on `main`; see the script header
 
 ## Architecture
 
@@ -345,7 +324,7 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 Set it up once per machine:
 
 ```bash
-uv tool install -e . --with-editable ../valt --python 3.13 --force
+uv tool install -e . --with-editable /path/to/valt --python 3.13 --force
 bloon cloud setup                        # configure server URL and API key
 bloon cloud pull                         # explicit initial reconciliation
 bloon cloud backfill                     # once per machine: upload existing content
@@ -412,41 +391,10 @@ def test_example():
 - Keep commits atomic
 - No AI attribution in commits
 
-## Working Files and Artifact Watcher
+## Working Files
 
-**Working files go to `/tmp/`, not `docs/`.** Research, prompts, analyses, audits, and other temporary material should never be committed to the repo.
+Do not commit scratch material (research notes, prompts, audits, analyses). `docs/` is for permanent user and design documentation only. The artifact watcher, which attaches `/tmp` files to tasks, is described under "Artifact Collection" in `docs/design-spec.md`.
 
-The **artifact watcher** (launchd daemon, runs every 5 minutes) automatically attaches files from `/tmp/` to bloon tasks. Use these conventions for auto-attachment:
+## Contributing
 
-**Option 1: Task ID in filename**
-```bash
-# File: /tmp/bl-152-research-notes.md
-# Auto-attaches to: bl-152
-```
-
-**Option 2: task_id in frontmatter**
-```yaml
----
-session_id: <session-id>
-task_id: bl-152
-date: 2026-02-02
----
-```
-
-**Option 3: session_id in frontmatter** (attaches to session's focused task)
-```yaml
----
-session_id: <session-id>
-date: 2026-02-02
----
-```
-
-**What goes where:**
-| Content | Location |
-|---------|----------|
-| Research, prompts, analyses | `/tmp/` with task ID |
-| Permanent user documentation | `docs/` |
-| Design specs (product docs) | `docs/` |
-| Session-specific working files | `/tmp/` |
-
-**Never manually attach** files that follow these conventions - the watcher handles it. Only use `bloon attachment add` for files outside `/tmp/` or when you need immediate attachment.
+Open a pull request against `main`. Keep commits atomic with conventional prefixes, run `uv run pytest` and `uv run ruff check src tests` before pushing, and follow the content hygiene rule above for anything you commit.

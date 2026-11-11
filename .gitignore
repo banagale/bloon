@@ -46,7 +46,6 @@ htmlcov/
 ._*
 
 # Session tracking (local, not committed)
-current.md
 .claude/worktrees/
 progress.md
 settings.local.json
@@ -68,3 +67,7 @@ assets/generated/
 
 # Local project config (machine-specific paths); use project-config.example.yaml as a template
 project-config.yaml
+
+# Maintainer-local agent instructions (see AGENTS.md)
+CLAUDE.local.md
+.claude/settings.json
