@@ -302,3 +302,36 @@ def test_init_autofocus_preserves_explicit_focus():
             status = runner.invoke(main, ["status", "--json"])
             assert status.exit_code == 0
             assert json.loads(status.output)["current_focus"] == other
+
+
+def _link_env(tmpdir):
+    return {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db"), "BLOON_AUTO_SYNC": "0"}
+
+
+def test_link_blocks_self_rejected():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = _link_env(tmpdir)
+        runner.invoke(main, ["add", "A", "-p", "product", "--prefix", "pd"])
+        result = runner.invoke(main, ["link", "pd-1", "blocks", "pd-1"])
+        assert result.exit_code != 0
+        assert "cannot block itself" in result.output
+
+
+def test_link_blocks_cycle_rejected_direct_and_multi_hop():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = _link_env(tmpdir)
+        for title in ("A", "B", "C"):
+            runner.invoke(main, ["add", title, "-p", "product", "--prefix", "pd"])
+        assert runner.invoke(main, ["link", "pd-1", "blocks", "pd-2"]).exit_code == 0
+        assert runner.invoke(main, ["link", "pd-2", "blocks", "pd-3"]).exit_code == 0
+        direct = runner.invoke(main, ["link", "pd-2", "blocks", "pd-1"])
+        assert direct.exit_code != 0
+        assert "cycle" in direct.output.lower()
+        multi = runner.invoke(main, ["link", "pd-3", "blocks", "pd-1"])
+        assert multi.exit_code != 0
+        assert "cycle" in multi.output.lower()
+        # Non-cycle links and other link types are unaffected.
+        assert runner.invoke(main, ["link", "pd-1", "blocks", "pd-3"]).exit_code == 0
+        assert runner.invoke(main, ["link", "pd-3", "relates-to", "pd-1"]).exit_code == 0

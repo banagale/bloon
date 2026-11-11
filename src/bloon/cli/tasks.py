@@ -3618,7 +3618,10 @@ def phases(ctx, task_id, json_output):
 def link(source_id, link_type, target_id):
     """Create a link between two tasks.
 
-    Link types: blocks, duplicates, relates-to, spawned-from
+    Link types: blocks, duplicates, relates-to, spawned-from.
+
+    A blocks link that would make a task block itself or close a dependency
+    cycle is rejected.
     """
     conn = get_db()
 
@@ -3641,6 +3644,15 @@ def link(source_id, link_type, target_id):
         valid = ", ".join(sorted(VALID_LINK_TYPES))
         console.print(f"[red]Invalid link type: {link_type}. Valid types: {valid}[/red]")
         sys.exit(1)
+
+    if normalized_type == "blocks":
+        if source_id == target_id:
+            raise click.UsageError(f"{source_id} cannot block itself.")
+        if blocks_path_exists(conn, target_id, source_id):
+            raise click.UsageError(
+                f"{source_id} blocks {target_id} would create a cycle "
+                f"({target_id} already blocks {source_id}, directly or transitively)."
+            )
 
     try:
         add_link(conn, source_id, normalized_type, target_id)
