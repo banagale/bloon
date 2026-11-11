@@ -86,8 +86,9 @@ Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 # 1. Install the CLI
-git clone https://github.com/banagale/bloon.git ~/code/bloon
-cd ~/code/bloon && uv tool install -e . --python 3.13
+uv tool install --python 3.13 git+https://github.com/banagale/bloon
+#    or, from a clone (editable, so `git pull` updates the CLI):
+#    git clone https://github.com/banagale/bloon && cd bloon && uv tool install -e . --python 3.13
 
 # 2. Install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex)
 bloon skills install
@@ -110,7 +111,7 @@ clients pull periodically at command boundaries and push local task changes
 after successful commands. See [Valt cloud sync](docs/cloud-sync.md) for offline
 semantics, status, recovery commands, and the one-time `bloon cloud backfill`.
 
-> **Worktree users:** install bloon from your canonical checkout, not a disposable worktree. `uv tool install -e .` remembers the path it was run from.
+> **Editable installs:** run `uv tool install -e .` from your canonical checkout, not a disposable worktree. The install remembers the path it was run from.
 
 ### For AI agents setting up bloon
 
@@ -179,7 +180,8 @@ You:  /execute bl-NNN                  # drive a defined task to done
 ### Task Management
 
 ```bash
-bloon add PROJECT "Title"           # Create task
+bloon add "Title"                   # Create task (project from cwd)
+bloon add -p PROJECT "Title"        # Create task in a named project
 bloon show TASK_ID                  # View task details
 bloon edit TASK_ID --priority 0     # Update task (prints a before -> after diff)
 bloon edit TASK_ID --add-tag a,b    # Add tags (--rm-tag removes)
@@ -212,6 +214,9 @@ bloon search pd-123                 # Find an exact internal task ID (case-insen
 bloon search "--primary"            # Unknown option-looking queries are auto-treated as text
 bloon search --ref "linear:TEAM-123" # Search by external reference pattern
 bloon tree -p PROJECT               # Hierarchical view
+bloon subtasks TASK_ID              # Direct subtasks
+bloon phases TASK_ID                # Only Phase-prefixed subtasks
+bloon status                        # Bird's-eye view: in progress, recent activity
 bloon stats -p PROJECT              # Project health metrics
 ```
 
@@ -222,6 +227,8 @@ bloon comment TASK_ID "message"     # Add comment
 bloon comment TASK_ID --list        # View comments
 bloon log TASK_ID                   # Activity history
 bloon log TASK_ID --limit 10        # Last 10 events
+bloon checkpoint TASK_ID "message"  # Log a progress checkpoint
+bloon commits TASK_ID               # Commits recorded against the task
 ```
 
 ### Task Relationships
@@ -240,13 +247,14 @@ bloon ref TASK --add "url:https://...|Description"  # Add with description
 bloon ref TASK --add linear:PROJ-123               # Add without description
 bloon ref TASK --add github:org/repo#42             # GitHub issue
 bloon ref TASK --rm url:https://old-link.com        # Remove reference
-bloon refs TASK                                     # List references
+bloon ref TASK                                      # List references
 ```
 
 ### Attachments
 
 ```bash
 bloon attachment add TASK ./file.pdf        # Attach file to task
+bloon attach TASK ./file.pdf                # Shorthand for attachment add
 bloon attachment add TASK ./img.png --label "Screenshot"
 bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
 bloon attachment list TASK              # List attachments
@@ -268,6 +276,32 @@ bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
 bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
 bloon gc --attachments                  # Clean orphaned attachments
 bloon verify --attachments              # Check integrity
+```
+
+### Reading a Task
+
+Human-facing and read-only: these never write to the database or sync.
+
+```bash
+bloon read TASK_ID                  # Render the task in the terminal
+bloon read TASK_ID --markdown       # Whole task as one markdown document
+bloon view TASK_ID                  # Self-contained HTML page, opened in your browser
+bloon view TASK_ID --link           # Print a clickable file: link to the page
+bloon serve                         # Live local server (127.0.0.1) until Ctrl-C
+```
+
+Targets accept more than an ID: `latest`, `focus`, `parent` (or `umbrella`) and `root`.
+
+### Work Queue and Suggestions
+
+```bash
+bloon queue add TASK_ID             # Append to the queue (--top for the front)
+bloon queue set A B C               # Replace the whole queue in order
+bloon queue list                    # Show the queue
+bloon queue next                    # Next unblocked task
+bloon queue move TASK_ID 1          # Reorder
+bloon queue remove TASK_ID          # Remove (queue clear empties it)
+bloon suggest                       # Top candidates for this project (--global, --limit)
 ```
 
 ### Blocking
@@ -302,6 +336,11 @@ bloon time TASK_ID              # Total time spent across sessions
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
+bloon focus-history             # Focus transitions over time
+bloon summary TASK_ID           # Session summary for context preservation (--attach)
+bloon pulse TASK_ID             # Alignment check for a task
+bloon drift                     # Has recent work drifted from the focused task?
+bloon worktrees                 # Worktrees and the task each one is focused on
 ```
 
 For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
@@ -367,6 +406,14 @@ Hooks provide:
 - **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
 
+### Artifact Watcher
+
+A launchd job (macOS) that attaches files written to `/tmp` to the matching task, by task ID in the filename or `task_id`/`session_id` front matter.
+
+```bash
+bloon daemon start | stop | status | logs
+```
+
 ### Diagnostics
 
 Single-shot health check for a bloon install. Read-only; never modifies anything.
@@ -376,6 +423,8 @@ bloon doctor                    # Human-readable report grouped by section
 bloon doctor --json             # Machine-readable; AI agents key off checks[].name
 bloon doctor --quiet            # Errors only; suppress ok/warning lines
 bloon doctor --strict           # Treat warnings as failures (exit 1 if any warning)
+bloon audit -p PROJECT          # Task quality issues (missing done_when, stale, ...)
+bloon logs --tail 20            # Recent bloon error log entries
 ```
 
 Covers Python version, source dir, worktree-rooted installs, skills links, umbrella, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
@@ -383,12 +432,16 @@ Covers Python version, source dir, worktree-rooted installs, skills links, umbre
 ### Bulk Operations
 
 ```bash
-bloon bulk-add PROJECT << EOF
-Task one
-Task two
-Task three
+bloon bulk-add -p PROJECT << 'EOF'
+[{"title": "Task one", "priority": 1}, {"title": "Task two"}, {"title": "Task three", "tags": "docs"}]
 EOF
+bloon bootstrap --scan --dry-run    # Propose tasks from existing project docs
+bloon bootstrap --file candidates.json --yes
 ```
+
+### Legacy Dropbox Recovery
+
+`bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. See [docs/conflict-reconciliation.md](docs/conflict-reconciliation.md).
 
 ## Priority Levels
 
@@ -490,6 +543,13 @@ bloon comment pd-1 "TODO: check if rate limiting applies to batch endpoint"
 bloon context pd-1 --json
 ```
 
+To pull your assigned issues in and create shadows for them in one pass:
+
+```bash
+bloon sync -p product                 # Report assigned issues and their shadow status
+bloon sync -p product --create        # Also create shadows for unshadowed issues
+```
+
 The shadow ticket maintains a `linear:PROJ-9008` reference, so you can always trace back to the original issue. Your private notes, comments, and activity log remain in Bloon only.
 
 <p align="center">
@@ -516,6 +576,10 @@ uv run pytest
 uv run ruff check src/        # Check for issues
 uv run ruff check --fix src/  # Auto-fix what's possible
 ```
+
+## About
+
+Built by the team behind [Contextify](https://contextify.sh), which remembers what your AI sessions did; bloon tracks what they still need to do.
 
 ## License
 
