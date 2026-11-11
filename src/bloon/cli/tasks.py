@@ -78,6 +78,7 @@ from bloon.db import (
     blocks_path_exists,
     create_task_with_next_id,
     delete_task,
+    list_descendants,
     find_next_focus_task,
     get_activity,
     get_blocked_tasks,
@@ -2276,10 +2277,20 @@ def archive(task_id):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.option("--force", is_flag=True, help="Skip confirmation")
+@click.option("--force", is_flag=True, help="Skip confirmation (never implies --recursive)")
+@click.option(
+    "--recursive",
+    "-r",
+    is_flag=True,
+    help="Also delete all descendant subtasks (required if the task has any)",
+)
 @click.option("--dry-run", is_flag=True, help="Show what would happen without doing it")
-def delete(task_id, force, dry_run):
-    """Delete a task permanently."""
+def delete(task_id, force, recursive, dry_run):
+    """Delete a task permanently.
+
+    A task with subtasks is refused unless --recursive is given; the error
+    lists every descendant that would be removed.
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -2287,16 +2298,36 @@ def delete(task_id, force, dry_run):
         console.print(f"[red]Task {task_id} not found[/red]")
         sys.exit(1)
 
+    descendants = list_descendants(conn, task["id"])
+
+    if descendants and not recursive:
+        lines = "\n".join(f"  {d['id']}: {d['title']}" for d in descendants)
+        raise click.ClickException(
+            f"{task_id} has {len(descendants)} descendant task(s) that would also be "
+            f"deleted:\n{lines}\nPass --recursive to delete them as well."
+        )
+
     if dry_run:
-        console.print(f"Would delete [red]{task_id}[/red]: {task['title']}")
+        console.print(f"Would delete [red]{task_id}[/red]: {task['title']}", highlight=False)
+        for d in descendants:
+            console.print(f"Would delete [red]{d['id']}[/red]: {d['title']}", highlight=False)
         return
 
     if not force:
-        if not click.confirm(f"Delete task {task_id}: {task['title']}?"):
+        listing = "".join(f"\n  {d['id']}: {d['title']}" for d in descendants)
+        prompt = f"Delete task {task_id}: {task['title']}?"
+        if descendants:
+            prompt = (
+                f"Delete task {task_id}: {task['title']} and {len(descendants)} "
+                f"descendant(s)?{listing}\nProceed"
+            )
+        if not click.confirm(prompt):
             return
 
     delete_task(conn, task_id)
     console.print(f"Deleted [red]{task_id}[/red]")
+    for d in descendants:
+        console.print(f"Deleted [red]{d['id']}[/red]", highlight=False)
 
 
 @main.command()

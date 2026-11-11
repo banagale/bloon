@@ -111,7 +111,7 @@ def test_delete_terminates_on_preexisting_cycle():
         _seed_two_tasks(runner)
         _make_cycle(db_path)
 
-        result = _run_with_timeout(lambda: runner.invoke(main, ["delete", "te-1", "--force"]))
+        result = _run_with_timeout(lambda: runner.invoke(main, ["delete", "te-1", "--force", "--recursive"]))
         assert result.exit_code == 0, result.output
 
         # Both cycled tasks are gone.

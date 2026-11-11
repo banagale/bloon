@@ -201,7 +201,8 @@ bloon done TASK_ID --wontfix        # Close as not planned
 bloon done TASK_ID --duplicate-of X # Close as duplicate
 bloon reopen TASK_ID                # Reopen completed task
 bloon archive TASK_ID               # Archive task
-bloon delete TASK_ID                # Permanent deletion
+bloon delete TASK_ID                # Permanent deletion (refused if it has subtasks)
+bloon delete TASK_ID --recursive    # Also delete all subtasks (--force only skips the prompt)
 bloon move TASK_ID PROJECT          # Move to different project
 ```
 

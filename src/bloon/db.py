@@ -1965,6 +1965,25 @@ def _cloud_delete_journal_available(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def list_descendants(conn: sqlite3.Connection, id: str) -> list[sqlite3.Row]:
+    """Return every descendant of a task (children, grandchildren, ...).
+
+    Excludes the task itself. Cycle-safe: UNION deduplicates, so a
+    pre-existing parent cycle terminates.
+    """
+    return conn.execute(
+        """WITH RECURSIVE tree(id) AS (
+               SELECT id FROM tasks WHERE parent_id = ?
+               UNION
+               SELECT tasks.id FROM tasks JOIN tree ON tasks.parent_id = tree.id
+           )
+           SELECT tasks.* FROM tasks JOIN tree USING (id)
+           WHERE tasks.id != ?
+           ORDER BY tasks.id""",
+        (id, id),
+    ).fetchall()
+
+
 def delete_task(conn: sqlite3.Connection, id: str) -> bool:
     """Atomically delete a task tree and journal tombstones when configured."""
     started_transaction = False
