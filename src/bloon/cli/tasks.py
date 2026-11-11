@@ -1951,8 +1951,33 @@ def move(task_id, target_project, json_output, force, yes):
     help="Close even if the task still has open child tasks",
 )
 def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, force):
-    """Mark one or more tasks as done."""
+    """Mark one or more tasks as done.
+
+    Use --wontfix or --duplicate-of X to record why a task is closed without
+    being completed (the two are mutually exclusive). A task that is already
+    done is left untouched (completed_at is never rewritten).
+    """
     conn = get_db()
+
+    if wontfix and duplicate_of:
+        raise click.UsageError("--wontfix and --duplicate-of are mutually exclusive.")
+
+    # De-duplicate IDs (after alias resolution), preserving order.
+    unique_ids = []
+    seen = set()
+    for tid in task_ids:
+        resolved = get_task(conn, tid)
+        key = resolved["id"] if resolved else tid
+        if key not in seen:
+            seen.add(key)
+            unique_ids.append(tid)
+    task_ids = tuple(unique_ids)
+
+    if duplicate_of:
+        dup_target = get_task(conn, duplicate_of)
+        dup_key = dup_target["id"] if dup_target else duplicate_of
+        if dup_key in seen:
+            raise click.UsageError(f"A task cannot be a duplicate of itself ({duplicate_of}).")
 
     # Capture git context once for all tasks
     git_context = None if no_git else get_git_context()
@@ -1967,6 +1992,18 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
         task = get_task(conn, task_id)
         if not task:
             failed.append((task_id, "not found"))
+            continue
+
+        if task["status"] in ("done", "closed"):
+            if json_output:
+                payload = task_to_dict(task)
+                payload["already_done"] = True
+                json_results.append(payload)
+            else:
+                console.print(
+                    f"[yellow]{task_id} is already {task['status']}[/yellow]; nothing changed."
+                )
+            succeeded.append(task_id)
             continue
 
         # Warn (do not silently succeed) when closing a parent that still has
