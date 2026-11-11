@@ -2313,12 +2313,14 @@ def search_tasks(
     project: str | None = None,
     has_attachments: bool = False,
 ) -> list[dict]:
-    """Search tasks by exact ID, title, description, and comments."""
+    """Search tasks by exact ID, title, description, comments, and refs."""
     conditions = [
         "(id = ? COLLATE NOCASE OR title LIKE ? OR description LIKE ? OR EXISTS "
-        "(SELECT 1 FROM task_comments WHERE task_id = tasks.id AND body LIKE ?))",
+        "(SELECT 1 FROM task_comments WHERE task_id = tasks.id AND body LIKE ?) "
+        "OR EXISTS (SELECT 1 FROM task_refs WHERE task_id = tasks.id "
+        "AND (ref_type || ':' || ref_value) LIKE ?))",
     ]
-    params = [query, f"%{query}%", f"%{query}%", f"%{query}%"]
+    params = [query, f"%{query}%", f"%{query}%", f"%{query}%", f"%{query}%"]
 
     if project:
         conditions.append("project = ?")
