@@ -343,36 +343,37 @@ def _scan_project(path: Path, scanned: list[str] | None = None) -> list[dict]:
 # =============================================================================
 
 
+def _normalize_title(title: str) -> str:
+    """Case-fold and collapse whitespace so equal titles compare equal."""
+    return " ".join(title.lower().split())
+
+
 def _deduplicate(
     candidates: list[dict], existing_tasks: list[dict]
 ) -> tuple[list[dict], list[dict]]:
     """Deduplicate candidates against existing tasks.
 
     Returns (unique_candidates, skipped_candidates).
-    Uses case-insensitive substring matching.
+    A candidate is a duplicate only when its whole title equals an existing
+    title after case and whitespace normalisation; substrings never match.
     """
-    existing_titles = [t["title"].lower() for t in existing_tasks]
+    existing_titles = {_normalize_title(t["title"]) for t in existing_tasks}
     unique = []
     skipped = []
 
     seen_titles = set()
     for c in candidates:
-        title_lower = c["title"].lower()
+        title_norm = _normalize_title(c["title"])
 
         # Skip if we've already seen this exact title in candidates
-        if title_lower in seen_titles:
+        if title_norm in seen_titles:
             skipped.append({**c, "skip_reason": "Duplicate in candidate list"})
             continue
-        seen_titles.add(title_lower)
+        seen_titles.add(title_norm)
 
-        # Skip if substring match with existing task
-        matched = False
-        for et in existing_titles:
-            if title_lower in et or et in title_lower:
-                skipped.append({**c, "skip_reason": f"Matches existing: {et}"})
-                matched = True
-                break
-        if not matched:
+        if title_norm in existing_titles:
+            skipped.append({**c, "skip_reason": f"Matches existing: {title_norm}"})
+        else:
             unique.append(c)
 
     return unique, skipped

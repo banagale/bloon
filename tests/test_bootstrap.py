@@ -357,3 +357,22 @@ def test_bootstrap_scan_reports_each_todo_once_and_names_files():
     assert data["scanned"] == ["README.md"]
     assert data["duplicates"] == 0
     assert len(data["candidates"]) == 2
+
+
+def test_dedup_ignores_substring_matches_with_short_existing_title():
+    from bloon.cli.bootstrap import _deduplicate
+
+    existing = [{"title": "d"}, {"title": "Write docs"}]
+    candidates = [
+        {"title": "Add dark mode"},
+        {"title": "Deploy"},
+        {"title": "  write   DOCS "},
+        {"title": "Write docs for the parser"},
+    ]
+    unique, skipped = _deduplicate(candidates, existing)
+    assert [c["title"] for c in unique] == [
+        "Add dark mode",
+        "Deploy",
+        "Write docs for the parser",
+    ]
+    assert [c["title"] for c in skipped] == ["  write   DOCS "]
