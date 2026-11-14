@@ -39,7 +39,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
+- **JSON output** - Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon install`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
@@ -428,6 +428,7 @@ Install Claude Code hooks for automatic session tracking:
 ```bash
 bloon hooks install             # Install globally (~/.claude/settings.json)
 bloon hooks install --project   # Install to current project only
+bloon hooks install --with-watcher  # Also install the artifact watcher (macOS, opt-in)
 bloon hooks status              # Check installation status
 ```
 
@@ -436,6 +437,7 @@ bloon hooks status              # Check installation status
 - Installation is idempotent and safe to run multiple times
 - Settings are backed up automatically before modification
 - Use `--replace-statusline` to replace existing non-bloon statusLine configs
+- `hooks install` never installs the artifact watcher unless you pass `--with-watcher` (see Artifact Watcher below)
 
 Hooks provide:
 - **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
@@ -448,9 +450,14 @@ Hooks provide:
 
 A launchd job (macOS) that attaches files written to `/tmp` to the matching task, by task ID in the filename or `task_id`/`session_id` front matter.
 
+It is off by default: `bloon hooks install` does not install it. Opt in with:
+
 ```bash
+bloon daemon install            # Write the LaunchAgent plist and load it (also: hooks install --with-watcher)
 bloon daemon start | stop | status | logs
 ```
+
+The job uses the fixed launchd label `com.bloon.artifact-watcher` and scans `/tmp` every few minutes. `daemon install` refuses to replace a watcher that is already loaded from a different plist (another HOME or install); pass `--force` to take it over.
 
 ### Diagnostics
 

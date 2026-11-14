@@ -195,4 +195,4 @@ def test_not_installed_and_not_loaded(fake_launchctl):
     fake_launchctl["response"].update(returncode=113, stdout="", stderr=NOT_FOUND_STDERR)
     result = CliRunner().invoke(main, ["daemon", "status"])
     assert "not installed" in result.output
-    assert "bloon hooks install --global" in result.output
+    assert "bloon daemon install" in result.output

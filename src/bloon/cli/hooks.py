@@ -463,6 +463,24 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
         result["error"] = f"Plist template not found: {plist_source}"
         return result
 
+    # A loaded job under this fixed label that came from another plist is
+    # someone else's watcher (another HOME or install root). Never replace it
+    # silently: bootstrapping ours would unload theirs.
+    loaded = query_watcher_status(plist_dest)
+    loaded_path = loaded.get("loaded_plist_path")
+    if (
+        loaded.get("loaded")
+        and loaded_path
+        and not _same_path(loaded_path, plist_dest)
+        and not force
+    ):
+        result["conflict"] = True
+        result["error"] = (
+            f"The watcher label {WATCHER_LABEL} is already loaded from {loaded_path}; "
+            f"installing would replace it. Re-run with --force to take it over."
+        )
+        return result
+
     # Check if already installed
     if plist_dest.exists() and not force:
         result["skipped"] = True
@@ -505,6 +523,13 @@ def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = Fal
         result["error"] = str(e)
 
     return result
+
+
+def _same_path(a: str | Path, b: str | Path) -> bool:
+    try:
+        return Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return str(a) == str(b)
 
 
 def get_hook_version(hooks_dir: Path) -> str | None:
@@ -786,6 +811,12 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     help="Install globally (the default; accepted for compatibility)",
 )
 @click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
+@click.option(
+    "--with-watcher",
+    "with_watcher",
+    is_flag=True,
+    help="Also install and load the artifact watcher launchd job (macOS; off by default)",
+)
 @click.option("--force", is_flag=True, help="Force update even if already configured")
 @click.option(
     "--replace-statusline",
@@ -793,7 +824,9 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     help="Replace existing non-bloon statusLine configuration",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def hooks_install(use_project, use_global, use_git, force, replace_statusline, json_output):
+def hooks_install(
+    use_project, use_global, use_git, with_watcher, force, replace_statusline, json_output
+):
     """Configure bloon hooks in settings.json.
 
     Updates settings.json to reference hook scripts directly from the bloon
@@ -808,6 +841,11 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
     default global behavior.
 
     Old copied hook files in .claude/hooks/ are automatically removed.
+
+    The artifact watcher (a launchd job that scans /tmp every few minutes and
+    attaches files to tasks) is never installed by default. Add --with-watcher,
+    or run `bloon daemon install`, to opt in. An already-loaded watcher from
+    another install is only replaced with --force.
 
     Use --git to also install a git post-commit hook that automatically
     logs commits to the currently focused task.
@@ -900,9 +938,9 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
     except Exception as e:
         errors.append(f"Failed to update settings.json: {e}")
 
-    # Install artifact watcher daemon (global install only, macOS only)
+    # The artifact watcher is opt-in (global install only, macOS only)
     daemon_result = None
-    if not use_project and sys.platform == "darwin":
+    if with_watcher and not use_project and sys.platform == "darwin":
         # BL-208: Daemon runs from source hooks directory, not copied hooks
         daemon_result = install_artifact_daemon(source_dir, source_dir, force)
         if daemon_result.get("error"):
@@ -969,6 +1007,16 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
             console.print(msg)
         elif daemon_result.get("installed"):
             console.print("[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
+        elif daemon_result.get("error"):
+            error_console.print(
+                f"[red]Artifact watcher not installed:[/red] {daemon_result['error']}"
+            )
+
+    elif not use_project and sys.platform == "darwin":
+        console.print(
+            "[dim]Artifact watcher (background /tmp scanner) not installed; "
+            "enable it with: bloon daemon install[/dim]"
+        )
 
     # Report git hook status
     if use_git:
@@ -1443,6 +1491,8 @@ def query_watcher_status(plist_path: Path) -> dict:
     fields = parse_launchctl_print(check.stdout)
     result["loaded"] = True
     result["launchd_state"] = fields.get("state")
+    if fields.get("path"):
+        result["loaded_plist_path"] = fields["path"]
     pid = _leading_int(fields.get("pid"))
     if pid is not None:
         result["pid"] = pid
@@ -1577,7 +1627,7 @@ def daemon_status(json_output):
     domain = service.rsplit("/", 1)[0]
     if not result["installed"] and not result["loaded"]:
         console.print("[yellow]Artifact watcher not installed[/yellow]")
-        console.print("[dim]Run: bloon hooks install --global[/dim]")
+        console.print("[dim]Run: bloon daemon install[/dim]")
         return
 
     interval = result.get("run_interval_seconds")
@@ -1656,6 +1706,37 @@ def daemon_logs(lines, follow, errors):
             error_console.print(f"[red]Error reading log: {e}[/red]")
 
 
+@daemon.command("install")
+@click.option(
+    "--force", is_flag=True, help="Replace an existing plist or a watcher loaded elsewhere"
+)
+def daemon_install(force):
+    """Install and load the artifact watcher (opt-in).
+
+    Writes ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist and loads it
+    into the per-user GUI domain. The job scans /tmp every few minutes and
+    attaches files to tasks. Nothing else in bloon installs it.
+
+    Refuses to replace a watcher that is already loaded from a different plist
+    (for example another HOME) unless --force is given.
+    """
+    if sys.platform != "darwin":
+        error_console.print("[red]Daemon is only supported on macOS[/red]")
+        sys.exit(1)
+    source_dir = get_hooks_source_dir()
+    result = install_artifact_daemon(source_dir, source_dir, force)
+    if result.get("error"):
+        error_console.print(f"[red]{result['error']}[/red]")
+        sys.exit(1)
+    if result.get("skipped"):
+        console.print(
+            "[yellow]Artifact watcher already installed[/yellow] "
+            "(use --force to rewrite it, or `bloon daemon start` to load it)"
+        )
+        return
+    console.print("[green]Installed artifact watcher daemon[/green]")
+
+
 @daemon.command("start")
 def daemon_start():
     """Start the artifact watcher daemon.
@@ -1671,7 +1752,7 @@ def daemon_start():
 
     if not plist_path.exists():
         error_console.print("[red]Artifact watcher not installed[/red]")
-        console.print("[dim]Run: bloon hooks install --global[/dim]")
+        console.print("[dim]Run: bloon daemon install[/dim]")
         return
 
     outcome, detail = launchd_bootstrap(plist_path)

@@ -119,6 +119,7 @@ def test_install_boots_out_then_bootstraps_gui_domain(fake_launchctl):
     result = hooks_mod.install_artifact_daemon(source_dir, source_dir, force=True)
     assert result["installed"] and result["loaded"] and result["error"] is None
     assert fake_launchctl["calls"] == [
+        ["launchctl", "print", TARGET],
         ["launchctl", "bootout", TARGET],
         ["launchctl", "bootstrap", DOMAIN, str(fake_launchctl["plist"])],
     ]
