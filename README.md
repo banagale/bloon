@@ -531,9 +531,11 @@ task:
 
   # Optional: closing subtasks that `bloon decompose --execute` appends after
   # the subtasks from done_when (the preview lists them). If this key is
-  # omitted, two defaults are added: "Review: code review with no remaining
-  # P0/P1 issues" and "Documentation: check and update affected docs (ops
-  # guides, env vars, API docs, architecture)".
+  # omitted, the same key in your user config (~/.config/bloon/config.yaml)
+  # applies to every such project; if that is unset too, two defaults are
+  # added: "Review: code review with no remaining P0/P1 issues" and
+  # "Documentation: check and update affected docs (ops guides, env vars, API
+  # docs, architecture)".
   # Set `enabled: false` on an entry to skip it, or set `closing_subtasks: []`
   # to add none. An entry is skipped when a subtask whose title starts with the
   # same text before the colon already exists.

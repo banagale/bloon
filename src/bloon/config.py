@@ -289,6 +289,11 @@ def get_closing_subtasks(
         )
         return _default_closing_subtasks()
 
+    return _resolve_closing_entries(raw_entries, config_path)
+
+
+def _resolve_closing_entries(raw_entries: list, source_path: Path) -> list[ClosingSubtask]:
+    """Validate a closing_subtasks list; skip invalid or disabled entries with a note."""
     # Empty list is a valid opt-out; return empty (not defaults).
     resolved: list[ClosingSubtask] = []
     skipped_disabled: list[str] = []
@@ -296,7 +301,7 @@ def get_closing_subtasks(
     for idx, entry in enumerate(raw_entries):
         if not isinstance(entry, dict):
             _warn_closing_config(
-                config_path,
+                source_path,
                 f"closing_subtasks[{idx}] is not a mapping; skipping",
             )
             continue
@@ -305,7 +310,7 @@ def get_closing_subtasks(
         if not isinstance(title, str) or not title.strip():
             entry_id = entry.get("id", f"index {idx}")
             _warn_closing_config(
-                config_path,
+                source_path,
                 f"closing_subtasks entry {entry_id!r} has missing or non-string title; skipping",
             )
             continue
@@ -324,15 +329,50 @@ def get_closing_subtasks(
         # Info-level note to stderr (not a warning) so operators can see
         # which intentionally-disabled entries were skipped.
         _info_closing_config(
-            config_path,
+            source_path,
             "closing_subtasks disabled and skipped: " + ", ".join(skipped_disabled),
         )
 
     return resolved
 
 
+def _user_closing_subtasks() -> list[ClosingSubtask] | None:
+    """Closing subtasks from the user config, or None when it does not set them.
+
+    `task.decompose.closing_subtasks` in ~/.config/bloon/config.yaml (or
+    BLOON_CONFIG_PATH) replaces the built-in default for every project whose
+    project-config.yaml does not set its own list.
+    """
+    config_path = get_config_path()
+    if not config_path.exists():
+        return None
+    try:
+        with open(config_path) as f:
+            data = yaml.safe_load(f) or {}
+    except (yaml.YAMLError, OSError) as exc:
+        _warn_closing_config(config_path, f"could not parse user config ({exc}); ignoring it")
+        return None
+    section = data.get("task") if isinstance(data, dict) else None
+    section = section.get("decompose") if isinstance(section, dict) else None
+    if not isinstance(section, dict) or "closing_subtasks" not in section:
+        return None
+    raw_entries = section.get("closing_subtasks")
+    if not isinstance(raw_entries, list):
+        _warn_closing_config(
+            config_path, "task.decompose.closing_subtasks is not a list; ignoring it"
+        )
+        return None
+    return _resolve_closing_entries(raw_entries, config_path)
+
+
 def _default_closing_subtasks() -> list[ClosingSubtask]:
-    """Return a copy of the hardcoded default closing subtasks (enabled only)."""
+    """Closing subtasks used when a project does not set its own.
+
+    The user config's list wins; otherwise the hardcoded defaults (enabled only).
+    """
+    user = _user_closing_subtasks()
+    if user is not None:
+        return user
     return [
         {"id": entry["id"], "title": entry["title"]}
         for entry in DEFAULT_CLOSING_SUBTASKS
