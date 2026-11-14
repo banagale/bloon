@@ -165,14 +165,19 @@ def test_edit_json_includes_changes(runner):
     assert {c["field"] for c in doc["changes"]} == {"tags", "priority"}
 
 
-def test_long_text_is_truncated_in_text_diff(runner):
+def test_multiline_done_when_diff_is_line_level_and_untruncated(runner):
     _add(runner)
-    criteria = "- " + "a very long criterion " * 10 + "\n- second"
+    long_line = "- " + "a very long criterion " * 10
+    criteria = long_line + "\n- second"
     result = _run(runner, "edit", "pd-1", "--done-when", criteria)
     assert result.exit_code == 0
-    line = next(ln for ln in result.output.splitlines() if "done_when:" in ln)
-    assert "..." in line
-    assert f"[{len(criteria)} chars]" in line
+    assert "chars]" not in result.output
+    assert "..." not in result.output
+    assert long_line.strip() in result.output.replace("\n", "")
+    result = _run(runner, "edit", "pd-1", "--done-when", long_line + "\n- third")
+    assert "- - second" in result.output
+    assert "+ - third" in result.output
+    assert "(1 unchanged line)" in result.output
     doc = json.loads(_run(runner, "edit", "pd-1", "--description", "Body", "--json").output)
     assert doc["changes"] == [{"field": "description", "before": None, "after": "Body"}]
 

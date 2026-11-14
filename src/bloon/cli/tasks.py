@@ -3459,23 +3459,32 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 def decompose(task_id, execute, refresh, define_criteria, json_output):
     """Decompose a task's done_when into subtasks.
 
-      Parses done_when criteria into individual items, assesses clarity,
-      and optionally creates subtasks.
+    Parses done_when criteria into individual items, assesses clarity,
+    and optionally creates subtasks.
 
-      \b
-      Default: preview mode (shows what would be created)
-      --execute: actually create subtasks
-      --refresh: match done_when items to existing subtasks, create only new
-    items, delete pending subtasks that match no item (preview shows both)
-      --define: set done_when criteria first, then decompose
+    \b
+    Default: preview mode (shows what would be created)
+    --execute: actually create subtasks
+    --refresh: match done_when items to existing subtasks, create only new
+               items, delete pending subtasks that match no item
+               (preview shows both)
+    --define: set done_when criteria first, then decompose
 
-      \b
-      Examples:
-          bloon decompose bl-123              # Preview
-          bloon decompose bl-123 --execute    # Create subtasks
-          bloon decompose bl-123 --refresh    # Regenerate pending
-          bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
-          bloon decompose bl-123 --json       # Machine-readable
+    \b
+    Clarity markers: ✓ clear, ? vague (needs detail), ~ mixed.
+
+    Execute also adds the closing subtasks (default: a code review and a
+    documentation check). Customize or disable them with
+    task.decompose.closing_subtasks in project-config.yaml; the preview
+    lists the ones it will add.
+
+    \b
+    Examples:
+        bloon decompose bl-123              # Preview
+        bloon decompose bl-123 --execute    # Create subtasks
+        bloon decompose bl-123 --refresh    # Regenerate pending
+        bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
+        bloon decompose bl-123 --json       # Machine-readable
     """
     conn = get_db()
 
@@ -3603,6 +3612,25 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             entry["new"] = match is None
         output["items"].append(entry)
 
+    # Closing subtasks execute will add. Source of truth is
+    # `task.decompose.closing_subtasks` in project-config.yaml; if unset or
+    # malformed, the built-in defaults apply. Empty list = opt-out. Preview
+    # computes the same list so it matches what --execute creates.
+    surviving = [sub for sub in completed + pending if sub["id"] not in delete_ids]
+    existing_titles = {s["title"] for s in surviving} | {item["title"] for item in items}
+    closing_to_add: list[str] = []
+    for closing in get_closing_subtasks():
+        title = closing["title"]
+        # Skip if a subtask with matching prefix already exists. Prefix dedup
+        # (text before the colon) means "Review: ..." matches any existing
+        # "Review:" subtask regardless of trailing text.
+        prefix = title.split(":")[0] + ":"
+        if any(t.startswith(prefix) for t in existing_titles):
+            continue
+        closing_to_add.append(title)
+        existing_titles.add(title)
+    output["closing_subtasks"] = closing_to_add
+
     if execute:
         session_id = os.environ.get("CLAUDE_SESSION_ID")
         created_ids = []
@@ -3631,23 +3659,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             created_ids.append(created["id"])
             created_by_index[idx] = created["id"]
 
-        # Auto-create closing subtasks. Source of truth is
-        # `task.decompose.closing_subtasks` in project-config.yaml; if
-        # unset or malformed, falls back to the hardcoded defaults
-        # (review + documentation) for backcompat. Empty list = opt-out.
-        closing_subtasks = get_closing_subtasks()
-        # Only check completed subtasks for dedup (pending were deleted during refresh)
-        surviving = [sub for sub in completed + pending if sub["id"] not in delete_ids]
-        existing_titles = {s["title"] for s in surviving} | {item["title"] for item in items}
-        for closing in closing_subtasks:
-            title = closing["title"]
-            # Skip if a subtask with matching prefix already exists.
-            # Prefix dedup mirrors the legacy behavior (first word +
-            # colon), so "Review: ..." matches any pre-existing "Review:"
-            # subtask regardless of trailing text.
-            prefix = title.split(":")[0] + ":"
-            if any(t.startswith(prefix) for t in existing_titles):
-                continue
+        for title in closing_to_add:
             created = create_task_with_next_id(
                 conn,
                 title=title,
@@ -3657,7 +3669,6 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
                 created_in_session=session_id,
             )
             created_ids.append(created["id"])
-            existing_titles.add(title)
 
         output["created"] = created_ids
         output["mode"] = "execute"
@@ -3702,9 +3713,17 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             for desc_line in item["description"].split("\n"):
                 console.print(f"      [dim]{desc_line}[/dim]")
 
+    if closing_to_add:
+        label = "Closing subtasks added" if execute else "Closing subtasks (added by --execute)"
+        console.print(f"\n[dim]{label}:[/dim]")
+        for title in closing_to_add:
+            console.print(f"  [dim]+[/dim] {escape(title)}")
+
     if not execute:
-        n_new = sum(1 for e in output["items"] if e.get("new", True))
+        n_new = sum(1 for e in output["items"] if e.get("new", True)) + len(closing_to_add)
         console.print(f"\n[dim]Run with --execute to create {n_new} subtask(s)[/dim]")
+
+    console.print("[dim]Clarity: ✓ clear  ? vague (needs detail)  ~ mixed[/dim]")
 
     console.print()
 
@@ -4426,6 +4445,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
             add_task_to_tree(proj_tree, task)
         console.print(proj_tree)
         console.print()
+    console.print("[dim]Status: V done  > in progress  x blocked  o open[/dim]")
 
 
 @main.command()

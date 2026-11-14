@@ -19,7 +19,7 @@ import yaml
 DEFAULT_CLOSING_SUBTASKS: list[dict] = [
     {
         "id": "review",
-        "title": ("Review: /review-prep and /review-loop with no remaining P0/P1 issues"),
+        "title": "Review: code review with no remaining P0/P1 issues",
         "enabled": True,
     },
     {

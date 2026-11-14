@@ -168,9 +168,30 @@ def _label(field: str) -> str:
     return dict(DIFF_FIELDS).get(field, field)
 
 
-def format_change(change: dict, *, full: bool = False) -> str:
+def line_diff(before, after) -> str:
+    """Line-level diff of two multi-line values: only changed lines, untruncated."""
+    import difflib
+
+    old = [] if before is None else str(before).split("\n")
+    new = [] if after is None else str(after).split("\n")
+    out = []
+    kept = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        if tag == "equal":
+            kept += i2 - i1
+            continue
+        out += [f"  - {line}" for line in old[i1:i2]]
+        out += [f"  + {line}" for line in new[j1:j2]]
+    if kept:
+        out.append(f"  ({kept} unchanged line{'s' if kept != 1 else ''})")
+    return "\n".join(out)
+
+
+def format_change(change: dict, *, full: bool = False, diff: bool = False) -> str:
     field = change["field"]
     before, after = change["before"], change["after"]
+    if diff and field in LONG_TEXT_FIELDS and ("\n" in f"{before}{after}"):
+        return f"{_label(field)}:\n{line_diff(before, after)}"
     width = 10_000 if full else (48 if field in LONG_TEXT_FIELDS else 80)
     line = f"{_label(field)}: {short_text(before, width)} -> {short_text(after, width)}"
     if field in LIST_FIELDS:
@@ -190,7 +211,8 @@ def print_changes(task_id: str, changes: list[dict], *, verb: str = "Updated") -
         return
     console.print(f"{verb} [green]{task_id}[/green]")
     for change in changes:
-        console.print(f"  {escape(format_change(change))}", highlight=False, soft_wrap=True)
+        text = escape(format_change(change, diff=True))
+        console.print("  " + text.replace("\n", "\n  "), highlight=False, soft_wrap=True)
 
 
 def edit_history_meta(source: str, **extra) -> dict:

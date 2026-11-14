@@ -120,3 +120,44 @@ def test_tree_all_includes_done_children():
         _run(runner, work, "done", "dm-2")
         assert "Alpha step" not in _run(runner, work, "tree", "dm-1").output
         assert "Alpha step" in _run(runner, work, "tree", "dm-1", "--all").output
+
+
+def _setup_default_closing(tmpdir: str):
+    runner = CliRunner()
+    runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db"), "BLOON_AUTO_SYNC": "0"}
+    work = Path(tmpdir) / "work"
+    work.mkdir()
+    (work / "project-config.yaml").write_text("repo: example\n")
+    return runner, work
+
+
+def test_preview_lists_closing_subtasks_that_execute_adds():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner, work = _setup_default_closing(tmpdir)
+        _run(runner, work, "add", "Parent task", "-p", "demo", "--prefix", "dm")
+        _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA)
+        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--json").output)
+        assert len(preview["closing_subtasks"]) == 2
+        assert all("/review-prep" not in t for t in preview["closing_subtasks"])
+        human = _run(runner, work, "decompose", "dm-1").output
+        assert "Review: code review" in human
+        assert "create 5 subtask(s)" in human
+        done = json.loads(_run(runner, work, "decompose", "dm-1", "--execute", "--json").output)
+        assert len(done["created"]) == 5
+
+
+def test_closing_subtasks_opt_out_shows_none_in_preview():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner, work = _setup(tmpdir)  # closing_subtasks: []
+        _run(runner, work, "add", "Parent task", "-p", "demo", "--prefix", "dm")
+        _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA)
+        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--json").output)
+        assert preview["closing_subtasks"] == []
+
+
+def test_legends_for_decompose_and_tree_markers():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner, work = _setup(tmpdir)
+        _make_parent(runner, work)
+        assert "vague" in _run(runner, work, "decompose", "dm-1").output
+        assert "o open" in _run(runner, work, "tree", "dm-1").output

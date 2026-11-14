@@ -521,17 +521,21 @@ description: My project description
 task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
 
-  # Optional: customize the closing subtasks that `bloon decompose --execute`
-  # appends after the subtasks it derives from done_when. If the key is
-  # omitted, the built-in closing subtasks are added. Set `enabled: false` on
-  # an entry to skip it, or `closing_subtasks: []` to add none.
+  # Optional: closing subtasks that `bloon decompose --execute` appends after
+  # the subtasks from done_when (the preview lists them). If this key is
+  # omitted, two defaults are added: "Review: code review with no remaining
+  # P0/P1 issues" and "Documentation: check and update affected docs (ops
+  # guides, env vars, API docs, architecture)".
+  # Set `enabled: false` on an entry to skip it, or set `closing_subtasks: []`
+  # to add none. An entry is skipped when a subtask whose title starts with the
+  # same text before the colon already exists.
   decompose:
     closing_subtasks:
       - id: review
-        title: "Review the change"
+        title: "Review: code review with no remaining P0/P1 issues"
         enabled: true
       - id: documentation
-        title: "Update affected docs"
+        title: "Documentation: check and update affected docs"
         enabled: true
 ```
 
