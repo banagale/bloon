@@ -1,5 +1,7 @@
 # Bloon Design Specification
 
+> **Historical document.** It records design intent at the time it was written. Commands it names that are not in `bloon --help` (`export`, `export-attachment`, `import-inbox`, `import-todos`, `migrate-config`) were planned and never shipped; use `bloon --help` and the README for the current CLI.
+
 **Version:** 0.2.0
 **Date:** 2026-01-05
 **Status:** Draft

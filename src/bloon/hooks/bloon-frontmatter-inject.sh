@@ -77,16 +77,14 @@ IFS="$OLD_IFS"
 # Skip files whose PATH matches a configured exclusion prefix.
 #
 # BLOON_FRONTMATTER_EXCLUDE_PATHS takes a colon- or newline-separated list of
-# path prefixes. Defaults cover the mailman mailbox tree (/tmp/wb-comms*) and the
-# worktree continuation pointers (/tmp/wb-continuations*), and the outbound staging
-# tree (/tmp/outbound*) used for bodies published verbatim to an external system
-# (PR and issue descriptions, tracker comments): all are transport / message
-# artifacts consumed verbatim, where a prepended frontmatter block would corrupt a
-# mailman message's front matter or a /clear continuation, or publish session and
-# task identifiers outside the machine. Same rationale as the done_when basename
-# exclusion above, but path-scoped because these files have arbitrary basenames.
-DEFAULT_EXCLUDE_PATHS='/tmp/wb-comms:/private/tmp/wb-comms:/tmp/wb-continuations:/private/tmp/wb-continuations:/tmp/outbound:/private/tmp/outbound'
-EXCLUDE_PATH_PREFIXES="${BLOON_FRONTMATTER_EXCLUDE_PATHS:-$DEFAULT_EXCLUDE_PATHS}"
+# path prefixes. It is empty by default. Set it for directories whose files are
+# consumed verbatim (message queues, continuation pointers, bodies published
+# as-is to an external system), where a prepended frontmatter block would
+# corrupt the file or publish session and task identifiers outside the machine.
+# Same rationale as the done_when basename exclusion above, but path-scoped
+# because these files have arbitrary basenames. On macOS /tmp is a symlink to
+# /private/tmp, so list both spellings.
+EXCLUDE_PATH_PREFIXES="${BLOON_FRONTMATTER_EXCLUDE_PATHS:-}"
 IFS=$':\n'
 for prefix in $EXCLUDE_PATH_PREFIXES; do
     [ -z "$prefix" ] && continue

@@ -28,7 +28,7 @@ LOG_FILE="${BLOON_ARTIFACT_LOG:-$HOME/.bloon/artifact-watch.log}"
 # Task ID pattern: 2-4 letter prefix + number (e.g., bl-75, pd-123, proj-42)
 # Anchored at start of filename to avoid matching inside other words
 TASK_ID_PATTERN='[a-z]{2,4}-[0-9]+'
-# Session ID pattern: UUID (e.g., 00000000-0000-4000-8000-000000000001)
+# Session ID pattern: UUID (e.g., 00000000-0000-0000-0000-000000000000)
 SESSION_ID_PATTERN='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
 # Ensure directories exist
@@ -48,7 +48,7 @@ extract_task_from_filename() {
 }
 
 # Extract session ID from filename
-# Example: report-00000000-0000-4000-8000-000000000001.md → 00000000-0000-4000-8000-000000000001
+# Example: report-00000000-0000-0000-0000-000000000000.md → 00000000-0000-0000-0000-000000000000
 # Session ID can appear anywhere in filename (often at end for UI abbreviation)
 extract_session_from_filename() {
     local filename="$1"

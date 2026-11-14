@@ -305,9 +305,9 @@ def project_detect_path(name, do_set):
 
     Searches common locations for a directory matching the project name:
     - ~/code/projects/
-    - ~/code/consulting/
     - ~/code/
     - ~/projects/
+    - ~/src/
     """
     conn = get_db()
 
@@ -318,9 +318,9 @@ def project_detect_path(name, do_set):
     # Search locations
     search_paths = [
         Path.home() / "code" / "projects",
-        Path.home() / "code" / "consulting",
         Path.home() / "code",
         Path.home() / "projects",
+        Path.home() / "src",
     ]
 
     found_path = None

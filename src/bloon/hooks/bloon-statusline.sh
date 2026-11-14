@@ -147,8 +147,8 @@ TASK_TITLE="$BLOON_FOCUS_TITLE"
 CONTEXT_INT=${CONTEXT_PCT%.*}
 
 # Sidecar: write the context % to /tmp/claude-context/<session_id>.pct on every
-# render. Agents cannot see their own context usage, so the mailman worker
-# protocol reads this file (`cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct`) and
+# render. Agents cannot see their own context usage, so a supervising
+# process can read this file (`cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct`) and
 # the orchestrator reads it to track each lane. Atomic write avoids partial reads.
 if [ -n "$SESSION_ID" ] && [ -n "$CONTEXT_INT" ]; then
     mkdir -p /tmp/claude-context 2>/dev/null
@@ -211,7 +211,7 @@ echo -e "$STATUS"
 # ============================================================================
 
 if [ -n "$SESSION_ID" ]; then
-    # Sidecar: expose context % to the session's own agent (mailman context-refresh protocol).
+    # Sidecar: expose context % to the session's own agent (for external tooling).
     # Agents cannot see their own context usage; the statusline can. One file per session,
     # overwritten every render, read via: cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct
     mkdir -p /tmp/claude-context 2>/dev/null

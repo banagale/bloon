@@ -270,3 +270,33 @@ class TestSubagentFrontmatterInjection:
             or "session_id: \n" in content
             or "session_id:\n" in content
         ), "When no session info available, should use placeholder or be empty"
+
+    def test_exclude_paths_empty_by_default(self, integration_env):
+        """With no setting, files in any directory get frontmatter."""
+        integration_env.env.pop("BLOON_FRONTMATTER_EXCLUDE_PATHS", None)
+        file_path = integration_env.write_artifact("note.md", "# Note\n", subdir="outbound/example")
+        hook_input = {
+            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+            "cwd": str(integration_env.tmp_path),
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(file_path)},
+        }
+        integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
+        assert file_path.read_text().startswith("---")
+
+    def test_exclude_paths_setting_skips_listed_prefixes(self, integration_env):
+        """BLOON_FRONTMATTER_EXCLUDE_PATHS skips files under a listed prefix only."""
+        skipped_dir = integration_env.tmp_path / "queue"
+        integration_env.env["BLOON_FRONTMATTER_EXCLUDE_PATHS"] = f"{skipped_dir}:/nonexistent/other"
+        skipped = integration_env.write_artifact("msg.md", "verbatim\n", subdir="queue")
+        kept = integration_env.write_artifact("msg.md", "# Kept\n", subdir="elsewhere")
+        for fp in (skipped, kept):
+            hook_input = {
+                "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+                "cwd": str(integration_env.tmp_path),
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(fp)},
+            }
+            integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
+        assert skipped.read_text() == "verbatim\n"
+        assert kept.read_text().startswith("---")

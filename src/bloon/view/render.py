@@ -540,7 +540,7 @@ class _TaskPage:
         rows.extend((label, value) for label, value in optional if value)
         if task.progress_total:
             # This count recurses the whole descendant tree while the state
-            # strip counts direct children, so pd-389 reads "288/306" beside
+            # strip counts direct children, so a task can read "288/306" beside
             # "15 of 72 subtasks open". Same task, two denominators: say which.
             scope = (
                 ' <span class="qualifier">all levels</span>'
@@ -973,7 +973,7 @@ class _TaskPage:
             # CSS-only: the filter works with scripting disabled. Checked by
             # default, because these are machine bookkeeping and they are the
             # majority of the section on exactly the tasks with the most history
-            # worth reading: pd-1213 is 38 of 44, all of them "Completed task:".
+            # worth reading: a task may have 38 of 44 comments that are all "Completed task:".
             #
             # Only when something survives it. On an all-checkpoint task the
             # filter hides every row, leaving an empty list under a header

@@ -1,5 +1,8 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -49,9 +52,7 @@ jobs:
       - name: Run test suite
         env:
           BLOON_SUPPRESS_CLOUD_WARN: "1"
-        # --frozen installs from the lockfile without re-locking, so the
-        # optional `cloud` extra's path source (a private sibling checkout
-        # that is not present on the runner) is never resolved. The single
+        # --frozen installs from the lockfile without re-locking. The
         # valt-dependent test uses pytest.importorskip, so it skips (not
-        # fails) when the cloud extra is absent.
+        # fails) when the optional valt client is absent.
         run: uv run --frozen pytest

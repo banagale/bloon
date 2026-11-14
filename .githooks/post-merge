@@ -2,7 +2,7 @@
 # Post-merge hook: Reinstall bloon CLI tool from primary main worktree
 #
 # Only runs on the primary main branch (not main-wb1, main-wb2, etc.)
-# so the global ~/.local/bin/bloon always points at ~/code/projects/bloon.
+# so the global bloon on PATH always points at the primary checkout.
 #
 # Preserves the machine-local valt SDK source when cloud sync is installed, so
 # a merge cannot silently degrade Bloon to local-only operation. Public package

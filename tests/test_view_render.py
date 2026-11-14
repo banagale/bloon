@@ -425,13 +425,13 @@ def test_checkpoint_comments_are_demoted_not_dropped():
 def test_checkpoints_are_filtered_out_until_asked_for():
     """The filter starts on, because the noise is the majority of the section.
 
-    pd-1213 carries 44 comments of which 38 are ``Completed task:`` bookkeeping.
+    A task can carry 44 comments of which 38 are ``Completed task:`` bookkeeping.
     Defaulting the filter off meant the page opened on machine output and buried
     the six comments a person wrote.
     """
     task = make_task(
         comments=[comment(1, "Real analysis here.", minute=1)]
-        + [comment(i, f"[Checkpoint] Completed task: ct-{i}", minute=i) for i in range(2, 8)]
+        + [comment(i, f"[Checkpoint] Completed task: pd-{i}", minute=i) for i in range(2, 8)]
     )
     activity = section(render(task), "activity")
     assert re.search(r'<input type="checkbox" class="cp-toggle" id="\w+" checked>', activity)
@@ -509,7 +509,7 @@ def test_a_partly_complete_parent_still_counts_what_is_left():
 def test_recursive_progress_says_it_counts_a_different_tree():
     """The rail recurses every descendant while the strip counts direct children.
 
-    pd-389 shows "288/306 (94%)" beside "15 of 72 subtasks open". Both are
+    A task can show "288/306 (94%)" beside "15 of 72 subtasks open". Both are
     right; unlabelled together they read as a contradiction.
     """
     children = [subtask("vr-2", "a", "done"), subtask("vr-3", "b", "open")]

@@ -6,6 +6,8 @@ status: approved
 
 # Bloon Architecture Evolution: Project Configuration
 
+> **Historical document.** It records design intent at the time it was written. Commands it names that are not in `bloon --help` (`export`, `export-attachment`, `import-inbox`, `import-todos`, `migrate-config`) were planned and never shipped; use `bloon --help` and the README for the current CLI.
+
 ## Executive Summary
 
 This document describes the architectural shift from Bloon's current centralized configuration model to a distributed, repo-centric model where project settings live in each repository's `project-config.yaml` file.
