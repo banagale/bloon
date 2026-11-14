@@ -47,14 +47,18 @@ if echo "$COMMAND" | grep -qE '^git commit'; then
 fi
 
 # Bloon task completion
-if echo "$COMMAND" | grep -qE '^bloon done'; then
-    TASK=$(echo "$COMMAND" | awk '{print $3}')
+# A command can span several lines (heredocs, multi-line --note values), so read
+# only the first matching line rather than every line of the command.
+DONE_LINE=$(printf '%s\n' "$COMMAND" | grep -m1 -E '^bloon done' || true)
+if [ -n "$DONE_LINE" ]; then
+    TASK=$(printf '%s\n' "$DONE_LINE" | awk '{print $3}')
     CHECKPOINT_NOTE="Completed task: $TASK"
 fi
 
 # Bloon task state changes
-if echo "$COMMAND" | grep -qE '^bloon (archive|block|unblock)'; then
-    CHECKPOINT_NOTE="Task state change: $COMMAND"
+STATE_LINE=$(printf '%s\n' "$COMMAND" | grep -m1 -E '^bloon (archive|block|unblock)' || true)
+if [ -n "$STATE_LINE" ]; then
+    CHECKPOINT_NOTE="Task state change: $STATE_LINE"
 fi
 
 # If no checkpoint-worthy action, exit silently
