@@ -52,6 +52,7 @@ from bloon.cli.history import (
     edit_history_meta,
     field_value,
     format_change,
+    format_tags,
     join_tags,
     parent_error,
     parse_tag_values,
@@ -628,6 +629,10 @@ def bulk_add(project, prefix, json_output):
     created_ids = []
     failed = []
 
+    # One transaction for the whole batch: a parent that cannot be resolved
+    # (it may be a task created earlier in this batch) rolls everything back.
+    conn.execute("BEGIN IMMEDIATE")
+
     for i, task_data in prepared:
         title = task_data["title"]
         try:
@@ -677,6 +682,12 @@ def bulk_add(project, prefix, json_output):
         except Exception as e:
             failed.append((i, str(e)))
 
+    if failed:
+        conn.rollback()
+        created_ids = []
+    else:
+        conn.commit()
+
     if json_output:
         output = {
             "created": created_ids,
@@ -684,6 +695,8 @@ def bulk_add(project, prefix, json_output):
             "total_created": len(created_ids),
             "total_failed": len(failed),
         }
+        if failed:
+            output["note"] = "no tasks were created"
         click.echo(json.dumps(output, indent=2))
     else:
         if created_ids:
@@ -692,10 +705,7 @@ def bulk_add(project, prefix, json_output):
                 console.print(f"  {task_id}")
 
         if failed:
-            console.print(
-                f"[red]Failed {len(failed)} tasks "
-                f"({len(created_ids)} created before the failure):[/red]"
-            )
+            console.print(f"[red]Invalid input, no tasks were created ({len(failed)} bad):[/red]")
             for i, reason in failed:
                 console.print(f"  index {i}: {escape(reason)}")
 
@@ -735,6 +745,7 @@ def bulk_add(project, prefix, json_output):
 @click.option("--no-ref-type", help="Filter to tasks WITHOUT refs of this type")
 @click.option(
     "--tag",
+    "--tags",
     "tags",
     multiple=True,
     help="Filter by tag (repeatable AND; comma-sep OK)",
@@ -981,7 +992,7 @@ def list_cmd(
             task["title"],
             format_date(task["due"]),
             f"P{task['priority']}",
-            task["tags"] or "-",
+            format_tags(task["tags"]) or "-",
             *([format_claim(task) or "-"] if show_claims else []),
         )
 
@@ -993,7 +1004,7 @@ def list_cmd(
 @click.option("-p", "--project", help="Filter by project (default: auto-detect from cwd)")
 @click.option("--global", "show_global", is_flag=True, help="Show all projects")
 @click.option("--owner", help="Filter by owner")
-@click.option("--tags", help="Filter by tags (comma-separated, matches any)")
+@click.option("--tags", "--tag", help="Filter by tags (comma-separated, matches any)")
 @click.option("--due-within", help="Filter by due date (e.g., 7d, 2w)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 @click.option("-q", "--quiet", "--ids-only", is_flag=True, help="Only show IDs")
@@ -1089,7 +1100,7 @@ def ready(
             task["id"],
             task["title"],
             format_date(task["due"]),
-            task["tags"] or "-",
+            format_tags(task["tags"]) or "-",
         )
 
     console.print(table)
@@ -1449,7 +1460,7 @@ def show(task_id, json_output, full):
     if task["owner"]:
         console.print(f"[bold]Owner:[/bold]    {task['owner']}")
     if task["tags"]:
-        console.print(f"[bold]Tags:[/bold]     {task['tags']}")
+        console.print(f"[bold]Tags:[/bold]     {format_tags(task['tags'])}")
     if task["blocked_by"]:
         console.print(f"[bold]Blocked:[/bold]  {task['blocked_by']}")
     if task["parent_id"]:
@@ -1853,14 +1864,17 @@ def edit(
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.argument("target_project")
+@click.argument("target_project", required=False)
+@click.option(
+    "-p", "--project", "project_opt", help="Target project (same as the positional PROJECT)"
+)
 @click.option("--json", "json_output", is_flag=True, help="Output result as JSON")
 @click.option("--force", is_flag=True, help="Move child task without its parent")
 @click.option("--yes", "-y", is_flag=True, help="Skip cascade confirmation")
-def move(task_id, target_project, json_output, force, yes):
+def move(task_id, target_project, project_opt, json_output, force, yes):
     """Move a task to a different project.
 
-    Usage: bloon move TASK_ID PROJECT
+    Usage: bloon move TASK_ID PROJECT   (or: bloon move TASK_ID -p PROJECT)
 
     The task ID will change to match the target project's prefix.
     All subtasks are moved recursively along with their parent.
@@ -1871,6 +1885,14 @@ def move(task_id, target_project, json_output, force, yes):
     If the task has subtasks, bloon will confirm before moving all of them.
     Use --yes to skip confirmation.
     """
+    if project_opt and target_project and project_opt != target_project:
+        raise click.UsageError(
+            f"Conflicting target projects: '{target_project}' and -p '{project_opt}'."
+        )
+    target_project = target_project or project_opt
+    if not target_project:
+        raise click.UsageError("Missing target project: bloon move TASK_ID PROJECT")
+
     conn = get_db()
 
     # Verify source task exists
@@ -4089,7 +4111,7 @@ def display_tree_from(
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim]\\[{task['tags']}][/dim]"
+            label += f" [dim]\\[{format_tags(task['tags'])}][/dim]"
 
         child_node = tree_node.add(label)
 
@@ -4311,7 +4333,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
                 label += f" [cyan]{ref_str}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim]\\[{task['tags']}][/dim]"
+            label += f" [dim]\\[{format_tags(task['tags'])}][/dim]"
 
         # Add worktree annotation if focused in another worktree
         if task["id"] in wt_focus_info:
@@ -4488,7 +4510,7 @@ def context(task_id, json_output, markdown_output):
         if task["owner"]:
             output_lines.append(f"**Owner:** {task['owner']}")
         if task["tags"]:
-            output_lines.append(f"**Tags:** {task['tags']}")
+            output_lines.append(f"**Tags:** {format_tags(task['tags'])}")
         if task["blocked_by"]:
             output_lines.append(f"**Blocked by:** {task['blocked_by']}")
         if task["parent_id"]:

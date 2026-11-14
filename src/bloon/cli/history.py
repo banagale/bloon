@@ -92,6 +92,13 @@ def parse_tag_values(values: Iterable[str]) -> list[str]:
     return tags
 
 
+def format_tags(value: str | list[str] | None) -> str:
+    """Tags for display: always ", " separated, whatever the stored form."""
+    if isinstance(value, str) or value is None:
+        value = split_tags(value)
+    return ", ".join(value)
+
+
 def join_tags(tags: list[str]) -> str | None:
     return ",".join(tags) if tags else None
 

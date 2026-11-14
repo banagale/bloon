@@ -222,7 +222,7 @@ bloon reopen TASK_ID                # Reopen completed task
 bloon archive TASK_ID               # Archive task
 bloon delete TASK_ID                # Permanent deletion (refused if it has subtasks)
 bloon delete TASK_ID --recursive    # Also delete all subtasks (--force only skips the prompt)
-bloon move TASK_ID PROJECT          # Move to different project
+bloon move TASK_ID PROJECT          # Move to different project (or -p PROJECT)
 ```
 
 ### Querying

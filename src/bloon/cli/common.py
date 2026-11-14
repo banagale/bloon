@@ -37,6 +37,12 @@ from bloon.ids import normalize_prefix
 _SQLITE_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 
 
+def _format_tags(tags) -> str:
+    """Tags for display, ", " separated (same as bloon.cli.history.format_tags)."""
+    parts = tags if isinstance(tags, list) else str(tags).split(",")
+    return ", ".join(t.strip() for t in parts if t.strip())
+
+
 def normalize_datetime(dt_str: str | None) -> str | None:
     """Normalize a datetime string to ISO 8601 format with T separator.
 
@@ -578,7 +584,7 @@ def format_tasks_markdown(tasks: list[dict], project: str | None = None) -> str:
             # Add tags as sub-item
             tags = task.get("tags")
             if tags:
-                lines.append(f"  - Tags: {tags}")
+                lines.append(f"  - Tags: {_format_tags(tags)}")
 
             # Add blocked_by as sub-item
             blocked_by = task.get("blocked_by")

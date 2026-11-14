@@ -71,3 +71,24 @@ def test_parent_earlier_in_batch_still_works():
     assert first.exit_code == 0, first.output
     result = _bulk(runner, [{"title": "Child", "parent": "ex-1"}])
     assert result.exit_code == 0, result.output
+
+
+def test_unresolvable_parent_rolls_back_whole_batch():
+    runner = _runner()
+    result = _bulk(
+        runner,
+        [{"title": "First"}, {"title": "Orphan", "parent": "ex-99"}],
+        "--json",
+    )
+    assert result.exit_code == 1
+    out = json.loads(result.output[result.output.index("{") :])
+    assert out["total_created"] == 0
+    assert out["failed"][0]["index"] == 1
+    rows = json.loads(runner.invoke(main, ["list", "-p", "example", "--json"]).output)
+    assert rows == []
+
+
+def test_in_batch_parent_resolves():
+    runner = _runner()
+    result = _bulk(runner, [{"title": "Parent"}, {"title": "Child", "parent": "ex-1"}])
+    assert result.exit_code == 0, result.output

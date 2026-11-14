@@ -398,6 +398,8 @@ def _display_candidates(candidates: list[dict], skipped: list[dict] | None = Non
         for i, c in enumerate(candidates, 1):
             pri = str(c.get("priority", 2))
             tags = c.get("tags", "")
+            if isinstance(tags, list):
+                tags = ", ".join(tags)
             source = c.get("source", "")
             table.add_row(str(i), c["title"], pri, tags, source)
 
