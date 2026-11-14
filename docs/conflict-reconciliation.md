@@ -407,7 +407,7 @@ For each ambiguous row, search past sessions for context using your conversation
 conversation-history search '"<task-id-with-space>" OR (<distinctive-term> AND <distinctive-term>)' --days 60 --limit 10 --snippet-tokens 100
 ```
 
-Note `task-id-with-space` (e.g., `"ex 12"` not `"ex-12"`), FTS5 treats hyphens as token separators.
+Note `task-id-with-space` (e.g., `"ab 300"` not `"ex-12"`), FTS5 treats hyphens as token separators.
 
 Look for:
 - The task's original title at the timestamp the conflict copy reports, does it match the current title in canonical?
