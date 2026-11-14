@@ -28,7 +28,7 @@ task:
     linear:
       team: PROJ                              # Your Linear team prefix
       skill: linear-integration                # Skill for Linear operations
-      user_id: "00000000-0000-0000-0000-000000000000..."       # Your Linear user ID
+      user_id: "00000000-0000-0000-0000-000000000000"       # Your Linear user ID
 ```
 
 For GitHub Issues:

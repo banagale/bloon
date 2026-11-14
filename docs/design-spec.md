@@ -179,7 +179,7 @@ task:
     linear:
       team: PROJ                    # Linear team prefix
       skill: linear-integration      # Skill to invoke for operations
-      user_id: "00000000-0000-0000-0000-000000000000..."        # Your user ID in Linear
+      user_id: "00000000-0000-0000-0000-000000000000"        # Your user ID in Linear
 ```
 
 **Skill Contract:**
@@ -341,7 +341,7 @@ task:
     linear:
       team: PROJ                    # Linear team prefix
       skill: linear-integration      # Skill to invoke for operations
-      user_id: "00000000-0000-0000-0000-000000000000..."        # Your user ID in Linear
+      user_id: "00000000-0000-0000-0000-000000000000"        # Your user ID in Linear
 ```
 
 The `task.autofocus` setting controls whether `bloon init` automatically sets focus to the highest priority task. Set to `false` to disable auto-focus and manually select tasks.
