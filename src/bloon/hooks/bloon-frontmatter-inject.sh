@@ -77,7 +77,10 @@ IFS="$OLD_IFS"
 # Skip files whose PATH matches a configured exclusion prefix.
 #
 # BLOON_FRONTMATTER_EXCLUDE_PATHS takes a colon- or newline-separated list of
-# path prefixes. It is empty by default. Set it for directories whose files are
+# path prefixes. It is empty by default. Prefixes listed one per line in
+# ${XDG_CONFIG_HOME:-$HOME/.config}/bloon/frontmatter-exclude-paths are added to
+# it; the file is read on every run, so it also applies to agent sessions that
+# were started before it was written. Set it for directories whose files are
 # consumed verbatim (message queues, continuation pointers, bodies published
 # as-is to an external system), where a prepended frontmatter block would
 # corrupt the file or publish session and task identifiers outside the machine.
@@ -85,6 +88,11 @@ IFS="$OLD_IFS"
 # because these files have arbitrary basenames. On macOS /tmp is a symlink to
 # /private/tmp, so list both spellings.
 EXCLUDE_PATH_PREFIXES="${BLOON_FRONTMATTER_EXCLUDE_PATHS:-}"
+EXCLUDE_PATHS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/bloon/frontmatter-exclude-paths"
+if [ -f "$EXCLUDE_PATHS_FILE" ]; then
+    EXCLUDE_PATH_PREFIXES="$EXCLUDE_PATH_PREFIXES
+$(grep -v '^[[:space:]]*#' "$EXCLUDE_PATHS_FILE")"
+fi
 IFS=$':\n'
 for prefix in $EXCLUDE_PATH_PREFIXES; do
     [ -z "$prefix" ] && continue

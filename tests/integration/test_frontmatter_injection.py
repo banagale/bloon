@@ -284,6 +284,29 @@ class TestSubagentFrontmatterInjection:
         integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
         assert file_path.read_text().startswith("---")
 
+    def test_exclude_paths_file_skips_listed_prefixes(self, integration_env):
+        """Prefixes in the per-user exclude file are skipped, alongside the env var."""
+        integration_env.env.pop("BLOON_FRONTMATTER_EXCLUDE_PATHS", None)
+        config_home = integration_env.tmp_path / "xdg-config"
+        integration_env.env["XDG_CONFIG_HOME"] = str(config_home)
+        skipped_dir = integration_env.tmp_path / "outbound"
+        (config_home / "bloon").mkdir(parents=True)
+        (config_home / "bloon" / "frontmatter-exclude-paths").write_text(
+            f"# verbatim bodies\n{skipped_dir}\n/nonexistent/other\n"
+        )
+        skipped = integration_env.write_artifact("body.md", "verbatim\n", subdir="outbound")
+        kept = integration_env.write_artifact("body.md", "# Kept\n", subdir="elsewhere")
+        for fp in (skipped, kept):
+            hook_input = {
+                "session_id": integration_env.env["CLAUDE_SESSION_ID"],
+                "cwd": str(integration_env.tmp_path),
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(fp)},
+            }
+            integration_env.run_hook("bloon-frontmatter-inject.sh", hook_input)
+        assert skipped.read_text() == "verbatim\n"
+        assert kept.read_text().startswith("---")
+
     def test_exclude_paths_setting_skips_listed_prefixes(self, integration_env):
         """BLOON_FRONTMATTER_EXCLUDE_PATHS skips files under a listed prefix only."""
         skipped_dir = integration_env.tmp_path / "queue"
