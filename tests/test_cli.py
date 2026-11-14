@@ -3700,7 +3700,7 @@ def test_list_format_markdown():
         assert "- [ ] **te-2**" in result.output
         assert "P1" in result.output
         assert "P2" in result.output
-        assert "Tags: feature,urgent" in result.output
+        assert "Tags: feature, urgent" in result.output
 
 
 def test_list_format_csv():
