@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from bloon.db import get_attachment_content, search_tasks
+from bloon.db import get_attachment_content, get_comments, search_tasks
 from bloon.view.markdown_out import render_task_markdown
 from bloon.view.model import parse_timestamp
 from bloon.view.payload import build_task_view, readonly_snapshot
@@ -587,11 +587,11 @@ def _search_row(conn, row: dict, term: str) -> IndexRow:
         # wrong comment. A provenance line that names the wrong text is worse
         # than no provenance line, because it is the thing that was supposed to
         # explain an otherwise arbitrary-looking result.
-        hit = conn.execute(
-            "SELECT body FROM task_comments WHERE task_id = ? AND instr(LOWER(body), ?) > 0 "
-            "ORDER BY created_at LIMIT 1",
-            (row["id"], needle),
-        ).fetchone()
+        # get_comments orders by local time, so mixed UTC/local rows sort correctly.
+        hit = next(
+            (c for c in get_comments(conn, row["id"]) if needle in (c["body"] or "").lower()),
+            None,
+        )
         if hit is None:
             return base
         source, where = hit["body"] or "", "comment"

@@ -6159,3 +6159,58 @@ def test_cli_ref_list_keeps_insertion_order_and_comment_time_is_local():
         data = json.loads(runner.invoke(main, ["comment", task_id, "--list", "--json"]).output)
         after = datetime.now().isoformat(timespec="seconds")
         assert before <= data[0]["created_at"] <= after
+
+
+def test_comment_times_mixed_utc_and_local_rows(monkeypatch):
+    import sqlite3
+    import time
+
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        runner = CliRunner()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test.db"
+            runner.env = {"BLOON_DB_PATH": str(db_path)}
+            result = runner.invoke(main, ["add", "Task", "-p", "example", "--prefix", "ex"])
+            task_id = _extract_task_id(result.output)
+            raw = sqlite3.connect(db_path)
+            rows = [
+                ("legacy utc", "2026-11-14 08:08:45"),  # 00:08:45 local
+                ("new local", "2026-11-14T00:09:33"),
+                ("legacy utc late", "2026-11-14 08:30:00.500"),  # 00:30:00.5 local
+                ("new local early", "2026-11-14T00:01:00"),
+            ]
+            for body, created in rows:
+                raw.execute(
+                    "INSERT INTO task_comments (task_id, body, created_at, sync_id) "
+                    "VALUES (?, ?, ?, ?)",
+                    (task_id, body, created, f"sync-{body}"),
+                )
+            raw.commit()
+            before = raw.execute("SELECT created_at FROM task_comments ORDER BY id").fetchall()
+
+            first = runner.invoke(main, ["comment", task_id, "--list", "--json"])
+            data = json.loads(first.output)
+            assert [c["body"] for c in data] == [
+                "new local early",
+                "legacy utc",
+                "new local",
+                "legacy utc late",
+            ]
+            assert data[1]["created_at"] == "2026-11-14T00:08:45"
+            assert data[3]["created_at"] == "2026-11-14T00:30:00.500000"
+            # Stable across runs, and the stored rows (and so sync content) are untouched.
+            assert runner.invoke(main, ["comment", task_id, "--list", "--json"]).output == (
+                first.output
+            )
+            ctx = json.loads(runner.invoke(main, ["context", task_id, "--json"]).output)
+            assert [c["created_at"][:16] for c in ctx["comments"]] == [
+                d["created_at"][:16] for d in data
+            ]
+            assert raw.execute("SELECT created_at FROM task_comments ORDER BY id").fetchall() == (
+                before
+            )
+    finally:
+        monkeypatch.undo()
+        time.tzset()

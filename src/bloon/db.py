@@ -7,7 +7,7 @@ import sqlite3
 import uuid as uuid_module
 import warnings
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -1509,6 +1509,7 @@ def get_activity(
     results = []
     for row in cursor.fetchall():
         activity = dict(row)
+        activity["created_at"] = stored_time_to_local(activity["created_at"])
         # Parse metadata JSON if present
         if activity.get("metadata"):
             try:
@@ -1614,6 +1615,7 @@ def get_recent_activity(
     results = []
     for row in cursor.fetchall():
         activity = dict(row)
+        activity["created_at"] = stored_time_to_local(activity["created_at"])
         # Parse metadata JSON if present
         if activity.get("metadata"):
             try:
@@ -3314,13 +3316,35 @@ def add_comment(conn: sqlite3.Connection, task_id: str, body: str, *, commit: bo
     return comment_id
 
 
+_SQLITE_UTC_RE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?$")
+
+
+def stored_time_to_local(value):
+    """Return a stored timestamp as local ISO time ('T' separator, no offset).
+
+    Rows written by SQLite's CURRENT_TIMESTAMP default (space separator) are UTC;
+    ISO values with a 'T' are already local. Stored rows are never rewritten
+    (comments sync between machines, some still writing UTC), so every reader
+    converts through this helper. Other values pass through unchanged.
+    """
+    if not isinstance(value, str) or not _SQLITE_UTC_RE.match(value):
+        return value
+    fmt = "%Y-%m-%d %H:%M:%S.%f" if "." in value else "%Y-%m-%d %H:%M:%S"
+    utc = datetime.strptime(value, fmt).replace(tzinfo=UTC)
+    return utc.astimezone().replace(tzinfo=None).isoformat()
+
+
 def get_comments(conn: sqlite3.Connection, task_id: str) -> list[dict]:
-    """Get all comments for a task, ordered by creation time."""
-    cursor = conn.execute(
-        "SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC",
-        (task_id,),
-    )
-    return [dict(row) for row in cursor.fetchall()]
+    """Get all comments for a task, oldest first, with local-time ``created_at``.
+
+    The stored value is not modified; see ``stored_time_to_local``.
+    """
+    cursor = conn.execute("SELECT * FROM task_comments WHERE task_id = ?", (task_id,))
+    comments = [dict(row) for row in cursor.fetchall()]
+    for c in comments:
+        c["created_at"] = stored_time_to_local(c["created_at"])
+    comments.sort(key=lambda c: (str(c["created_at"] or ""), c["id"]))
+    return comments
 
 
 def update_comment(conn: sqlite3.Connection, comment_id: int, body: str) -> bool:
