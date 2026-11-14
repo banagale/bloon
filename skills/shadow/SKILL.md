@@ -116,7 +116,7 @@ Run `/review-loop` on the brief **only** when the brief is complex, ambiguous, o
 
 Skip the gate (proceed straight to shadow creation) only when the brief is a contained, single-surface change with a clear root cause, a short unambiguous behavior list, **and** no risk trigger fired.
 
-When the gate runs: invoke `/review-loop` against the brief artifact, fold in-scope approved findings back into the brief without expanding its user story or constraints, then continue. When it is skipped, note in the return that the review gate was skipped and why (so the user can ask for it).
+When the gate runs: invoke `/review-loop` against the brief artifact if that skill is installed (it is an optional integration, not bundled with bloon). If it is not installed, review the brief yourself with this checklist instead: every behavior bullet is observable and tagged with a verification mode, the file inventory matches the code, risks and dependencies are stated, and the plan does not exceed the stated scope. Then fold in-scope approved findings back into the brief without expanding its user story or constraints, then continue. When it is skipped, note in the return that the review gate was skipped and why (so the user can ask for it).
 
 Watch item: if conditional skips later prove to miss briefs that needed review, tighten the heuristic toward always-on.
 

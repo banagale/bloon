@@ -168,7 +168,7 @@ Examine each subtask title to determine which agent should handle it. This is a 
 |------------------|-----------|-------------|
 | "research", "investigate", "explore", "analyze", "understand", "debug", "triage", "root cause", "benchmark", "profile" | research-agent | Gathering context, reading code, understanding existing patterns |
 | "design", "spec", "specification", "architecture", "technical plan", "rfc", "proposal", "interface" | design-agent | Creating technical specifications and design documents |
-| "/review-prep", "/review-loop", "Review:" | main thread | Run /review-prep and /review-loop in the main conversation (not a subagent) since review-loop requires browser automation and iterative feedback implementation |
+| "/review-prep", "/review-loop", "Review:" | main thread | Run the review step (see 3c-review: the optional /review-prep + /review-loop integration if installed, otherwise the built-in review) in the main conversation. The integration needs browser automation and iterative feedback, so it never runs in a subagent |
 | Everything else (including "verify", "test", "Documentation:") | impl-agent | Code changes, tests, documentation, verification, configuration |
 
 The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
@@ -431,12 +431,24 @@ Agent file references are in `skills/execute/agents/`. Each agent has specific o
 
 **3c-review. Execute review in main thread**
 
-This step runs `/review-prep` + `/review-loop` directly in the main conversation. It MUST NOT be delegated to a subagent because `/review-loop` requires browser automation (Playwright) and iterative feedback implementation.
+This step reviews the branch before merge. Where this document says "`/review-prep` + `/review-loop`" below, it means the **integrated review**, which only applies when those skills are installed. They are optional integrations and are not bundled with bloon.
+
+**Pick the mode first.** Check whether both `/review-prep` and `/review-loop` appear in your available skills list.
+
+- **Both installed: integrated review.** Follow the procedure below as written. It runs directly in the main conversation and MUST NOT be delegated to a subagent, because `/review-loop` needs browser automation (Playwright) and iterative feedback implementation.
+- **Either missing: built-in review.** Run this instead, and treat every later reference to the review loop as meaning this:
+  1. Capture `CHANGESET_LINES` as in procedure step 1, so the large-changeset rule still applies.
+  2. If `/code-review` is available, run it on the branch diff against the base. Otherwise dispatch a fresh subagent (no implementation history) with only the diff (`git diff $(git merge-base origin/main HEAD)..HEAD`), the parent task's `done_when`, and this checklist: correctness against each `done_when` bullet; edge cases and error paths; tests that would fail without the change; leftover debug code, secrets and unrelated edits; docs or `--help` text that no longer match; security-sensitive paths.
+  3. Have the reviewer label each finding P0, P1, P2 or P3. Fix every P0 and P1, rerun the tests, and re-review until no P0/P1 remains. Fixing P2/P3 is optional; note what you deferred.
+  4. Close the subtask with `bloon done <subtask-id> --note "Built-in review: N rounds, no remaining P0/P1. Deferred: <list or none>"`. The "interrupt to skip" rule below still applies.
+  The built-in review has no ChatGPT round, so the round-2 second pass for large changesets becomes a second fresh-subagent pass.
+
+The rest of this step describes the integrated review.
 
 Large changesets (default: > 1500 added + deleted lines vs the base branch) run the review twice — first in the current flow, then a second fresh-conversation pass with a carry-forward exclusion list from round 1. This catches correctness bugs that a single reviewer anchored to their own prior framing tends to miss. Round 2 is an additive quality signal, not a gate — round 1's ship status governs merge eligibility.
 
 > [!IMPORTANT]
-> Run both `/review-prep` and `/review-loop` to their own termination. Mark the subtask done only after the loop terminates on an approval signal. A `block` or `request-changes` verdict on iter-01 requires iter-02: implement the blockers, submit iter-02 to the same conversation, and terminate on iter-02's approval.
+> In integrated mode, run both `/review-prep` and `/review-loop` to their own termination. Mark the subtask done only after the loop terminates on an approval signal. A `block` or `request-changes` verdict on iter-01 requires iter-02: implement the blockers, submit iter-02 to the same conversation, and terminate on iter-02's approval.
 
 **Default behavior: auto-run, interrupt-to-skip. Do NOT prompt the user with an AskUserQuestion asking which review approach to take. The default is the full `/review-prep --loop-mode` + `/review-loop branch` flow.** Before submitting iter-01, print a single user-visible line announcing the imminent submission and the size of the changeset, e.g. `Running /review-loop on bl-XXX (N lines, M commits). Interrupt with "skip review" if you want to bypass it.` That announcement IS the interrupt window — the user can opt out by saying any of: `skip review`, `no review`, `don't review`, `skip the loop`, or by canceling the next tool call. If the user interrupts before submission, close the review subtask with note `bloon done <subtask-id> --note "Review skipped by user (CHANGESET_LINES=<N>). Manual review recommended."` and continue to POST-EXECUTION.
 
@@ -621,7 +633,7 @@ The task is not done until the code is in main. This step is biased toward mergi
    INSERTIONS=$(git diff --stat "$(git merge-base origin/main HEAD)"..HEAD | tail -1 | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
    ```
 
-   **If insertions > 550 AND this is the first review round:** Strongly recommend a second `/review-prep` + `/review-loop` sequence before merging. Large changesets benefit from fresh-eyes review - the first round catches structural issues, the second catches edge cases that only emerge after the first round's fixes.
+   **If insertions > 550 AND this is the first review round:** Strongly recommend a second review pass (`/review-prep` + `/review-loop` if installed, otherwise another built-in review) before merging. Large changesets benefit from fresh-eyes review - the first round catches structural issues, the second catches edge cases that only emerge after the first round's fixes.
 
    > "Audit passed. **This is a large changeset (+X insertions).** Strongly recommend running a second /review-prep /review-loop before merging. Merge `<branch>` to main (N commits, +X/-Y lines), or run another review round first?"
 
@@ -648,7 +660,7 @@ The task is not done until the code is in main. This step is biased toward mergi
    - Notify: `say "Task complete. Merged to main."`
 
 5. **If review:**
-   - Run `/review-prep --loop-mode` then `/review-loop branch`
+   - Run the review as chosen in 3c-review: `/review-prep --loop-mode` then `/review-loop branch` when both are installed, otherwise the built-in review
    - After review completes, loop back to step 3 of this gate (re-prompt for merge)
 
 6. **If merge is blocked** (conflicts, CODEOWNERS team review pending, CI red on a required check), leave the parent task open and record the blocker in a comment. The next `/execute` run on this parent will resume at step 4c when the gate clears.
@@ -698,7 +710,7 @@ The bloon task tree IS the state. An interrupted `/execute` resumes cleanly beca
 - Continues from where it left off
 
 **Review and merge are the last gates.** When resuming, check:
-1. The review subtask (title contains "Review:" + "/review-prep" or "/review-loop"). If open, prioritize it.
+1. The review subtask (title starts with "Review:"). If open, prioritize it.
 2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
 
 If a user interrupts `/execute`, record the current repo state before stopping:
@@ -756,7 +768,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
-8. **Run the review subtask.** The /review-prep + /review-loop closing subtask must execute to its termination on an approval signal, or explicitly fail (non-blocking). Marking it done without running both commands is a skill violation. A `block` or `request-changes` iter-01 verdict requires iter-02 — see review-loop SKILL.md for the canonical block→fix→iter-02→approve path.
+8. **Run the review subtask.** The review closing subtask must execute to its termination on an approval signal (integrated mode: /review-prep + /review-loop when installed; otherwise the built-in review in 3c-review), or explicitly fail (non-blocking). Marking it done without running the review is a skill violation. A `block` or `request-changes` iter-01 verdict requires iter-02 — see review-loop SKILL.md for the canonical block→fix→iter-02→approve path.
 9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If merge is blocked (conflicts, CODEOWNERS, CI red), leave the parent open and record the blocker in a comment.
 10. **Parent-task context is mandatory.** Any dispatched subagent that relies on parent-task context MUST receive the parent task's description, substantive comments, and text-like attachments (up to the bloon-context budget), along with a deterministic manifest of what was loaded, skipped, or truncated. It is a failure mode to dispatch a research, design, or impl agent against only the done_when bullets when enriching context exists on the parent. Step 2b-5b enforces this; audit-agent is the sole exception (blind-review requirement, invariant 3).
 
