@@ -59,7 +59,7 @@ exclude = [
     "settings.local.json",
     "project-config.yaml",
     "tests",
-    "scripts",
+    "/scripts",
     "assets/*.png",
 ]
 

@@ -111,14 +111,14 @@ After registration completes and data is re-gathered, the decision tree (Step 1.
 
 **Gather all data in parallel (single call):**
 
-Instead of running individual bloon/worktree commands sequentially, use `start-gather.sh` to collect all independent data in parallel. This replaces 10+ sequential bash calls with one.
+Instead of running individual bloon/worktree commands sequentially, use `bloon start-gather` (the `start-gather.sh` script bundled inside the bloon package) to collect all independent data in parallel. This replaces 10+ sequential bash calls with one.
 
 ```bash
 # Write output to temp file (avoids shell variable mangling of Unicode/control chars)
 # Use IS_WORKTREE from Step 1 (checks both .worktrees.json and project-config.yaml worktrees: section)
 # Extract repo name for project-scoped data gathering
 BLOON_REPO=$(grep '^repo:' "$REPO_ROOT/project-config.yaml" 2>/dev/null | head -1 | sed 's/^repo:[[:space:]]*//')
-<bloon-repo>/scripts/start-gather.sh "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") $([ -n "$BLOON_REPO" ] && echo "--project $BLOON_REPO") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
+bloon start-gather "$REPO_ROOT" $([ "$BLOON_PROJECT" = "true" ] && echo "--bloon") $([ "$IS_WORKTREE" = "true" ] && echo "--worktree") $([ -n "$BLOON_REPO" ] && echo "--project $BLOON_REPO") > /tmp/start-data.json 2>/dev/null || echo '{}' > /tmp/start-data.json
 ```
 
 The `/tmp/start-data.json` file contains all gathered state. **Use the Read tool to read `/tmp/start-data.json` and parse the JSON directly in context.** Do NOT run individual `jq` commands to extract fields - that defeats the purpose of parallelizing the gather step. One Read call gives you everything.
@@ -572,8 +572,8 @@ Say "yes" or "set up branches" to proceed.
 
 ## Dependencies
 
-- `start-gather.sh` from bloon repo (`scripts/start-gather.sh`) for parallel data collection
-- `wt-context.sh` and `wt-status.sh` from your worktree tooling (PATH must include the scripts dir)
+- `bloon start-gather`, which runs the `start-gather.sh` script shipped in the bloon package (no separate checkout needed) for parallel data collection
+- `wt-context.sh` and `wt-status.sh` from your own worktree tooling, optional: only worktree-managed projects use them, and without them `worktree_context` and `worktree_status` are null and the skill falls back to plain git
 - `jq` for JSON parsing (required by start-gather.sh)
 - Git repository
 - `linearis` CLI for Linear integration (optional, for branch setup feature)

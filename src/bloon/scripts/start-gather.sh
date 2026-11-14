@@ -7,7 +7,8 @@
 # bash calls in the /start skill with a single invocation.
 #
 # Usage:
-#   start-gather.sh /path/to/repo/root [--bloon] [--worktree]
+#   bloon start-gather /path/to/repo/root [--bloon] [--worktree]
+#   (or run this file directly; it ships inside the bloon package)
 #
 # Arguments:
 #   $1          REPO_ROOT (required) - absolute path to the git repo root

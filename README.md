@@ -39,7 +39,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon install`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
+- **JSON output** - Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon install`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
@@ -177,7 +177,8 @@ AI:   1. Writes /tmp/rate-limit-brief.md
 
 You:  /execute bl-NNN
 AI:   decomposes, dispatches subagents (research/design/impl/audit),
-      runs /review-prep + /review-loop, merges to main.
+      runs a review pass (an external reviewer skill if you have one
+      installed, otherwise a built-in self-review), merges to main.
 ```
 
 Two flavors of the same pattern:
@@ -194,7 +195,7 @@ AI:   bloon add "Follow up on rate-limiting work" --priority 2
 
 # Bookend a session
 At session start: /start    # loads focus or queue, suggests a task if neither
-At session end:   /wrap     # commits hanging todos, surfaces gaps for next time
+At session end:   commit or file what is left, then `bloon status`  # (a /wrap skill is not bundled)
 
 # Triage and pick the next task
 You:  /triage                          # review and clean stale tasks

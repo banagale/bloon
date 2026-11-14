@@ -173,7 +173,7 @@ The right approach depends on how much divergence accumulated:
 |---|---|
 | Many conflict copies all from a short window, all from this machine | **A: Pairwise audit** (most are subsumed; delete the dominated ones) |
 | Two machines diverged for days/weeks, both have unique data | **B: Two-machine reconciliation** (additive merge + status flips) |
-| Status divergences can't be resolved by timestamp alone (ID recycling, transient flips) | **C: `/total-recall` lookup** to research task history before deciding |
+| Status divergences can't be resolved by timestamp alone (ID recycling, transient flips) | **C: History lookup** (`/total-recall` if installed, otherwise your own session logs and git history) to research task history before deciding |
 
 In practice you usually need A first (clear out trivially-subsumed dupes), then B if real divergence remains, with C as the resolver for the awkward edge cases.
 
@@ -368,9 +368,11 @@ Bin the results by `(canon_status, local_status)` pairs. In practice almost all 
 
 For each row, the side with the newer `updated_at` is almost always correct. Apply **latest-wins** as the default: pick the side with the newer `updated_at`. A near-equivalent heuristic is **done-sticky** (if either side says `done`, that wins regardless of timestamp), but the two policies typically agree on >99% of rows because completed work is rarely undone.
 
-#### B4. Use `/total-recall` for ambiguous cases
+#### B4. Look up history for ambiguous cases
 
-Latest-wins is wrong (or at least suspicious) in three patterns. When you spot any of them, use `/total-recall` to research the task's actual history before applying the flip.
+Latest-wins is wrong (or at least suspicious) in three patterns. When you spot any of them, research the task's actual history before applying the flip.
+
+If the optional `/total-recall` skill is installed it searches your past AI sessions for that history. Without it, use `bloon log TASK`, `bloon history TASK` and `git log` on the repo the task belongs to.
 
 ##### Pattern 1: ID recycling
 
