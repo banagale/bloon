@@ -90,12 +90,15 @@ uv tool install --python 3.13 git+https://github.com/banagale/bloon
 #    or, from a clone (editable, so `git pull` updates the CLI):
 #    git clone https://github.com/banagale/bloon && cd bloon && uv tool install -e . --python 3.13
 
-# 2. Install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex)
+# 2. Optional: install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex).
+#    The CLI works without them; `bloon doctor` just reports them as a warning.
 bloon skills install
 
 # 3. Initialize bloon in an existing project
 cd ~/code/your-project && bloon init
 ```
+
+`bloon init` shows the settings it detected and asks for confirmation. With no terminal on stdin (scripts, CI, AI agents) it stops with "Re-run with --yes" instead of guessing, so pass `bloon init --yes` there, or preview first with `bloon init --dry-run --json`.
 
 Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
 
@@ -136,6 +139,22 @@ bloon add "Implement login flow" --priority 1   # Project auto-detected from cwd
 bloon ready                                     # See what's unblocked
 bloon done <task-id> --note "Shipped in PR #42" # Captures git commit + branch
 ```
+
+### Project detection
+
+Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree`, `status`, `sync`, `read latest`) look for `project-config.yaml` in the current directory and then in each parent directory, and use its `repo:` as the project. `bloon init` creates that file and registers the project, deriving the task prefix from the directory name; register with `bloon project add NAME --prefix XX` first if you want a specific prefix. Outside any project directory:
+
+- `add` fails and asks for `-p/--project`.
+- `read latest` fails; add `--global` or `-p NAME`.
+- `list` and `ready` fall back to every project, so pass `-p NAME` when you want one.
+
+`-p` always means the project. Priority is `--priority`, and `bloon add -p high "Title"` is rejected with a hint rather than creating a project called `high`.
+
+### Priorities and dates
+
+`--priority` accepts `0`-`3`, `p0`-`p3` (any case), and the words `urgent` (P0), `high` (P1), `medium` or `normal` (P2) and `low` (P3). A task added without one is P2. Anything else, including `4`, is rejected.
+
+`--due` and `--defer` accept `YYYY-MM-DD`, `today`, `tomorrow` and relative offsets such as `+7d`. Other spellings (`1w`, `next monday`, `12/01/2026`) are rejected.
 
 ## Workflows
 
@@ -245,8 +264,9 @@ bloon commits TASK_ID               # Commits recorded against the task
 
 ```bash
 bloon link A blocks B               # A blocks B
-bloon link A relates-to B           # Related tasks
+bloon link A relates-to B           # Related tasks (relates_to also works)
 bloon link A duplicates B           # A duplicates B
+bloon link A spawned-from B         # A was split out of B (spawned_from also works)
 bloon unlink A blocks B             # Remove link
 ```
 
@@ -267,9 +287,10 @@ bloon attachment add TASK ./file.pdf        # Attach file to task
 bloon attach TASK ./file.pdf                # Shorthand for attachment add
 bloon attachment add TASK ./img.png --label "Screenshot"
 bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
+                                        # Same as --label primary; --primary with any other --label is an error
 bloon attachment list TASK              # List attachments
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
-bloon attachment export HASH ~/out      # Export to file
+bloon attachment export HASH ~/out      # Export to file (refuses to overwrite an existing file unless --force)
 bloon attachment show HASH              # Output content to stdout (binary refused on a terminal; --force)
 bloon attachment dump TASK              # Assemble description + done_when + comments +
                                         # text attachments + manifest for
@@ -300,7 +321,9 @@ bloon view TASK_ID --link           # Print a clickable file: link to the page
 bloon serve                         # Live local server (127.0.0.1) until Ctrl-C
 ```
 
-Targets accept more than an ID: `latest`, `focus`, `parent` (or `umbrella`) and `root`.
+Targets accept more than an ID: `latest`, `focus`, `parent` (or `umbrella`) and `root`. `latest` is the newest task in the detected project, so outside a project directory it needs `--global` or `-p NAME`.
+
+HTML and SVG attachments are never rendered inline: they are download-only, and `attachment dump` skips them as "not inlined: unsafe markup".
 
 ### Work Queue and Suggestions
 
@@ -310,7 +333,8 @@ bloon queue set A B C               # Replace the whole queue in order
 bloon queue list                    # Show the queue
 bloon queue next                    # Next unblocked task
 bloon queue move TASK_ID 1          # Reorder (--top, --bottom; positions as shown by queue list)
-bloon queue remove TASK_ID          # Remove (queue clear --yes empties it)
+bloon queue remove TASK_ID          # Remove one task
+bloon queue clear --yes             # Empty this project's queue (--global for all); without --yes it asks, and errors when there is no terminal
 bloon suggest                       # Top candidates for this project (--global, --limit)
 ```
 
@@ -342,12 +366,14 @@ bloon init --no-focus           # Don't auto-set focus
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus
-bloon time TASK_ID              # Total time spent across sessions
+bloon time TASK_ID              # Total time across ended sessions (see session start/end)
+bloon session start TASK_ID --session-id ID   # Begin tracking (the hooks do this automatically)
+bloon session end ID                          # End it; only ended sessions count toward `bloon time`
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
 bloon focus-history             # Focus transitions over time
-bloon summary TASK_ID           # Session summary for context preservation (--attach)
+bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md (--attach also links it to the task)
 bloon pulse TASK_ID             # Alignment check for a task
 bloon drift                     # Has recent work drifted from the focused task?
 bloon worktrees                 # Worktrees and the task each one is focused on
@@ -449,6 +475,10 @@ bloon bootstrap --scan --dry-run    # Propose tasks from existing project docs
 bloon bootstrap --file candidates.json --yes
 ```
 
+`bulk-add` reads a JSON array from stdin. Each object needs `title`; the optional fields are `priority`, `due`, `defer`, `owner`, `tags` (an array or a comma-separated string), `parent`, `description` and `done_when`. Every row is validated first, and if any row is invalid nothing is created. `parent` may name an existing task or one created earlier in the same array.
+
+`bootstrap --file` takes a JSON array too, for example `[{"title": "Add login", "priority": 1, "tags": ["auth"], "source": "notes.md"}]`. Only `title` is required (priority defaults to 2) and `source` is recorded in the description. A bare object or `{"candidates": [...]}` is rejected. Candidates that match an existing task title in the project are skipped and listed.
+
 ### Legacy Dropbox Recovery
 
 `bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. See [docs/conflict-reconciliation.md](docs/conflict-reconciliation.md).
@@ -490,16 +520,16 @@ task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
 
   # Optional: customize the closing subtasks that `bloon decompose --execute`
-  # auto-appends. If omitted, the hardcoded defaults (Review + Documentation)
-  # are used. Set `enabled: false` on an entry to skip it; omit the entire
-  # list or set `closing_subtasks: []` to opt out entirely.
+  # appends after the subtasks it derives from done_when. If the key is
+  # omitted, the built-in closing subtasks are added. Set `enabled: false` on
+  # an entry to skip it, or `closing_subtasks: []` to add none.
   decompose:
     closing_subtasks:
       - id: review
-        title: "Review: /review-prep and /review-loop with no remaining P0/P1 issues"
+        title: "Review the change"
         enabled: true
       - id: documentation
-        title: "Documentation: check and update affected docs"
+        title: "Update affected docs"
         enabled: true
 ```
 
