@@ -4542,6 +4542,9 @@ def context(task_id, json_output, markdown_output):
 
     Fetches task details, comments, refs, and linked external issues (Linear).
     Useful for AI agents that need full context before working on a task.
+
+    JSON keys: task (with its refs, in the order they were added), comments,
+    external. Timestamps are local time without an offset.
     """
     conn = get_db()
 
@@ -4679,15 +4682,6 @@ def context(task_id, json_output, markdown_output):
                     "created_at": normalize_datetime(c["created_at"]),
                 }
                 for c in comments
-            ],
-            "refs": [
-                {
-                    "type": r["ref_type"],
-                    "value": r["ref_value"],
-                    "label": r["label"],
-                    "description": r.get("description"),
-                }
-                for r in refs
             ],
             "external": external,
         }

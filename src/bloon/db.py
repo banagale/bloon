@@ -2461,7 +2461,7 @@ def remove_ref(
 def get_refs(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     """Get all references for a task."""
     cursor = conn.execute(
-        "SELECT * FROM task_refs WHERE task_id = ? ORDER BY ref_type, ref_value",
+        "SELECT * FROM task_refs WHERE task_id = ? ORDER BY rowid",
         (task_id,),
     )
     return [dict(row) for row in cursor.fetchall()]
@@ -3296,11 +3296,13 @@ def move_task(
 def add_comment(conn: sqlite3.Connection, task_id: str, body: str, *, commit: bool = True) -> int:
     """Add a comment to a task and emit a comment_added event.
 
-    Returns the comment ID.
+    Returns the comment ID. ``created_at`` is stamped in local time with a 'T'
+    separator, the same convention as task timestamps, rather than SQLite's UTC
+    CURRENT_TIMESTAMP default.
     """
     cursor = conn.execute(
-        "INSERT INTO task_comments (task_id, body, sync_id) VALUES (?, ?, ?)",
-        (task_id, body, gen_comment_sync_id()),
+        "INSERT INTO task_comments (task_id, body, sync_id, created_at) VALUES (?, ?, ?, ?)",
+        (task_id, body, gen_comment_sync_id(), datetime.now().isoformat(timespec="seconds")),
     )
     comment_id = cursor.lastrowid
 

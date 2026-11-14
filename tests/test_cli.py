@@ -2327,7 +2327,7 @@ def test_cli_context_json():
         data = json.loads(result.output)
         assert "task" in data
         assert "comments" in data
-        assert "refs" in data
+        assert "refs" in data["task"]
         assert "external" in data
 
         assert data["task"]["id"] == task_id
@@ -2410,9 +2410,9 @@ def test_cli_context_with_refs():
         assert result.exit_code == 0
 
         data = json.loads(result.output)
-        assert len(data["refs"]) == 1
-        assert data["refs"][0]["type"] == "doc"
-        assert data["refs"][0]["value"] == "/path/to/spec.md"
+        assert len(data["task"]["refs"]) == 1
+        assert data["task"]["refs"][0]["type"] == "doc"
+        assert data["task"]["refs"][0]["value"] == "/path/to/spec.md"
 
 
 def test_cli_context_not_found():
@@ -6127,7 +6127,8 @@ def test_cli_ref_output_shows_type_and_search_matches_refs():
             found = runner.invoke(main, ["search", "-p", "example", query, "--json"])
             assert task_id in found.output, query
         ctx = json.loads(runner.invoke(main, ["context", task_id, "--json"]).output)
-        top = {r["value"]: r["description"] for r in ctx["refs"]}
+        assert "refs" not in ctx
+        top = {r["value"]: r["description"] for r in ctx["task"]["refs"]}
         assert top["https://example.test/spec"] == "Design spec"
 
 
@@ -6139,3 +6140,22 @@ def test_cli_sync_no_project_hints_at_p_flag():
             result = runner.invoke(main, ["sync"])
         assert result.exit_code == 1
         assert "-p" in result.output
+
+
+def test_cli_ref_list_keeps_insertion_order_and_comment_time_is_local():
+    from datetime import datetime
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
+        result = runner.invoke(main, ["add", "Task", "-p", "example", "--prefix", "ex"])
+        task_id = _extract_task_id(result.output)
+        for value in ("linear:ZZ-1", "github:example/repo#1", "https://example.test/x"):
+            runner.invoke(main, ["ref", task_id, "--add", value])
+        out = runner.invoke(main, ["ref", task_id]).output
+        assert out.index("ZZ-1") < out.index("example/repo#1") < out.index("example.test/x")
+        before = datetime.now().isoformat(timespec="seconds")
+        runner.invoke(main, ["comment", task_id, "note"])
+        data = json.loads(runner.invoke(main, ["comment", task_id, "--list", "--json"]).output)
+        after = datetime.now().isoformat(timespec="seconds")
+        assert before <= data[0]["created_at"] <= after
