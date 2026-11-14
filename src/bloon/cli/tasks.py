@@ -1382,6 +1382,23 @@ def blocked(project_arg, project, show_global, json_output, quiet, limit):
     console.print(table)
 
 
+def _close_reason_text(task: dict, links: list[dict], task_id: str) -> str | None:
+    """Describe why a done task was closed, or None for open or plainly completed tasks."""
+    if task["status"] != "done":
+        return None
+    reason = task.get("state_reason")
+    if reason == "not_planned":
+        return "won't fix (not planned)"
+    if reason == "duplicate":
+        targets = [
+            lk["target_task_id"]
+            for lk in links
+            if lk["link_type"] == "duplicates" and lk["source_task_id"] == task_id
+        ]
+        return f"duplicate of {', '.join(targets)}" if targets else "duplicate"
+    return None
+
+
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -1440,6 +1457,9 @@ def show(task_id, json_output, full):
     console.print(f"[bold]Title:[/bold]    {task['title']}")
     console.print(f"[bold]Project:[/bold]  {task['project']}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
+    close_reason = _close_reason_text(task, links, actual_id)
+    if close_reason:
+        console.print(f"[bold]Closed:[/bold]   {close_reason}")
     for key in CLAIM_FIELDS:
         if task.get(key):
             value = format_claim_time(task[key]) if key == "claimed_at" else task[key]
@@ -2492,14 +2512,54 @@ def block(task_id, by):
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
-@click.option("--from", "from_blocker", required=True, help="Blocker to remove")
-def unblock(task_id, from_blocker):
-    """Remove a blocker from a task."""
+@click.option("--from", "from_blocker", help="Blocker to remove (task ID or freeform text)")
+@click.option("--all", "remove_all", is_flag=True, help="Remove every blocker from the task")
+def unblock(task_id, from_blocker, remove_all):
+    """Remove a blocker from a task.
+
+    Give --from BLOCKER to remove one, or --all to clear them all. With
+    neither, the current blockers are listed.
+    """
     conn = get_db()
 
     task = get_task(conn, task_id)
     if not task:
         fail(f"Task {task_id} not found")
+
+    if from_blocker is not None and remove_all:
+        raise click.UsageError("--from and --all cannot be used together.")
+
+    if remove_all:
+        count = 0
+        for lk in get_links(conn, task["id"]):
+            if lk["link_type"] == "blocks" and lk["target_task_id"] == task["id"]:
+                if remove_link(conn, lk["source_task_id"], "blocks", task["id"]):
+                    count += 1
+        if task["blocked_by"]:
+            count += len([b for b in task["blocked_by"].split(",") if b.strip()])
+            update_task(conn, task["id"], blocked_by=None)
+        if count:
+            console.print(f"[green]{task_id}[/green] unblocked from {count} blocker(s)")
+        else:
+            console.print(f"[yellow]{task_id} has no blockers[/yellow]")
+        return
+
+    if from_blocker is None:
+        blockers = [
+            lk["source_task_id"]
+            for lk in get_links(conn, task["id"])
+            if lk["link_type"] == "blocks" and lk["target_task_id"] == task["id"]
+        ]
+        blockers += [b.strip() for b in (task["blocked_by"] or "").split(",") if b.strip()]
+        if not blockers:
+            console.print(f"[yellow]{task_id} has no blockers[/yellow]")
+            return
+        lines = "\n".join(f"  {b}" for b in blockers)
+        raise click.UsageError(
+            f"Say which blocker to remove. {task_id} is blocked by:\n{lines}\n"
+            f"Use 'bloon unblock {task_id} --from <blocker>' or "
+            f"'bloon unblock {task_id} --all'."
+        )
 
     from_norm = from_blocker.strip()
     if not from_norm:
@@ -3674,7 +3734,9 @@ def link(source_id, link_type, target_id):
     Link types: blocks, duplicates, relates-to, spawned-from.
 
     A blocks link that would make a task block itself or close a dependency
-    cycle is rejected.
+    cycle is rejected. When a blocker is completed, its outgoing blocks links
+    are converted to relates-to links (the dependent is released but the
+    association is kept), so a finished blocker shows as "relates to".
     """
     conn = get_db()
 
@@ -3703,6 +3765,15 @@ def link(source_id, link_type, target_id):
                 f"{source_id} blocks {target_id} would create a cycle "
                 f"({target_id} already blocks {source_id}, directly or transitively)."
             )
+
+    for tid, t in ((source_id, source_task), (target_id, target_task)):
+        if t["status"] in ("done", "archived", "closed"):
+            console.print(f"[yellow]Warning: {tid} is already {t['status']}.[/yellow]")
+            if normalized_type == "blocks" and tid == source_id:
+                console.print(
+                    f"[dim]A completed blocker does not block {target_id}; completed "
+                    "blocks links display as relates-to.[/dim]"
+                )
 
     try:
         add_link(conn, source_id, normalized_type, target_id)

@@ -343,7 +343,8 @@ bloon suggest                       # Top candidates for this project (--global,
 
 ```bash
 bloon block TASK_ID --by "reason"   # Block by external reason
-bloon unblock TASK_ID --from "..."  # Remove external blocker
+bloon unblock TASK_ID --from "..."  # Remove one blocker (task ID or text)
+bloon unblock TASK_ID --all         # Remove every blocker (bare unblock lists them)
 ```
 
 ### Projects

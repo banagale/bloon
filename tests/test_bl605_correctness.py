@@ -335,3 +335,55 @@ def test_link_blocks_cycle_rejected_direct_and_multi_hop():
         # Non-cycle links and other link types are unaffected.
         assert runner.invoke(main, ["link", "pd-1", "blocks", "pd-3"]).exit_code == 0
         assert runner.invoke(main, ["link", "pd-3", "relates-to", "pd-1"]).exit_code == 0
+
+
+def _setup_three(runner):
+    for title in ("A", "B", "C"):
+        runner.invoke(main, ["add", title, "-p", "product", "--prefix", "pd"])
+
+
+def test_show_states_close_reason():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = _link_env(tmpdir)
+        _setup_three(runner)
+        runner.invoke(main, ["done", "pd-1", "--duplicate-of", "pd-3"])
+        runner.invoke(main, ["done", "pd-2", "--wontfix"])
+        runner.invoke(main, ["done", "pd-3"])
+        assert "duplicate of pd-3" in runner.invoke(main, ["show", "pd-1"]).output
+        assert "won't fix" in runner.invoke(main, ["show", "pd-2"]).output
+        assert "Closed:" not in runner.invoke(main, ["show", "pd-3"]).output
+
+
+def test_unblock_without_from_lists_blockers_and_all_clears():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = _link_env(tmpdir)
+        _setup_three(runner)
+        runner.invoke(main, ["link", "pd-1", "blocks", "pd-3"])
+        runner.invoke(main, ["block", "pd-3", "--by", "vendor reply"])
+        bare = runner.invoke(main, ["unblock", "pd-3"])
+        assert bare.exit_code != 0
+        assert "pd-1" in bare.output and "vendor reply" in bare.output
+        assert "--all" in bare.output
+        cleared = runner.invoke(main, ["unblock", "pd-3", "--all"])
+        assert cleared.exit_code == 0
+        assert "2 blocker" in cleared.output
+        assert "no blockers" in runner.invoke(main, ["unblock", "pd-3"]).output
+        assert runner.invoke(main, ["unblock", "pd-3", "--all", "--from", "x"]).exit_code != 0
+
+
+def test_link_warns_when_either_side_done():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner.env = _link_env(tmpdir)
+        _setup_three(runner)
+        runner.invoke(main, ["done", "pd-1"])
+        result = runner.invoke(main, ["link", "pd-1", "blocks", "pd-2"])
+        assert result.exit_code == 0
+        assert "pd-1 is already done" in result.output
+        assert "relates-to" in result.output
+        result = runner.invoke(main, ["link", "pd-2", "relates-to", "pd-1"])
+        assert "pd-1 is already done" in result.output
+        quiet = runner.invoke(main, ["link", "pd-2", "blocks", "pd-3"])
+        assert "Warning" not in quiet.output
