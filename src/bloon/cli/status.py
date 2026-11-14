@@ -316,6 +316,10 @@ def _render_status(data: dict) -> None:
                 no_wrap=True,
                 overflow="ellipsis",
             )
+        console.print(
+            "   [dim]Claims are advisory and sync with the task; unfocus does not release "
+            "them. Done or reopen clears a claim.[/dim]"
+        )
 
     # Section 2: Umbrella Progress (if applicable)
     if data["umbrella_progress"]:

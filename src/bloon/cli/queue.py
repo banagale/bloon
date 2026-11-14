@@ -311,7 +311,9 @@ def queue_next_cmd(project, show_global, json_output):
     help="Clear entire queue (all projects)",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-@click.option("--yes", "-y", is_flag=True, help="Skip confirmation")
+@click.option(
+    "--yes", "-y", is_flag=True, help="Skip confirmation (required without a TTY and with --json)"
+)
 def queue_clear_cmd(project, show_global, json_output, yes):
     """Clear the work queue.
 
@@ -337,7 +339,7 @@ def queue_clear_cmd(project, show_global, json_output, yes):
                 console.print("[dim]Queue is already empty[/dim]")
         return
 
-    if not yes and not json_output:
+    if not yes:
         if effective_project:
             scope = f"{count} items for project {effective_project}"
         else:

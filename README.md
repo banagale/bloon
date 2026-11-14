@@ -368,14 +368,14 @@ bloon init --no-focus           # Don't auto-set focus
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus
-bloon time TASK_ID              # Total time across ended sessions (see session start/end)
+bloon time TASK_ID              # Time across ended sessions; an open session is shown separately
 bloon session start TASK_ID --session-id ID   # Begin tracking (the hooks do this automatically)
 bloon session end ID                          # End it; only ended sessions count toward `bloon time`
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
 bloon focus-history             # Focus transitions over time
-bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md (--attach also links it to the task)
+bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
 bloon pulse TASK_ID             # Alignment check for a task
 bloon drift                     # Has recent work drifted from the focused task?
 bloon worktrees                 # Worktrees and the task each one is focused on

@@ -38,13 +38,31 @@ from bloon.db import (
 from bloon.identity import machine_name
 
 
+def _active_seconds(sessions: list[dict]) -> int:
+    """Elapsed seconds of sessions that have started but not ended."""
+    now = datetime.now()
+    total = 0
+    for s in sessions:
+        if s["ended_at"]:
+            continue
+        try:
+            started = datetime.fromisoformat(s["started_at"])
+        except (TypeError, ValueError):
+            continue
+        if started.tzinfo is not None:
+            started = started.astimezone().replace(tzinfo=None)
+        total += max(0, int((now - started).total_seconds()))
+    return total
+
+
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def time(task_id, json_output):
     """Show total time spent on a task.
 
-    Aggregates time across all completed sessions for the task.
+    Total is the elapsed time of all ended sessions. A session still open is
+    reported separately as time so far, and is counted once it ends.
     """
     conn = get_db()
 
@@ -58,12 +76,14 @@ def time(task_id, json_output):
 
     total_seconds = get_total_session_time(conn, task_id)
     sessions = list_sessions(conn, task_id=task_id, include_ended=True)
+    active_seconds = _active_seconds(sessions)
 
     if json_output:
         output = {
             "task_id": task_id,
             "total_seconds": total_seconds,
             "total_formatted": format_duration(total_seconds),
+            "active_seconds": active_seconds,
             "session_count": len(sessions),
             "sessions": sessions,
         }
@@ -77,7 +97,10 @@ def time(task_id, json_output):
     if sessions:
         active = [s for s in sessions if not s["ended_at"]]
         if active:
-            console.print("  [yellow]Active session in progress[/yellow]")
+            console.print(
+                f"  [yellow]Active session in progress[/yellow] "
+                f"({format_duration(active_seconds)} so far, not in Total)"
+            )
 
 
 @main.command()

@@ -180,8 +180,15 @@ def _build_summary_content(
 @click.argument("task_id", type=TASK_ID, required=False)
 @click.option("--context-pct", type=float, default=0, help="Current context usage percentage")
 @click.option("--attach", is_flag=True, help="Attach summary to the task")
+@click.option(
+    "--output",
+    "-o",
+    "output",
+    type=click.Path(path_type=Path),
+    help="Write to this file, or into this directory (default: /tmp/)",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def summary(task_id, context_pct, attach, json_output):
+def summary(task_id, context_pct, attach, output, json_output):
     """Generate a session summary for context preservation.
 
     Creates a markdown summary capturing:
@@ -191,7 +198,8 @@ def summary(task_id, context_pct, attach, json_output):
     - Done criteria
     - Context warnings if usage is high
 
-    The summary is written to /tmp/ with frontmatter for artifact collection.
+    The summary is written to /tmp/ by default (choose with --output), with
+    frontmatter for artifact collection.
     Use --attach to also link it to the task's attachments.
 
     \b
@@ -200,6 +208,7 @@ def summary(task_id, context_pct, attach, json_output):
         bloon summary bl-125       # Summary for specific task
         bloon summary --context-pct 85  # Include context warning
         bloon summary --attach     # Attach to task
+        bloon summary -o notes.md  # Write to a chosen file (or directory)
     """
     conn = get_db()
 
@@ -239,6 +248,10 @@ def summary(task_id, context_pct, attach, json_output):
     session_prefix = session_id[:8] if session_id != "unknown" else "local"
     filename = f"session-summary-{task_id}-{timestamp_str}-{session_prefix}.md"
     output_path = Path("/tmp") / filename
+    if output:
+        output = output.expanduser()
+        output_path = output / filename if output.is_dir() else output
+        output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(content)
 
     # Attach to task if requested
