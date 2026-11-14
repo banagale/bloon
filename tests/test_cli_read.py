@@ -477,3 +477,44 @@ def test_read_does_not_create_the_files_dir_beside_the_db():
         result = _read(runner, task_id, "--markdown")
         assert result.exit_code == 0, result.output
         assert not (db_path.parent / "files").exists()
+
+
+def test_markdown_omits_claim_unless_asked_and_attachment_lists_match():
+    with workspace() as (runner, _db):
+        task = _add(runner, "Focused task")
+        with tempfile.TemporaryDirectory() as files:
+            brief = Path(files) / "brief.md"
+            brief.write_text("# Brief\n")
+            page = Path(files) / "page.html"
+            page.write_text("<p>x</p>")
+            _run(runner, "attachment", "add", task, str(brief), "--primary")
+            _run(runner, "attachment", "add", task, str(page))
+        _run(runner, "focus", task)
+
+        plain = runner.invoke(main, ["read", task, "--markdown"])
+        assert plain.exit_code == 0, plain.output
+        assert "Claimed" not in plain.output
+
+        opted = runner.invoke(main, ["read", task, "--markdown", "--include-claim"])
+        assert opted.exit_code == 0, opted.output
+        assert "Claimed machine" in opted.output
+
+        terminal = runner.invoke(main, ["read", task, "--no-pager"])
+        assert terminal.exit_code == 0, terminal.output
+        assert "page.html" in terminal.output
+        assert "page.html" in plain.output
+
+
+def test_attachment_remove_unlinked_exits_nonzero():
+    with workspace() as (runner, _db):
+        task = _add(runner, "One")
+        other = _add(runner, "Two")
+        with tempfile.TemporaryDirectory() as files:
+            note = Path(files) / "note.md"
+            note.write_text("hello")
+            _run(runner, "attachment", "add", task, str(note))
+        listing = runner.invoke(main, ["attachment", "list", task, "--json"])
+        prefix = __import__("re").search(r"[0-9a-f]{8}", listing.output).group(0)
+        result = runner.invoke(main, ["attachment", "remove", other, prefix])
+        assert result.exit_code == 1
+        assert "not linked" in result.output

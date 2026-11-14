@@ -162,6 +162,12 @@ def _render_rich(console: Console, tv: TaskViewModel, sections: list[Section]) -
     help="Emit raw markdown to stdout: no pager, no styling, pipeable.",
 )
 @click.option(
+    "--include-claim",
+    is_flag=True,
+    help="With --markdown, include the claiming machine, session and agent "
+    "(omitted by default so a pasted task does not leak the machine name).",
+)
+@click.option(
     "--global",
     "scope_global",
     is_flag=True,
@@ -172,6 +178,7 @@ def _render_rich(console: Console, tv: TaskViewModel, sections: list[Section]) -
 def read(
     target: str | None,
     as_markdown: bool,
+    include_claim: bool,
     scope_global: bool,
     project: str | None,
     no_pager: bool,
@@ -222,7 +229,9 @@ def read(
             # Attachment content is read lazily, so the document has to be
             # assembled inside the snapshot to come from one consistent read.
             if as_markdown:
-                document = render_task_markdown(tv, load_content=load_content)
+                document = render_task_markdown(
+                    tv, load_content=load_content, include_claim=include_claim
+                )
             else:
                 sections = build_sections(tv, load_content=load_content)
     except TargetResolutionError as exc:

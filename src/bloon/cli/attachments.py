@@ -395,7 +395,7 @@ def attachment_remove(task_id, hash_prefix):
     if unlink_attachment(conn, task_id, full_hash):
         console.print(f"Detached [yellow]{hash_prefix}[/yellow] from [green]{task_id}[/green]")
     else:
-        console.print(f"[yellow]Attachment {hash_prefix} not linked to {task_id}[/yellow]")
+        fail(f"Attachment {hash_prefix} not linked to {task_id}")
 
 
 @attachment.command("export")

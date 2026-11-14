@@ -224,7 +224,7 @@ def _export_hint(attachment: AttachmentView) -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_metadata_lines(tv: TaskViewModel) -> list[str]:
+def build_metadata_lines(tv: TaskViewModel, *, include_claim: bool = True) -> list[str]:
     """The identity and state block, as a bullet list.
 
     Status, priority, project, phase, created and updated are always present.
@@ -253,6 +253,8 @@ def build_metadata_lines(tv: TaskViewModel) -> list[str]:
         ("Owner", tv.owner or ""),
         ("Tags", ", ".join(tv.tags)),
     ]
+    if not include_claim:
+        optional = [pair for pair in optional if not pair[0].startswith("Claimed ")]
     rows.extend((label, value) for label, value in optional if value)
 
     if tv.parent:
@@ -420,6 +422,7 @@ def build_sections(
     *,
     load_content: AttachmentLoader | None = None,
     inline_size_limit: int = DEFAULT_INLINE_SIZE_LIMIT,
+    include_claim: bool = True,
 ) -> list[Section]:
     """Every section the task actually has, in reading order.
 
@@ -427,7 +430,11 @@ def build_sections(
     one list, so they cannot drift in ordering or in what they omit.
     """
     sections: list[Section] = [
-        Section(key="identity", title=None, body="\n".join(build_metadata_lines(tv)))
+        Section(
+            key="identity",
+            title=None,
+            body="\n".join(build_metadata_lines(tv, include_claim=include_claim)),
+        )
     ]
 
     if tv.latest_update is not None:
@@ -477,6 +484,7 @@ def render_task_markdown(
     *,
     load_content: AttachmentLoader | None = None,
     inline_size_limit: int = DEFAULT_INLINE_SIZE_LIMIT,
+    include_claim: bool = False,
 ) -> str:
     """Serialize a whole task to one markdown document.
 
@@ -486,6 +494,9 @@ def render_task_markdown(
             primary attachment is listed and its content reported unavailable,
             which is honest rather than silently empty.
         inline_size_limit: Passed through to the attachment classifier.
+        include_claim: Emit the claiming machine, session and agent. Off by
+            default because the document is meant to be pasted elsewhere and
+            the machine name would leak with it.
 
     Returns:
         A complete markdown document ending in a newline. No ANSI, no terminal
@@ -494,7 +505,10 @@ def render_task_markdown(
     lines = [f"# {tv.id}: {tv.title}", ""]
 
     for section in build_sections(
-        tv, load_content=load_content, inline_size_limit=inline_size_limit
+        tv,
+        load_content=load_content,
+        inline_size_limit=inline_size_limit,
+        include_claim=include_claim,
     ):
         if section.title:
             lines.append(f"## {section.title}")

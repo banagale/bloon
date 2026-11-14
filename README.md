@@ -316,6 +316,7 @@ Human-facing and read-only: these never write to the database or sync.
 ```bash
 bloon read TASK_ID                  # Render the task in the terminal
 bloon read TASK_ID --markdown       # Whole task as one markdown document
+bloon read TASK_ID --markdown --include-claim  # Also emit claiming machine/session/agent (omitted by default)
 bloon view TASK_ID                  # Self-contained HTML page, opened in your browser
 bloon view TASK_ID --link           # Print a clickable file: link to the page
 bloon serve                         # Live local server (127.0.0.1) until Ctrl-C

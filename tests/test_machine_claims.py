@@ -224,7 +224,7 @@ def test_cli_lifecycle_and_all_read_surfaces(claims_db, tmp_path):
         ("list", "--global", "--format", "markdown"),
         ("list", "--global", "--format", "csv"),
         ("status", "--global"),
-        ("read", "pd-1", "--markdown"),
+        ("read", "pd-1", "--markdown", "--include-claim"),
         ("read", "pd-1"),
     ):
         assert "host-a" in run(*args), args
