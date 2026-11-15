@@ -471,7 +471,9 @@ def test_malicious_repository_focus_file_is_ignored_by_hooks_and_cli(
         env=env,
         check=True,
     )
-    assert json.loads(result.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    hook_output = json.loads(result.stdout)["hookSpecificOutput"]
+    assert hook_output["hookEventName"] == "SessionStart"
+    assert "A bare list of IDs is never enough" in hook_output["additionalContext"]
     assert not marker.exists()
     assert old_file.read_text() == payload
     assert not (Path(env["XDG_STATE_HOME"]) / "bloon" / "focus").exists()

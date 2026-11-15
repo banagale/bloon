@@ -123,6 +123,15 @@ semantics, status, recovery commands, and the one-time `bloon cloud backfill`.
 
 > **Editable installs:** run `uv tool install -e .` from your canonical checkout, not a disposable worktree. The install remembers the path it was run from.
 
+### Citing tickets to people
+
+When citing ticket IDs to a person in a message, report, or question, include a
+few words about each ticket's topic, unless it was the subject of the immediately
+preceding exchange. A bare list of IDs is never enough. Run
+`bloon label pd-1 pd-2` to retrieve canonical IDs and titles together;
+`--json` returns structured results. Shorten a title only when its meaning
+remains clear.
+
 ### For AI agents setting up bloon
 
 When a user asks to set up bloon in a repo:

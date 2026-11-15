@@ -7,6 +7,14 @@ description: Cross-project task management via Bloon CLI. Use when user asks abo
 
 Bloon is a CLI-first task manager for cross-project work. Tasks are stored in a local SQLite database with support for priorities, tags, subtasks, blocking, and external references.
 
+## Citing tickets to people
+
+In messages, reports, and questions, accompany every ticket ID with a few words
+about its topic, unless it was the subject of the immediately preceding exchange.
+A bare list of IDs is never enough. Use `bloon label pd-1 pd-2` to look up
+titles together, then shorten them carefully if useful. The command prints the
+canonical ID and full title; `--json` provides structured results.
+
 ## Session Workflow
 
 ### Session start (/start skill)
