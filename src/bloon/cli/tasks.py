@@ -116,6 +116,44 @@ from bloon.db import (
 from bloon.identity import CLAIM_FIELDS, format_claim, format_claim_time
 from bloon.ids import is_valid_id
 
+
+def _task_citation(conn: sqlite3.Connection, task_id: str) -> str:
+    """Pair a related task ID with its title, if it can be resolved."""
+    task = get_task(conn, task_id)
+    if task is None:
+        return task_id
+    return f"{task_id} ({' '.join(task['title'].split())})"
+
+
+def _blocker_citations(conn: sqlite3.Connection, blocked_by: str) -> str:
+    """Resolve known IDs while preserving free-form legacy blockers."""
+    return ", ".join(_task_citation(conn, part.strip()) for part in blocked_by.split(","))
+
+
+@main.command()
+@click.argument("task_ids", nargs=-1, required=True, type=TASK_ID)
+@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
+def label(task_ids, json_output):
+    """Print IDs with their titles for citing tasks to people.
+
+    Accepts multiple IDs and resolves aliases. Titles are kept whole so that
+    truncation cannot silently remove the detail that distinguishes tasks.
+    """
+    conn = get_db()
+    labels = []
+    for task_id in task_ids:
+        task = get_task(conn, task_id)
+        if task is None:
+            fail(f"Task {task_id} not found", json_output=json_output)
+        labels.append({"id": task["id"], "title": " ".join(task["title"].split())})
+
+    if json_output:
+        click.echo(json.dumps(labels, indent=2))
+    else:
+        for item in labels:
+            click.echo(f"{item['id']} ({item['title']})")
+
+
 # =============================================================================
 # Removed option guard
 # =============================================================================
@@ -1482,7 +1520,7 @@ def show(task_id, json_output, full):
     if task["tags"]:
         console.print(f"[bold]Tags:[/bold]     {format_tags(task['tags'])}")
     if task["blocked_by"]:
-        console.print(f"[bold]Blocked:[/bold]  {task['blocked_by']}")
+        console.print(Text(f"Blocked:  {_blocker_citations(conn, task['blocked_by'])}"))
     if task["parent_id"]:
         parent = get_task(conn, task["parent_id"])
         parent_name = parent["title"] if parent else task["parent_id"]
@@ -1553,20 +1591,18 @@ def show(task_id, json_output, full):
                 else:
                     spawned.append(source)
 
-        if blocks:
-            console.print(f"  blocks: {', '.join(blocks)}")
-        if blocked_by:
-            console.print(f"  blocked by: {', '.join(blocked_by)}")
-        if duplicates:
-            console.print(f"  duplicates: {', '.join(duplicates)}")
-        if duplicated_by:
-            console.print(f"  duplicated by: {', '.join(duplicated_by)}")
-        if relates_to:
-            console.print(f"  relates to: {', '.join(relates_to)}")
-        if spawned_from:
-            console.print(f"  spawned from: {', '.join(spawned_from)}")
-        if spawned:
-            console.print(f"  spawned: {', '.join(spawned)}")
+        for relationship, ids in (
+            ("blocks", blocks),
+            ("blocked by", blocked_by),
+            ("duplicates", duplicates),
+            ("duplicated by", duplicated_by),
+            ("relates to", relates_to),
+            ("spawned from", spawned_from),
+            ("spawned", spawned),
+        ):
+            if ids:
+                citations = ", ".join(_task_citation(conn, task_id) for task_id in ids)
+                console.print(Text(f"  {relationship}: {citations}"))
 
     if attachments:
         console.print(f"\n[bold]Attachments ({len(attachments)}):[/bold]")
@@ -4606,9 +4642,9 @@ def context(task_id, json_output, markdown_output):
         if task["tags"]:
             output_lines.append(f"**Tags:** {format_tags(task['tags'])}")
         if task["blocked_by"]:
-            output_lines.append(f"**Blocked by:** {task['blocked_by']}")
+            output_lines.append(f"**Blocked by:** {_blocker_citations(conn, task['blocked_by'])}")
         if task["parent_id"]:
-            output_lines.append(f"**Parent:** {task['parent_id']}")
+            output_lines.append(f"**Parent:** {_task_citation(conn, task['parent_id'])}")
         if task.get("done_when"):
             output_lines.append(f"**Done when:** {task['done_when']}")
 

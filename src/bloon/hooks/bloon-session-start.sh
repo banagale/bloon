@@ -135,7 +135,9 @@ HAS_INTERRUPTED=$(echo "$HOOK_DATA" | jq '.interrupted_sessions | length > 0' 2>
 QUEUE_COUNT=$(echo "$HOOK_DATA" | jq '.queue.count' 2>/dev/null) || QUEUE_COUNT=0
 
 # Build context message
-CONTEXT=""
+CONTEXT="When citing a ticket ID to a person, include a few words about its topic, unless it was the subject of the immediately preceding exchange. A bare list of IDs is never enough. Use bloon label ID... to look up titles.
+
+"
 
 # ============================================================================
 # SCENARIO A: Check for P0 critical issues (highest priority override)
