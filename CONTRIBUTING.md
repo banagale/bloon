@@ -32,7 +32,7 @@ CI runs the same checks on every pull request.
 
 - Every test uses its own temporary database: set `BLOON_DB_PATH` in `runner.env` to a file in a `tempfile.TemporaryDirectory()`. Tests that skip this write to the real database.
 - Add a regression test with every bug fix and a test with every new behavior.
-- When user-visible behavior changes, update the command's `--help` text and the README.
+- When user-visible behavior changes, update the command's `--help` text and the docs (the README for the overview, `docs/commands.md` for the command reference).
 
 ## Content hygiene
 

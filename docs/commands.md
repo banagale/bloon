@@ -1,0 +1,305 @@
+# Command reference
+
+Every Bloon command group, with examples. Run `bloon --help` or `bloon <command> --help` for the authoritative option list.
+
+## Task Management
+
+```bash
+bloon add "Title"                   # Create task (project from cwd)
+bloon add -p PROJECT "Title"        # Create task in a named project (-p is the project; use --priority for priority)
+bloon show TASK_ID                  # View task details
+bloon edit TASK_ID --priority 0     # Update task (prints a before -> after diff)
+bloon edit TASK_ID --add-tag a,b    # Add tags (--rm-tag removes)
+bloon edit TASK_ID --replace-tags a # Overwrite all tags (bare --tags is add-only)
+bloon edit TASK_ID --parent X       # Reparent a task
+bloon history TASK_ID               # Field-level edit history (this machine)
+bloon revert TASK_ID --field tags   # Restore a field's previous value
+bloon done TASK_ID                  # Complete task (no-op if already done)
+bloon done TASK_ID --wontfix        # Close as not planned
+bloon done TASK_ID --duplicate-of X # Close as duplicate (exclusive with --wontfix)
+bloon reopen TASK_ID                # Reopen completed task
+bloon archive TASK_ID               # Archive task
+bloon delete TASK_ID                # Permanent deletion (refused if it has subtasks)
+bloon delete TASK_ID --recursive    # Also delete all subtasks (--force only skips the prompt)
+bloon move TASK_ID PROJECT          # Move to different project (or -p PROJECT)
+```
+
+## Querying
+
+```bash
+bloon ready                         # Unblocked tasks ready to work
+bloon ready -p PROJECT              # Filter by project
+bloon ready --tags urgent           # Filter by tags
+bloon list                          # All open tasks
+bloon list --status done            # Completed tasks (open, in_progress, done, archived, closed)
+bloon list --sort priority          # Sort by priority, due, newest, title
+bloon list --include-parents      # Also show parents (hidden by default when their children are listed)
+bloon tree bl-1 --all              # Whole hierarchy including done children
+bloon list --format csv             # Output as CSV (also: markdown, json)
+bloon blocked                       # Tasks with blockers
+bloon search "keyword"              # Search titles, descriptions, and comments
+bloon search pd-123                 # Find an exact internal task ID (case-insensitive)
+bloon search "--primary"            # Unknown option-looking queries are auto-treated as text
+bloon search --ref "linear:TEAM-123" # Search by external reference pattern
+bloon tree -p PROJECT               # Hierarchical view
+bloon subtasks TASK_ID              # Direct subtasks
+bloon phases TASK_ID                # Only Phase-prefixed subtasks
+bloon status                        # Bird's-eye view: in progress, recent activity
+bloon stats -p PROJECT              # Project health metrics
+```
+
+## Comments & Activity
+
+```bash
+bloon comment TASK_ID "message"     # Add comment
+bloon comment TASK_ID --list        # View comments
+bloon log TASK_ID                   # Activity history
+bloon log TASK_ID --limit 10        # Last 10 events
+bloon checkpoint TASK_ID "message"  # Log a progress checkpoint
+bloon commits TASK_ID               # Commits recorded against the task
+```
+
+## Task Relationships
+
+```bash
+bloon link A blocks B               # A blocks B
+bloon link A relates-to B           # Related tasks (relates_to also works)
+bloon link A duplicates B           # A duplicates B
+bloon link A spawned-from B         # A was split out of B (spawned_from also works)
+bloon unlink A blocks B             # Remove link
+```
+
+## References
+
+```bash
+bloon ref TASK --add "url:https://...|Description"  # Add with description
+bloon ref TASK --add linear:PROJ-123               # Add without description (types: linear, github, gh, url, pr, branch, commit, file, doc, markdown, md)
+bloon ref TASK --add github:org/repo#42             # GitHub issue
+bloon ref TASK --rm url:https://old-link.com        # Remove reference
+bloon ref TASK                                      # List references
+```
+
+## Attachments
+
+```bash
+bloon attachment add TASK ./file.pdf        # Attach file to task
+bloon attach TASK ./file.pdf                # Shorthand for attachment add
+bloon attachment add TASK ./img.png --label "Screenshot"
+bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
+                                        # Same as --label primary; --primary with any other --label is an error
+bloon attachment list TASK              # List attachments
+bloon attachment remove TASK a1b2c3     # Remove by hash prefix
+bloon attachment export HASH ~/out      # Export to file (refuses to overwrite an existing file unless --force)
+bloon attachment show HASH              # Output content to stdout (binary refused on a terminal; --force)
+bloon attachment dump TASK              # Assemble description + done_when + comments +
+                                        # text attachments + manifest for
+                                        # /execute subagent context loading
+bloon attachment dump TASK --budget 8192  # Override CLI default (12288/12KB)
+bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
+                                        # budget /execute should pass to
+                                        # `attachment dump` for this task.
+                                        # Baseline 12KB, elevated to 32KB
+                                        # when a --label primary attachment
+                                        # or 2+ text attachments are present.
+                                        # `project-config.yaml`'s
+                                        # `task.execute.context_budget` wins.
+bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
+bloon gc --attachments                  # Clean orphaned attachments
+bloon verify --attachments              # Check integrity
+```
+
+## Reading a Task
+
+Human-facing and read-only: these never write to the database or sync.
+
+```bash
+bloon read TASK_ID                  # Render the task in the terminal
+bloon read TASK_ID --markdown       # Whole task as one markdown document
+bloon read TASK_ID --markdown --include-claim  # Also emit claiming machine/session/agent (omitted by default)
+bloon view TASK_ID                  # Self-contained HTML page, opened in your browser
+bloon view TASK_ID --link           # Print a clickable file: link to the page
+bloon serve                         # Live local server (127.0.0.1) until Ctrl-C
+```
+
+Targets accept more than an ID: `latest`, `focus`, `parent` (or `umbrella`) and `root`. `latest` is the newest task in the detected project, so outside a project directory it needs `--global` or `-p NAME`.
+
+HTML and SVG attachments are never rendered inline: they are download-only, and `attachment dump` skips them as "not inlined: unsafe markup".
+
+## Work Queue and Suggestions
+
+```bash
+bloon queue add TASK_ID             # Append to the queue (--top for the front)
+bloon queue set A B C               # Replace the whole queue in order
+bloon queue list                    # Show the queue
+bloon queue next                    # Next unblocked task
+bloon queue move TASK_ID 1          # Reorder (--top, --bottom; positions as shown by queue list)
+bloon queue remove TASK_ID          # Remove one task
+bloon queue clear --yes             # Empty this project's queue (--global for all); without --yes it asks, and errors when there is no terminal
+bloon suggest                       # Top candidates for this project (--global, --limit)
+```
+
+## Blocking
+
+```bash
+bloon block TASK_ID --by "reason"   # Block by external reason
+bloon unblock TASK_ID --from "..."  # Remove one blocker (task ID or text)
+bloon unblock TASK_ID --all         # Remove every blocker (bare unblock lists them)
+```
+
+## Projects
+
+```bash
+bloon project list                  # List projects
+bloon project add NAME --prefix XX  # Register project (name: letters, digits, . _ -)
+bloon project migrate               # Migrate task IDs after prefix change
+bloon project set-path NAME PATH    # Set filesystem path (cwd detection needs project-config.yaml: run bloon init there)
+bloon project detect-path NAME      # Auto-detect project path
+```
+
+## Work Alignment
+
+Track focus and time across sessions. Detect interrupted sessions for crash recovery.
+
+```bash
+bloon init                      # Initialize work alignment for current project
+bloon init --yes                # Skip confirmation prompts
+bloon init --no-focus           # Don't auto-set focus
+bloon init --status in_progress # Filter external issues by status
+bloon focus TASK_ID             # Set current worktree's local database focus
+bloon unfocus                   # Clear focus
+bloon time TASK_ID              # Time across ended sessions; an open session is shown separately
+bloon session start TASK_ID --session-id ID   # Begin tracking (the hooks do this automatically)
+bloon session end ID                          # End it; only ended sessions count toward `bloon time`
+bloon session list              # List all sessions
+bloon session list TASK_ID      # Sessions for a task
+bloon session check             # Check for interrupted sessions
+bloon focus-history             # Focus transitions over time
+bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
+bloon pulse TASK_ID             # Alignment check for a task
+bloon drift                     # Has recent work drifted from the focused task?
+bloon worktrees                 # Worktrees and the task each one is focused on
+```
+
+For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
+
+## Skills
+
+Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/shadow`, `/tech-briefing`, `/tdd`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+
+```bash
+bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
+bloon skills install --codex-legacy   # Also create ~/.codex/skills (older Codex builds)
+bloon skills install --claude-only    # Skip the ~/.agents umbrella
+bloon skills install --force          # Replace existing non-symlink files (real dirs are never deleted)
+bloon skills uninstall          # Remove bloon-owned symlinks (skips non-bloon symlinks and real dirs)
+bloon skills uninstall --keep-umbrella   # Remove per-skill links but leave ~/.agents/skills in place
+bloon skills status             # Show installed state, dangling links, umbrella status
+bloon skills list               # List available skills with descriptions
+```
+
+The bundled skills and their roles:
+
+| Skill | Role |
+|-------|------|
+| `/start` | Orient a session: load focus/queue, suggest the next task, force the task list. |
+| `/bloon` | Natural-language access to the full bloon CLI (add, query, comment, attach, etc.). |
+| `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
+| `/shadow` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon shadow ready for `/execute`: authors the brief, attaches it, and derives a verification-mode-tagged `done_when`. |
+| `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
+| `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
+| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/shadow` for a tracker ref with no shadow; TDD is opt-in. |
+| `/triage` | Review and clean stale tasks; rebalance priorities. |
+| `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
+
+The canonical install layout is:
+
+```
+~/.claude/skills/<name>  -> <bloon-source>/skills/<name>
+~/.agents/skills         -> ~/.claude/skills          (Codex / Cursor)
+```
+
+Idempotent: re-run after `git pull` to pick up new skills.
+
+## Hooks
+
+Install Claude Code hooks for automatic session tracking:
+
+```bash
+bloon hooks install             # Install globally (~/.claude/settings.json)
+bloon hooks install --project   # Install to current project only
+bloon hooks install --with-watcher  # Also install the artifact watcher (macOS, opt-in)
+bloon hooks status              # Check installation status
+```
+
+**Notes:**
+- Hooks run from source (no files are copied)
+- Installation is idempotent and safe to run multiple times
+- Settings are backed up automatically before modification
+- Use `--replace-statusline` to replace existing non-bloon statusLine configs
+- `hooks install` never installs the artifact watcher unless you pass `--with-watcher` (see Artifact Watcher below)
+
+Hooks provide:
+- **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
+- **SessionEnd** - End session (best effort, may not fire on context exhaustion)
+- **PostToolUse** - Checkpoint on git commits for crash recovery
+- **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
+- **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
+## Artifact Watcher
+
+A launchd job (macOS) that attaches files written to `/tmp` to the matching task, by task ID in the filename or `task_id`/`session_id` front matter.
+
+It is off by default: `bloon hooks install` does not install it. Opt in with:
+
+```bash
+bloon daemon install            # Write the LaunchAgent plist and load it (also: hooks install --with-watcher)
+bloon daemon start | stop | status | logs
+```
+
+The job uses the fixed launchd label `com.bloon.artifact-watcher` and scans `/tmp` every few minutes. `daemon install` refuses to replace a watcher that is already loaded from a different plist (another HOME or install); pass `--force` to take it over.
+
+## Diagnostics
+
+Single-shot health check for a bloon install. Read-only; never modifies anything.
+
+```bash
+bloon doctor                    # Human-readable report grouped by section
+bloon doctor --json             # Machine-readable; AI agents key off checks[].name
+bloon doctor --quiet            # Errors only; suppress ok/warning lines
+bloon doctor --strict           # Treat warnings as failures (exit 1 if any warning)
+bloon audit -p PROJECT          # Task quality issues (missing done_when, stale, ...)
+bloon logs --tail 20            # Recent bloon error log entries
+```
+
+Covers Python version, source dir, worktree-rooted installs, skills links, umbrella, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
+
+## Bulk Operations
+
+```bash
+bloon bulk-add -p PROJECT << 'EOF'
+[{"title": "Task one", "priority": 1}, {"title": "Task two"}, {"title": "Task three", "tags": "docs"}]
+EOF
+bloon bootstrap --scan --dry-run    # Propose tasks from existing project docs
+bloon bootstrap --file candidates.json --yes
+```
+
+`bulk-add` reads a JSON array from stdin. Each object needs `title`; the optional fields are `priority`, `due`, `defer`, `owner`, `tags` (an array or a comma-separated string), `parent`, `description` and `done_when`. Every row is validated first, and if any row is invalid nothing is created. `parent` may name an existing task or one created earlier in the same array.
+
+`bootstrap --file` takes a JSON array too, for example `[{"title": "Add login", "priority": 1, "tags": ["auth"], "source": "notes.md"}]`. Only `title` is required (priority defaults to 2) and `source` is recorded in the description. A bare object or `{"candidates": [...]}` is rejected. Candidates that match an existing task title in the project are skipped and listed.
+
+## Legacy Dropbox Recovery
+
+`bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. See [conflict reconciliation](conflict-reconciliation.md).
+
+## Priority Levels
+
+| Priority | Meaning |
+|----------|---------|
+| P0 | Critical - drop everything |
+| P1 | High - do this week |
+| P2 | Medium - default |
+| P3 | Low - when time permits |
+
+## Commands without --json
+
+Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon install`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.

@@ -2,7 +2,7 @@
 
 * Every failure writes to stderr, leaves stdout empty and exits nonzero.
 * Under ``--json`` the failure is a single JSON document with an ``error`` key.
-* The README lists exactly the commands that do not accept ``--json``.
+* docs/commands.md lists exactly the commands that do not accept ``--json``.
 """
 
 import importlib
@@ -60,10 +60,10 @@ def _supports_json(cmd):
     return any("--json" in getattr(p, "opts", []) for p in cmd.params)
 
 
-def test_readme_lists_exactly_the_commands_without_json():
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
-    match = re.search(r"<!-- no-json:start -->(.*?)<!-- no-json:end -->", readme, re.S)
-    assert match, "README must mark the list of commands without --json"
+def test_commands_doc_lists_exactly_the_commands_without_json():
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "commands.md").read_text()
+    match = re.search(r"<!-- no-json:start -->(.*?)<!-- no-json:end -->", doc, re.S)
+    assert match, "docs/commands.md must mark the list of commands without --json"
     listed = set(re.findall(r"`([a-z][a-z -]*)`", match.group(1)))
     lacking = {name for name, cmd in _leaf_commands().items() if not _supports_json(cmd)}
     assert listed == lacking

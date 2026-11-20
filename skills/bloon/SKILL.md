@@ -1777,4 +1777,4 @@ Current: v0.1.0 (core functionality complete)
 ## See Also
 
 - Improvements backlog: `<bloon-repo>/docs/CLI-IMPROVEMENTS.md`
-- Project README: `<bloon-repo>/README.md`
+- Project README and docs: `<bloon-repo>/README.md`, `<bloon-repo>/docs/commands.md`
