@@ -29,7 +29,7 @@ Bloon fixes these by providing a lightweight SQLite database with CLI access, de
 - **Sync is optional and self-hosted.** Bloon works on one machine with no setup. For several machines, it can sync through a Valt server you run (see [Valt cloud sync](docs/cloud-sync.md)). Beads' concurrent-writer setups can need a `dolt sql-server`.
 - **No daemon.** Bloon never starts a background process. Current Beads also runs in-process by default (its old daemon was removed in v0.59), so this is no longer a point of difference from default Beads.
 - **Queue, sessions and shadows.** Bloon adds a work queue that survives context loss, session tracking, private comments and attachments on shadows of Linear or GitHub issues, and decomposition from "done when" criteria.
-- **Where Beads is stronger.** Beads has a richer typed dependency graph (`discovered-from`, conditional and waiting edges), explicit ready-work reasoning, gates and formulas for multi-agent workflows, and a much larger community.
+- **Where Beads is stronger.** Beads has explicit ready-work reasoning (`bd ready --explain`), gates and formulas for multi-agent workflows, and a much larger community.
 
 Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026 and may drift.
 
