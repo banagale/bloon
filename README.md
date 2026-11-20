@@ -24,12 +24,8 @@ Bloon fixes these by providing a lightweight SQLite database with CLI access, de
 
 [Beads](https://github.com/gastownhall/beads) (`bd`) is the best-known agent-first tracker, and a good one. Both give agents a dependency-aware CLI with JSON output and a "what is ready" view. They differ in where the data lives.
 
-- **One global store versus one store per workspace.** Bloon keeps every project in a single SQLite database, so "what matters most across everything" is one query. Beads keeps a database inside each repository and can aggregate several of them (`bd repo` hydration and routing). Choose Bloon if your work spans many unrelated repos; choose Beads if you want the tasks to travel with each repo's history.
-- **Tasks stay out of your Git history.** Bloon's state is not committed to the repositories it tracks. Beads' current storage is an embedded [Dolt](https://github.com/dolthub/dolt) database, synced between machines with `bd dolt push` and `pull`.
-- **Sync is optional and self-hosted.** Bloon works on one machine with no setup. For several machines, it can sync through a Valt server you run (see [Valt cloud sync](docs/cloud-sync.md)). Beads' concurrent-writer setups can need a `dolt sql-server`.
-- **No daemon.** Bloon never starts a background process. Current Beads also runs in-process by default (its old daemon was removed in v0.59), so this is no longer a point of difference from default Beads.
-- **Queue, sessions and shadows.** Bloon adds a work queue that survives context loss, session tracking, private comments and attachments on shadows of Linear or GitHub issues, and decomposition from "done when" criteria.
-- **Where Beads is stronger.** Beads has explicit ready-work reasoning (`bd ready --explain`), gates and formulas for multi-agent workflows, and a much larger community.
+- **One global store.** Bloon keeps every project in a single SQLite database, so "what matters most across everything" is one query. Beads keeps a database inside each repository and can aggregate several of them (`bd repo` hydration and routing). Choose Bloon if your work spans many unrelated repos; choose Beads if you want the tasks to travel with each repo.
+- **Not in Git.** Bloon's state is never committed to the repositories it tracks, so there are no task-file merge conflicts and no task churn in your history. Beads stores its data with the repository and syncs it between machines through a Git remote (`bd dolt push` and `pull`).
 
 Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026 and may drift.
 
