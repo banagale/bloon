@@ -178,6 +178,7 @@ bloon summary TASK_ID           # Session summary, written to /tmp/session-summa
 bloon pulse TASK_ID             # Alignment check for a task
 bloon drift                     # Has recent work drifted from the focused task?
 bloon worktrees                 # Worktrees and the task each one is focused on
+bloon start-gather REPO_ROOT [--bloon] [--worktree]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
 
 For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
