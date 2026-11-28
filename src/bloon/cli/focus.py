@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import click
+from rich.markup import escape
 
 from bloon.cli.common import (
     TASK_ID,
@@ -90,7 +91,7 @@ def time(task_id, json_output):
         click.echo(json.dumps(output, indent=2))
         return
 
-    console.print(f"[bold]Time spent on {task_id}:[/bold] {task['title']}")
+    console.print(f"[bold]Time spent on {task_id}:[/bold] {escape(task['title'])}")
     console.print(f"  Total: [green]{format_duration(total_seconds)}[/green]")
     console.print(f"  Sessions: {len(sessions)}")
 
@@ -216,7 +217,7 @@ def focus(task_id, clear, clear_none, no_takeover, prune, json_output):
         }
         click.echo(json.dumps(output, indent=2))
     else:
-        console.print(f"[green]Focus set to[/green] {task_id}: {task['title']}")
+        console.print(f"[green]Focus set to[/green] {task_id}: {escape(task['title'])}")
 
         # Show context-aware roadmap
         subtasks = get_subtasks(conn, task_id)
@@ -429,18 +430,18 @@ def pulse(task_id, json_output, days):
         }
         click.echo(json.dumps(output, indent=2))
     else:
-        console.print(f"\n[bold]Task:[/bold] {task_id} - {task['title']}")
+        console.print(f"\n[bold]Task:[/bold] {task_id} - {escape(task['title'])}")
         console.print(f"[bold]Focus time:[/bold] {time_str}")
         console.print(f"[bold]Alignment:[/bold] {alignment_icon} {alignment}\n")
 
         console.print("[bold]Signals:[/bold]")
         for name, ok, message in signals:
             if ok is True:
-                console.print(f"  [green]✓[/green] {message}")
+                console.print(f"  [green]✓[/green] {escape(message)}")
             elif ok is False:
-                console.print(f"  [red]✗[/red] {message}")
+                console.print(f"  [red]✗[/red] {escape(message)}")
             else:
-                console.print(f"  [yellow]?[/yellow] {message}")
+                console.print(f"  [yellow]?[/yellow] {escape(message)}")
 
         if not history_search_available:
             console.print(
@@ -502,16 +503,16 @@ def drift(json_output, update):
         console.print("[dim]No task currently focused[/dim]")
 
     if result.get("reason"):
-        console.print(f"[bold]Reason:[/bold] {result['reason']}")
+        console.print(f"[bold]Reason:[/bold] {escape(result['reason'])}")
 
     if signals:
         console.print("\n[bold]Signals:[/bold]")
         for signal in signals:
             severity = signal.get("severity", "info")
             if severity == "warning":
-                console.print(f"  [yellow]⚠[/yellow] {signal['message']}")
+                console.print(f"  [yellow]⚠[/yellow] {escape(signal['message'])}")
             else:
-                console.print(f"  [dim]•[/dim] {signal['message']}")
+                console.print(f"  [dim]•[/dim] {escape(signal['message'])}")
 
     # Show nudge if drifting
     nudge = format_drift_nudge(result)

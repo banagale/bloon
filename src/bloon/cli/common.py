@@ -16,6 +16,7 @@ from typing import NoReturn
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from bloon.config import get_db_path
 from bloon.db import (
@@ -104,9 +105,11 @@ def fail(
             doc.update(extra)
         click.echo(json.dumps(doc), err=True)
     else:
-        error_console.print(f"[{style}]{message}[/{style}]")
+        # message and hint are plain text that often quotes user input (titles,
+        # tags), so brackets in them must print literally, not as Rich markup.
+        error_console.print(f"[{style}]{escape(message)}[/{style}]")
         if hint:
-            error_console.print(f"[dim]{hint}[/dim]")
+            error_console.print(f"[dim]{escape(hint)}[/dim]")
     sys.exit(exit_code)
 
 

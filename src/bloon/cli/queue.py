@@ -5,6 +5,7 @@ import sqlite3
 import sys
 
 import click
+from rich.markup import escape
 
 from bloon.cli.common import (
     TASK_ID,
@@ -121,7 +122,7 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
         except ValueError as e:
             failed.append({"task_id": tid, "error": str(e)})
             if not json_output:
-                error_console.print(f"[red]{e}[/red]")
+                error_console.print(f"[red]{escape(str(e))}[/red]")
 
     if json_output:
         # One aggregated document, never several concatenated docs.
@@ -137,7 +138,7 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
             project_note = f" of project {item['project']}" if item["project"] else ""
             console.print(
                 f"[green]Added to queue[/green]{project_note} ({pos_str}): "
-                f"{item['task_id']} - {item['title']}"
+                f"{item['task_id']} - {escape(item['title'])}"
             )
             if item["other_project"]:
                 console.print(
@@ -286,7 +287,7 @@ def queue_next_cmd(project, show_global, json_output):
         return
 
     task_id = task["id"]
-    title = task["title"]
+    title = escape(task["title"])
     priority = f"P{task['priority']}"
 
     console.print(f"[bold]Next:[/bold] {task_id} - {title} ({priority})")
@@ -423,7 +424,7 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
             console.print(f"[green]Queue set with {count} items:[/green]")
         for i, tid in enumerate(task_ids):
             task = get_task(conn, tid)
-            console.print(f"  {i}. [bold]{tid}[/bold] {task['title']}")
+            console.print(f"  {i}. [bold]{tid}[/bold] {escape(task['title'])}")
         if previous and previous != [get_task(conn, t)["id"] for t in task_ids]:
             restore = " ".join(previous)
             console.print(f"[dim]Replaced: {restore}  (restore: bloon queue set {restore})[/dim]")
@@ -566,7 +567,7 @@ def _render_queue_flat(conn, items: list[dict]) -> None:
     """Render queue items as a flat list (single project view)."""
     for item in items:
         task_id = item["task_id"]
-        title = item["title"]
+        title = escape(item["title"])
         position = item["position"]
         priority = f"P{item['priority']}"
 
@@ -578,7 +579,7 @@ def _render_queue_flat(conn, items: list[dict]) -> None:
             # Show umbrella with subtasks
             console.print(f"  {position}. [bold]{task_id}[/bold] {title} ({priority})")
             for st in open_subtasks[:3]:  # Show first 3
-                console.print(f"     └─ {st['id']}: {st['title']}")
+                console.print(f"     └─ {st['id']}: {escape(st['title'])}")
             if len(open_subtasks) > 3:
                 console.print(f"     └─ ... and {len(open_subtasks) - 3} more")
         else:
@@ -607,7 +608,7 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
         console.print(f"  [cyan]{proj_name}[/cyan]:")
         for item in proj_items:
             task_id = item["task_id"]
-            title = item["title"]
+            title = escape(item["title"])
             position = item["position"]
             priority = f"P{item['priority']}"
             wt_tag = ""
@@ -623,7 +624,7 @@ def _render_queue_grouped(conn, items: list[dict]) -> None:
                     f"    {position}. [bold]{task_id}[/bold] {title} ({priority}){wt_tag}"
                 )
                 for st in open_subtasks[:3]:
-                    console.print(f"       └─ {st['id']}: {st['title']}")
+                    console.print(f"       └─ {st['id']}: {escape(st['title'])}")
                 if len(open_subtasks) > 3:
                     console.print(f"       └─ ... and {len(open_subtasks) - 3} more")
             else:

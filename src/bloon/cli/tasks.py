@@ -532,7 +532,9 @@ def add(
             task_dict["note"] = note
         click.echo(json.dumps(task_dict, indent=2))
     else:
-        console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+        console.print(
+            f"Created [green]{task_id}[/green]: {escape(title)} [dim]\\[{escape(project)}][/dim]"
+        )
         if parent:
             console.print(
                 f"[dim]Tip: 'bloon decompose {parent} --execute'"
@@ -1025,13 +1027,13 @@ def list_cmd(
 
     for task in tasks:
         table.add_row(
-            task["project"],
+            escape(task["project"]),
             task["id"],
-            task["title"],
+            escape(task["title"]),
             format_date(task["due"]),
             f"P{task['priority']}",
-            format_tags(task["tags"]) or "-",
-            *([format_claim(task) or "-"] if show_claims else []),
+            escape(format_tags(task["tags"]) or "-"),
+            *([escape(format_claim(task) or "-")] if show_claims else []),
         )
 
     console.print(table)
@@ -1134,11 +1136,11 @@ def ready(
 
     for task in tasks:
         table.add_row(
-            task["project"],
+            escape(task["project"]),
             task["id"],
-            task["title"],
+            escape(task["title"]),
             format_date(task["due"]),
-            format_tags(task["tags"]) or "-",
+            escape(format_tags(task["tags"]) or "-"),
         )
 
     console.print(table)
@@ -1301,11 +1303,12 @@ def suggest(project_arg, project, show_global, limit, json_output):
         for c in queue_candidates:
             t = c["task"]
             priority_label = f"P{t['priority']}"
-            project_label = f" [{t['project']}]" if show_global else ""
+            project_label = f" \\[{escape(t['project'])}]" if show_global else ""
             console.print(
-                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} ({priority_label}{project_label})"
+                f"  {idx}. [bold]{t['id']}[/bold] {escape(t['title'])} "
+                f"({priority_label}{project_label})"
             )
-            console.print(f"     [dim]{c['reason']}[/dim]")
+            console.print(f"     [dim]{escape(c['reason'])}[/dim]")
             idx += 1
 
     if other_candidates:
@@ -1316,11 +1319,12 @@ def suggest(project_arg, project, show_global, limit, json_output):
         for c in other_candidates:
             t = c["task"]
             priority_label = f"P{t['priority']}"
-            project_label = f" [{t['project']}]" if show_global else ""
+            project_label = f" \\[{escape(t['project'])}]" if show_global else ""
             console.print(
-                f"  {idx}. [bold]{t['id']}[/bold] {t['title']} ({priority_label}{project_label})"
+                f"  {idx}. [bold]{t['id']}[/bold] {escape(t['title'])} "
+                f"({priority_label}{project_label})"
             )
-            console.print(f"     [dim]{c['reason']}[/dim]")
+            console.print(f"     [dim]{escape(c['reason'])}[/dim]")
             idx += 1
 
     # Hint when queue is empty
@@ -1411,10 +1415,10 @@ def blocked(project_arg, project, show_global, json_output, quiet, limit):
                     blocker_strs.append(f"{source_id} ({blocker_task['title'][:20]})")
 
         table.add_row(
-            task["project"],
+            escape(task["project"]),
             task["id"],
-            task["title"],
-            ", ".join(blocker_strs),
+            escape(task["title"]),
+            escape(", ".join(blocker_strs)),
         )
 
     console.print(table)
@@ -1492,12 +1496,12 @@ def show(task_id, json_output, full):
         former_strs = [f"{a['old_id']} (moved {a['moved_at'][:10]})" for a in aliases]
         console.print(f"[bold]Formerly:[/bold] {', '.join(former_strs)}")
 
-    console.print(f"[bold]Title:[/bold]    {task['title']}")
-    console.print(f"[bold]Project:[/bold]  {task['project']}")
+    console.print(f"[bold]Title:[/bold]    {escape(task['title'])}")
+    console.print(f"[bold]Project:[/bold]  {escape(task['project'])}")
     console.print(f"[bold]Status:[/bold]   {task['status']}")
     close_reason = _close_reason_text(task, links, actual_id)
     if close_reason:
-        console.print(f"[bold]Closed:[/bold]   {close_reason}")
+        console.print(f"[bold]Closed:[/bold]   {escape(close_reason)}")
     for key in CLAIM_FIELDS:
         if task.get(key):
             value = format_claim_time(task[key]) if key == "claimed_at" else task[key]
@@ -1516,26 +1520,28 @@ def show(task_id, json_output, full):
     if task["defer"]:
         console.print(f"[bold]Defer:[/bold]    {format_date(task['defer'])}")
     if task["owner"]:
-        console.print(f"[bold]Owner:[/bold]    {task['owner']}")
+        console.print(f"[bold]Owner:[/bold]    {escape(task['owner'])}")
     if task["tags"]:
-        console.print(f"[bold]Tags:[/bold]     {format_tags(task['tags'])}")
+        console.print(f"[bold]Tags:[/bold]     {escape(format_tags(task['tags']))}")
     if task["blocked_by"]:
         console.print(Text(f"Blocked:  {_blocker_citations(conn, task['blocked_by'])}"))
     if task["parent_id"]:
         parent = get_task(conn, task["parent_id"])
         parent_name = parent["title"] if parent else task["parent_id"]
-        console.print(f"[bold]Parent:[/bold]   {task['parent_id']} ({parent_name})")
+        console.print(f"[bold]Parent:[/bold]   {task['parent_id']} ({escape(parent_name)})")
     if task.get("done_when"):
-        console.print(f"[bold]Done when:[/bold] {task['done_when']}")
+        console.print(f"[bold]Done when:[/bold] {escape(task['done_when'])}")
 
     # Session provenance
     if task.get("session_id"):
         source = task.get("session_source", "unknown")
-        console.print(f"[bold]Session:[/bold]  {task['session_id']} [dim]({source})[/dim]")
+        console.print(
+            f"[bold]Session:[/bold]  {escape(task['session_id'])} [dim]({escape(source)})[/dim]"
+        )
 
     # Created in session (history provenance)
     if task.get("created_in_session"):
-        console.print(f"[bold]Created in:[/bold] {task['created_in_session']}")
+        console.print(f"[bold]Created in:[/bold] {escape(task['created_in_session'])}")
 
     # Check if task is focused in another worktree
     try:
@@ -1550,7 +1556,9 @@ def show(task_id, json_output, full):
                 status_str = f"({time_ago} stale)"
             else:
                 status_str = "(active)"
-            console.print(f"\n[bold yellow]Focused in:[/bold yellow] {wt_name} {status_str}")
+            console.print(
+                f"\n[bold yellow]Focused in:[/bold yellow] {escape(wt_name)} {status_str}"
+            )
     except Exception:
         pass  # Fail silently if worktree detection fails
 
@@ -1614,14 +1622,19 @@ def show(task_id, json_output, full):
             storage = att.get("storage", "unknown")
             status = att.get("status", "unknown")
             status_str = " [red](missing)[/red]" if status == "missing" else ""
-            console.print(f"  [{hash_prefix}] {name}{label} ({size}, {storage}){status_str}")
+            console.print(
+                f"  \\[{hash_prefix}] {escape(name)}{escape(label)} ({size}, {storage}){status_str}"
+            )
 
     if refs:
         console.print("\n[bold]References:[/bold]")
         for ref in refs:
             label = f" ({ref['label']})" if ref["label"] else ""
             description = f" ({ref['description']})" if ref.get("description") else ""
-            console.print(f"  [{ref['ref_type']}] {ref['ref_value']}{label}{description}")
+            console.print(
+                f"  \\[{escape(ref['ref_type'])}] "
+                + escape(f"{ref['ref_value']}{label}{description}")
+            )
 
     if subtasks:
         # Get recursive progress (includes nested subtasks)
@@ -1636,10 +1649,10 @@ def show(task_id, json_output, full):
             # Show nested indicator if subtask has children (cache already populated)
             nested_done, nested_total = get_subtask_progress(conn, s["id"], _cache=progress_cache)
             nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
-            console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
+            console.print(f"  {marker} {s['id']}  {escape(s['title'])}{nested_str}")
 
     if task["description"]:
-        console.print(f"\n[bold]Description:[/bold]\n{task['description']}")
+        console.print(f"\n[bold]Description:[/bold]\n{escape(task['description'])}")
 
     # Display comments
     if comments:
@@ -1655,7 +1668,7 @@ def show(task_id, json_output, full):
             else:
                 # Truncate long comments in console view
                 body = c["body"][:100] + "..." if len(c["body"]) > 100 else c["body"]
-            console.print(f"  [dim][{created}][/dim] {body}")
+            console.print(f"  [dim]\\[{created}][/dim] {escape(body)}")
 
         if not full and comment_count > 3:
             hidden = comment_count - 3
@@ -1981,7 +1994,7 @@ def move(task_id, target_project, project_opt, json_output, force, yes):
             f"[yellow]{task_id}[/yellow] has {len(subtasks)} subtask(s) that will also move:"
         )
         for st in subtasks:
-            console.print(f"  {st['id']}: {st['title']}")
+            console.print(f"  {st['id']}: {escape(st['title'])}")
         if not confirm_or_fail(f"Move all {len(subtasks) + 1} tasks to {target_project}?", "--yes"):
             return
 
@@ -2100,7 +2113,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
             if json_output:
                 json_results.append({"id": task_id, "title": task["title"], "would_complete": True})
             else:
-                console.print(f"Would mark [green]{task_id}[/green] as done: {task['title']}")
+                console.print(
+                    f"Would mark [green]{task_id}[/green] as done: {escape(task['title'])}"
+                )
             succeeded.append(task_id)
             continue
 
@@ -2183,7 +2198,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                                 src = f" ({candidate['source']})"
                                 console.print(
                                     f"  Focus advanced to {candidate['id']}:"
-                                    f" {advance_task['title']}{src}"
+                                    f" {escape(advance_task['title'])}{escape(src)}"
                                 )
 
                     if not focus_change:
@@ -2217,7 +2232,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                         if not json_output:
                             src = f" ({candidate['source']})"
                             console.print(
-                                f"  Next candidate: {candidate['id']} - {candidate['title']}{src}"
+                                f"  Next candidate: {candidate['id']} - "
+                                f"{escape(candidate['title'])}{escape(src)}"
                             )
                             console.print(
                                 f"  Confirm with: [bold]bloon focus {candidate['id']}[/bold]"
@@ -2317,11 +2333,13 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                         output["depth_class"] = focus_change["depth_class"]
             json_results.append(output)
         else:
-            console.print(f"Completed [green]{task_id}[/green]: {task['title']}")
+            console.print(f"Completed [green]{task_id}[/green]: {escape(task['title'])}")
             if git_context:
-                console.print(f"  Commit: {git_context['commit']} ({git_context['branch']})")
+                console.print(
+                    f"  Commit: {git_context['commit']} ({escape(git_context['branch'])})"
+                )
             if note:
-                console.print(f'  Added comment: "{note}"')
+                console.print(f'  Added comment: "{escape(note)}"')
             if duplicate_of:
                 console.print(f"  Duplicate of: {duplicate_of}")
 
@@ -2377,7 +2395,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
     # Report failures to stderr so stdout stays clean.
     for task_id, reason in failed:
-        error_console.print(f"[red]Failed {task_id}: {reason}[/red]")
+        error_console.print(f"[red]Failed {task_id}: {escape(str(reason))}[/red]")
 
     # Exit with error if any failed
     if failed:
@@ -2451,9 +2469,13 @@ def delete(task_id, force, recursive, dry_run):
         )
 
     if dry_run:
-        console.print(f"Would delete [red]{task_id}[/red]: {task['title']}", highlight=False)
+        console.print(
+            f"Would delete [red]{task_id}[/red]: {escape(task['title'])}", highlight=False
+        )
         for d in descendants:
-            console.print(f"Would delete [red]{d['id']}[/red]: {d['title']}", highlight=False)
+            console.print(
+                f"Would delete [red]{d['id']}[/red]: {escape(d['title'])}", highlight=False
+            )
         return
 
     if not force:
@@ -2655,7 +2677,10 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         ref_type, ref_value = parse_ref(reference)
         add_ref(conn, task_id, ref_type, ref_value, description=description)
         desc_display = f" ({description})" if description else ""
-        console.print(f"Added \\[{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+        console.print(
+            f"Added \\[{escape(ref_type)}] {escape(f'{ref_value}{desc_display}')} "
+            f"to [green]{task_id}[/green]"
+        )
 
     elif add_ref_str:
         # Parse: split on FIRST pipe only (description can contain pipes)
@@ -2666,12 +2691,17 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         ref_type, ref_value = parse_ref(ref_part)
         add_ref(conn, task_id, ref_type, ref_value, description=desc)
         desc_display = f" ({desc})" if desc else ""
-        console.print(f"Added \\[{ref_type}] {ref_value}{desc_display} to [green]{task_id}[/green]")
+        console.print(
+            f"Added \\[{escape(ref_type)}] {escape(f'{ref_value}{desc_display}')} "
+            f"to [green]{task_id}[/green]"
+        )
 
     elif rm_ref_str:
         ref_type, ref_value = parse_ref(rm_ref_str)
         if remove_ref(conn, task_id, ref_type, ref_value):
-            console.print(f"Removed \\[{ref_type}] {ref_value} from [green]{task_id}[/green]")
+            console.print(
+                f"Removed \\[{escape(ref_type)}] {escape(ref_value)} from [green]{task_id}[/green]"
+            )
         else:
             console.print("[yellow]Reference not found[/yellow]")
 
@@ -2686,7 +2716,9 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
         for r in refs:
             label = f" ({r['label']})" if r["label"] else ""
             desc_str = f" ({r['description']})" if r.get("description") else ""
-            console.print(f"  \\[{r['ref_type']}] {r['ref_value']}{label}{desc_str}")
+            console.print(
+                f"  \\[{escape(r['ref_type'])}] " + escape(f"{r['ref_value']}{label}{desc_str}")
+            )
 
 
 @main.command()
@@ -2788,7 +2820,7 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
             # Format date nicely
             created = c["created_at"][:16].replace("T", " ") if c["created_at"] else ""
             body = strip_terminal_sequences(c["body"])
-            console.print(f"  [cyan]#{i}[/cyan] [dim][{created}][/dim] {body}")
+            console.print(f"  [cyan]#{i}[/cyan] [dim]\\[{created}][/dim] {escape(body)}")
     else:
         # Add comment
         comment_id = add_comment(conn, task_id, message)
@@ -2860,7 +2892,7 @@ def checkpoint(task_id, message, json_output):
             output["session_missing"] = True
         click.echo(json.dumps(output))
     else:
-        console.print(f"Checkpoint logged for [green]{task_id}[/green]: {message}")
+        console.print(f"Checkpoint logged for [green]{task_id}[/green]: {escape(message)}")
         if session_missing:
             env_session = os.environ.get("CLAUDE_SESSION_ID")
             console.print(
@@ -2925,9 +2957,9 @@ def log(task_id, limit, show_all, since, json_output):
 
         # Format based on event type
         if event_type == "link_added":
-            detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+            detail = escape(f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}")
         elif event_type == "link_removed":
-            detail = f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}"
+            detail = escape(f"{metadata.get('link_type', '')} {metadata.get('target_id', '')}")
         elif event_type == "comment_added":
             detail = "comment added"
         elif event_type == "comment_edited":
@@ -2954,17 +2986,17 @@ def log(task_id, limit, show_all, since, json_output):
             commit = metadata.get("commit", "")
             branch = metadata.get("branch", "")
             if commit:
-                detail = f"{reason} ({commit} on {branch})"
+                detail = escape(f"{reason} ({commit} on {branch})")
             else:
-                detail = reason
+                detail = escape(reason or "")
             if note:
-                detail += f' "{note}"'
+                detail += escape(f' "{note}"')
         elif event_type in ("checkpoint", "note", "started", "paused", "resumed"):
-            detail = f'"{note}"' if note else ""
+            detail = escape(f'"{note}"') if note else ""
         else:
-            detail = json.dumps(metadata) if metadata else ""
+            detail = escape(json.dumps(metadata)) if metadata else ""
             if note:
-                detail += f' "{note}"'
+                detail += escape(f' "{note}"')
 
         console.print(f"{created}  [yellow]{event_type}[/yellow]  {detail}")
 
@@ -3028,7 +3060,7 @@ def commits(task_id, limit, show_all, json_output):
 
     for c in commit_list:
         ts = c["timestamp"][:16].replace("T", " ") if c.get("timestamp") else ""
-        console.print(f"  [yellow]{c['hash']}[/yellow]  {ts}  {c['message']}")
+        console.print(f"  [yellow]{c['hash']}[/yellow]  {ts}  {escape(c['message'])}")
 
 
 @main.command()
@@ -3081,7 +3113,7 @@ def subtasks(task_id, phases_only, json_output):
         # Show nested progress if subtask has children
         nested_done, nested_total = get_subtask_progress(conn, s["id"], _cache=progress_cache)
         nested_str = f" \\[{nested_done}/{nested_total}]" if nested_total > 0 else ""
-        console.print(f"  {marker} {s['id']}  {s['title']}{nested_str}")
+        console.print(f"  {marker} {s['id']}  {escape(s['title'])}{nested_str}")
 
 
 # =============================================================================
@@ -3409,7 +3441,7 @@ def _decompose_guidance(conn, task: dict, task_id: str, json_output: bool):
         click.echo(json.dumps(guidance, indent=2))
     else:
         console.print(
-            f"\n[bold]{task_id}:[/bold] {task['title']}  [yellow]NEEDS DEFINITION[/yellow]"
+            f"\n[bold]{task_id}:[/bold] {escape(task['title'])}  [yellow]NEEDS DEFINITION[/yellow]"
         )
         console.print(f"[dim]Lifecycle phase: {phase}[/dim]\n")
 
@@ -3417,7 +3449,7 @@ def _decompose_guidance(conn, task: dict, task_id: str, json_output: bool):
             console.print("[bold]Available context:[/bold]")
             for piece in context_pieces:
                 for line in piece.split("\n")[:3]:
-                    console.print(f"  [dim]{line}[/dim]")
+                    console.print(f"  [dim]{escape(line)}[/dim]")
             console.print()
 
         console.print("[bold]Next steps:[/bold]")
@@ -3575,7 +3607,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
             )
         else:
             error_console.print("[red]Could not parse any items from done_when[/red]")
-            error_console.print(f"[dim]Raw text: {done_when}[/dim]")
+            error_console.print(f"[dim]Raw text: {escape(done_when)}[/dim]")
         sys.exit(1)
 
     # Assess clarity for each item
@@ -3717,7 +3749,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
 
     # Human-readable output
     mode_label = "[green]CREATED[/green]" if execute else "[yellow]PREVIEW[/yellow]"
-    console.print(f"\n[bold]{task_id}:[/bold] {task['title']}  {mode_label}")
+    console.print(f"\n[bold]{task_id}:[/bold] {escape(task['title'])}  {mode_label}")
 
     if completed:
         console.print(f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]")
@@ -3744,10 +3776,12 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         elif refresh:
             prefix = "[green](new)[/green] "
 
-        console.print(f"  [{clarity_color}]{icon}[/{clarity_color}] {prefix}{item['title']}")
+        console.print(
+            f"  [{clarity_color}]{icon}[/{clarity_color}] {prefix}{escape(item['title'])}"
+        )
         if item.get("description"):
             for desc_line in item["description"].split("\n"):
-                console.print(f"      [dim]{desc_line}[/dim]")
+                console.print(f"      [dim]{escape(desc_line)}[/dim]")
 
     if closing_to_add:
         label = "Closing subtasks added" if execute else "Closing subtasks (added by --execute)"
@@ -3987,9 +4021,9 @@ def search(query, project, show_global, ref_pattern, has_attachments, json_outpu
 
     for task in tasks:
         table.add_row(
-            task["project"],
+            escape(task["project"]),
             task["id"],
-            task["title"],
+            escape(task["title"]),
             task["status"],
         )
 
@@ -4097,7 +4131,7 @@ def audit(project_arg, project, json_output):
             if missing_done_when:
                 console.print(f"[bold]Missing done_when ({len(missing_done_when)}):[/bold]")
                 for i in missing_done_when[:5]:
-                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                    console.print(f"  {i['id']}: {escape(i['title'][:50])}")
                 if len(missing_done_when) > 5:
                     console.print(f"  ... and {len(missing_done_when) - 5} more")
                 console.print()
@@ -4107,7 +4141,7 @@ def audit(project_arg, project, json_output):
                     f"[bold]No context - no description or comments ({len(no_context)}):[/bold]"
                 )
                 for i in no_context[:5]:
-                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                    console.print(f"  {i['id']}: {escape(i['title'][:50])}")
                 if len(no_context) > 5:
                     console.print(f"  ... and {len(no_context) - 5} more")
                 console.print()
@@ -4117,7 +4151,7 @@ def audit(project_arg, project, json_output):
                     f"[bold]Stale tasks - exceeded priority threshold ({len(stale)}):[/bold]"
                 )
                 for i in stale[:5]:
-                    console.print(f"  {i['id']}: {i['title'][:50]}")
+                    console.print(f"  {i['id']}: {escape(i['title'][:50])}")
                 if len(stale) > 5:
                     console.print(f"  ... and {len(stale) - 5} more")
 
@@ -4226,7 +4260,7 @@ def display_tree_from(
         else:
             task_id_display = f"[{priority_color}]{task['id']}[/{priority_color}]"
 
-        label = f"{status_icon} {task_id_display} {task['title']}"
+        label = f"{status_icon} {task_id_display} {escape(task['title'])}"
 
         # Add refs if showing
         if show_refs:
@@ -4234,10 +4268,10 @@ def display_tree_from(
             expectations = task_expectations.get(task["id"])
             ref_str = format_refs_compact(refs, expectations)
             if ref_str:
-                label += f" [cyan]{ref_str}[/cyan]"
+                label += f" [cyan]{escape(ref_str)}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim]\\[{format_tags(task['tags'])}][/dim]"
+            label += f" [dim]\\[{escape(format_tags(task['tags']))}][/dim]"
 
         child_node = tree_node.add(label)
 
@@ -4249,7 +4283,7 @@ def display_tree_from(
 
     # Create tree for each project
     for proj_name in sorted(projects.keys()):
-        proj_tree = Tree(f"[bold blue]{proj_name}[/bold blue]")
+        proj_tree = Tree(f"[bold blue]{escape(proj_name)}[/bold blue]")
         for task in projects[proj_name]:
             add_task_to_tree(proj_tree, task)
         console.print(proj_tree)
@@ -4448,7 +4482,10 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
             task["priority"], "white"
         )
 
-        label = f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] {task['title']}"
+        label = (
+            f"{status_icon} [{priority_color}]{task['id']}[/{priority_color}] "
+            f"{escape(task['title'])}"
+        )
 
         # Add refs if showing
         if not no_refs:
@@ -4456,15 +4493,15 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
             expectations = task_expectations.get(task["id"])
             ref_str = format_refs_compact(refs, expectations)
             if ref_str:
-                label += f" [cyan]{ref_str}[/cyan]"
+                label += f" [cyan]{escape(ref_str)}[/cyan]"
 
         if task["tags"]:
-            label += f" [dim]\\[{format_tags(task['tags'])}][/dim]"
+            label += f" [dim]\\[{escape(format_tags(task['tags']))}][/dim]"
 
         # Add worktree annotation if focused in another worktree
         if task["id"] in wt_focus_info:
             wt_name = wt_focus_info[task["id"]]["worktree_name"]
-            label += f" [yellow]\\[{wt_name}][/yellow]"
+            label += f" [yellow]\\[{escape(wt_name)}][/yellow]"
 
         child_node = tree_node.add(label)
 
@@ -4476,7 +4513,7 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
 
     # Create tree for each project
     for proj_name in sorted(projects.keys()):
-        proj_tree = Tree(f"[bold blue]{proj_name}[/bold blue]")
+        proj_tree = Tree(f"[bold blue]{escape(proj_name)}[/bold blue]")
         for task in projects[proj_name]:
             add_task_to_tree(proj_tree, task)
         console.print(proj_tree)
@@ -4836,7 +4873,7 @@ def shadow(
                 output["focused"] = True
             click.echo(json.dumps(output, indent=2))
         else:
-            console.print(f"[green]{existing_shadow}[/green]: {task['title']}")
+            console.print(f"[green]{existing_shadow}[/green]: {escape(task['title'])}")
             console.print(f"  [dim]Status: {task['status']} | Project: {task['project']}[/dim]")
             if focus:
                 console.print(f"  [cyan]Focus set to {existing_shadow}[/cyan]")
@@ -4857,7 +4894,10 @@ def shadow(
             for task_id, ref_type, ref_value in matches:
                 task = get_task(conn, task_id)
                 if task:
-                    console.print(f"  {task_id}: {task['title']} [{ref_type}:{ref_value}]")
+                    console.print(
+                        f"  {task_id}: {escape(task['title'])} "
+                        f"\\[{escape(ref_type)}:{escape(ref_value)}]"
+                    )
             console.print("[dim]Use the full external ID to select one[/dim]")
         sys.exit(1)
 
@@ -4971,7 +5011,9 @@ def shadow(
             output["focused"] = True
         click.echo(json.dumps(output, indent=2))
     else:
-        console.print(f"Created [green]{task_id}[/green]: {title} [dim][{project}][/dim]")
+        console.print(
+            f"Created [green]{task_id}[/green]: {escape(title)} [dim]\\[{escape(project)}][/dim]"
+        )
         console.print(f"  Linked to [cyan]linear:{linear_id}[/cyan]")
         if focus:
             console.print(f"  [cyan]Focus set to {task_id}[/cyan]")
@@ -5097,7 +5139,7 @@ def sync(project, status_opt, create, json_output):
         elif unshadowed_result.issues:
             console.print(f"[yellow]Unshadowed issues ({len(unshadowed_result.issues)}):[/yellow]")
             for issue in unshadowed_result.issues:
-                console.print(f"  • {issue.id}: {issue.title[:60]}...")
+                console.print(f"  • {escape(issue.id)}: {escape(issue.title[:60])}...")
 
             if create:
                 console.print()

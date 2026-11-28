@@ -5,6 +5,7 @@ import sys
 from datetime import datetime
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from bloon.cli.common import (
@@ -400,15 +401,17 @@ def session_check(task_id, json_output):
 
         if data.get("task"):
             task = data["task"]
-            console.print(f"  Task: [green]{task['id']}[/green] - {task['title']}")
+            console.print(f"  Task: [green]{task['id']}[/green] - {escape(task['title'])}")
             if task.get("done_when"):
-                console.print(f"  Done when: {task['done_when']}")
+                console.print(f"  Done when: {escape(task['done_when'])}")
 
             if data.get("recent_comments"):
                 console.print("  Recent checkpoints:")
                 for comment in data["recent_comments"][-3:]:
                     created = datetime.fromisoformat(comment["created_at"])
-                    console.print(f"    [{created.strftime('%H:%M')}] {comment['body'][:60]}...")
+                    console.print(
+                        f"    \\[{created.strftime('%H:%M')}] {escape(comment['body'][:60])}..."
+                    )
 
         console.print()
 

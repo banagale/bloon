@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TypedDict
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from bloon.cli.common import (
@@ -267,7 +268,8 @@ def attachment_add(
                 storage_msg = "deduplicated, already stored"
 
             console.print(
-                f"Attached [green]{filename}[/green] to [green]{task_id}[/green] ({storage_msg})"
+                f"Attached [green]{escape(filename)}[/green] to [green]{task_id}[/green] "
+                f"({escape(storage_msg)})"
             )
             if demoted > 0:
                 console.print(f"Demoted {demoted} existing primary attachment(s) on {task_id}")
@@ -332,7 +334,7 @@ def attachment_list(task_id, json_output, show_all, short):
         for att in atts:
             name = att.get("filename") or att.get("original_name") or "(unnamed)"
             size = format_size(att["size"])
-            console.print(f"{att['hash'][:8]} {name} {size}")
+            console.print(f"{att['hash'][:8]} {escape(name)} {size}")
         return
 
     table = Table(show_header=True)
@@ -355,8 +357,8 @@ def attachment_list(task_id, json_output, show_all, short):
             row.append(att.get("task_id") or "-")
         row.extend(
             [
-                att.get("filename") or att.get("original_name") or "-",
-                att.get("label") or "-",
+                escape(att.get("filename") or att.get("original_name") or "-"),
+                escape(att.get("label") or "-"),
                 format_size(att["size"]),
                 att.get("mime_type") or "-",
                 att.get("storage", "unknown"),
