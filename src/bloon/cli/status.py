@@ -13,6 +13,7 @@ from pathlib import Path
 
 import click
 import yaml
+from rich.markup import escape
 
 from bloon.cli.common import (
     console,
@@ -292,7 +293,7 @@ def _render_status(data: dict) -> None:
             priority_str = f"P{focus['priority']}"
             console.print(
                 f"[bold cyan]📍 Current Focus:[/bold cyan] "
-                f"{focus['id']} - {focus['title']} ({priority_str})"
+                f"{focus['id']} - {escape(focus['title'])} ({priority_str})"
             )
             if claim := format_claim(focus):
                 console.print(f"   Claim: {claim}", markup=False, no_wrap=True, overflow="ellipsis")
@@ -327,7 +328,9 @@ def _render_status(data: dict) -> None:
         bar_filled = int(prog["percent"] / 10)
         bar_empty = 10 - bar_filled
         bar = "█" * bar_filled + "░" * bar_empty
-        console.print(f"\n[bold]📊 Progress:[/bold] {prog['parent_id']} - {prog['parent_title']}")
+        console.print(
+            f"\n[bold]📊 Progress:[/bold] {prog['parent_id']} - {escape(prog['parent_title'])}"
+        )
         console.print(f"   [{bar}] {prog['completed']}/{prog['total']} ({prog['percent']:.0f}%)")
 
     # Section 3: Interrupted Sessions (show first if any)
@@ -345,12 +348,12 @@ def _render_status(data: dict) -> None:
     if p0_tasks:
         console.print("\n[bold red]🔴 Critical (P0):[/bold red]")
         for t in p0_tasks[:3]:
-            console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
+            console.print(f"   • {t['id']} - {escape(t['title'])} ({escape(t['project'])})")
 
     if p1_tasks:
         console.print("\n[bold yellow]🟡 High Priority (P1):[/bold yellow]")
         for t in p1_tasks[:5]:
-            console.print(f"   • {t['id']} - {t['title']} ({t['project']})")
+            console.print(f"   • {t['id']} - {escape(t['title'])} ({escape(t['project'])})")
 
     # Section 5: Work Queue
     if data["queue"]["count"] > 0:
@@ -360,7 +363,8 @@ def _render_status(data: dict) -> None:
             parent_id = next_task.get("parent_id")
             parent_note = f" (subtask of {parent_id})" if parent_id else ""
             console.print(
-                f"   [green]Next:[/green] {next_task['id']} - {next_task['title']}{parent_note}"
+                f"   [green]Next:[/green] {next_task['id']} - "
+                f"{escape(next_task['title'])}{parent_note}"
             )
             # Skip items[0] since we just displayed it as "next"
             remaining_items = data["queue"]["items"][1:4]
@@ -370,7 +374,7 @@ def _render_status(data: dict) -> None:
 
         # Show a few more queue items
         for item in remaining_items:
-            console.print(f"   • {item['task_id']} - {item['title']}")
+            console.print(f"   • {item['task_id']} - {escape(item['title'])}")
         if data["queue"]["count"] > 4:
             console.print(f"   [dim]... and {data['queue']['count'] - 4} more[/dim]")
     else:
@@ -388,7 +392,9 @@ def _render_status(data: dict) -> None:
                 note_str = f": {note}"
             else:
                 note_str = ""
-            console.print(f"   • {a['task_id']} [{event}]{note_str} ({a['time_ago']})")
+            console.print(
+                f"   • {a['task_id']} \\[{escape(event)}]{escape(note_str)} ({a['time_ago']})"
+            )
 
     # Section 7: Quick suggestions if no focus
     if not data["current_focus"]:
