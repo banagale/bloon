@@ -1667,7 +1667,7 @@ The work queue solves a critical gap: **bloon models tasks but not work plans**.
 | **Category** | `planned` (intentional) vs `discovered` (found during work) |
 
 **Queue vs Focus:**
-- `bloon focus` sets the active task for time tracking (transient)
+- `bloon focus` sets the active task (transient)
 - `bloon queue` shows the ordered work plan (persistent)
 - `bloon queue next` completes current, auto-focuses next item
 
@@ -1764,8 +1764,6 @@ bloon session end <session-id>                # End session (called by hook)
 bloon session update <id> --context-pct N     # Update metrics (called by statusline)
 bloon session check                           # Check for interrupted sessions
 bloon session list [task]                     # List sessions, optionally for a task
-
-# Time tracking
 ```
 
 ### Claude Code Hooks

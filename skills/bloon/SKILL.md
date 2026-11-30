@@ -1524,7 +1524,7 @@ Link types: `blocks`, `duplicates`, `relates-to`, `spawned-from`
 
 ## Focus History
 
-View focus transition history for debugging and time tracking:
+View focus transition history for debugging:
 
 ```bash
 bloon focus-history                # Show recent focus changes
