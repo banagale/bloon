@@ -312,7 +312,7 @@ class TestDecomposeUsesClosingConfig:
             result = _run_decompose_in(
                 tmpdir,
                 runner,
-                ["decompose", "pr-1", "--execute", "--json"],
+                ["decompose", "pr-1", "--per-item", "--execute", "--json"],
             )
             assert result.exit_code == 0, result.output
             data = json.loads(result.stdout)
@@ -355,7 +355,7 @@ class TestDecomposeUsesClosingConfig:
             result = _run_decompose_in(
                 tmpdir,
                 runner,
-                ["decompose", "pr-1", "--execute", "--json"],
+                ["decompose", "pr-1", "--per-item", "--execute", "--json"],
             )
             assert result.exit_code == 0, result.output
             data = json.loads(result.stdout)
@@ -411,7 +411,7 @@ class TestDecomposeUsesClosingConfig:
             result = _run_decompose_in(
                 tmpdir,
                 runner,
-                ["decompose", "pr-1", "--execute", "--json"],
+                ["decompose", "pr-1", "--per-item", "--execute", "--json"],
             )
             assert result.exit_code == 0, result.output
             data = json.loads(result.stdout)
@@ -445,7 +445,7 @@ class TestDecomposeUsesClosingConfig:
             result = _run_decompose_in(
                 tmpdir,
                 runner,
-                ["decompose", "pr-1", "--execute", "--json"],
+                ["decompose", "pr-1", "--per-item", "--execute", "--json"],
             )
             assert result.exit_code == 0, result.output
             data = json.loads(result.stdout)
@@ -480,7 +480,7 @@ class TestDecomposeUsesClosingConfig:
             result = _run_decompose_in(
                 tmpdir,
                 runner,
-                ["decompose", "pr-1", "--execute", "--json"],
+                ["decompose", "pr-1", "--per-item", "--execute", "--json"],
             )
             assert result.exit_code == 0, result.output
             data = json.loads(result.stdout)
