@@ -90,8 +90,12 @@ Runs at session start (startup and resume events).
 
 - Reads `session_id` and `transcript_path` from JSON stdin
 - Checks the local database for the worktree's focused task
-- Creates session record via `bloon session start`
+- Creates session record via `bloon hook session-start`, linked only to that focus
+- Reports interrupted sessions from the same worktree, without linking to them
 - Returns additional context for Claude
+
+There is no UserPromptSubmit hook. Mentioning a task ID in a prompt does not set focus;
+`bloon hooks install` removes the retired `bloon-prompt-detect.sh` handler if present.
 
 ### bloon-session-end.sh
 
@@ -121,7 +125,6 @@ bloon unfocus           # Clear focus
 View session data:
 ```bash
 bloon session list bl-123   # Sessions for a task
-bloon time bl-123           # Total time on task
 ```
 
 ## Customization

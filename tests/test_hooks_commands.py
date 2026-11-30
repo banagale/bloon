@@ -26,7 +26,7 @@ def test_hooks_list_json():
     result = runner.invoke(main, ["hooks", "list", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
-    assert len(data) == 11
+    assert len(data) == 10
     names = [h["name"] for h in data]
     assert "bloon-session-start.sh" in names
     assert "bloon-session-end.sh" in names

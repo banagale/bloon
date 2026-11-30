@@ -126,10 +126,10 @@ class TestInterruptedSessionDetection:
 
         integration_env.conn.execute(
             """
-            INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            INSERT INTO sessions (id, task_id, started_at, worktree_root)
+            VALUES (?, ?, datetime('now', '-2 hours'), ?)
             """,
-            (old_session_id, task_id),
+            (old_session_id, task_id, integration_env.worktree_root),
         )
         integration_env.conn.commit()
 
@@ -164,10 +164,10 @@ class TestInterruptedSessionDetection:
 
         integration_env.conn.execute(
             """
-            INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            INSERT INTO sessions (id, task_id, started_at, worktree_root)
+            VALUES (?, ?, datetime('now', '-2 hours'), ?)
             """,
-            (old_session_id, task_id),
+            (old_session_id, task_id, integration_env.worktree_root),
         )
         integration_env.conn.commit()
 
@@ -213,10 +213,10 @@ class TestInterruptedSessionDetection:
 
         integration_env.conn.execute(
             """
-            INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            INSERT INTO sessions (id, task_id, started_at, worktree_root)
+            VALUES (?, ?, datetime('now', '-2 hours'), ?)
             """,
-            (old_session_id, task_id),
+            (old_session_id, task_id, integration_env.worktree_root),
         )
         integration_env.conn.commit()
 
@@ -278,3 +278,80 @@ class TestSessionMetrics:
         session = get_session(integration_env.conn, session_id)
         assert session["context_used_pct"] == 65.5
         assert session["total_cost_usd"] == 0.42
+
+
+class TestInterruptedSessionScope:
+    """bl-662: interrupted sessions are scoped to the worktree and never adopted."""
+
+    def _interrupted(self, env, session_id: str, task_id: str, worktree_root: str) -> None:
+        env.conn.execute(
+            """
+            INSERT INTO sessions (id, task_id, started_at, worktree_root)
+            VALUES (?, ?, datetime('now', '-2 hours'), ?)
+            """,
+            (session_id, task_id, worktree_root),
+        )
+        env.conn.commit()
+
+    def _start(self, env) -> tuple[str, dict]:
+        from bloon.db import get_session
+
+        new_session_id = env.env["CLAUDE_SESSION_ID"]
+        exit_code, stdout, stderr = env.run_hook(
+            "bloon-session-start.sh",
+            {"session_id": new_session_id, "cwd": str(env.tmp_path)},
+        )
+        assert exit_code == 0, f"Hook failed: {stderr}"
+        session = get_session(env.conn, new_session_id)
+        assert session is not None
+        return stdout, session
+
+    def test_other_project_interrupted_session_is_not_surfaced_or_linked(self, integration_env):
+        from bloon.db import get_activity
+
+        other_task = integration_env.create_task("Other project task", "other", "ot")
+        self._interrupted(
+            integration_env, "other-crashed-session", other_task, "/tmp/example/other-project"
+        )
+
+        stdout, session = self._start(integration_env)
+
+        assert "INTERRUPTED" not in stdout, stdout
+        assert other_task not in stdout, stdout
+        assert session["task_id"] is None
+        assert session["worktree_root"] == integration_env.worktree_root
+        assert get_activity(integration_env.conn, other_task, event_types=["started"]) == []
+        assert integration_env.read_current_task() is None
+
+    def test_legacy_interrupted_session_without_root_is_not_surfaced(self, integration_env):
+        task_id = integration_env.create_task("Recorded before roots")
+        integration_env.conn.execute(
+            "INSERT INTO sessions (id, task_id, started_at) "
+            "VALUES ('legacy-session', ?, datetime('now', '-2 hours'))",
+            (task_id,),
+        )
+        integration_env.conn.commit()
+
+        stdout, session = self._start(integration_env)
+
+        assert "INTERRUPTED" not in stdout, stdout
+        assert session["task_id"] is None
+
+    def test_same_worktree_interrupted_session_is_surfaced_but_not_linked(self, integration_env):
+        from bloon.db import get_activity
+
+        task_id = integration_env.create_task("Interrupted here")
+        self._interrupted(
+            integration_env, "here-crashed-session", task_id, integration_env.worktree_root
+        )
+
+        stdout, session = self._start(integration_env)
+
+        assert "INTERRUPTED SESSION DETECTED" in stdout, stdout
+        assert task_id in stdout
+        assert f"This session is not linked to {task_id}." in stdout
+        assert "Current focus" not in stdout
+        assert "I will track work" not in stdout
+        assert session["task_id"] is None
+        assert get_activity(integration_env.conn, task_id, event_types=["started"]) == []
+        assert integration_env.read_current_task() is None

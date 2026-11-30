@@ -12,6 +12,7 @@ from bloon.cli.common import (
     TASK_ID,
     console,
     error_console,
+    focus_root,
     focused_task_id,
     format_duration,
     get_db,
@@ -92,6 +93,7 @@ def session_start(task_id, session_id, transcript, model, json_output):
         task_id=task_id,
         transcript_path=transcript,
         model=model,
+        worktree_root=str(focus_root()),
     )
 
     # Log work event if task is linked

@@ -167,9 +167,8 @@ bloon init --no-focus           # Don't auto-set focus
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus
-bloon time TASK_ID              # Time across ended sessions; an open session is shown separately
 bloon session start TASK_ID --session-id ID   # Begin tracking (the hooks do this automatically)
-bloon session end ID                          # End it; only ended sessions count toward `bloon time`
+bloon session end ID                          # End it
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
@@ -240,11 +239,14 @@ bloon hooks status              # Check installation status
 - `hooks install` never installs the artifact watcher unless you pass `--with-watcher` (see Artifact Watcher below)
 
 Hooks provide:
-- **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
+- **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
 - **PostToolUse** - Checkpoint on git commits for crash recovery
-- **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
+Bloon no longer installs a UserPromptSubmit hook. The old `bloon-prompt-detect.sh` set focus
+whenever a task ID appeared in a prompt, including machine-written ones. `bloon hooks install`
+removes an installed handler for it, and `bloon hooks status` / `check` report one as retired.
 
 ## Artifact Watcher
 

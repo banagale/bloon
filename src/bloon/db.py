@@ -16,7 +16,7 @@ from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
 from bloon.ids import normalize_prefix, parse_friendly_id
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 logger = logging.getLogger(__name__)
 
@@ -561,6 +561,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     model TEXT,
     context_used_pct REAL,
     total_cost_usd REAL,
+    worktree_root TEXT,
     FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
 );
 
@@ -1277,11 +1278,21 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS sync_apply_guard (active INTEGER PRIMARY KEY)")
         conn.execute("UPDATE schema_version SET version = 23")
 
-    # Migration to v24: project rename records and reserved prefixes (bl-663).
+    # Migration to v24: record where each session started, so session start
+    # reports only interrupted sessions from the same worktree (bl-662).
+    # Sessions are machine-local, so this never reaches sync. Check-before-alter,
+    # so it is safe to renumber.
+    if current_version < 24:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        if cols and "worktree_root" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN worktree_root TEXT")
+        conn.execute("UPDATE schema_version SET version = 24")
+
+    # Migration to v25: project rename records and reserved prefixes (bl-663).
     # SCHEMA creates the table itself; this only advances the version, after
     # which ensure_sync_tracking adds its sync triggers.
-    if current_version < 24:
-        conn.execute("UPDATE schema_version SET version = 24")
+    if current_version < 25:
+        conn.execute("UPDATE schema_version SET version = 25")
 
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
@@ -4934,6 +4945,7 @@ def create_session(
     task_id: str | None = None,
     transcript_path: str | None = None,
     model: str | None = None,
+    worktree_root: str | None = None,
 ) -> dict:
     """Create a new session record.
 
@@ -4946,6 +4958,7 @@ def create_session(
         task_id: Optional task being worked on (can be set later)
         transcript_path: Path to the transcript file
         model: Model name (e.g., "claude-sonnet-4")
+        worktree_root: Worktree or project root the session started in
 
     Returns:
         The created session record.
@@ -4953,10 +4966,10 @@ def create_session(
     now = datetime.now().isoformat()
     conn.execute(
         """
-        INSERT INTO sessions (id, task_id, started_at, transcript_path, model)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO sessions (id, task_id, started_at, transcript_path, model, worktree_root)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (session_id, task_id, now, transcript_path, model),
+        (session_id, task_id, now, transcript_path, model, worktree_root),
     )
     conn.commit()
     return get_session(conn, session_id)
@@ -5055,24 +5068,33 @@ def list_sessions(
     return [dict(row) for row in cursor.fetchall()]
 
 
-def get_interrupted_sessions(conn: sqlite3.Connection) -> list[dict]:
+def get_interrupted_sessions(
+    conn: sqlite3.Connection, worktree_root: str | None = None
+) -> list[dict]:
     """Get sessions that didn't end cleanly (crashed/context exhaustion).
 
     A session is considered interrupted if:
     - ended_at is NULL
     - started_at is older than 1 hour (to avoid false positives for active sessions)
 
+    Args:
+        conn: Database connection
+        worktree_root: When given, only sessions that started in this root.
+            Sessions recorded before the root was stored never match.
+
     Returns:
         List of interrupted sessions.
     """
-    cursor = conn.execute(
-        """
+    query = """
         SELECT * FROM sessions
         WHERE ended_at IS NULL
           AND datetime(replace(started_at, 'T', ' ')) < datetime('now', '-1 hour')
-        ORDER BY started_at DESC
-        """
-    )
+    """
+    params: tuple = ()
+    if worktree_root is not None:
+        query += " AND worktree_root = ?"
+        params = (worktree_root,)
+    cursor = conn.execute(query + " ORDER BY started_at DESC", params)
     return [dict(row) for row in cursor.fetchall()]
 
 

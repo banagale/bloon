@@ -634,40 +634,6 @@ def test_cli_session_list():
         assert len(data) == 2
 
 
-def test_cli_time():
-    """Test bloon time command."""
-    runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
-
-        # Create task
-        runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
-
-        # Create completed session directly in DB
-        conn = get_connection(db_path)
-        conn.execute(
-            """
-            INSERT INTO sessions (id, task_id, started_at, ended_at)
-            VALUES (?, ?, datetime('now', '-1 hour'), datetime('now'))
-            """,
-            ("time-test-sess", "te-1"),
-        )
-        conn.commit()
-
-        # Check time
-        result = runner.invoke(main, ["time", "te-1"])
-        assert result.exit_code == 0
-        assert "1h" in result.output or "59m" in result.output  # Allow slight variation
-
-        # JSON output
-        result = runner.invoke(main, ["time", "te-1", "--json"])
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["task_id"] == "te-1"
-        assert data["total_seconds"] > 3500  # Close to 1 hour
-
-
 def test_cli_focus_unfocus():
     """Test bloon focus and unfocus commands."""
     runner = CliRunner()
