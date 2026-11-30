@@ -707,6 +707,12 @@ def apply_plan(
                 )
                 if (sub.get(name) or "") != new
             ]
+            if sub["status"] in PROTECTED and changed == ["description"]:
+                # The generated description drifts when the brief is renamed;
+                # landed work keeps its description rather than demanding a
+                # confirmation for a cosmetic change.
+                changed = []
+                action["description"] = sub.get("description") or ""
             action["changed"] = changed
             if not changed:
                 action["action"] = "keep"

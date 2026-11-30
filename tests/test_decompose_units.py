@@ -693,6 +693,22 @@ def test_refresh_matches_existing_hand_made_subtasks():
         assert doc["deleted"] == []
 
 
+def test_refresh_leaves_landed_descriptions_alone_when_only_the_brief_is_renamed():
+    with env(closing=[]) as e:
+        e.write("brief.md", BRIEF)
+        e.run("attachment", "add", "pd-1", "brief.md", "--primary")
+        subs = _applied(e)
+        e.run("edit", subs["store"], "--status", "in_progress")
+        e.write("renamed-brief.md", BRIEF + "\n## Risks\nNone.\n")
+        e.run("attachment", "add", "pd-1", "renamed-brief.md", "--primary")
+        doc = e.json("decompose", "pd-1", "--units", e.plan_file(good_plan(e)), "--refresh")
+        by_key = {u["key"]: u for u in doc["units"]}
+        assert doc["needs_confirm"] == []
+        assert by_key["store"]["action"] == "keep"
+        assert by_key["recon"]["action"] == "keep"  # done
+        assert by_key["history"]["action"] == "update"  # open: description follows the brief
+
+
 def test_refresh_is_idempotent():
     with env(closing=[]) as e:
         _applied(e)
