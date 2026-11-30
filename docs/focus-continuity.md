@@ -44,6 +44,11 @@ Priority order remains: queue (authoritative) > leaf sibling > clear focus.
 
 ## Investigation: The UserPromptSubmit Hook
 
+> **Retired.** The hook described here was removed in bl-662. A 90-day review found it
+> wrote focus about 1,600 times, about 92% of them triggered by background-agent
+> notifications rather than anything typed, and its writes misattributed checkpoints,
+> sessions and claims. This section is kept as history.
+
 Before finding the root cause in `bloon done`, we investigated the `bloon-prompt-detect.sh` hook which auto-sets focus when task IDs appear in user prompts.
 
 ### Hook Behavior
@@ -98,7 +103,7 @@ The hook change was not implemented in this session. The `bloon done` fix addres
 
 - **Session start with no focus:** When a session starts with no focus and items exist in the queue, should bloon auto-set focus? Current thinking: no, this is a discovery/prompt moment for the user. The `/start` skill handles this.
 
-- **Hook false-positive rate:** The 34% misfire rate on the UserPromptSubmit hook is documented but not yet fixed. The suggest-don't-act pattern is designed but unimplemented. If the rate becomes problematic, the hook change is straightforward (replace `bloon focus` call with context emission).
+- **Hook false-positive rate:** Resolved by removing the UserPromptSubmit hook (bl-662).
 
 ## Session Reference
 

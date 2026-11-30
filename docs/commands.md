@@ -240,11 +240,14 @@ bloon hooks status              # Check installation status
 - `hooks install` never installs the artifact watcher unless you pass `--with-watcher` (see Artifact Watcher below)
 
 Hooks provide:
-- **SessionStart** - Start tracking, detect interrupted sessions, inject recovery context
+- **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
 - **PostToolUse** - Checkpoint on git commits for crash recovery
-- **UserPromptSubmit** - Detect task IDs in conversation, trigger focus
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+
+Bloon no longer installs a UserPromptSubmit hook. The old `bloon-prompt-detect.sh` set focus
+whenever a task ID appeared in a prompt, including machine-written ones. `bloon hooks install`
+removes an installed handler for it, and `bloon hooks status` / `check` report one as retired.
 
 ## Artifact Watcher
 

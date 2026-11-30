@@ -238,7 +238,7 @@ This is the standard cycle for working with bloon. Follow this order:
 | **Triage** (clean up backlog) | `bloon ready` to see what's actionable, `/triage` for bulk cleanup |
 | **Pick work** | `bloon suggest` ranks candidates; `bloon queue set` to lock in a sequence |
 | **Decompose** | `bloon decompose bl-XXX` (preview), `bloon decompose bl-XXX --execute` (create subtasks) |
-| **Focus** | `bloon focus bl-XXX` (auto-set per Auto-Focus Rules in most cases) |
+| **Focus** | `bloon focus bl-XXX`, only when the user asks for it (see Focus Is Explicit) |
 | **Track progress** | `bloon checkpoint bl-XXX "status update"` during work |
 | **Complete** | `bloon done bl-XXX --note "what happened"` (auto-advances focus) |
 | **Re-sequence** (plans changed) | `bloon queue set ...` to reorder, or `bloon queue clear` + `bloon suggest` |
@@ -253,7 +253,7 @@ This is the standard cycle for working with bloon. Follow this order:
 - Else if **focus exists** -> operate on focused task. Don't suggest alternatives.
 - Else -> `bloon suggest`, then optionally `bloon queue set` to lock in a sequence.
 
-When a queue exists, `bloon done` advances within the queue. Otherwise, focus advances per Auto-Focus Rules.
+When a queue exists, `bloon done` advances within the queue. Otherwise, focus advances per Task completion behavior.
 
 ## Trigger Phrases
 
@@ -313,21 +313,15 @@ bloon hooks install --project  # Install to current project only
 
 This enables:
 - Automatic session tracking on startup/resume
-- Focus detection when user mentions task IDs (bl-XX)
-- Interrupted session recovery
+- Interrupted session reporting for the same worktree
 - Context-aware status line
 
 **Note:** Hooks run from source (no files are copied). Installation is idempotent and safe to run multiple times. Settings are backed up automatically before modification.
 
 ## Session Tracking & Focus
 
-Bloon tracks which task you're working on across sessions.
-
-**Set focus when user mentions a task:**
-```bash
-# When user says "let's work on bl-75" or mentions a task ID
-bloon focus bl-75
-```
+Bloon tracks which task you're working on across sessions. Focus is set
+explicitly; naming a task in a prompt does not set it (see Focus Is Explicit).
 
 **Check current focus:**
 ```bash
@@ -444,19 +438,18 @@ If a task goes back to `open` (via `bloon reopen`), the `started_at`
 timestamp is preserved (records first start, not current start).
 Setting it `in_progress` again does NOT update `started_at`.
 
-## Auto-Focus Rules
+## Focus Is Explicit
 
-These rules override any earlier guidance about waiting for the user to request focus. The AI MUST set focus automatically in these situations:
+Do not set focus on your own. Run `bloon focus <id>` only when the user asks for
+it, or when a skill step that the user invoked (such as `/start` or
+`/bloon-resume`) does it. In particular:
 
-1. **After creating a task or shadow:** After any `bloon add` or `bloon shadow --create`, assume immediate work and set focus using the ID from the command output, unless the user explicitly signals backlog/capture ("capture this", "log this", "backlog", "later", "not working on it now", "just create the ticket").
-
-2. **At session start when work context is clear:** Set focus when any of these apply: the user names a specific task ID, the user says "work on X" and it matches uniquely via `bloon search`, or `/start` output identifies an active task. The `/start` skill handles this automatically via its decision tree.
-
-3. **Before bloon work commands:** Before running `bloon comment`, `bloon edit`, `bloon attach`, `bloon done`, `bloon context`, or generating a patch for a specific task, ensure focus is on that task. Set it if empty, switch if different. Exception: looking up another task's status or details via `bloon show` (read-only) does not require switching focus.
-
-4. **After task completion with explicit next:** When you `bloon done` a task, focus auto-advances per Task completion behavior above. If the user indicates the next task, set focus to it immediately.
-
-5. **When a single task is the clear subject of the next action** and focus is empty or on a different task, set focus. This keeps bias toward action without causing focus thrash during multi-task discussions.
+- Mentioning a task ID, in a prompt or in your own text, is not a reason to focus it.
+- `bloon comment`, `bloon edit`, `bloon attach`, `bloon done` and `bloon context`
+  take the task ID as an argument. Do not focus a task first to run them, and
+  do not save and restore focus around them.
+- Creating a task or shadow does not focus it.
+- To show you are working on a task, set it `in_progress` (below).
 
 ## Quick Reference
 
@@ -1629,12 +1622,8 @@ bloon shadow PROJ-XXX -p product --description "Initial investigation context"
 bloon shadow owner/repo#123 -p project-name
 ```
 
-**Auto-focus after creation:** When creating a shadow for immediate work, always set focus using the ID printed by the shadow command:
-```bash
-bloon shadow PROJ-XXX --create -p product
-# Read the task ID from the output above (e.g., "Created pd-42: Shadow: ...")
-bloon focus <task-id>
-```
+Creating a shadow does not focus it. Use the task ID printed by the shadow command
+(e.g., "Created pd-42: Shadow: ...") in later commands.
 
 ### Linking an Existing Task to Linear
 
@@ -1674,9 +1663,8 @@ When given an external issue (e.g., Linear PROJ-XXX) to work on:
 # 1. Check for existing shadow ticket
 bloon search --ref linear:PROJ-XXX
 
-# 2. If none exists, create one and set focus (use ID from output)
+# 2. If none exists, create one (use the task ID from the output)
 bloon shadow PROJ-XXX -p product
-bloon focus <task-id>
 
 # 3. Load full context (combines Bloon + external)
 bloon context gh-N --json
