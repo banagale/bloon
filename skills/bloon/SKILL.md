@@ -467,6 +467,30 @@ bloon project rename OLD_NAME NEW_NAME   # Rename project and migrate task IDs
 bloon project rename OLD NEW --prefix xx # Rename with custom prefix
 ```
 
+**Changing a project's prefix (task numbers stay the same):**
+```bash
+bloon project rename alpha beta --prefix be --reserve-alias     # al-12 -> be-12; al-12 keeps working
+bloon project rename alpha alpha --prefix be --reserve-alias    # prefix-only change
+bloon project rename alpha beta --prefix be --no-reserve-alias  # frees 'al'; old ids stop resolving
+bloon project rename alpha beta --prefix be --reserve-alias --rewrite-text  # also fix ids in text
+bloon project reserve-alias beta    # apply a past --no-reserve-alias rename after the fact
+```
+- A project with tasks must be given `--reserve-alias` or `--no-reserve-alias` when its prefix
+  changes; without one the rename is refused, nothing changes, and the message (a structured
+  error under `--json`) gives the task count. Use `--reserve-alias` for any project already in
+  use: git history, transcripts and docs keep the old ids forever. A project with no tasks
+  renames without a flag and reserves nothing.
+- **Old-id lookups:** with `--reserve-alias`, any command given an old id (show, edit, comment,
+  done, link, attach, context, focus) acts on the new id and prints a stderr note such as
+  `al-12 redirected to be-12 (renamed: prefix al- is now be-)`. `--json` output carries the
+  resolved id (and `show --json` adds `redirected_from`). Move aliases print `(moved)`.
+- **Reserved prefixes:** the old prefix stays reserved. `project add`, `add --prefix` and
+  renaming another project to it are refused, naming the project that held it.
+- `--rewrite-text` rewrites old ids in descriptions, done_when and comments (every project) and
+  reports the count. Attachment contents are never rewritten.
+- Every rename is recorded (old prefix, new prefix, highest task number); `project
+  reserve-alias` uses that record, and refuses if another project has taken the prefix since.
+
 **Add a task:**
 ```bash
 bloon add "Task title" --priority 1                # project auto-detected from cwd

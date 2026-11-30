@@ -70,6 +70,11 @@ bloon project list                    # List all projects
 bloon project set-path <name> <path>  # Set filesystem path
 bloon project detect-path <name>      # Auto-detect project path
 bloon project detect-path <name> --set  # Detect and set automatically
+bloon project rename <old> <new> --prefix <p> --reserve-alias
+                                      # Same numbers, new prefix; old ids redirect and
+                                      # the old prefix stays reserved (--no-reserve-alias
+                                      # frees it; one is required when tasks exist)
+bloon project reserve-alias <name>    # Apply a past --no-reserve-alias rename later
 
 # Attachment management
 bloon attachment add <task> <file>    # Attach file to task

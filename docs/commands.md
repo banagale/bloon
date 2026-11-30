@@ -152,6 +152,12 @@ bloon unblock TASK_ID --all         # Remove every blocker (bare unblock lists t
 bloon project list                  # List projects
 bloon project add NAME --prefix XX  # Register project (name: letters, digits, . _ -)
 bloon project migrate               # Migrate task IDs after prefix change
+bloon project rename OLD NEW --prefix XX --reserve-alias   # Change name and/or prefix; same numbers,
+                                    # old ids redirect and the old prefix stays reserved.
+                                    # --no-reserve-alias frees it instead; one of the two is
+                                    # required when the project has tasks. --rewrite-text
+                                    # rewrites old ids in descriptions, done_when, comments
+bloon project reserve-alias NAME    # Apply a past --no-reserve-alias rename after the fact
 bloon project set-path NAME PATH    # Set filesystem path (cwd detection needs project-config.yaml: run bloon init there)
 bloon project detect-path NAME      # Auto-detect project path
 ```

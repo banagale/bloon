@@ -133,9 +133,10 @@ on one machine, and why, are listed in `src/bloon/sync_registry.py`.
 
 ## Content sync
 
-Comments, references, task links, move aliases, attachment links and
-attachment bytes each travel as their own Valt kind (`comment`, `ref`, `link`,
-`alias`, `task_attachment`, `attachment`, `attachment_chunk`). Valt keys
+Comments, references, task links, move and rename aliases, attachment links,
+project rename records (which carry prefix reservations) and attachment bytes
+each travel as their own Valt kind (`comment`, `ref`, `link`, `alias`,
+`task_attachment`, `project_rename`, `attachment`, `attachment_chunk`). Valt keys
 entries by producer and `source_id` regardless of kind, so every content
 `source_id` carries its kind as a prefix. Content refers to tasks by UUID and
 is attached to whatever friendly id the task has on the receiving machine.
@@ -146,7 +147,7 @@ content sync get a deterministic id derived from the task UUID, `created_at`
 and body, so machines that once shared one Dropbox database agree on the
 identity of their shared history and a backfill from each uploads it once.
 References, links and attachment links are identified by their natural key
-(task UUIDs plus type, value or hash), aliases by their old friendly id, and
+(task UUIDs plus type, value or hash), aliases by their old friendly id, rename records by their `sync_id`, and
 attachment bytes by their SHA-256.
 
 **Change tracking.** Database triggers record each changed row in
