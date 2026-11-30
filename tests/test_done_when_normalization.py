@@ -527,7 +527,7 @@ def test_decompose_strips_stored_hook_frontmatter():
         update_task(conn, "pr-1", done_when=E1_INPUT)
         conn.close()
 
-        result = _invoke(runner, "decompose", "pr-1", "--json")
+        result = _invoke(runner, "decompose", "pr-1", "--per-item", "--json")
         assert result.exit_code == 0, result.output
         import json as _json
 

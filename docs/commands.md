@@ -59,6 +59,25 @@ bloon checkpoint TASK_ID "message"  # Log a progress checkpoint
 bloon commits TASK_ID               # Commits recorded against the task
 ```
 
+## Decompose
+
+Coach-then-apply: bloon coaches the agent, the agent writes a work-unit plan, bloon validates
+and applies it. Full reference: [decompose.md](decompose.md).
+
+```bash
+bloon decompose TASK_ID                         # Coaching packet (--json for agents)
+bloon decompose TASK_ID --units @plan.json      # Validate the plan and preview
+bloon decompose TASK_ID --units @plan.json --execute   # Create units, links, closers
+bloon decompose TASK_ID --refresh               # Packet with item ownership and changes
+bloon decompose TASK_ID --units @plan.json --refresh --execute [--confirm]
+bloon decompose TASK_ID --per-item --execute    # One subtask per done_when item
+bloon decompose TASK_ID --define '- A\n- B'     # Set done_when, then decompose
+bloon done TASK_ID --operator                   # Operator closes a gate unit
+```
+
+`add`, `edit` and `attachment add --primary` print a one-line decompose nudge when a task's
+definition changes materially.
+
 ## Task Relationships
 
 ```bash

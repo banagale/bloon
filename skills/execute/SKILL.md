@@ -92,7 +92,7 @@ Check the sufficient-context heuristic from Preconditions item 3. If the task pa
 Start at the DECOMPOSE step below. This is the most common entry point.
 
 **decomposed** (has subtasks, none in_progress):
-Skip decompose. Load existing subtasks, classify them, queue them, and begin the EXECUTION LOOP.
+Check coverage first: `bloon decompose <parent-id> --refresh --json`. If items are uncovered or the definition changed since the last applied plan, re-plan (Step 1, "If subtasks already exist"). Then load existing subtasks, classify them, queue them, and begin the EXECUTION LOOP.
 
 **in_progress** (some subtasks done, some open):
 This is a resume. Read completed subtask notes to recover artifact paths. **Check first:** if all subtasks (including audit) are done but the parent is still open, this means a previous session completed the audit but did not merge. Skip directly to **4c. Merge gate**. Otherwise, find the next incomplete subtask and continue the EXECUTION LOOP from there.
@@ -153,16 +153,67 @@ Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has 
 
 ### Step 1: DECOMPOSE
 
-If starting from "defined" phase (no subtasks yet):
+If starting from "defined" phase (no subtasks yet), plan work units with coach-then-apply. Do not
+run a bare `bloon decompose --execute`; bloon refuses it.
 
-1. Run `bloon decompose <parent-id> --execute --json`
-2. Parse the JSON output to get created subtask IDs and their titles. **Trust bloon's output.** `bloon decompose --execute` is the single source of truth for closing-subtask policy — it reads `task.decompose.closing_subtasks[]` from `project-config.yaml` if present, or emits its hardcoded defaults. The skill no longer re-verifies or re-creates closing subtasks; that divergence path was removed.
-3. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
-4. Proceed to classification
+1. **Coach.** Run `bloon decompose <parent-id> --json`. Read the packet: the items and their
+   stable IDs, the primary brief (`bloon attachment show <hash>`, especially its Implementation
+   Plan), existing subtasks, the closing subtasks, the unit rules and the schema.
+2. **Plan.** Write `/tmp/<parent-id>-plan.json` per the packet's schema and rules: one concern
+   per unit, not finer than a deliverable, every item covered exactly once (or kept in
+   `parent_items`), items verbatim, every real dependency in `blocked_by`, a `kind` on every unit,
+   operator decisions as gate units, unmade decisions as `conditional`, `files`, `sections`,
+   `commands` and `proof` on each unit, and landed work recorded with `status` plus `evidence`.
+   When planning is hard (a large brief, many items), plan in the main thread or with the
+   strongest available model; implementation subagents never plan units.
+3. **Validate.** Run `bloon decompose <parent-id> --units @/tmp/<parent-id>-plan.json --json`.
+   Fix every refusal. Read every warning and either fix the plan or note why it stands.
+4. **Apply.** Re-run with `--execute`. Parse the JSON: `units[]` carries each unit's `subtask`,
+   `kind`, `gate`, `conditional`, `needs_brief`, `wave` and `ready_now`; `closing_subtasks[]`
+   lists the closers (added once at the parent, blocked by every unit, skipped when a unit has
+   the same kind). **Trust bloon's output** for closing-subtask policy: it reads
+   `task.decompose.closing_subtasks[]` from `project-config.yaml` if present, or emits its
+   defaults. The skill never re-creates closing subtasks.
+5. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
+6. Proceed to classification
+
+**Small, step-shaped tasks** (a few items that are already steps, one edit surface): use
+`bloon decompose <parent-id> --per-item --execute --json` instead, or skip subtasks entirely and
+implement directly.
+
+**If subtasks already exist** (the "decomposed" phase, or a definition change during the run):
+run `bloon decompose <parent-id> --refresh --json` first. If any item is uncovered, or the brief
+or definition changed since the last applied plan, re-plan with the same unit keys and apply with
+`--units @plan.json --refresh --execute`. Never pass `--confirm` (which rewrites or deletes
+in-progress or done subtasks) without the operator's agreement.
 
 ### Step 2: CLASSIFY SUBTASKS
 
-Examine each subtask title to determine which agent should handle it. This is a heuristic classification:
+**Route by unit kind first.** A subtask created from a plan carries the `unit` tag and its kind
+as a tag (`bloon show <id> --json` -> `tags`), and the apply output lists `kind` per unit. Route
+on it, not on title keywords:
+
+| Unit kind | Route |
+|-----------|-------|
+| `research` | research-agent |
+| `design` | design-agent |
+| `implementation`, `rollout`, `docs`, `verification` | impl-agent (batched when units share an edit surface) |
+| `review` | main thread (3c-review) |
+| `operator` or tag `gate` | **operator gate**: prepare what the operator needs (dry-run output, a summary, the exact command), post it as a comment, `say` it, and stop that lane. Only the operator closes a gate (`bloon done <id> --operator`); never pass `--operator` yourself. Units it blocks wait. |
+
+Also, before dispatching any unit:
+- **`conditional` tag:** skip it; it waits on a decision not yet made. Report it as waiting.
+- **`needs-brief` tag:** do not implement it directly. Write its brief (/tech-briefing or
+  /shadow), attach it `--primary` to that subtask, run coach-then-apply on it, then execute its
+  own units.
+- **Start context:** each unit's description names the brief sections, files and commands it
+  needs, and its proof. Load that slice of the brief for the agent instead of the whole brief,
+  and make the proof the agent's completion check.
+- **Ready set:** dispatch only units whose blockers are done; `ready_now` and `wave` in the
+  apply output give the parallel waves.
+
+Subtasks without a unit kind (per-item mode, hand-made, or created before coach-then-apply) fall
+back to the title-keyword heuristic below:
 
 | Keywords in title | Agent type | When to use |
 |------------------|-----------|-------------|
@@ -177,7 +228,7 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 **Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch rather than one per subtask. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
 
-Phase B (a `bloon decompose --style criteria|slices` flag that reshapes the tree at decompose time) is deferred per the technical briefing — batching is documentation-only for now.
+Reshaping the tree at decompose time is done by coach-then-apply (Step 1): units are planned as deliverables, so batching per-bullet subtasks is only needed for `--per-item` trees.
 
 **Behavioral-bullet routing (TDD is opt-in).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). Behavioral bullets carry intent, but tags alone never enable `/tdd`.
 
@@ -744,9 +795,11 @@ If during execution the AI discovers the done_when criteria are incomplete or wr
 1. Pause execution
 2. Present findings: "While implementing, I discovered X. The done_when should also include Y."
 3. Wait for user approval
-4. If approved: `bloon edit <parent-id> --done-when "<updated criteria>"`
-5. Regenerate subtasks: `bloon decompose <parent-id> --refresh --execute`
+4. If approved: `bloon edit <parent-id> --done-when "<updated criteria>"` (bloon prints a decompose nudge)
+5. Re-plan: `bloon decompose <parent-id> --refresh --json`, update the plan with the same unit keys, then `bloon decompose <parent-id> --units @/tmp/<parent-id>-plan.json --refresh --execute`. Landed units stay on their subtasks; changes to in-progress or done units need the operator's `--confirm`.
 6. Re-queue: `bloon queue add --from-subtasks <parent-id>`
+
+The same re-plan applies when a gate unit closes with a decision, when a comment adds a new problem to the task, or when a review rewrites the tree.
 7. Resume execution loop
 
 ## Notifications
@@ -797,16 +850,18 @@ Given task bl-100 with done_when:
 /execute bl-100
 
 1. DECOMPOSE
-   bloon decompose bl-100 --execute --json
-   -> Creates bl-101 through bl-105
+   bloon decompose bl-100 --json            # coaching packet: items i-..., schema
+   write /tmp/bl-100-plan.json              # units: research, design, implementation x2, verification
+   bloon decompose bl-100 --units @/tmp/bl-100-plan.json --execute --json
+   -> Creates bl-101 through bl-105 (one per unit) plus closing subtasks
    bloon queue add --from-subtasks bl-100
 
 2. CLASSIFY
-   bl-101 "Research..." -> research-agent
-   bl-102 "Design..." -> design-agent
-   bl-103 "Implement FTS5..." -> impl-agent
-   bl-104 "Add migration..." -> impl-agent
-   bl-105 "Tests pass..." -> impl-agent
+   bl-101 kind research -> research-agent
+   bl-102 kind design -> design-agent
+   bl-103 kind implementation -> impl-agent
+   bl-104 kind implementation -> impl-agent
+   bl-105 kind verification -> impl-agent
    bl-106 "Review: /review-prep..." -> main thread (review-loop)
    bl-107 "Documentation: check..." -> impl-agent
 

@@ -5464,7 +5464,7 @@ def test_decompose_preview():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "preview"
@@ -5497,7 +5497,7 @@ def test_decompose_execute():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--execute", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--execute", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["mode"] == "execute"
@@ -5540,13 +5540,15 @@ def test_decompose_refresh():
         )
 
         # Create initial subtasks
-        assert runner.invoke(main, ["decompose", "pr-1", "--execute"]).exit_code == 0
+        assert runner.invoke(main, ["decompose", "pr-1", "--per-item", "--execute"]).exit_code == 0
 
         # Mark one as done
         assert runner.invoke(main, ["done", "pr-2"]).exit_code == 0
 
         # Refresh should keep completed, remove pending, create new
-        result = runner.invoke(main, ["decompose", "pr-1", "--refresh", "--execute", "--json"])
+        result = runner.invoke(
+            main, ["decompose", "pr-1", "--per-item", "--refresh", "--execute", "--json"]
+        )
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["existing_completed"] == 1
@@ -5568,7 +5570,7 @@ def test_decompose_no_done_when_guidance():
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         assert runner.invoke(main, ["add", "No criteria", "-p", "proj"]).exit_code == 0
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["status"] == "needs_definition"
@@ -5601,7 +5603,7 @@ def test_decompose_no_done_when_research_phase():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["status"] == "needs_definition"
@@ -5621,7 +5623,7 @@ def test_decompose_no_done_when_with_comments():
         assert runner.invoke(main, ["add", "Bare task", "-p", "proj"]).exit_code == 0
         assert runner.invoke(main, ["comment", "pr-1", "Research: found approach"]).exit_code == 0
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["phase"] == "research"
@@ -5639,7 +5641,7 @@ def test_decompose_no_done_when_human_output():
         assert runner.invoke(main, ["project", "add", "proj", "--prefix", "pr"]).exit_code == 0
         assert runner.invoke(main, ["add", "Undefined task", "-p", "proj"]).exit_code == 0
 
-        result = runner.invoke(main, ["decompose", "pr-1"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item"])
         assert result.exit_code == 0
         assert "NEEDS DEFINITION" in result.output
         assert "captured" in result.output
@@ -5661,6 +5663,7 @@ def test_decompose_define_flag():
             [
                 "decompose",
                 "pr-1",
+                "--per-item",
                 "--json",
                 "--define",
                 "- Step A\n- Step B\n- Step C",
@@ -5688,6 +5691,7 @@ def test_decompose_define_and_execute():
             [
                 "decompose",
                 "pr-1",
+                "--per-item",
                 "--execute",
                 "--json",
                 "--define",
@@ -5724,7 +5728,7 @@ def test_decompose_single_line_format():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["item_count"] == 3
@@ -5757,7 +5761,7 @@ def test_decompose_clarity_assessment():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         clarities = {i["title"]: i["clarity"] for i in data["items"]}
@@ -5789,7 +5793,7 @@ def test_decompose_json_output_format():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
 
@@ -5842,7 +5846,7 @@ def test_decompose_prose_sentence_splitting():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
 
@@ -5876,7 +5880,7 @@ def test_decompose_single_sentence_no_split():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
 
@@ -5908,7 +5912,7 @@ def test_decompose_prose_with_abbreviations():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
 
@@ -5941,7 +5945,7 @@ def test_decompose_prose_execute_creates_subtasks():
             == 0
         )
 
-        result = runner.invoke(main, ["decompose", "pr-1", "--execute", "--json"])
+        result = runner.invoke(main, ["decompose", "pr-1", "--per-item", "--execute", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
 

@@ -527,20 +527,37 @@ def add(
     if note:
         add_comment(conn, task_id, note)
 
+    nudge = None
+    if done_when or description:
+        from bloon.cli.decompose_units import definition_nudge
+
+        nudge = definition_nudge(
+            conn,
+            task_id,
+            before=None,
+            after={"done_when": done_when, "description": description},
+        )
+
     if json_output:
         task_refs = get_refs(conn, task_id)
         task_dict = task_to_dict(task, task_refs)
         if note:
             task_dict["note"] = note
+        if nudge:
+            task_dict["decompose_nudge"] = nudge
         click.echo(json.dumps(task_dict, indent=2))
     else:
         console.print(
             f"Created [green]{task_id}[/green]: {escape(title)} [dim]\\[{escape(project)}][/dim]"
         )
+        if nudge:
+            console.print(
+                f"[yellow]{escape(nudge['message'])}[/yellow]", highlight=False, soft_wrap=True
+            )
         if parent:
             console.print(
-                f"[dim]Tip: 'bloon decompose {parent} --execute'"
-                " auto-creates subtasks from done_when criteria.[/dim]"
+                f"[dim]Tip: 'bloon decompose {parent}' coaches a work-unit plan"
+                " for the parent's done_when.[/dim]"
             )
 
 
@@ -1924,11 +1941,27 @@ def edit(
         updated = task
     changes = compute_changes(task, updated)
 
+    nudge = None
+    if "done_when" in updates or "description" in updates:
+        from bloon.cli.decompose_units import definition_nudge
+
+        nudge = definition_nudge(
+            conn,
+            updated["id"],
+            before={"done_when": task.get("done_when"), "description": task.get("description")},
+            after={
+                "done_when": updated.get("done_when"),
+                "description": updated.get("description"),
+            },
+        )
+
     if json_output:
         doc = task_to_dict(updated)
         doc["changes"] = changes
         if missing_rm:
             doc["tags_not_present"] = missing_rm
+        if nudge:
+            doc["decompose_nudge"] = nudge
         click.echo(json.dumps(doc, indent=2))
     else:
         if missing_rm:
@@ -1937,6 +1970,10 @@ def edit(
                 highlight=False,
             )
         print_changes(task_id, changes)
+        if nudge:
+            console.print(
+                f"[yellow]{escape(nudge['message'])}[/yellow]", highlight=False, soft_wrap=True
+            )
 
 
 @main.command()
@@ -2043,12 +2080,20 @@ def move(task_id, target_project, project_opt, json_output, force, yes):
     is_flag=True,
     help="Close even if the task still has open child tasks",
 )
-def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, force):
+@click.option(
+    "--operator",
+    is_flag=True,
+    help="The operator closes a gate unit (tag 'gate'); agents must not pass this",
+)
+def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, force, operator):
     """Mark one or more tasks as done.
 
     Use --wontfix or --duplicate-of X to record why a task is closed without
     being completed (the two are mutually exclusive). A task that is already
     done is left untouched (completed_at is never rewritten).
+
+    A gate unit (a decompose work unit tagged 'gate', such as an operator
+    approval) is closed only by the operator, with --operator.
     """
     conn = get_db()
 
@@ -2097,6 +2142,18 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                     f"[yellow]{task_id} is already {task['status']}[/yellow]; nothing changed."
                 )
             succeeded.append(task_id)
+            continue
+
+        # Gate units hold back the work after them until the operator decides.
+        # An agent finishing its own work must not be able to close one.
+        if "gate" in {t.lower() for t in split_tags(task.get("tags"))} and not operator:
+            failed.append(
+                (
+                    task_id,
+                    "is a gate unit: only the operator closes it "
+                    f"(the operator runs: bloon done {task['id']} --operator)",
+                )
+            )
             continue
 
         # Warn (do not silently succeed) when closing a parent that still has
@@ -3516,11 +3573,29 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 
 @main.command()
 @click.argument("task_id", type=TASK_ID)
+@click.option(
+    "--units",
+    "units_plan",
+    default=None,
+    type=str,
+    callback=file_reference_callback,
+    help="Validate and apply a work-unit plan (JSON; use @path to read from file)",
+)
+@click.option(
+    "--per-item",
+    is_flag=True,
+    help="One subtask per done_when item (for small, step-shaped tasks)",
+)
 @click.option("--execute", is_flag=True, help="Create subtasks (default: preview)")
 @click.option(
     "--refresh",
     is_flag=True,
-    help="Match done_when items to existing subtasks, create only new ones, delete stale pending",
+    help="Re-plan onto existing subtasks (matched by stable item ID and unit key)",
+)
+@click.option(
+    "--confirm",
+    is_flag=True,
+    help="Allow --refresh to rewrite or delete in-progress or done subtasks",
 )
 @click.option(
     "--define",
@@ -3532,36 +3607,55 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
     help="Set done_when criteria then decompose (use @path to read from file)",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def decompose(task_id, execute, refresh, define_criteria, json_output):
-    """Decompose a task's done_when into subtasks.
-
-    Parses done_when criteria into individual items, assesses clarity,
-    and optionally creates subtasks.
+def decompose(
+    task_id, units_plan, per_item, execute, refresh, confirm, define_criteria, json_output
+):
+    """Coach a work-unit plan for a task, then validate and apply it.
 
     \b
-    Default: preview mode (shows what would be created)
-    --execute: actually create subtasks
-    --refresh: match done_when items to existing subtasks, create only new
-               items, delete pending subtasks that match no item
-               (preview shows both)
+    Coach:   bloon decompose ID            prints the coaching packet: items with
+                                           stable IDs, the brief, existing subtasks,
+                                           the last applied plan, unit rules, the
+                                           plan schema and the submit command
+    Apply:   --units @plan.json            validates the plan and previews it
+             --units @plan.json --execute  creates subtasks, blocks links and
+                                           closing subtasks, attaches the plan
+    Refresh: --refresh                     packet with item ownership and changes
+             --units @plan.json --refresh --execute
+                                           re-plans onto existing subtasks; never
+                                           deletes manual subtasks; in-progress or
+                                           done subtasks change only with --confirm
+    Steps:   --per-item [--execute]        one subtask per done_when item (small,
+                                           step-shaped tasks); --refresh supported
     --define: set done_when criteria first, then decompose
 
     \b
-    Clarity markers: ✓ clear, ? vague (needs detail), ~ mixed.
+    A plan is refused for an uncovered item, an item covered twice, a
+    dependency cycle or dangling link, a unit without done_when, or a stale
+    item set. It warns on fragmented plans, oversized units, wide fan-out,
+    unordered units sharing a file and untagged items.
 
-    Execute also adds the closing subtasks (default: a code review and a
-    documentation check). Customize or disable them with
-    task.decompose.closing_subtasks in project-config.yaml; the preview
-    lists the ones it will add.
+    Closing subtasks (default: a code review and a documentation check) are
+    added once at the parent. In units mode they are blocked by every unit and
+    skipped when a planned unit has the same kind. Customize or disable them
+    with task.decompose.closing_subtasks in project-config.yaml.
 
     \b
     Examples:
-        bloon decompose bl-123              # Preview
-        bloon decompose bl-123 --execute    # Create subtasks
-        bloon decompose bl-123 --refresh    # Regenerate pending
-        bloon decompose bl-123 --define '- Step A\\n- Step B'  # Define + preview
-        bloon decompose bl-123 --json       # Machine-readable
+        bloon decompose bl-123                                  # Coaching packet
+        bloon decompose bl-123 --units @/tmp/bl-123-plan.json   # Validate + preview
+        bloon decompose bl-123 --units @/tmp/bl-123-plan.json --execute
+        bloon decompose bl-123 --per-item --execute             # One per item
+        bloon decompose bl-123 --define '- Step A\\n- Step B'    # Define + coach
+        bloon decompose bl-123 --json                           # Machine-readable
     """
+    from bloon.cli import decompose_units
+
+    if units_plan is not None and per_item:
+        raise click.UsageError("--units and --per-item are separate modes; pick one.")
+    if confirm and units_plan is None:
+        raise click.UsageError("--confirm only applies with --units.")
+
     conn = get_db()
 
     task = get_task(conn, task_id)
@@ -3600,6 +3694,35 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
         _decompose_guidance(conn, task, task_id, json_output)
         return
 
+    if units_plan is not None:
+        decompose_units.apply_plan(
+            conn,
+            task,
+            units_plan,
+            execute=execute,
+            refresh=refresh,
+            confirm=confirm,
+            json_output=json_output,
+        )
+        return
+
+    if per_item:
+        _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_output)
+        return
+
+    # No plan and no --per-item: this is the coach step. Creating subtasks
+    # needs an explicit plan or an explicit --per-item, never a default.
+    if execute:
+        fail(
+            f"--execute needs a plan: bloon decompose {task_id} --units @plan.json --execute, "
+            f"or --per-item --execute for one subtask per item",
+            hint=f"Run `bloon decompose {task_id}` for the coaching packet and plan schema.",
+        )
+    decompose_units.print_packet(conn, task, refresh=refresh, json_output=json_output)
+
+
+def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_output):
+    """One subtask per done_when item (``decompose --per-item``)."""
     # Parse done_when into items
     items = parse_done_when(done_when)
     if not items:
@@ -3631,7 +3754,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
     if execute and pending and not refresh:
         msg = (
             f"Task {task_id} already has {len(pending)} pending subtask(s). "
-            "Use --refresh --execute to regenerate."
+            "Use --per-item --refresh --execute to regenerate."
         )
         if json_output:
             click.echo(json.dumps({"error": msg}), err=True)
@@ -3799,7 +3922,7 @@ def decompose(task_id, execute, refresh, define_criteria, json_output):
 
     if not execute:
         n_new = sum(1 for e in output["items"] if e.get("new", True)) + len(closing_to_add)
-        console.print(f"\n[dim]Run with --execute to create {n_new} subtask(s)[/dim]")
+        console.print(f"\n[dim]Run with --per-item --execute to create {n_new} subtask(s)[/dim]")
 
     console.print("[dim]Clarity: ✓ clear  ? vague (needs detail)  ~ mixed[/dim]")
 
