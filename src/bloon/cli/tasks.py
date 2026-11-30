@@ -42,6 +42,7 @@ from bloon.cli.common import (
     parse_due_within,
     parse_ref,
     refresh_focus_cache,
+    requested_task_id,
     resolve_file_reference,
     set_focus_for_cwd,
     task_to_dict,
@@ -77,6 +78,7 @@ from bloon.db import (
     add_comment,
     add_link,
     add_ref,
+    alias_reason,
     blocks_path_exists,
     create_task_with_next_id,
     delete_task,
@@ -1454,8 +1456,11 @@ def show(task_id, json_output, full):
     if not task:
         fail(f"Task {task_id} not found", json_output=json_output)
 
-    # Detect if we followed a redirect (requested ID differs from actual ID)
-    redirected = task["id"] != task_id
+    # Detect if we followed a redirect (requested ID differs from actual ID).
+    # TASK_ID usually follows it while parsing and has already printed a note.
+    requested = requested_task_id(task_id)
+    noted = requested != task_id
+    redirected = task["id"] != requested
     actual_id = task["id"]
 
     refs = get_refs(conn, actual_id)
@@ -1481,19 +1486,22 @@ def show(task_id, json_output, full):
         if aliases:
             output["formerly"] = [a["old_id"] for a in aliases]
         if redirected:
-            output["redirected_from"] = task_id
+            output["redirected_from"] = requested
         click.echo(json.dumps(output, indent=2))
         return
 
-    if redirected:
-        console.print(f"[yellow]({task_id} redirected to {actual_id})[/yellow]")
+    if redirected and not noted:
+        console.print(f"[yellow]({requested} redirected to {actual_id})[/yellow]")
 
     console.print(f"[bold]ID:[/bold]       {task['id']}")
 
-    # Show former IDs if this task was moved
+    # Show former IDs if this task was moved or its project renamed
     aliases = get_task_aliases(conn, actual_id)
     if aliases:
-        former_strs = [f"{a['old_id']} (moved {a['moved_at'][:10]})" for a in aliases]
+        former_strs = [
+            f"{a['old_id']} ({alias_reason(conn, a['old_id'], actual_id)} {a['moved_at'][:10]})"
+            for a in aliases
+        ]
         console.print(f"[bold]Formerly:[/bold] {', '.join(former_strs)}")
 
     console.print(f"[bold]Title:[/bold]    {escape(task['title'])}")

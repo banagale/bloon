@@ -42,6 +42,7 @@ from bloon.db import (
     move_task,
     remove_link,
     remove_ref,
+    rename_project,
     unlink_attachment,
     update_comment,
 )
@@ -266,6 +267,10 @@ def _populate(db_path: Path) -> dict:
 
     moved = move_task(conn, movable["id"], "other", "ot")
     moved_id = moved[0][1]
+    # A prefix change that keeps old ids writes aliases and a rename record.
+    create_project(conn, "alpha", "al")
+    create_task_with_next_id(conn, "Renamed with its project", "alpha")
+    rename_project(conn, "alpha", "beta", "be", reserve_alias=True)
     add_comment(conn, moved_id, "Comment after the move")
 
     blobs = {
@@ -1119,3 +1124,30 @@ def test_single_flag_block_from_an_older_client_still_holds_every_stream(
     assert len(cloud_content.blocked_streams(conn)) == len(cloud_content.STREAMS)
     assert not cloud_content.has_pending_auto_push(conn)
     conn.close()
+
+
+def test_rename_reservation_and_redirects_reach_a_peer(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    a = _machine(tmp_path, "a")
+    conn = get_connection(a)
+    create_project(conn, "alpha", "al")
+    create_task_with_next_id(conn, "Renamed task", "alpha")
+    conn.close()
+    _cli(a, "pull")
+    runner = CliRunner(env={"BLOON_DB_PATH": str(a), "BLOON_AUTO_SYNC": "0"})
+    argv = ["project", "rename", "alpha", "beta", "--prefix", "be", "--reserve-alias", "--force"]
+    result = runner.invoke(main, argv)
+    assert result.exit_code == 0, result.output
+    _cli(a, "push")
+    assert valt.live("project_rename") and valt.live("alias")
+
+    b = _machine(tmp_path, "b")
+    _cli(b, "pull")
+    runner = CliRunner(env={"BLOON_DB_PATH": str(b), "BLOON_AUTO_SYNC": "0"})
+    result = runner.invoke(main, ["show", "al-1", "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["id"] == "be-1"
+    result = runner.invoke(main, ["project", "add", "gamma", "--prefix", "al"])
+    assert result.exit_code != 0
+    assert "reserved" in result.output and "'alpha'" in result.output

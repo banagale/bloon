@@ -20,6 +20,7 @@ from rich.markup import escape
 
 from bloon.config import get_db_path
 from bloon.db import (
+    alias_reason,
     clear_focus,
     create_project,
     get_connection,
@@ -27,8 +28,9 @@ from bloon.db import (
     get_project,
     infer_project_prefix,
     init_db,
-    list_projects,
     prefix_exists,
+    prefix_unavailable_reason,
+    resolve_task_alias,
     set_focus,
 )
 from bloon.identity import CLAIM_FIELDS, format_claim, machine_name
@@ -177,11 +179,75 @@ class PriorityType(click.ParamType):
 PRIORITY = PriorityType()
 
 
+TASK_REDIRECTS_META = "bloon.task_redirects"
+CLI_ARGV_META = "bloon.argv"
+
+
+def _lookup_task_redirect(task_id: str) -> tuple[str, str] | None:
+    """(new id, "renamed" | "moved") when ``task_id`` is only an alias.
+
+    Opens the database read-only: parsing an argument must never write, and
+    a missing database or a pre-alias schema simply means no redirect.
+    """
+    if "-" not in task_id:
+        return None
+    try:
+        db_path = get_db_path()
+        if not db_path.exists():
+            return None
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    conn.row_factory = sqlite3.Row
+    try:
+        if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone():
+            return None
+        new_id = resolve_task_alias(conn, task_id)
+        if not new_id or not conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,)).fetchone():
+            return None
+        try:
+            reason = alias_reason(conn, task_id, new_id)
+        except sqlite3.Error:
+            reason = "moved"
+        return new_id, reason
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def redirect_note(old_id: str, new_id: str, reason: str) -> str:
+    """One line saying an old id was followed, the way `bloon move` aliases read."""
+    if reason == "renamed":
+        old_prefix = old_id.rsplit("-", 1)[0]
+        new_prefix = new_id.rsplit("-", 1)[0]
+        return (
+            f"{old_id} redirected to {new_id} (renamed: prefix {old_prefix}- is now {new_prefix}-)"
+        )
+    return f"{old_id} redirected to {new_id} (moved)"
+
+
+def requested_task_id(task_id: str) -> str:
+    """The id the user typed for ``task_id``, before TASK_ID followed an alias."""
+    ctx = click.get_current_context(silent=True)
+    if ctx is None:
+        return task_id
+    for old_id, new_id in ctx.meta.get(TASK_REDIRECTS_META, []):
+        if new_id == task_id:
+            return old_id
+    return task_id
+
+
 class TaskIdType(click.ParamType):
-    """Custom Click type that normalizes task IDs to lowercase.
+    """Custom Click type that normalizes task IDs and follows aliases.
 
     Task IDs are stored lowercase (e.g., bl-53) but users may type
     BL-53, Bl-53, etc. This accepts any case.
+
+    An id that is no longer a task but redirects to one (after `bloon move`
+    or `bloon project rename --reserve-alias`) converts to the current id, so
+    every command acts on the task it names. A note goes to stderr unless the
+    command was given --json, whose output already carries the resolved id.
     """
 
     name = "task_id"
@@ -189,7 +255,20 @@ class TaskIdType(click.ParamType):
     def convert(self, value, param, ctx):
         if value is None:
             return None
-        return str(value).lower().strip()
+        task_id = str(value).lower().strip()
+        redirect = _lookup_task_redirect(task_id)
+        if redirect is None:
+            return task_id
+        new_id, reason = redirect
+        if ctx is not None:
+            ctx.meta.setdefault(TASK_REDIRECTS_META, []).append((task_id, new_id))
+            argv = ctx.meta.get(CLI_ARGV_META, [])
+        else:
+            argv = []
+        if "--json" not in argv:
+            note = escape(redirect_note(task_id, new_id, reason))
+            error_console.print(f"[yellow]Note: {note}[/yellow]")
+        return new_id
 
 
 TASK_ID = TaskIdType()
@@ -828,14 +907,8 @@ def ensure_project_exists(
 
     # Validate prefix not in use
     if prefix_exists(conn, use_prefix):
-        existing_proj = None
-        for p in list_projects(conn):
-            if p["prefix"] == use_prefix:
-                existing_proj = p["name"]
-                break
-        console.print(
-            f"[red]Error: Prefix '{use_prefix}' already used by project '{existing_proj}'[/red]"
-        )
+        reason = prefix_unavailable_reason(conn, use_prefix)
+        console.print(f"[red]Error: {escape(reason or f'Prefix {use_prefix!r} is in use')}[/red]")
         console.print("Specify --prefix with an unused value.")
         sys.exit(1)
 

@@ -259,6 +259,8 @@ class AliasedGroup(click.Group):
         """
         args = self._get_cli_args(ctx)
         invoked_args = list(args)
+        # Argument types (TASK_ID) read this to keep notes off --json output.
+        ctx.meta["bloon.argv"] = invoked_args
         command = args[0] if args else "unknown"
         auto_sync = command not in self._AUTO_SYNC_EXCLUDED
         try:

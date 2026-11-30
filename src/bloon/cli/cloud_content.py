@@ -14,6 +14,7 @@ link                ``link:<sha256(key)[:40]>``                 source uuid,
                                                                 target uuid, type
 task_attachment     ``task_attachment:<sha256(key)[:40]>``      task uuid, hash
 alias               ``alias:<old_id>``                          old friendly id
+project_rename      ``project_rename:<sync_id>``                rename sync_id
 attachment          ``attachment:<hash>``                       content SHA-256
 attachment_chunk    ``attachment_chunk:<hash>:<index>``         hash, index
 ==================  ==========================================  ================
@@ -67,11 +68,12 @@ COMMENT = "comment"
 REF = "ref"
 LINK = "link"
 ALIAS = "alias"
+PROJECT_RENAME = "project_rename"
 TASK_ATTACHMENT = "task_attachment"
 ATTACHMENT = "attachment"
 CHUNK = "attachment_chunk"
 
-ROW_KINDS = (COMMENT, REF, LINK, ALIAS, TASK_ATTACHMENT)
+ROW_KINDS = (COMMENT, REF, LINK, ALIAS, TASK_ATTACHMENT, PROJECT_RENAME)
 BLOB_KINDS = (ATTACHMENT, CHUNK)
 US = "\x1f"
 
@@ -92,7 +94,10 @@ STREAMS = (
     Stream("rows", "content_cursor_rows", ROW_KINDS, 250, 100),
 )
 BLOBS, ROWS = STREAMS
-STREAM_LABELS = {"blobs": "attachments", "rows": "comments, refs, links and aliases"}
+STREAM_LABELS = {
+    "blobs": "attachments",
+    "rows": "comments, refs, links, aliases and project renames",
+}
 
 # Automatic catch-up. A command keeps pulling pages until this much wall-clock
 # time has passed, so a peer behind a large backfill catches up in tens of
@@ -245,6 +250,8 @@ def source_id_for(kind: str, key: str) -> str:
         return f"comment:{key}"
     if kind == ATTACHMENT:
         return f"attachment:{key}"
+    if kind == PROJECT_RENAME:
+        return f"project_rename:{key}"
     if kind == ALIAS and len(key) <= 200:
         return f"alias:{key}"
     digest = hashlib.sha256(key.encode()).hexdigest()[:40]
@@ -446,6 +453,13 @@ def serialize(
             "moved_at": row["moved_at"],
             "session_id": row["session_id"],
         }
+        return [_entry(kind, sid, content)], None
+
+    if kind == PROJECT_RENAME:
+        row = conn.execute("SELECT * FROM project_renames WHERE sync_id = ?", (key,)).fetchone()
+        if row is None:
+            return [_entry(kind, sid, {"sync_id": key}, deleted=True)], None
+        content = {col: row[col] for col in PROJECT_RENAME_COLUMNS}
         return [_entry(kind, sid, content)], None
 
     if kind == ATTACHMENT:
@@ -763,6 +777,69 @@ def _apply_alias(conn: sqlite3.Connection, _sid: str, c: dict, deleted: bool, _d
     return APPLIED
 
 
+PROJECT_RENAME_COLUMNS = (
+    "sync_id",
+    "project",
+    "old_name",
+    "new_name",
+    "old_prefix",
+    "new_prefix",
+    "max_seq",
+    "reserved",
+    "renamed_at",
+    "reserved_at",
+    "session_id",
+)
+
+
+def _apply_project_rename(
+    conn: sqlite3.Connection, _sid: str, c: dict, deleted: bool, _db: Path
+) -> str:
+    """A rename record and its prefix reservation, keyed by sync_id."""
+    sync_id = c["sync_id"]
+    if not isinstance(sync_id, str) or not sync_id:
+        raise TypeError("project rename sync_id must be a string")
+    cols = ", ".join(PROJECT_RENAME_COLUMNS)
+    local = conn.execute(
+        f"SELECT {cols} FROM project_renames WHERE sync_id = ?", (sync_id,)
+    ).fetchone()
+    current = None if local is None else tuple(local)
+    if deleted:
+        remote = None
+    else:
+        for col in ("project", "old_name", "new_name", "old_prefix", "new_prefix", "renamed_at"):
+            if not isinstance(c.get(col), str) or not c[col]:
+                raise TypeError(f"project rename {col} must be a string")
+        remote = tuple(
+            int(c.get(col) or 0) if col in ("max_seq", "reserved") else c.get(col)
+            for col in PROJECT_RENAME_COLUMNS
+        )
+    if remote == current:
+        return SKIPPED
+    if _is_dirty(conn, PROJECT_RENAME, sync_id):
+        _log_conflict(
+            conn,
+            sync_id,
+            PROJECT_RENAME,
+            {"row": current, **c},
+            {"row": remote, **c},
+            "local_wins",
+        )
+        return SKIPPED
+    if current is not None:
+        _preserve_overwrite(
+            conn, sync_id, PROJECT_RENAME, {"row": current, **c}, {"row": remote, **c}
+        )
+    if remote is None:
+        conn.execute("DELETE FROM project_renames WHERE sync_id = ?", (sync_id,))
+    else:
+        placeholders = ", ".join("?" for _ in PROJECT_RENAME_COLUMNS)
+        conn.execute(
+            f"INSERT OR REPLACE INTO project_renames ({cols}) VALUES ({placeholders})", remote
+        )
+    return APPLIED
+
+
 def _chunk_ids(file_hash: str, count: int) -> list[str]:
     return [f"{CHUNK}:{file_hash}:{i}" for i in range(count)]
 
@@ -883,6 +960,7 @@ _APPLIERS: dict[str, Callable[[sqlite3.Connection, str, dict, bool, Path], str]]
     LINK: _apply_link,
     TASK_ATTACHMENT: _apply_task_attachment,
     ALIAS: _apply_alias,
+    PROJECT_RENAME: _apply_project_rename,
     ATTACHMENT: _apply_attachment,
     CHUNK: _apply_chunk,
 }
@@ -1310,6 +1388,7 @@ _BACKFILL_SQL: dict[str, str] = {
         "FROM task_attachments a JOIN tasks t ON t.id = a.task_id WHERE t.uuid IS NOT NULL"
     ),
     ALIAS: "SELECT 'alias', old_id FROM task_aliases",
+    PROJECT_RENAME: "SELECT 'project_rename', sync_id FROM project_renames",
 }
 
 

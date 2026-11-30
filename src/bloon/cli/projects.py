@@ -11,7 +11,6 @@ from bloon.cli.common import (
     PROJECT_PREFIX,
     confirm_or_fail,
     console,
-    error_console,
     fail,
     get_db,
     resolve_project_prefix,
@@ -28,7 +27,9 @@ from bloon.db import (
     list_projects,
     list_tasks,
     prefix_exists,
+    prefix_unavailable_reason,
     rename_project,
+    reserve_project_aliases,
     set_project_next_seq,
     update_project_path,
     update_task_id,
@@ -156,6 +157,10 @@ def project_add(name, prefix, force):
                 existing_proj = p["name"]
                 existing_path = p.get("path")
                 break
+
+        if existing_proj is None:
+            # Reserved by an earlier rename, not held by a registered project.
+            fail(prefix_unavailable_reason(conn, prefix) or f"Prefix '{prefix}' is reserved")
 
         # Check if the existing project might be the same as current directory
         if existing_path and str(Path(existing_path).resolve()) == str(Path(cwd).resolve()):
@@ -537,6 +542,21 @@ def project_delete(name, force, yes):
         console.print(f"[dim]{task_count} task(s) are now orphaned[/dim]")
 
 
+def _rename_choice_message(old_prefix: str, task_count: int, example_id: str) -> str:
+    """Why a rename that changes task ids needs --reserve-alias or --no-reserve-alias."""
+    return (
+        f"This project has {task_count} task(s), and changing its prefix from "
+        f"'{old_prefix}' changes every task id. Rerun with one of:\n"
+        f"  --reserve-alias     keep old ids (for example {example_id}) working as "
+        f"redirects to the new ids, and keep the prefix '{old_prefix}' from going to "
+        "another project. Recommended for any project already in use.\n"
+        f"  --no-reserve-alias  free the prefix '{old_prefix}'. Old ids stop resolving "
+        "wherever they are written: commits, transcripts and docs outside bloon, and "
+        "bloon's own descriptions, comments, done_when and attachments "
+        "(--rewrite-text fixes all but attachments)."
+    )
+
+
 @project.command("rename")
 @click.argument("old_name")
 @click.argument("new_name")
@@ -545,30 +565,56 @@ def project_delete(name, force, yes):
     type=PROJECT_PREFIX,
     help="New prefix for task IDs (default: first 2 chars of new name)",
 )
+@click.option(
+    "--reserve-alias/--no-reserve-alias",
+    "reserve_alias",
+    default=None,
+    help=(
+        "Required when the prefix changes on a project with tasks. --reserve-alias keeps "
+        "old ids resolving and reserves the old prefix; --no-reserve-alias frees it"
+    ),
+)
+@click.option(
+    "--rewrite-text",
+    is_flag=True,
+    help="Also rewrite old ids written in descriptions, comments and done_when",
+)
 @click.option("--force", is_flag=True, help="Skip confirmation prompt")
 @click.option("--json", "json_output", is_flag=True, help="Output results as JSON")
-def project_rename(old_name, new_name, prefix, force, json_output):
-    """Rename a project and migrate all task IDs.
+def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, force, json_output):
+    """Rename a project and/or change its prefix, keeping task numbers.
 
-    This command renames a project and updates all task IDs to use the new prefix.
-    For example, renaming 'bloon' (prefix 'bl') to 'balloon' (prefix 'ba') would
-    change task bl-1 to ba-1, bl-2 to ba-2, etc.
+    Every task id moves to the new prefix with the same number: renaming
+    'alpha' (prefix 'al') to 'beta' with --prefix be changes al-1 to be-1,
+    al-2 to be-2, and so on. All references (parent_id, blocked_by, links,
+    sessions, queue, focus) follow. To change only the prefix, pass the same
+    name twice: bloon project rename alpha alpha --prefix be.
 
-    All references to tasks (parent_id, blocked_by, links, etc.) are updated.
+    When the prefix changes on a project that has tasks, choose what happens to
+    the old ids, or the rename is refused and nothing changes:
 
-    This operation is destructive and cannot be undone. Use --force to skip
-    the confirmation prompt.
+    \b
+      --reserve-alias     old ids (al-12) keep resolving: show, edit, comment,
+                          done, link, attach, context and focus act on the
+                          new id and say it was renamed. The old prefix stays
+                          reserved, so no other project can take it.
+      --no-reserve-alias  the old prefix is free and old ids stop resolving.
+                          `bloon project reserve-alias` can still apply the
+                          redirects later, while the prefix is untaken.
+
+    A project with no tasks renames without either flag and reserves nothing.
+    Every rename is recorded (old prefix, new prefix, highest task number).
+
+    --rewrite-text also rewrites old ids written in task descriptions,
+    done_when and comments in every project, and reports how many it changed.
+    Attachment contents are never rewritten.
     """
     conn = get_db()
 
     # Get old project
     old_project = get_project(conn, old_name)
     if not old_project:
-        if json_output:
-            click.echo(json.dumps({"error": f"Project '{old_name}' not found"}), err=True)
-        else:
-            error_console.print(f"[red]Project '{old_name}' not found[/red]")
-        sys.exit(1)
+        fail(f"Project '{old_name}' not found", json_output=json_output)
 
     old_prefix = old_project["prefix"]
 
@@ -580,54 +626,70 @@ def project_rename(old_name, new_name, prefix, force, json_output):
 
     # Validate prefix is at least 2 chars
     if len(prefix) < 2:
-        if json_output:
-            click.echo(json.dumps({"error": "Prefix must be at least 2 characters"}), err=True)
-        else:
-            error_console.print("[red]Prefix must be at least 2 characters[/red]")
-        sys.exit(1)
+        fail("Prefix must be at least 2 characters", json_output=json_output)
 
     # Check if new name already exists (unless same as old)
-    if new_name != old_name:
-        existing = get_project(conn, new_name)
-        if existing:
-            if json_output:
-                click.echo(json.dumps({"error": f"Project '{new_name}' already exists"}), err=True)
-            else:
-                error_console.print(f"[red]Project '{new_name}' already exists[/red]")
-            sys.exit(1)
+    if new_name != old_name and get_project(conn, new_name):
+        fail(f"Project '{new_name}' already exists", json_output=json_output)
 
-    # Check if new prefix already exists (unless same as old)
-    if prefix != old_prefix:
-        if prefix_exists(conn, prefix):
-            for p in list_projects(conn):
-                if p["prefix"] == prefix:
-                    if json_output:
-                        msg = f"Prefix '{prefix}' already used by project '{p['name']}'"
-                        click.echo(json.dumps({"error": msg}), err=True)
-                    else:
-                        console.print(
-                            f"[red]Prefix '{prefix}' already used by project '{p['name']}'[/red]"
-                        )
-                    sys.exit(1)
+    # Check if new prefix is taken or reserved (unless same as old)
+    prefix_changed = prefix != old_prefix
+    if prefix_changed:
+        reason = prefix_unavailable_reason(conn, prefix, for_project=old_name)
+        if reason:
+            fail(reason, json_output=json_output)
 
     # Count tasks to migrate
     task_count = count_tasks_for_project(conn, old_name)
+
+    # A prefix change on a project in use must say what happens to the old ids.
+    if prefix_changed and task_count > 0 and reserve_alias is None:
+        row = conn.execute(
+            "SELECT id FROM tasks WHERE project = ? ORDER BY created_at DESC LIMIT 1",
+            (old_name,),
+        ).fetchone()
+        example_id = row["id"] if row else f"{old_prefix}-1"
+        fail(
+            f"Refusing to rename '{old_name}' without --reserve-alias or --no-reserve-alias.",
+            json_output=json_output,
+            hint=_rename_choice_message(old_prefix, task_count, example_id),
+            extra={
+                "code": "reserve_alias_choice_required",
+                "project": old_name,
+                "old_prefix": old_prefix,
+                "new_prefix": prefix,
+                "task_count": task_count,
+                "explanation": _rename_choice_message(old_prefix, task_count, example_id),
+                "options": {
+                    "--reserve-alias": (
+                        f"keep old ids such as {example_id} working and keep the prefix "
+                        f"'{old_prefix}' from going to another project (recommended for a "
+                        "project already in use)"
+                    ),
+                    "--no-reserve-alias": (
+                        f"free the prefix '{old_prefix}'; old ids stop resolving in commits, "
+                        "transcripts and docs outside bloon and in bloon's own descriptions, "
+                        "comments, done_when and attachments (--rewrite-text covers all but "
+                        "attachments)"
+                    ),
+                },
+            },
+        )
+
+    reserve = bool(reserve_alias) and prefix_changed
 
     # Show what will happen
     if not json_output and not force:
         console.print("[bold]Rename project:[/bold]")
         console.print(f"  Name: [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
         console.print(f"  Prefix: [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
-        console.print(f"  Tasks to migrate: [yellow]{task_count}[/yellow]")
+        console.print(f"  Tasks to migrate: [yellow]{task_count if prefix_changed else 0}[/yellow]")
+        if prefix_changed:
+            if reserve:
+                console.print(f"  Old ids: kept as redirects; prefix '{old_prefix}' stays reserved")
+            else:
+                console.print(f"  Old ids: stop resolving; prefix '{old_prefix}' is freed")
         console.print()
-
-        if task_count > 0:
-            console.print(
-                "[yellow]Warning:[/yellow] This will update all task IDs "
-                f"from {old_prefix}-* to {prefix}-*"
-            )
-            console.print("This operation cannot be undone.")
-            console.print()
 
         if not confirm_or_fail("Proceed with rename?", "--force"):
             console.print("[dim]Cancelled[/dim]")
@@ -635,32 +697,88 @@ def project_rename(old_name, new_name, prefix, force, json_output):
 
     # Perform the rename
     try:
-        id_mapping = rename_project(conn, old_name, new_name, prefix)
-
-        if json_output:
-            result = {
-                "old_name": old_name,
-                "new_name": new_name,
-                "old_prefix": old_prefix,
-                "new_prefix": prefix,
-                "tasks_migrated": len(id_mapping),
-                "id_mapping": [{"old": old, "new": new} for old, new in id_mapping],
-            }
-            click.echo(json.dumps(result, indent=2))
-        else:
-            console.print(f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
-            console.print(f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
-            if id_mapping:
-                console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
-                # Show first few mappings
-                for old_id, new_id in id_mapping[:5]:
-                    console.print(f"  {old_id} -> {new_id}")
-                if len(id_mapping) > 5:
-                    console.print(f"  ... and {len(id_mapping) - 5} more")
-
+        renamed = rename_project(
+            conn,
+            old_name,
+            new_name,
+            prefix,
+            reserve_alias=reserve,
+            rewrite_text=rewrite_text,
+        )
     except ValueError as e:
-        if json_output:
-            click.echo(json.dumps({"error": str(e)}), err=True)
-        else:
-            error_console.print(f"[red]Error: {e}[/red]")
-        sys.exit(1)
+        fail(f"Error: {e}" if not json_output else str(e), json_output=json_output)
+
+    id_mapping = renamed.id_mapping
+    if json_output:
+        result = {
+            "old_name": old_name,
+            "new_name": new_name,
+            "old_prefix": old_prefix,
+            "new_prefix": prefix,
+            "tasks_migrated": len(id_mapping),
+            "max_seq": renamed.max_seq,
+            "reserved_alias": renamed.reserved,
+            "aliases_written": renamed.aliases_written,
+            "prefix_reserved": old_prefix if renamed.reserved else None,
+            "text_rewrites": renamed.text_rewrites if rewrite_text else None,
+            "text_fields_changed": renamed.text_fields if rewrite_text else None,
+            "id_mapping": [{"old": old, "new": new} for old, new in id_mapping],
+        }
+        click.echo(json.dumps(result, indent=2))
+        return
+
+    console.print(f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
+    console.print(f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
+    if id_mapping:
+        console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
+        # Show first few mappings
+        for old_id, new_id in id_mapping[:5]:
+            console.print(f"  {old_id} -> {new_id}")
+        if len(id_mapping) > 5:
+            console.print(f"  ... and {len(id_mapping) - 5} more")
+    if renamed.reserved:
+        console.print(
+            f"Old ids redirect to the new ones ({renamed.aliases_written} alias(es)); "
+            f"prefix '{old_prefix}' is reserved"
+        )
+    elif prefix_changed and task_count > 0:
+        console.print(
+            f"[dim]Prefix '{old_prefix}' is free and old ids no longer resolve. "
+            f"To keep them after all: bloon project reserve-alias {new_name}[/dim]"
+        )
+    if rewrite_text:
+        console.print(
+            f"Rewrote {renamed.text_rewrites} old id(s) in "
+            f"{renamed.text_fields} description(s), done_when(s) and comment(s)"
+        )
+
+
+@project.command("reserve-alias")
+@click.argument("name")
+@click.option("--json", "json_output", is_flag=True, help="Output results as JSON")
+def project_reserve_alias(name, json_output):
+    """Keep old ids working after a rename done with --no-reserve-alias.
+
+    Writes a redirect from each old id (old prefix, same number) to the task
+    that now holds that number, for the tasks that existed before the rename,
+    and reserves the old prefix so no other project can take it. Refused,
+    with nothing changed, if another project has taken the old prefix since.
+    """
+    conn = get_db()
+    try:
+        outcome = reserve_project_aliases(conn, name)
+    except ValueError as e:
+        fail(str(e), json_output=json_output)
+
+    if json_output:
+        click.echo(json.dumps({"project": name, **outcome}, indent=2))
+        return
+    if not outcome["prefixes"]:
+        reserved = ", ".join(f"'{p}'" for p in outcome["already_reserved"]) or "none"
+        console.print(f"Nothing to do: old prefixes already reserved ({reserved})")
+        return
+    prefixes = ", ".join(f"'{p}'" for p in outcome["prefixes"])
+    console.print(
+        f"Reserved prefix {prefixes} for [green]{name}[/green]; "
+        f"wrote {outcome['aliases_written']} old-id redirect(s)"
+    )

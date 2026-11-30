@@ -7,6 +7,7 @@ import sqlite3
 import uuid as uuid_module
 import warnings
 from contextlib import nullcontext
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -15,7 +16,7 @@ from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
 from bloon.ids import normalize_prefix, parse_friendly_id
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 logger = logging.getLogger(__name__)
 
@@ -300,6 +301,28 @@ AFTER DELETE ON task_aliases
 FOR EACH ROW WHEN {_SYNC_GUARD}
 BEGIN
     {_outbox_stmt("alias", "OLD.old_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_project_rename_insert
+AFTER INSERT ON project_renames
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("project_rename", "NEW.sync_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_project_rename_update
+AFTER UPDATE ON project_renames
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("project_rename", "OLD.sync_id")}
+    {_outbox_stmt("project_rename", "NEW.sync_id")}
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_project_rename_delete
+AFTER DELETE ON project_renames
+FOR EACH ROW WHEN {_SYNC_GUARD}
+BEGIN
+    {_outbox_stmt("project_rename", "OLD.sync_id")}
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_sync_attachment_insert
@@ -607,6 +630,26 @@ CREATE TABLE IF NOT EXISTS task_aliases (
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id);
+
+-- One row per project rename (bl-663). It records the old and new prefix and
+-- the highest task number renamed, so `bloon project reserve-alias` can add
+-- old-id redirects after the fact. reserved = 1 keeps old_prefix from going to
+-- another project; `project` is the renamed project's current name.
+CREATE TABLE IF NOT EXISTS project_renames (
+    sync_id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    old_name TEXT NOT NULL,
+    new_name TEXT NOT NULL,
+    old_prefix TEXT NOT NULL,
+    new_prefix TEXT NOT NULL,
+    max_seq INTEGER NOT NULL DEFAULT 0,
+    reserved INTEGER NOT NULL DEFAULT 0,
+    renamed_at TEXT NOT NULL,
+    reserved_at TEXT,
+    session_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_renames_old_prefix ON project_renames(old_prefix);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_sync_id ON task_comments(sync_id);
 
@@ -1234,6 +1277,12 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE IF NOT EXISTS sync_apply_guard (active INTEGER PRIMARY KEY)")
         conn.execute("UPDATE schema_version SET version = 23")
 
+    # Migration to v24: project rename records and reserved prefixes (bl-663).
+    # SCHEMA creates the table itself; this only advances the version, after
+    # which ensure_sync_tracking adds its sync triggers.
+    if current_version < 24:
+        conn.execute("UPDATE schema_version SET version = 24")
+
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
     # it would be silently invisible to push. Three rows on this machine reached
@@ -1765,6 +1814,36 @@ def resolve_task_alias(conn: sqlite3.Connection, task_id: str, max_hops: int = 1
         seen.add(current)
         current = row["new_id"]
     return current if current != task_id else None
+
+
+def _record_task_alias(conn: sqlite3.Connection, old_id: str, new_id: str) -> None:
+    """Redirect ``old_id`` to ``new_id`` and flatten any chain through it. No commit.
+
+    Shared by ``move_task`` and ``rename_project``. Aliases that pointed at
+    ``old_id`` are repointed at ``new_id``, so every lookup resolves in one hop.
+    """
+    conn.execute(
+        "INSERT OR REPLACE INTO task_aliases (old_id, new_id, session_id) VALUES (?, ?, ?)",
+        (old_id, new_id, os.environ.get("CLAUDE_SESSION_ID")),
+    )
+    conn.execute("UPDATE task_aliases SET new_id = ? WHERE new_id = ?", (new_id, old_id))
+
+
+def alias_reason(conn: sqlite3.Connection, old_id: str, new_id: str) -> str:
+    """Why ``old_id`` redirects to ``new_id``: "renamed" or "moved".
+
+    A rename keeps the task number and swaps a prefix that a recorded project
+    rename gave up; anything else came from ``bloon move``.
+    """
+    old, new = parse_friendly_id(old_id), parse_friendly_id(new_id)
+    if old and new and old[1] == new[1] and old[0] != new[0]:
+        row = conn.execute(
+            "SELECT 1 FROM project_renames WHERE old_prefix = ? AND max_seq >= ? LIMIT 1",
+            (old[0], old[1]),
+        ).fetchone()
+        if row:
+            return "renamed"
+    return "moved"
 
 
 def get_task_aliases(conn: sqlite3.Connection, task_id: str) -> list[dict]:
@@ -2513,8 +2592,15 @@ def create_project(
     name: str,
     prefix: str,
 ) -> dict:
-    """Register a local project, continuing past any imported numeric IDs."""
+    """Register a local project, continuing past any imported numeric IDs.
+
+    Raises ValueError for a prefix an earlier rename reserved for another
+    project: its old ids redirect there, and new tasks would shadow them.
+    """
     prefix = normalize_prefix(prefix)
+    reservation = get_prefix_reservation(conn, prefix)
+    if reservation and reservation["project"] != name:
+        raise ValueError(prefix_unavailable_reason(conn, prefix, for_project=name))
     now = datetime.now().isoformat()
     conn.execute(
         "INSERT INTO projects (name, prefix, next_seq, created_at) VALUES (?, ?, ?, ?)",
@@ -2729,10 +2815,50 @@ def create_task_with_next_id(
         raise
 
 
+def get_prefix_reservation(conn: sqlite3.Connection, prefix: str) -> dict | None:
+    """The rename record that reserves ``prefix``, or None when it is free.
+
+    A prefix is reserved by ``bloon project rename --reserve-alias`` (or a later
+    ``bloon project reserve-alias``): its old ids redirect to the renamed tasks,
+    so a new task under that prefix would shadow them.
+    """
+    row = conn.execute(
+        "SELECT * FROM project_renames WHERE old_prefix = ? AND reserved = 1 "
+        "ORDER BY renamed_at DESC LIMIT 1",
+        (prefix,),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
-    """Check if a prefix is already in use."""
+    """Check if a prefix is in use by a project or reserved by a past rename."""
     cursor = conn.execute("SELECT 1 FROM projects WHERE prefix = ?", (prefix,))
-    return cursor.fetchone() is not None
+    if cursor.fetchone() is not None:
+        return True
+    return get_prefix_reservation(conn, prefix) is not None
+
+
+def prefix_unavailable_reason(
+    conn: sqlite3.Connection, prefix: str, *, for_project: str | None = None
+) -> str | None:
+    """Why ``prefix`` cannot be given to a project, naming who holds it.
+
+    Returns None when it is free. ``for_project`` is the project asking: its
+    own reservation (a rename back to a prefix it gave up) does not block it.
+    """
+    holder = get_project_by_prefix(conn, prefix)
+    if holder and holder["name"] != for_project:
+        return f"Prefix '{prefix}' already used by project '{holder['name']}'"
+    reservation = get_prefix_reservation(conn, prefix)
+    if reservation and reservation["project"] != for_project:
+        held = reservation["old_name"]
+        now = reservation["project"]
+        where = f"project '{held}'" if held == now else f"project '{held}' (now '{now}')"
+        return (
+            f"Prefix '{prefix}' is reserved: {where} used it before changing to "
+            f"'{reservation['new_prefix']}', and its old ids ({prefix}-N) still redirect there"
+        )
+    return None
 
 
 def count_tasks_for_project(conn: sqlite3.Connection, project: str) -> int:
@@ -2748,26 +2874,54 @@ def delete_project(conn: sqlite3.Connection, name: str) -> bool:
     return cursor.rowcount > 0
 
 
+@dataclass
+class ProjectRename:
+    """What ``rename_project`` did."""
+
+    old_name: str
+    new_name: str
+    old_prefix: str
+    new_prefix: str
+    id_mapping: list[tuple[str, str]] = field(default_factory=list)
+    max_seq: int = 0
+    reserved: bool = False
+    aliases_written: int = 0
+    text_rewrites: int = 0
+    text_fields: int = 0
+
+    @property
+    def prefix_changed(self) -> bool:
+        return self.old_prefix != self.new_prefix
+
+
 def rename_project(
     conn: sqlite3.Connection,
     old_name: str,
     new_name: str,
     new_prefix: str,
-) -> list[tuple[str, str]]:
-    """Rename a project and update all task IDs.
+    *,
+    reserve_alias: bool = False,
+    rewrite_text: bool = False,
+) -> ProjectRename:
+    """Rename a project and/or change its prefix, keeping every task number.
 
-    Args:
-        conn: Database connection
-        old_name: Current project name
-        new_name: New project name
-        new_prefix: New prefix for task IDs
+    Every task id moves from ``old_prefix-N`` to ``new_prefix-N`` with all its
+    references. ``new_name`` may equal ``old_name`` for a prefix-only change.
+    Every call records the rename in ``project_renames`` (old and new prefix,
+    highest task number).
 
-    Returns:
-        List of (old_task_id, new_task_id) tuples for all migrated tasks
+    ``reserve_alias`` writes a ``task_aliases`` redirect for every renamed id
+    and reserves the old prefix so no other project can take it. Without it the
+    old prefix is free and old ids stop resolving. ``rewrite_text`` also
+    rewrites old ids written in descriptions, done_when and comment bodies
+    (never attachment contents).
+
+    The CLI decides whether a choice is required; this function takes it as
+    given.
 
     Raises:
-        ValueError: If old project not found, new name/prefix already exists,
-                   or there would be ID collisions
+        ValueError: If old project not found, new name/prefix is taken or
+                   reserved, or there would be ID collisions
     """
     new_prefix = normalize_prefix(new_prefix)
 
@@ -2777,6 +2931,7 @@ def rename_project(
         raise ValueError(f"Project '{old_name}' not found")
 
     old_prefix = old_project["prefix"]
+    prefix_changed = new_prefix != old_prefix
 
     # Check if new name already exists (and is different from old)
     if new_name != old_name:
@@ -2784,13 +2939,12 @@ def rename_project(
         if existing:
             raise ValueError(f"Project '{new_name}' already exists")
 
-    # Check if new prefix already exists (and is different from old)
-    if new_prefix != old_prefix:
-        if prefix_exists(conn, new_prefix):
-            existing_proj = get_project_by_prefix(conn, new_prefix)
-            raise ValueError(
-                f"Prefix '{new_prefix}' already used by project '{existing_proj['name']}'"
-            )
+    # Check if the new prefix is taken or reserved. A project may return to a
+    # prefix it reserved itself.
+    if prefix_changed:
+        reason = prefix_unavailable_reason(conn, new_prefix, for_project=old_name)
+        if reason:
+            raise ValueError(reason)
 
     # Get all tasks for this project
     cursor = conn.execute(
@@ -2805,6 +2959,7 @@ def rename_project(
     # Build ID mapping: old_id -> new_id
     # Fail-fast if any task doesn't match expected format
     id_mapping = []
+    seqs: list[int] = []
     invalid_tasks = []
     for old_id in tasks:
         # Parse the sequence number from the old ID
@@ -2813,6 +2968,7 @@ def rename_project(
                 seq = int(old_id[len(old_prefix) + 1 :])
                 new_id = f"{new_prefix}-{seq}"
                 id_mapping.append((old_id, new_id))
+                seqs.append(seq)
             except ValueError:
                 # Non-numeric suffix
                 invalid_tasks.append((old_id, "non-numeric sequence"))
@@ -2831,13 +2987,31 @@ def rename_project(
             f"that don't match prefix '{old_prefix}-': {example_str}"
         )
 
-    # Check for collisions with existing tasks in other projects
-    for old_id, new_id in id_mapping:
-        cursor = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,))
-        if cursor.fetchone():
-            raise ValueError(f"Cannot rename: new ID '{new_id}' would collide with existing task")
+    if prefix_changed:
+        # Check for collisions with existing tasks in other projects
+        for old_id, new_id in id_mapping:
+            cursor = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (new_id,))
+            if cursor.fetchone():
+                raise ValueError(
+                    f"Cannot rename: new ID '{new_id}' would collide with existing task"
+                )
+    else:
+        id_mapping = []  # a name-only rename changes no task ids
 
-    # Store prior FK state and disable for migration
+    result = ProjectRename(
+        old_name=old_name,
+        new_name=new_name,
+        old_prefix=old_prefix,
+        new_prefix=new_prefix,
+        id_mapping=id_mapping,
+        max_seq=max(seqs, default=0),
+        reserved=reserve_alias and prefix_changed,
+    )
+
+    # Store prior FK state and disable for migration. SQLite ignores the
+    # PRAGMA inside a transaction, so settle any pending write first.
+    if conn.in_transaction:
+        conn.commit()
     fk_state = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     conn.execute("PRAGMA foreign_keys = OFF")
 
@@ -2858,6 +3032,25 @@ def rename_project(
         for old_id, temp_id, new_id in temp_mapping:
             _update_task_id_refs(conn, temp_id, new_id)
 
+        if id_mapping:
+            # A redirect whose old id is a real task again (a project returning
+            # to a prefix it gave up) would only loop; the task itself wins.
+            placeholders = ",".join("?" for _ in id_mapping)
+            conn.execute(
+                f"DELETE FROM task_aliases WHERE old_id IN ({placeholders})",
+                [new_id for _, new_id in id_mapping],
+            )
+
+        if result.reserved:
+            for old_id, new_id in id_mapping:
+                _record_task_alias(conn, old_id, new_id)
+            result.aliases_written = len(id_mapping)
+
+        if rewrite_text and prefix_changed and seqs:
+            result.text_rewrites, result.text_fields = _rewrite_prefix_in_text(
+                conn, old_prefix, new_prefix, set(seqs)
+            )
+
         # Update the project name and prefix
         conn.execute(
             "UPDATE projects SET name = ?, prefix = ? WHERE name = ?",
@@ -2868,6 +3061,37 @@ def rename_project(
         conn.execute(
             "UPDATE tasks SET project = ? WHERE project = ?",
             (new_name, old_name),
+        )
+
+        # Earlier rename records follow the project to its new name, and a
+        # prefix the project takes back is no longer reserved.
+        conn.execute(
+            "UPDATE project_renames SET project = ? WHERE project = ?", (new_name, old_name)
+        )
+        if prefix_changed:
+            conn.execute(
+                "UPDATE project_renames SET reserved = 0 WHERE old_prefix = ? AND reserved = 1",
+                (new_prefix,),
+            )
+        now = datetime.now().isoformat()
+        conn.execute(
+            """INSERT INTO project_renames
+               (sync_id, project, old_name, new_name, old_prefix, new_prefix, max_seq,
+                reserved, renamed_at, reserved_at, session_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(uuid_module.uuid4()),
+                new_name,
+                old_name,
+                new_name,
+                old_prefix,
+                new_prefix,
+                result.max_seq,
+                int(result.reserved),
+                now,
+                now if result.reserved else None,
+                os.environ.get("CLAUDE_SESSION_ID"),
+            ),
         )
 
         # Re-enable foreign keys before check
@@ -2881,12 +3105,13 @@ def rename_project(
             )
 
         # Mapping-driven audit: scan _TASK_ID_COLUMNS for remaining old-prefix IDs
-        leftovers = _audit_old_prefix_refs(conn, old_prefix)
-        if leftovers:
-            detail = "; ".join(f"{table}.{col}: {count}" for table, col, count in leftovers)
-            raise ValueError(
-                f"Rename incomplete: old prefix '{old_prefix}-' still found in: {detail}"
-            )
+        if prefix_changed:
+            leftovers = _audit_old_prefix_refs(conn, old_prefix)
+            if leftovers:
+                detail = "; ".join(f"{table}.{col}: {count}" for table, col, count in leftovers)
+                raise ValueError(
+                    f"Rename incomplete: old prefix '{old_prefix}-' still found in: {detail}"
+                )
 
         conn.execute("COMMIT")
         _refresh_focus_roots(conn, affected_roots)
@@ -2903,7 +3128,152 @@ def rename_project(
         # Restore FK state
         conn.execute(f"PRAGMA foreign_keys = {fk_state}")
 
-    return id_mapping
+    return result
+
+
+def get_project_renames(conn: sqlite3.Connection, project: str | None = None) -> list[dict]:
+    """Recorded renames, oldest first, optionally for one project (current name)."""
+    if project is None:
+        rows = conn.execute("SELECT * FROM project_renames ORDER BY renamed_at").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM project_renames WHERE project = ? ORDER BY renamed_at", (project,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reserve_project_aliases(conn: sqlite3.Connection, project: str) -> dict:
+    """Apply recorded ``--no-reserve-alias`` renames of ``project`` after the fact.
+
+    For each recorded prefix change that did not reserve, write a redirect from
+    ``old_prefix-N`` to the task now holding number N (for every N up to the
+    highest number at that rename) and reserve ``old_prefix``. Refuses, with
+    nothing changed, if another project has taken one of those prefixes since.
+
+    Returns ``{"prefixes": [...], "aliases_written": n, "already_reserved": [...]}``.
+    """
+    proj = get_project(conn, project)
+    if not proj:
+        raise ValueError(f"Project '{project}' not found")
+    current = proj["prefix"]
+    records = [r for r in get_project_renames(conn, project) if r["old_prefix"] != r["new_prefix"]]
+    if not records:
+        raise ValueError(f"Project '{project}' has no recorded prefix change to reserve")
+
+    pending = [r for r in records if not r["reserved"] and r["old_prefix"] != current]
+    already = sorted({r["old_prefix"] for r in records if r["reserved"]})
+    if not pending:
+        return {"prefixes": [], "aliases_written": 0, "already_reserved": already}
+
+    for record in pending:
+        prefix = record["old_prefix"]
+        reason = prefix_unavailable_reason(conn, prefix, for_project=project)
+        if reason:
+            raise ValueError(f"Cannot reserve '{prefix}': {reason}")
+        taken = conn.execute(
+            "SELECT DISTINCT project FROM tasks WHERE id LIKE ? ESCAPE '\\' AND project != ?",
+            (f"{_escape_like(prefix)}-%", project),
+        ).fetchall()
+        if taken:
+            names = ", ".join(f"'{r[0]}'" for r in taken)
+            raise ValueError(
+                f"Cannot reserve '{prefix}': project {names} has tasks with ids {prefix}-N"
+            )
+
+    written = 0
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        now = datetime.now().isoformat()
+        for record in pending:
+            prefix = record["old_prefix"]
+            for seq in range(1, record["max_seq"] + 1):
+                old_id = f"{prefix}-{seq}"
+                if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (old_id,)).fetchone():
+                    continue
+                if conn.execute(
+                    "SELECT 1 FROM task_aliases WHERE old_id = ?", (old_id,)
+                ).fetchone():
+                    continue  # an existing redirect (a move) already answers it
+                target = f"{current}-{seq}"
+                row = conn.execute("SELECT project FROM tasks WHERE id = ?", (target,)).fetchone()
+                if row is None:
+                    # Moved out of the project since: follow its move redirect.
+                    target = resolve_task_alias(conn, target) or ""
+                    if (
+                        not target
+                        or not conn.execute(
+                            "SELECT 1 FROM tasks WHERE id = ?", (target,)
+                        ).fetchone()
+                    ):
+                        continue
+                elif row["project"] != project:
+                    continue
+                _record_task_alias(conn, old_id, target)
+                written += 1
+            conn.execute(
+                "UPDATE project_renames SET reserved = 1, reserved_at = ? WHERE sync_id = ?",
+                (now, record["sync_id"]),
+            )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {
+        "prefixes": [r["old_prefix"] for r in pending],
+        "aliases_written": written,
+        "already_reserved": already,
+    }
+
+
+def _rewrite_prefix_in_text(
+    conn: sqlite3.Connection, old_prefix: str, new_prefix: str, seqs: set[int]
+) -> tuple[int, int]:
+    """Rewrite ``old_prefix-N`` tokens in free text for renamed numbers. No commit.
+
+    Covers every task's description and done_when and every comment body, in
+    any project, since references cross projects. Attachments are never
+    touched. Matching is exact-token (``al-1`` does not match inside ``al-10``)
+    and case-insensitive; an upper-case ``AL-1`` becomes ``BE-1``. Returns
+    (ids rewritten, fields changed).
+    """
+    token = re.compile(
+        r"(?<![0-9A-Za-z])(" + re.escape(old_prefix) + r")-([0-9]+)(?![0-9A-Za-z])",
+        re.IGNORECASE,
+    )
+    count = 0
+
+    def sub(match: re.Match[str]) -> str:
+        nonlocal count
+        digits = match.group(2)
+        if digits != str(int(digits)) or int(digits) not in seqs:
+            return match.group(0)
+        count += 1
+        prefix = new_prefix.upper() if match.group(1).isupper() else new_prefix
+        return f"{prefix}-{digits}"
+
+    like = f"%{_escape_like(old_prefix)}-%"
+    fields = 0
+    for col in ("description", "done_when"):
+        q_col = _quote_ident(col)
+        rows = conn.execute(
+            f"SELECT id, {q_col} AS val FROM tasks WHERE {q_col} LIKE ? ESCAPE '\\'", (like,)
+        ).fetchall()
+        for row in rows:
+            new_val = token.sub(sub, row["val"])
+            if new_val != row["val"]:
+                conn.execute(f"UPDATE tasks SET {q_col} = ? WHERE id = ?", (new_val, row["id"]))
+                fields += 1
+    rows = conn.execute(
+        "SELECT id, body FROM task_comments WHERE body LIKE ? ESCAPE '\\'", (like,)
+    ).fetchall()
+    for row in rows:
+        new_val = token.sub(sub, row["body"])
+        if new_val != row["body"]:
+            conn.execute("UPDATE task_comments SET body = ? WHERE id = ?", (new_val, row["id"]))
+            fields += 1
+    return count, fields
 
 
 _TASK_ID_COLUMNS: dict[str, list[str]] = {
@@ -3267,16 +3637,7 @@ def move_task(
         update_task_id(conn, old_id, new_id)
         conn.execute("UPDATE tasks SET project = ? WHERE id = ?", (new_project, new_id))
 
-        # Record alias for redirect
-        conn.execute(
-            "INSERT OR REPLACE INTO task_aliases (old_id, new_id, session_id) VALUES (?, ?, ?)",
-            (old_id, new_id, os.environ.get("CLAUDE_SESSION_ID")),
-        )
-        # Flatten chains: update any existing aliases pointing to old_id
-        conn.execute(
-            "UPDATE task_aliases SET new_id = ? WHERE new_id = ?",
-            (new_id, old_id),
-        )
+        _record_task_alias(conn, old_id, new_id)
 
     # 4. Update parent_id references to use new IDs
     # (update_task_id handles external parent_id refs, but not moved tasks' own parent_ids)

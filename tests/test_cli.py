@@ -4477,7 +4477,16 @@ def test_project_rename_basic():
         # Rename the project
         result = runner.invoke(
             main,
-            ["project", "rename", "oldname", "newname", "--prefix", "pd", "--force"],
+            [
+                "project",
+                "rename",
+                "oldname",
+                "newname",
+                "--prefix",
+                "pd",
+                "--no-reserve-alias",
+                "--force",
+            ],
         )
         assert result.exit_code == 0
         assert "Renamed project" in result.output
@@ -4534,7 +4543,16 @@ def test_project_rename_with_subtasks():
         # Rename
         result = runner.invoke(
             main,
-            ["project", "rename", "proj", "renamed", "--prefix", "rn", "--force"],
+            [
+                "project",
+                "rename",
+                "proj",
+                "renamed",
+                "--prefix",
+                "rn",
+                "--no-reserve-alias",
+                "--force",
+            ],
         )
         assert result.exit_code == 0
 
@@ -4679,7 +4697,17 @@ def test_project_rename_json_output():
         # Rename with JSON output
         result = runner.invoke(
             main,
-            ["project", "rename", "proj", "newproj", "--prefix", "np", "--force", "--json"],
+            [
+                "project",
+                "rename",
+                "proj",
+                "newproj",
+                "--prefix",
+                "np",
+                "--no-reserve-alias",
+                "--force",
+                "--json",
+            ],
         )
         assert result.exit_code == 0
 
@@ -4710,7 +4738,16 @@ def test_project_rename_same_name_different_prefix():
         # Rename with same name but different prefix
         result = runner.invoke(
             main,
-            ["project", "rename", "proj", "proj", "--prefix", "xx", "--force"],
+            [
+                "project",
+                "rename",
+                "proj",
+                "proj",
+                "--prefix",
+                "xx",
+                "--no-reserve-alias",
+                "--force",
+            ],
         )
         assert result.exit_code == 0
 

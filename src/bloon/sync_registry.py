@@ -58,6 +58,13 @@ SYNCED_TABLES: dict[str, SyncedTable] = {
             "SELECT old_id, new_id, moved_at, session_id FROM task_aliases ORDER BY old_id"
         ),
     ),
+    "project_renames": SyncedTable(
+        kind="project_rename",
+        fingerprint_sql=(
+            "SELECT sync_id, project, old_name, new_name, old_prefix, new_prefix, max_seq, "
+            "reserved, renamed_at, reserved_at, session_id FROM project_renames ORDER BY sync_id"
+        ),
+    ),
     "task_attachments": SyncedTable(
         kind="task_attachment",
         fingerprint_sql=(

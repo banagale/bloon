@@ -19,7 +19,8 @@ def test_label_batch_alias_and_missing_task(tmp_path):
 
     result = runner.invoke(main, ["label", "SR-1", "sr-2"])
     assert result.exit_code == 0
-    assert result.output.splitlines() == ["tg-1 (First topic)", f"sr-2 ({title})"]
+    assert result.stdout.splitlines() == ["tg-1 (First topic)", f"sr-2 ({title})"]
+    assert "sr-1 redirected to tg-1 (moved)" in result.stderr
     result = runner.invoke(main, ["label", "sr-1", "sr-2", "--json"])
     assert json.loads(result.stdout) == [
         {"id": "tg-1", "title": "First topic"},
