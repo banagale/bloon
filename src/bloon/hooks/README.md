@@ -121,7 +121,6 @@ bloon unfocus           # Clear focus
 View session data:
 ```bash
 bloon session list bl-123   # Sessions for a task
-bloon time bl-123           # Total time on task
 ```
 
 ## Customization

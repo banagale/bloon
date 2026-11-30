@@ -100,7 +100,6 @@ bloon session start [task] --session-id <id>  # Start tracking a session
 bloon session end <session-id>                # End a session
 bloon session update <session-id> --task <id> # Link session to task
 bloon session list [task]                     # List sessions
-bloon time <task>                             # Show total time on task
 bloon focus <task>                            # Set current task focus
 bloon unfocus                                 # Clear task focus
 

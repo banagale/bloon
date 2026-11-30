@@ -344,7 +344,6 @@ bloon unfocus
 ```bash
 bloon session list           # List recent sessions
 bloon session list bl-75     # Sessions for a specific task
-bloon time bl-75             # Total time spent on task
 ```
 
 **Interrupted session recovery:**

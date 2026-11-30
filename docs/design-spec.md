@@ -1766,7 +1766,6 @@ bloon session check                           # Check for interrupted sessions
 bloon session list [task]                     # List sessions, optionally for a task
 
 # Time tracking
-bloon time <task>               # Show total time spent across all sessions
 ```
 
 ### Claude Code Hooks

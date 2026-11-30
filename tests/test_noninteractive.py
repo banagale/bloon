@@ -196,23 +196,6 @@ def test_summary_output_option_chooses_path(env) -> None:
     assert list(folder.glob("session-summary-*.md"))
 
 
-def test_time_reports_elapsed_session_time(env) -> None:
-    runner, conn, _ = env
-    create_project(conn, "example", "ex")
-    task_id = _task(conn, "example", "Item")
-    assert runner.invoke(main, ["session", "start", task_id, "--session-id", "s1"]).exit_code == 0
-    conn.execute("UPDATE sessions SET started_at = ? WHERE id = 's1'", ("2026-01-01T10:00:00",))
-    conn.commit()
-    active = json.loads(runner.invoke(main, ["time", task_id, "--json"]).output)
-    assert active["total_seconds"] == 0
-    assert active["active_seconds"] > 3600
-    conn.execute("UPDATE sessions SET ended_at = ? WHERE id = 's1'", ("2026-01-01T10:02:05",))
-    conn.commit()
-    done = json.loads(runner.invoke(main, ["time", task_id, "--json"]).output)
-    assert done["total_seconds"] == 125
-    assert done["total_formatted"] == "2m"
-
-
 def test_status_explains_claims_remaining_after_unfocus(env) -> None:
     runner, conn, root = env
     create_project(conn, "example", "ex")

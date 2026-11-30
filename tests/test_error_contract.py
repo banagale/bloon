@@ -97,7 +97,6 @@ ERROR_CASES = [
     ["comment", "zz-9", "hi"],
     ["ref", "zz-9"],
     ["focus", "zz-9"],
-    ["time", "zz-9"],
     ["history", "zz-9"],
     ["tree", "-p", "example", "--from", "zz-9"],
     ["subtasks", "zz-9"],
