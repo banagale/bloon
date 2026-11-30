@@ -654,29 +654,39 @@ bloon unblock bl-a1b2 --from "doctor-response"
 ### Task Decomposition
 
 ```bash
-# Preview what subtasks would be created from done_when
-bloon decompose bl-a1b2
+# Coaching packet: items with stable IDs, the brief, subtasks, rules, schema
+bloon decompose bl-a1b2 --json
 
-# Create subtasks (each becomes a child with parent_id set)
-bloon decompose bl-a1b2 --execute
+# Validate an agent-written work-unit plan and preview it
+bloon decompose bl-a1b2 --units @/tmp/bl-a1b2-plan.json
 
-# Regenerate: delete pending subtasks, preserve completed, create fresh
-bloon decompose bl-a1b2 --refresh --execute
+# Create the units, blocks links and closing subtasks; attach the plan
+bloon decompose bl-a1b2 --units @/tmp/bl-a1b2-plan.json --execute
+
+# Re-plan onto existing subtasks after the definition changes
+bloon decompose bl-a1b2 --units @/tmp/bl-a1b2-plan.json --refresh --execute
+
+# One subtask per done_when item (small, step-shaped tasks)
+bloon decompose bl-a1b2 --per-item --execute
 
 # Define done_when criteria and decompose in one step
 bloon decompose bl-a1b2 --define '- Step A\n- Step B'
-
-# JSON output for AI consumption
-bloon decompose bl-a1b2 --json
 ```
 
-Decompose parses a task's `done_when` field into individual items, assesses clarity (clear vs vague), and optionally creates subtasks. Default mode is preview. Items flagged as "vague" (generic verbs without specifics) are still created but marked for refinement.
-
-The `--refresh` flag supports iterative refinement: it deletes pending subtasks while preserving completed ones, then regenerates from the current `done_when` text. Requires `--execute` to take effect.
+Decompose is coach-then-apply. Without a plan it prints a coaching packet for the calling agent
+and creates nothing. The agent groups the items into work units and submits a JSON plan; bloon
+refuses a plan with an uncovered item, an item covered twice, a dependency cycle or dangling
+link, a unit without done_when or a stale item set, warns on fragmented or oversized plans, and
+with `--execute` creates one subtask per unit with its items copied verbatim. Refresh matches by
+stable item ID and unit key, never deletes manually added subtasks, and never rewrites or
+deletes in-progress or done subtasks without `--confirm`. Gate units are closed only by the
+operator. Each applied plan is attached as a version. See [decompose.md](decompose.md).
 
 When called on a task without `done_when`, decompose outputs lifecycle-aware guidance instead of hard-stopping. It infers the task's phase (captured vs research) based on available context (description, comments) and suggests appropriate next steps. The `--define` flag lets AI agents set `done_when` and decompose in a single command, bridging the Research-to-Defined transition.
 
-Duplicate guard: `--execute` without `--refresh` fails if pending subtasks already exist, preventing accidental duplicates.
+Duplicate guard: `--execute` without `--refresh` fails if pending subtasks already exist, preventing accidental duplicates. A bare `--execute` with neither `--units` nor `--per-item` is refused.
+
+`add`, `edit` and `attachment add --primary` print a one-line decompose nudge when the definition changes materially (item hashes, the primary-attachment hash, a description diff over about 20% of lines), and stay quiet on typo, formatting and status-only edits.
 
 ### References
 

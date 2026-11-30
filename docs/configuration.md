@@ -25,8 +25,11 @@ description: My project description
 task:
   autofocus: true  # Auto-set focus during bloon init (default: true)
 
-  # Optional: closing subtasks that `bloon decompose --execute` appends after
-  # the subtasks from done_when (the preview lists them). If this key is
+  # Optional: closing subtasks that `bloon decompose --execute` adds once at the
+  # parent (the preview lists them). In `--units` mode every work unit blocks
+  # them, and a closer is skipped when a planned unit has the same `kind`
+  # (optional; otherwise inferred from the id or title prefix: review, docs).
+  # If this key is
   # omitted, the same key in your user config (~/.config/bloon/config.yaml)
   # applies to every such project; if that is unset too, two defaults are
   # added: "Review: code review with no remaining P0/P1 issues" and
@@ -39,6 +42,7 @@ task:
     closing_subtasks:
       - id: review
         title: "Review: code review with no remaining P0/P1 issues"
+        kind: review
         enabled: true
       - id: documentation
         title: "Documentation: check and update affected docs"

@@ -104,12 +104,17 @@ bloon time <task>                             # Show total time on task
 bloon focus <task>                            # Set current task focus
 bloon unfocus                                 # Clear task focus
 
-# Task decomposition
-bloon decompose <task>                        # Preview subtasks from done_when
-bloon decompose <task> --execute              # Create subtasks
-bloon decompose <task> --refresh --execute    # Regenerate pending, preserve completed
+# Task decomposition (coach-then-apply; docs/decompose.md)
+bloon decompose <task>                        # Coaching packet: item IDs, brief, rules, schema
+bloon decompose <task> --units @plan.json     # Validate an agent-written unit plan, preview
+bloon decompose <task> --units @plan.json --execute   # Create units, blocks links, closers
+bloon decompose <task> --refresh              # Packet with item ownership and changes
+bloon decompose <task> --units @plan.json --refresh --execute  # Re-plan; --confirm to touch
+                                              # in-progress or done subtasks
+bloon decompose <task> --per-item --execute   # One subtask per done_when item
 bloon decompose <task> --define '- A\n- B'    # Set done_when then decompose
 bloon decompose <task> --json                 # Machine-readable output
+bloon done <gate-unit> --operator             # Only the operator closes a gate unit
 
 # Work queue (persists across context loss)
 bloon queue add <task>               # Add task to end of queue
@@ -230,8 +235,8 @@ HTML and SVG attachments are always downloads and never render inline.
 
 For complex multi-phase work (3+ done_when items), use `/execute bl-XXX` to drive a task to completion through specialized agent delegation. The skill:
 
-1. Decomposes the task into subtasks (via `bloon decompose --execute`)
-2. Classifies each subtask and spawns the appropriate agent (research, design, impl, audit)
+1. Plans work units with coach-then-apply (`bloon decompose`, then `--units @plan.json --execute`)
+2. Routes each unit by its kind and spawns the appropriate agent (research, design, impl, audit); gate units wait for the operator
 3. Uses the bloon task tree as the sole state machine (no state.json)
 4. Recovers naturally from context exhaustion (task tree + artifacts in /tmp/ persist)
 

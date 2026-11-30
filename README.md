@@ -63,7 +63,8 @@ The core principle: bloon stores intent (`done_when`), AI generates execution (s
 bloon add "Implement search"                          # Captured
 bloon edit bl-1 --desc "FTS5 latency issues..."       # Research
 bloon edit bl-1 --done-when "- Index covers tags..."  # Defined
-bloon decompose bl-1 --execute                        # Decomposed
+bloon decompose bl-1                                  # Coaching packet for a unit plan
+bloon decompose bl-1 --units @plan.json --execute     # Decomposed
 bloon list --phase defined                            # Query by phase
 ```
 
@@ -142,6 +143,7 @@ Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree
 - [Workflows](docs/workflows.md) - how Bloon is used day to day, including `/execute` and `/shadow`
 - [Configuration](docs/configuration.md) - global and per-project config
 - [AI integration](docs/ai-integration.md) - sessions, Claude Code / Codex, external trackers, setup instructions for agents
+- [Decompose](docs/decompose.md) - coach-then-apply work-unit plans, refresh, gates and nudges
 - [Task lifecycle](docs/task-lifecycle.md), [Valt cloud sync](docs/cloud-sync.md), [External PM integration](docs/external-pm-integration.md)
 - [Development](docs/development.md) - running from source, tests, linting
 
