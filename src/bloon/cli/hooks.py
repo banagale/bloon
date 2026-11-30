@@ -1874,12 +1874,17 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
 
     Returns all data needed by the SessionStart hook in a single call:
     - P0 critical tasks
-    - Interrupted sessions
+    - Interrupted sessions from this worktree only
     - Queue state and next task
     - Current focus info
     - Parent task info
     - P1 suggestions for fresh start
     - Starts the session atomically
+
+    The new session is linked only to this worktree's stored focus. An
+    interrupted session is reported, never adopted: its task does not become
+    the focus, the new session is not linked to it, and nothing is logged on
+    it (bl-662).
 
     This replaces 6-8 separate bloon invocations with one, reducing
     hook latency significantly.
@@ -1989,8 +1994,10 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
             {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p0_tasks[:3]
         ]
 
-        # Check for interrupted sessions
-        interrupted = get_interrupted_sessions(conn)
+        # Check for interrupted sessions, from this worktree only. A global
+        # lookup surfaced other projects' sessions here, and adopting their
+        # task chained one task across hundreds of unrelated sessions (bl-662).
+        interrupted = get_interrupted_sessions(conn, worktree_root=str(root))
 
         # Filter out interrupted sessions whose tasks are already done.
         # These are stale -- the task was completed in another session,
@@ -2032,22 +2039,6 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                     ]
 
             result["interrupted_sessions"].append(session_info)
-
-            # If no current task and we have an interrupted session, suggest resuming
-            if not result["task_id"] and sess.get("task_id"):
-                result["task_id"] = sess["task_id"]
-                task = get_task(conn, sess["task_id"])
-                if task:
-                    result["focus"] = {
-                        **{key: task.get(key) for key in CLAIM_FIELDS},
-                        "id": task["id"],
-                        "title": task["title"],
-                        "status": task["status"],
-                        "project": task["project"],
-                        "parent_id": task.get("parent_id"),
-                        "description": task.get("description"),
-                        "done_when": task.get("done_when"),
-                    }
 
         # Get queue state
         queue_items = queue_list(conn)
@@ -2145,9 +2136,10 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                 task_id=result["task_id"],
                 transcript_path=transcript or None,  # Normalize "" to None
                 model=model or None,  # Normalize "" to None
+                worktree_root=str(root),
             )
 
-            # Log work event if task is linked
+            # Log work event if task is linked (stored focus only)
             if result["task_id"]:
                 add_activity(
                     conn,

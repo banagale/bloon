@@ -172,8 +172,14 @@ if [ "$HAS_INTERRUPTED" = "true" ]; then
 
     RECENT_CHECKPOINTS=$(echo "$HOOK_DATA" | jq -r '.interrupted_sessions[0].recent_comments | if . then (.[0:3] | .[].body | "  - " + .) else "" end' 2>/dev/null) || RECENT_CHECKPOINTS=""
 
-    CONTEXT="${CONTEXT}⚠️ INTERRUPTED SESSION DETECTED
-Previous: ${INT_SESSION_ID:0:8}... on $INT_TASK_ID - $INT_TASK_TITLE"
+    if [ -n "$INT_TASK_ID" ]; then
+        INT_ON="on $INT_TASK_ID - $INT_TASK_TITLE"
+    else
+        INT_ON="(no task linked)"
+    fi
+
+    CONTEXT="${CONTEXT}⚠️ INTERRUPTED SESSION DETECTED in this worktree
+Previous: ${INT_SESSION_ID:0:8}... $INT_ON"
 
     if [ -n "$INT_CONTEXT_PCT" ]; then
         CONTEXT="$CONTEXT (context: ${INT_CONTEXT_PCT}%)"
@@ -188,6 +194,11 @@ Done when: $INT_DONE_WHEN"
         CONTEXT="$CONTEXT
 Recent progress:
 $RECENT_CHECKPOINTS"
+    fi
+
+    if [ -n "$INT_TASK_ID" ] && [ "$INT_TASK_ID" != "$TASK_ID" ]; then
+        CONTEXT="$CONTEXT
+This session is not linked to $INT_TASK_ID."
     fi
 
     CONTEXT="$CONTEXT
@@ -285,13 +296,6 @@ What would you like to work on?"
         CONTEXT="${CONTEXT}No active work or high priority tasks.
 Run 'bloon list' to see all tasks or 'bloon add' to create a new task."
     fi
-fi
-
-# Add action hint if no focus
-if [ -z "$TASK_ID" ]; then
-    CONTEXT="${CONTEXT}
-
-When a task ID is mentioned (like 'bl-XX', 'ct-XX'), I will track work on that task."
 fi
 
 # ============================================================================

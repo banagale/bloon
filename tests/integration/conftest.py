@@ -85,6 +85,13 @@ class IntegrationEnv:
         create_task(self.conn, task_id, title, project)
         return task_id
 
+    @property
+    def worktree_root(self) -> str:
+        """The root session start records for sessions in this environment."""
+        from bloon.cli.common import focus_root
+
+        return str(focus_root(self.tmp_path))
+
     def create_session(self, session_id: str, task_id: str | None = None) -> dict:
         """Create a session in the database."""
         from bloon.db import create_session
