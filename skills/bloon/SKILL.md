@@ -75,7 +75,7 @@ The lifecycle has one required human decision: approving the success criteria (d
 
 ```
 INTERACTIVE                              AUTONOMOUS
-Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> AI: decompose, queue, execute, done
+Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> AI: plan units (decompose), queue, execute, done
 ```
 
 ### How to escort
@@ -91,19 +91,19 @@ Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> A
    > - Existing tests pass with new index
    >
    > Want me to adjust anything?"
-4. On approval (or after adjustments): set done_when, decompose, queue subtasks, focus on first one, begin executing. No further input needed.
+4. On approval (or after adjustments): set done_when, then decompose with coach-then-apply (`bloon decompose <id>`, write a unit plan, `--units @plan.json --execute`; see "Decomposing tasks"), queue subtasks, focus on the first ready one, begin executing. No further input needed.
 
 **When the user has a clear feature request** ("add --limit to list"):
 
 1. Create the task. This is clear enough to propose criteria immediately - skip research.
 2. Propose done_when: "Done when --limit N truncates output on list/ready/blocked, with tests. Sound right?"
-3. On approval: implement directly (may not even need decomposition for simple tasks).
+3. On approval: implement directly (simple tasks need no subtasks; `--per-item` suits a few step-shaped items).
 
 **When the user provides a plan document or spec:**
 
 1. Create parent task with done_when extracted directly from the document.
-2. Quick confirmation: "Extracted these criteria from your plan: [list]. Creating subtasks now."
-3. Decompose, queue, execute.
+2. Quick confirmation: "Extracted these criteria from your plan: [list]. Planning work units now."
+3. Attach the document `--primary`, decompose with coach-then-apply (slice from its Implementation Plan), queue, execute.
 
 **When /start surfaces a captured or research-phase task:**
 
@@ -122,7 +122,7 @@ Human: idea --> AI: research --> AI: propose criteria --> [Human approves] --> A
 
 ### Full execution: /execute skill
 
-For complex multi-phase work (3+ done_when items), use the `/execute` skill after the definition gate. It decomposes the task, classifies subtasks, and delegates each to a specialized agent (research, design, implementation, audit). The bloon task tree is the state machine - no separate state files.
+For complex multi-phase work (3+ done_when items), use the `/execute` skill after the definition gate. It plans work units with coach-then-apply, routes each by its kind, and delegates each to a specialized agent (research, design, implementation, audit). The bloon task tree is the state machine - no separate state files.
 
 Use `/execute` when the task benefits from the full agent pipeline. For simple tasks, just implement directly.
 
@@ -201,14 +201,15 @@ bloon edit bl-NNN --parent bl-NEW   # repeat for each child
 
 **Option B: Decompose a single large task into subtasks**
 
-> "bl-NNN sounds like an epic. I can break it into subtasks:
-> - <proposed subtask 1>
-> - <proposed subtask 2>
+> "bl-NNN sounds like an epic. I can break it into work units:
+> - <proposed unit 1> (items 1-4)
+> - <proposed unit 2> (items 5-7, after unit 1)
 >
 > Want me to create these under bl-NNN?"
 
 ```bash
-bloon decompose bl-NNN --execute
+bloon decompose bl-NNN --json                              # coaching packet
+bloon decompose bl-NNN --units @/tmp/bl-NNN-plan.json --execute
 bloon queue add --from-subtasks bl-NNN
 ```
 
@@ -237,7 +238,7 @@ This is the standard cycle for working with bloon. Follow this order:
 | **Orient** (start of session) | `/start` runs the decision tree automatically |
 | **Triage** (clean up backlog) | `bloon ready` to see what's actionable, `/triage` for bulk cleanup |
 | **Pick work** | `bloon suggest` ranks candidates; `bloon queue set` to lock in a sequence |
-| **Decompose** | `bloon decompose bl-XXX` (preview), `bloon decompose bl-XXX --execute` (create subtasks) |
+| **Decompose** | `bloon decompose bl-XXX` (coaching packet), `--units @plan.json` (validate), `--units @plan.json --execute` (create); `--refresh` after definition changes |
 | **Focus** | `bloon focus bl-XXX` (auto-set per Auto-Focus Rules in most cases) |
 | **Track progress** | `bloon checkpoint bl-XXX "status update"` during work |
 | **Complete** | `bloon done bl-XXX --note "what happened"` (auto-advances focus) |
@@ -967,29 +968,80 @@ bloon add "Follow-up: address edge case" --priority 2 --tags followup
 
 ### Decomposing tasks
 
-Break a task's `done_when` criteria into subtasks automatically:
+`bloon decompose` is coach-then-apply. bloon gives every `done_when` item a stable ID and
+validates your plan; you decide how the items group into work units.
 
 ```bash
-# Preview what subtasks would be created
-bloon decompose bl-xxxx
-
-# Actually create the subtasks
-bloon decompose bl-xxxx --execute
-
-# Regenerate: delete pending subtasks, preserve completed, recreate from done_when
-bloon decompose bl-xxxx --refresh --execute
-
-# JSON output for parsing
-bloon decompose bl-xxxx --json
+bloon decompose bl-xxxx --json                      # 1. coaching packet
+# 2. write the plan JSON to /tmp/bl-xxxx-plan.json (schema is in the packet)
+bloon decompose bl-xxxx --units @/tmp/bl-xxxx-plan.json            # 3. validate + preview
+bloon decompose bl-xxxx --units @/tmp/bl-xxxx-plan.json --execute  # 4. create
 ```
 
-Each `done_when` item becomes a subtask with `parent_id` set. Items are assessed for clarity (clear vs vague). The duplicate guard prevents `--execute` if pending subtasks already exist; use `--refresh --execute` to regenerate.
+The packet lists the items with their IDs and tags, the primary brief and its Implementation
+Plan heading, existing subtasks and which items each owns, the last applied plan, the unit
+rules, the kinds, the schema and the exact submit commands. Read the brief before planning.
 
-**Typical workflow:**
-1. Define criteria: `bloon edit bl-xxxx --done-when "- Feature works\n- Tests pass\n- Docs updated"`
-2. Preview: `bloon decompose bl-xxxx`
-3. Create: `bloon decompose bl-xxxx --execute`
-4. Queue subtasks: `bloon queue add --from-subtasks bl-xxxx`
+**Unit rules** (the packet repeats them; follow them):
+- **One concern per unit.** Items about the same problem belong together: its new behavior,
+  what must be preserved, its manual check, its recon. Two independently fixable problems never
+  share a unit, even on the same surface, so a hard or poorly defined one stays visible.
+- **Not finer than a deliverable.** A unit is one session's work that a fresh agent can land
+  and verify. No unit for a single check, a heading, a constraint or a non-goal.
+- **Cover every item exactly once**, copied verbatim: each item ID goes in one unit, or in
+  `parent_items` for integration and close-out criteria no unit can satisfy.
+- **Wire every real dependency** (`blocked_by`, including issues outside the tree) and order
+  units that touch the same files. Slice from the brief's Implementation Plan.
+- **Decisions the operator owns are gate units** (`kind: operator`); work waiting on an
+  unmade decision is `conditional`. Landed work starts `done` or `in_progress` with `evidence`.
+  A unit that needs its own brief is `needs_brief`.
+
+bloon refuses a plan with an uncovered item, an item covered twice, a dependency cycle or
+dangling link, a unit without done_when, or a stale item set (the `basis.items_hash` no
+longer matches). It warns on fragmented plans, units over 12 items, more than 12 units,
+unordered units sharing a file and untagged items. Fix refusals; treat warnings as review
+prompts. `--execute` creates the subtasks, wires `blocks` links, adds the closing subtasks once
+at the parent (blocked by every unit, skipped when a unit has the same kind) and attaches the
+plan as `decompose-plan-vN.json`.
+
+**Re-plan with refresh.** When subtasks exist, run `bloon decompose bl-xxxx --refresh --json`.
+Its packet shows each item's owner, new and removed items, and likely rewordings. Keep unit keys
+(or set `existing`) so landed work stays on its subtask, then submit with
+`--units @plan.json --refresh --execute`. Refresh never deletes manually added subtasks. It
+rewrites or deletes an in-progress or done subtask only with `--confirm`; get the operator's
+agreement before passing it.
+
+**Gate units** close only with `bloon done <id> --operator`, which only the operator runs.
+Prepare what the operator needs, then stop.
+
+**Small, step-shaped tasks** (a few items that are already steps): `bloon decompose bl-xxxx
+--per-item --execute` makes one subtask per item, or skip subtasks and implement directly.
+A bare `--execute` without `--units` or `--per-item` is refused.
+
+#### When to decompose (the trigger rule)
+
+Run coach-then-apply, or `--refresh` when subtasks exist, whenever:
+- a task is **substantively defined**: `done_when` is first set, or the description first
+  becomes a real definition;
+- a **definition brief is attached**: a primary attachment is added or replaced;
+- the **substance changes**: `done_when` items are added, removed or materially reworded, the
+  description is materially rewritten, or the primary brief is revised;
+- a **decision is recorded** (a gate unit closes): refresh the units it blocked, changing only
+  what the decision changes;
+- a **comment adds a new, different problem** to a defined task: propose a new unit or a
+  separate task, never fold it in silently;
+- a **review rewrites or enriches the tree**: re-run the coach so coverage and links are
+  re-validated.
+
+bloon prints a one-line nudge for the first three ("Definition changed (...): run `bloon
+decompose <id>` ..."), from item hashes, the primary-attachment hash and a description diff
+over about 20% of lines. It never decomposes by itself. Act on the nudge before moving on.
+
+**Materiality.** Typo fixes, formatting changes and status-only edits do not count, and bloon
+stays quiet on them. For a description edit under the threshold, judge it yourself: does it
+change what is built, what is preserved, or how it is proven? If yes, refresh. If a change only
+touches items owned by a done unit, the nudge names that unit; update it rather than re-planning
+everything.
 
 ### Briefing to Execution Pipeline
 
@@ -1022,14 +1074,15 @@ EOF
 bloon bootstrap --file /tmp/tasks.json --yes
 ```
 
-**Step 2: Preview and decompose**
+**Step 2: Plan work units and apply them**
 
 ```bash
-bloon decompose bl-100           # Preview subtasks with clarity assessment
-bloon decompose bl-100 --execute # Create the subtasks
+bloon decompose bl-100 --json                             # Coaching packet
+bloon decompose bl-100 --units @/tmp/bl-100-plan.json     # Validate + preview
+bloon decompose bl-100 --units @/tmp/bl-100-plan.json --execute
 ```
 
-If the task has no `done_when` yet (captured or research phase), decompose will tell you what phase it's in and what to do next instead of hard-stopping.
+See "Decomposing tasks" above for the unit rules. If the task has no `done_when` yet (captured or research phase), decompose will tell you what phase it's in and what to do next instead of hard-stopping.
 
 **Step 3: Queue and start**
 
@@ -1053,12 +1106,10 @@ The parent (bl-100) tracks progress automatically. `/bloon-resume` picks up wher
 **One-shot version** (AI does it all in sequence):
 1. AI reads the briefing document
 2. `bloon add` with done_when extracted from the doc
-3. `bloon decompose --execute` to create subtasks
+3. `bloon decompose <id> --json`, write the unit plan, `--units @plan.json --execute`
 4. `bloon queue add --from-subtasks` to queue them
 5. `bloon focus` on first subtask
 6. Begin implementation
-
-This is how pd-63 (13 subtasks) and pd-77 (10 subtasks) were executed successfully.
 
 ### Querying by lifecycle phase
 
