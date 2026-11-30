@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import click
+from rich.markup import escape
 
 from bloon import __version__ as BLOON_VERSION
 from bloon.cli.common import console, error_console, get_db
@@ -29,7 +30,6 @@ HOOK_FILES = [
     "bloon-session-end.sh",
     "bloon-checkpoint.sh",
     "bloon-statusline.sh",
-    "bloon-prompt-detect.sh",
     "bloon-artifact-watch.sh",
     "bloon-frontmatter-inject.sh",
     "bloon-subagent-start.sh",
@@ -37,6 +37,15 @@ HOOK_FILES = [
     "bloon-precompact.sh",
     "bloon-session-wrap.sh",
 ]
+
+# Hook scripts bloon used to ship. A handler that still names one is bloon's,
+# so `hooks install` removes it, and `hooks status`/`check` report it as
+# retired rather than counting it as part of the installed set.
+#
+# bloon-prompt-detect.sh (UserPromptSubmit) set focus whenever a task ID
+# appeared in a prompt, including machine-written ones such as background-agent
+# notifications, and misattributed work across sessions and projects (bl-662).
+RETIRED_HOOK_FILES = frozenset({"bloon-prompt-detect.sh"})
 
 LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
 
@@ -116,16 +125,6 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     ]
                 }
             ],
-            "UserPromptSubmit": [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-prompt-detect.sh",
-                        }
-                    ]
-                }
-            ],
             "PostToolUse": [
                 {
                     "matcher": "Bash",
@@ -198,11 +197,32 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
 HOOK_BASENAMES = frozenset(HOOK_FILES)
 
 
+def _command_basenames(command: str) -> set[str]:
+    """Basenames of the tokens in a hook command, skipping shell prefixes."""
+    if not command:
+        return set()
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        # If shlex fails (unbalanced quotes, etc.), fall back to simple check
+        tokens = command.split()
+    return {
+        Path(token).name for token in tokens if token not in ("bash", "/bin/bash", "sh", "/bin/sh")
+    }
+
+
+def is_retired_bloon_hook_command(command: str) -> bool:
+    """Check if a command runs a hook script bloon no longer ships."""
+    return bool(_command_basenames(command) & RETIRED_HOOK_FILES)
+
+
 def is_bloon_hook_command(command: str) -> bool:
     """Check if a command string references a bloon hook script.
 
     Uses shlex to parse the command and matches the script basename against
-    the known set of HOOK_FILES. This handles various command formats:
+    the known set of HOOK_FILES plus RETIRED_HOOK_FILES, so a handler for a
+    hook bloon has since retired is still recognised as bloon's own and can be
+    removed. This handles various command formats:
     - Direct execution: /path/to/bloon-session-start.sh
     - Bash wrapper: bash /path/to/bloon-session-start.sh
     - With arguments: bash /path/to/bloon-session-start.sh --json
@@ -211,25 +231,7 @@ def is_bloon_hook_command(command: str) -> bool:
 
     Returns True if any token's basename matches a known bloon hook filename.
     """
-    if not command:
-        return False
-
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        # If shlex fails (unbalanced quotes, etc.), fall back to simple check
-        tokens = command.split()
-
-    for token in tokens:
-        # Skip common shell prefixes
-        if token in ("bash", "/bin/bash", "sh", "/bin/sh"):
-            continue
-        # Extract basename and check against known hooks
-        basename = Path(token).name
-        if basename in HOOK_BASENAMES:
-            return True
-
-    return False
+    return bool(_command_basenames(command) & (HOOK_BASENAMES | RETIRED_HOOK_FILES))
 
 
 # Interpreters whose first non-option argument is the script they run, mapped
@@ -380,12 +382,36 @@ def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True)
         target: Existing settings dict
         source: New settings to merge in
         replace_bloon_hooks: If True, replace existing bloon hooks instead of
-            appending (BL-208 behavior for idempotent updates)
+            appending (BL-208 behavior for idempotent updates). Bloon handlers
+            under hook types the source no longer generates are removed too,
+            so dropping a hook from the generator also uninstalls it.
+            Handlers that are not bloon's are always kept.
 
     Returns:
         Merged settings dict (deep copy, does not mutate inputs)
     """
     result = copy.deepcopy(target)
+
+    if replace_bloon_hooks and "hooks" in source and isinstance(result.get("hooks"), dict):
+        for hook_type in list(result["hooks"]):
+            if hook_type in source["hooks"]:
+                continue  # Handled below: bloon handlers are replaced in place
+            entries = result["hooks"][hook_type]
+            if not isinstance(entries, list):
+                continue
+            kept_entries = []
+            for entry in entries:
+                hooks_list = entry.get("hooks", []) if isinstance(entry, dict) else []
+                if not hooks_list:
+                    kept_entries.append(entry)
+                    continue
+                kept = [h for h in hooks_list if not is_bloon_hook_command(h.get("command", ""))]
+                if kept:
+                    kept_entries.append({**entry, "hooks": kept})
+            if kept_entries:
+                result["hooks"][hook_type] = kept_entries
+            else:
+                del result["hooks"][hook_type]
 
     # Merge statusLine (source wins if present)
     if "statusLine" in source:
@@ -1096,6 +1122,15 @@ def hooks_version(bundled, json_output):
     console.print("[dim]BL-208: Hooks run directly from source, so they're always current.[/dim]")
 
 
+def _print_retired_hooks(retired: list[dict]) -> None:
+    """Name each installed handler for a hook bloon no longer ships."""
+    if not retired:
+        return
+    console.print("  [yellow]Retired bloon hook(s) still installed:[/yellow]")
+    for item in retired:
+        console.print(f"    [dim]{escape(item['type'])}: {escape(item['command'])}[/dim]")
+
+
 @hooks.command("check")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def hooks_check(json_output):
@@ -1128,6 +1163,7 @@ def hooks_check(json_output):
             "paths_valid": True,
             "invalid_paths": [],
             "has_statusline": False,
+            "retired_hooks": [],
         }
 
         if not settings_path.exists():
@@ -1157,7 +1193,9 @@ def hooks_check(json_output):
                 for entry in entries:
                     for hook in entry.get("hooks", []):
                         cmd = hook.get("command", "")
-                        if is_bloon_hook_command(cmd):
+                        if is_retired_bloon_hook_command(cmd):
+                            result["retired_hooks"].append({"type": hook_type, "command": cmd})
+                        elif is_bloon_hook_command(cmd):
                             result["hooks_count"] += 1
                             if not result["source_dir"]:
                                 result["source_dir"] = hook_source_dir(cmd, variables)
@@ -1187,6 +1225,14 @@ def hooks_check(json_output):
         issues.append("Global hook paths are invalid")
         recommendation = "bloon hooks install --force"
 
+    # A retired handler still runs until something removes it; reinstalling does.
+    if project_result["retired_hooks"]:
+        issues.append("Project settings still run a retired bloon hook")
+        recommendation = recommendation or "bloon hooks install --project"
+    if global_result["retired_hooks"]:
+        issues.append("Global settings still run a retired bloon hook")
+        recommendation = recommendation or "bloon hooks install"
+
     if json_output:
         result = {
             "version": BLOON_VERSION,
@@ -1211,6 +1257,8 @@ def hooks_check(json_output):
         if result.get("error"):
             console.print(f"  [red]Error: {result['error']}[/red]")
             return
+
+        _print_retired_hooks(result["retired_hooks"])
 
         if not result["configured"]:
             console.print("  [dim]No bloon hooks configured[/dim]")
@@ -1311,6 +1359,7 @@ def hooks_status(json_output):
             "hooks_count": 0,
             "source_dir": None,
             "has_statusline": False,
+            "retired_hooks": [],
             "version": BLOON_VERSION,  # Always current with source paths
         }
 
@@ -1336,7 +1385,9 @@ def hooks_status(json_output):
                 for entry in entries:
                     for hook in entry.get("hooks", []):
                         cmd = hook.get("command", "")
-                        if is_bloon_hook_command(cmd):
+                        if is_retired_bloon_hook_command(cmd):
+                            result["retired_hooks"].append({"type": hook_type, "command": cmd})
+                        elif is_bloon_hook_command(cmd):
                             result["hooks_count"] += 1
                             if not result["source_dir"]:
                                 result["source_dir"] = hook_source_dir(cmd, variables)
@@ -1382,6 +1433,10 @@ def hooks_status(json_output):
         else:
             console.print("  [yellow]No bloon hooks configured[/yellow]")
             console.print("  [dim]Run: bloon hooks install[/dim]")
+
+        if status["retired_hooks"]:
+            _print_retired_hooks(status["retired_hooks"])
+            console.print("  [dim]Run: bloon hooks install (removes them)[/dim]")
 
     print_status("Project", project_status)
     console.print()
@@ -1819,12 +1874,17 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
 
     Returns all data needed by the SessionStart hook in a single call:
     - P0 critical tasks
-    - Interrupted sessions
+    - Interrupted sessions from this worktree only
     - Queue state and next task
     - Current focus info
     - Parent task info
     - P1 suggestions for fresh start
     - Starts the session atomically
+
+    The new session is linked only to this worktree's stored focus. An
+    interrupted session is reported, never adopted: its task does not become
+    the focus, the new session is not linked to it, and nothing is logged on
+    it (bl-662).
 
     This replaces 6-8 separate bloon invocations with one, reducing
     hook latency significantly.
@@ -1934,8 +1994,10 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
             {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p0_tasks[:3]
         ]
 
-        # Check for interrupted sessions
-        interrupted = get_interrupted_sessions(conn)
+        # Check for interrupted sessions, from this worktree only. A global
+        # lookup surfaced other projects' sessions here, and adopting their
+        # task chained one task across hundreds of unrelated sessions (bl-662).
+        interrupted = get_interrupted_sessions(conn, worktree_root=str(root))
 
         # Filter out interrupted sessions whose tasks are already done.
         # These are stale -- the task was completed in another session,
@@ -1977,22 +2039,6 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                     ]
 
             result["interrupted_sessions"].append(session_info)
-
-            # If no current task and we have an interrupted session, suggest resuming
-            if not result["task_id"] and sess.get("task_id"):
-                result["task_id"] = sess["task_id"]
-                task = get_task(conn, sess["task_id"])
-                if task:
-                    result["focus"] = {
-                        **{key: task.get(key) for key in CLAIM_FIELDS},
-                        "id": task["id"],
-                        "title": task["title"],
-                        "status": task["status"],
-                        "project": task["project"],
-                        "parent_id": task.get("parent_id"),
-                        "description": task.get("description"),
-                        "done_when": task.get("done_when"),
-                    }
 
         # Get queue state
         queue_items = queue_list(conn)
@@ -2090,9 +2136,10 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                 task_id=result["task_id"],
                 transcript_path=transcript or None,  # Normalize "" to None
                 model=model or None,  # Normalize "" to None
+                worktree_root=str(root),
             )
 
-            # Log work event if task is linked
+            # Log work event if task is linked (stored focus only)
             if result["task_id"]:
                 add_activity(
                     conn,

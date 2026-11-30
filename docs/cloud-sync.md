@@ -296,10 +296,10 @@ names that runtime. Missing session/runtime information stays null.
 
 Claims are advisory attribution, not locks, leases, or evidence that a process
 is still running. Explicit `bloon focus` can replace another machine's claim and
-prints the displaced machine. The prompt hook, `init` autofocus, and completion
-advance only acquire unclaimed tasks or update this machine's own claims; they
-still set local focus when a foreign claim is preserved. The hook uses
-`focus --no-takeover` to opt out of explicit takeover.
+prints the displaced machine. `init` autofocus and completion advance only
+acquire unclaimed tasks or update this machine's own claims; they still set local
+focus when a foreign claim is preserved. `focus --no-takeover` opts out of
+explicit takeover. (The prompt hook that also claimed this way is retired.)
 Repeating focus with the same machine/session/runtime preserves `claimed_at` and
 `updated_at`. Editing an already `in_progress` task does not take over its claim.
 Done, reopen, and other terminal transitions clear all four fields. Unfocus does

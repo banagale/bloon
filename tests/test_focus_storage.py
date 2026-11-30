@@ -353,7 +353,7 @@ def test_session_start_stored_stale_missing_and_resume(
     conn.execute("DELETE FROM sessions WHERE id LIKE 'session-%'")
     conn.commit()
     old = datetime.now() - timedelta(hours=2)
-    create_session(conn, "interrupted", "sa-2")
+    create_session(conn, "interrupted", "sa-2", worktree_root=str(focus_root(root)))
     conn.execute("UPDATE sessions SET started_at = ? WHERE id = 'interrupted'", (old.isoformat(),))
     conn.commit()
     assert any(s["id"] == "interrupted" for s in get_interrupted_sessions(conn))
@@ -361,9 +361,11 @@ def test_session_start_stored_stale_missing_and_resume(
         main, ["hook", "session-start", "--session-id", "session-d", "--cwd", str(root)]
     )
     data = json.loads(result.output)
+    # bl-662: reported, never adopted as focus or linked to the new session.
     assert data["stored_focus"] is None
-    assert data["task_id"] == "sa-2", data
-    assert data["focus"]["id"] == "sa-2"
+    assert data["task_id"] is None, data
+    assert data["focus"] is None
+    assert [s["session_id"] for s in data["interrupted_sessions"]] == ["interrupted"]
     assert not focus_cache_path(root).exists()
     conn.close()
 

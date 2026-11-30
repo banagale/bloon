@@ -1772,21 +1772,19 @@ Hooks integrate bloon with the Claude Code lifecycle. Install via `bloon hooks i
 
 | Hook | Event | Purpose |
 |------|-------|---------|
-| `bloon-session-start.sh` | SessionStart | Start session, detect interrupted sessions, inject context |
+| `bloon-session-start.sh` | SessionStart | Start session, report interrupted sessions from the same worktree, inject context |
 | `bloon-session-end.sh` | SessionEnd | End session (best effort, may not fire on crash) |
 | `bloon-checkpoint.sh` | PostToolUse (Bash) | Log checkpoints on git commits and bloon commands |
-| `bloon-prompt-detect.sh` | UserPromptSubmit | Detect task IDs in prompts, trigger focus |
 | `bloon-statusline.sh` | (statusLine config) | Display task, context %, duration, cost |
 | `bloon-frontmatter-inject.sh` | PostToolUse (Write) | Add session metadata to .md/.txt files in /tmp |
 | `bloon-artifact-watch.sh` | (launchd daemon) | Scan /tmp for files and attach to tasks |
 
 **Checkpoint strategy**: Since SessionEnd may not fire on context exhaustion, the checkpoint hook logs progress incrementally. This allows recovery context to be reconstructed from checkpoints.
 
-**Task ID detection**: The prompt-detect hook normalizes task IDs flexibly:
-- Case insensitive: `BL-75` → `bl-75`
-- Dash variants: `bl–75` (en-dash), `bl—75` (em-dash) → `bl-75`
-- Spacing: `bl - 75`, `BL – 75` → `bl-75`
-- Missing dash: `bl75` → `bl-75`
+**No prompt hook**: An earlier `bloon-prompt-detect.sh` (UserPromptSubmit) set focus
+whenever a task ID appeared in a prompt. Background-agent notifications, negations and
+file paths all triggered it, so it misattributed work across sessions and projects, and
+it was retired (bl-662). `bloon hooks install` removes a handler that still names it.
 
 ### Status Line
 
@@ -1804,7 +1802,11 @@ Context usage is color-coded:
 
 ### Interrupted Session Recovery
 
-When a session starts, the hook checks for interrupted sessions:
+When a session starts, the hook checks for interrupted sessions that started in the
+same worktree root (each session records the root it started in). It reports them but
+never adopts one: the interrupted session's task does not become the focus, the new
+session is not linked to it, and nothing is logged on it. Only the worktree's stored
+focus links a new session to a task.
 
 ```
 ⚠️ INTERRUPTED SESSION DETECTED
@@ -1995,10 +1997,10 @@ Planned but not yet implemented:
 - [x] Sessions schema and CLI (`bloon session` command group)
 - [x] Focus management (`bloon focus`, `bloon unfocus`)
 - [x] Time tracking (`bloon time`)
-- [x] Claude Code hooks (SessionStart, SessionEnd, PostToolUse, UserPromptSubmit)
+- [x] Claude Code hooks (SessionStart, SessionEnd, PostToolUse; UserPromptSubmit since retired)
 - [x] Status line script with context usage display
 - [x] Interrupted session detection and recovery context
-- [x] Task ID normalization in prompt detection
+- [x] Task ID normalization in prompt detection (retired with the prompt hook)
 - [x] Hook installer (`bloon hooks install`)
 - [x] `bloon pulse` alignment check command (Contextify integration)
 - [x] Artifact collection (filename-based detection, frontmatter injection)
