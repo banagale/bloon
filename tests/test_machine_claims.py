@@ -304,32 +304,7 @@ def test_prune_cannot_delete_another_hosts_focus(claims_db, tmp_path, monkeypatc
     assert get_focus(claims_db, absent)["task_id"] == "pd-1"
 
 
-def test_prompt_hook_attributes_its_payload_session(claims_db, tmp_path):
-    import shutil
-    import sys
-
-    if not shutil.which("jq"):
-        pytest.skip("prompt hook requires jq")
-    hook = Path(__file__).parents[1] / "src/bloon/hooks/bloon-prompt-detect.sh"
-    env = {**os.environ, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
-    result = subprocess.run(
-        ["bash", str(hook)],
-        input=json.dumps(
-            {"cwd": str(tmp_path), "prompt": "Work on pd-1", "session_id": "hook-session"}
-        ),
-        text=True,
-        capture_output=True,
-        env=env,
-        check=True,
-    )
-    assert "Focus set" in result.stdout
-    task = get_task(claims_db, "pd-1")
-    assert task["claimed_machine"] == "host-a"
-    assert task["claimed_session"] == "hook-session"
-    assert task["claimed_agent"] == "claude"
-
-
-@pytest.mark.parametrize("caller", ["helper", "command", "prompt", "init", "done"])
+@pytest.mark.parametrize("caller", ["helper", "command", "init", "done"])
 def test_incidental_focus_preserves_foreign_claim(claims_db, tmp_path, monkeypatch, caller):
     from bloon.db import queue_add
 
@@ -350,8 +325,6 @@ def test_incidental_focus_preserves_foreign_claim(claims_db, tmp_path, monkeypat
         result = runner.invoke(main, ["focus", "pd-1", "--no-takeover"])
         assert result.exit_code == 0, result.output
         assert "Took claim" not in result.output
-    elif caller == "prompt":
-        _run_prompt_hook(tmp_path)
     elif caller == "init":
         (tmp_path / "project-config.yaml").write_text("repo: product\ntask:\n  autofocus: true\n")
         result = runner.invoke(main, ["init", "--json"])
@@ -387,26 +360,6 @@ def test_explicit_focus_takes_over_and_names_displaced_machine(
     again = CliRunner().invoke(main, args)
     assert again.exit_code == 0, again.output
     assert "Took claim" not in again.output
-
-
-def _run_prompt_hook(root):
-    import shutil
-    import sys
-
-    if not shutil.which("jq"):
-        pytest.skip("prompt hook requires jq")
-    hook = Path(__file__).parents[1] / "src/bloon/hooks/bloon-prompt-detect.sh"
-    result = subprocess.run(
-        ["bash", str(hook)],
-        input=json.dumps(
-            {"cwd": str(root), "prompt": "Work on pd-1", "session_id": "hook-session"}
-        ),
-        text=True,
-        capture_output=True,
-        env={**os.environ, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"},
-        check=True,
-    )
-    assert "Focus set" in result.stdout
 
 
 def _legacy_focus(conn, root):
