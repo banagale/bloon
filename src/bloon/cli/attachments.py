@@ -228,9 +228,29 @@ def attachment_add(
         # a failure cannot leave the task with zero primaries and concurrent
         # writers cannot interleave to produce multiple primaries.
         demoted = 0
+        nudge = None
         if primary_requested:
+            previous = [
+                a["hash"]
+                for a in get_task_attachments(conn, task["id"])
+                if (a.get("label") or "") == "primary"
+            ]
             demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
             label = "primary"
+            if file_hash not in previous:
+                from bloon.cli.decompose_units import definition_nudge
+
+                definition = {
+                    "done_when": task.get("done_when"),
+                    "description": task.get("description"),
+                }
+                nudge = definition_nudge(
+                    conn,
+                    task["id"],
+                    before=definition,
+                    after=definition,
+                    primary_change="replaced" if previous else "added",
+                )
         else:
             # Non-primary path: plain upsert.
             link_attachment(conn, task_id, file_hash, label, filename, mime_type)
@@ -256,6 +276,8 @@ def attachment_add(
                 "status": "attached",
                 "demoted_primaries": demoted,
             }
+            if nudge:
+                output["decompose_nudge"] = nudge
             click.echo(json.dumps(output, indent=2))
         else:
             if is_new:
@@ -273,6 +295,10 @@ def attachment_add(
             )
             if demoted > 0:
                 console.print(f"Demoted {demoted} existing primary attachment(s) on {task_id}")
+            if nudge:
+                console.print(
+                    f"[yellow]{escape(nudge['message'])}[/yellow]", highlight=False, soft_wrap=True
+                )
 
     except Exception as e:
         fail(f"Error attaching file: {e}")
@@ -731,7 +757,8 @@ def _recommend_context_budget(task_id: str) -> ContextBudgetRecommendation:
     text_attachment_count = sum(
         1
         for a in atts
-        if _is_text_like(
+        if (a.get("label") or "") != "decompose-plan"
+        and _is_text_like(
             a.get("filename") or a.get("original_name") or "",
             a.get("mime_type"),
         )
@@ -930,6 +957,12 @@ def attachment_dump(task_id: str, budget: int) -> None:
 
     # Attachment body loading.
     for entry in attachment_entries:
+        if entry.get("label") == "decompose-plan":
+            # Applied plan versions are bookkeeping for `decompose --refresh`;
+            # each unit already carries its slice. Listed, never inlined.
+            entry["status"] = "skipped"
+            entry["reason"] = f"decompose plan (read with bloon decompose {actual_id} --json)"
+            continue
         if not entry["is_text"]:
             entry["status"] = "skipped"
             reason = "binary"

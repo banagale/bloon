@@ -1,11 +1,11 @@
 ---
 name: shadow
-description: Turn a problem (from the current conversation or a tracker issue) into an enriched bloon shadow that is ready for /execute. Auto-detects two modes by argument shape - bare /shadow distills the problem from the conversation (no Linear issue created); /shadow PROJ-XXXX reads that Linear issue read-only. Calls /tech-briefing to author the brief, runs a conditional review gate, creates the shadow in the correct project, attaches the brief --primary, and derives a verification-mode-tagged done_when. Use when user says "/shadow", "/shadow PROJ-XXXX", "shadow this", "make a shadow for this", "shadow this issue", "create an enriched shadow", "turn this into a bloon task".
+description: Turn a problem (from the current conversation or a tracker issue) into an enriched bloon shadow that is ready for /execute. Auto-detects two modes by argument shape - bare /shadow distills the problem from the conversation (no Linear issue created); /shadow PROJ-XXXX reads that Linear issue read-only. Calls /tech-briefing to author the brief, runs a conditional review gate, creates the shadow in the correct project, attaches the brief --primary, derives a verification-mode-tagged done_when, and plans its work units with bloon decompose (coach-then-apply). Use when user says "/shadow", "/shadow PROJ-XXXX", "shadow this", "make a shadow for this", "shadow this issue", "create an enriched shadow", "turn this into a bloon task".
 ---
 
 # Shadow Skill
 
-Turn a problem into an enriched bloon shadow that is ready for `/execute`. `/shadow` is the **orchestrator** of the shadow skill family: it resolves the problem (from the current conversation or a tracker issue), calls `/tech-briefing` to author the engineering brief, optionally runs a review gate, creates the bloon shadow, attaches the brief, derives a `done_when` from the brief's behavior list, and hands back a shadow id ready to drive through `/execute`.
+Turn a problem into an enriched bloon shadow that is ready for `/execute`. `/shadow` is the **orchestrator** of the shadow skill family: it resolves the problem (from the current conversation or a tracker issue), calls `/tech-briefing` to author the engineering brief, optionally runs a review gate, creates the bloon shadow, attaches the brief, derives a `done_when` from the brief's behavior list, plans its work units with `bloon decompose` (coach-then-apply), and hands back a shadow id ready to drive through `/execute`.
 
 This skill does **not** write code and does **not** run `/tdd`. There is no implementation at shadow time. It produces a definition-phase bloon task and stops.
 
@@ -141,8 +141,14 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
    bloon edit <task-id> --done-when @/tmp/<slug>-done-when.md
    ```
    Only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible, but the tags do not request TDD; do not run `/tdd`.
-9. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. If the dump shows the brief missing or the `done_when` empty, re-run the failed step before returning.
-10. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the counts for each behavioral intent submode and the other modes, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
+9. **Decompose into work units.** Steps 7 and 8 are trigger events (a primary brief attached, `done_when` set), and bloon prints a decompose nudge for each. Act on it now rather than leaving it to `/execute`:
+   - `bloon decompose <task-id> --json` for the coaching packet (items with stable IDs, the brief's Implementation Plan heading, the unit rules and the plan schema).
+   - Write `/tmp/<slug>-plan.json`, slicing from the brief's Implementation Plan: one concern per unit and not finer than a deliverable, every item exactly once (or in `parent_items`), real dependencies in `blocked_by`, a `kind` per unit, operator decisions as gate units, unmade decisions `conditional`, and each unit's `sections`, `files`, `commands` and `proof`.
+   - `bloon decompose <task-id> --units @/tmp/<slug>-plan.json`, fix every refusal and weigh every warning, then re-run with `--execute`.
+   - A small, step-shaped brief (a few items, one edit surface) may skip units: say so in a comment (`bloon comment <task-id> "No work units: <reason>"`) so the next agent does not re-plan it.
+   - If the shadow already had subtasks (an enriched existing shadow), use `bloon decompose <task-id> --refresh --json` and apply with `--units @plan.json --refresh --execute`.
+10. **Verify.** `bloon attachment dump <task-id>` and confirm the brief is attached as primary and the `done_when` is present and tagged. Then `bloon decompose <task-id> --refresh --json` and confirm no item is uncovered, every unit has a kind, and the plan is attached (`last_plan.version`). If the dump shows the brief missing, the `done_when` empty, or the packet shows uncovered items, re-run the failed step before returning.
+11. **Return and offer `/execute`.** Print the shadow id, the project, whether the review gate ran, the counts for each behavioral intent submode and the other modes, the number of work units and the ready set, and a one-line offer to drive it: `Shadow <id> ready. Run /execute <id> to drive it to completion.`
 
 ## Finding an existing shadow
 
@@ -163,6 +169,7 @@ Return to the caller with:
 - The brief path (`/tmp/<slug>-briefing.md`).
 - Whether the review gate ran or was skipped, and why.
 - The count of `[behavioral:new]`, `[behavioral:update]`, `[behavioral:preserve]`, and other-mode bullets in the `done_when`.
+- The number of work units, the gate units, and the ready set (or the recorded reason for no units).
 - A one-line offer to run `/execute <shadow-id>`.
 
 Do not dump the full brief or the full `done_when` inline; the shadow id, the brief path, and the behavior-count summary are the load-bearing return.

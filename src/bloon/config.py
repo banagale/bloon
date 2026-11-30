@@ -3,7 +3,7 @@
 import os
 import sys
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import yaml
 
@@ -40,10 +40,15 @@ class ClosingSubtask(TypedDict):
         id: Freeform identifier (used for diagnostics/logging only;
             never persisted as task metadata).
         title: The subtask title to create during `bloon decompose --execute`.
+        kind: Optional work-unit kind (for example ``review`` or ``docs``).
+            In ``decompose --units`` mode a planned unit of the same kind
+            replaces this closing subtask. When absent, the kind is inferred
+            from the id or the title prefix.
     """
 
     id: str
     title: str
+    kind: NotRequired[str]
 
 
 def get_config_path() -> Path:
@@ -323,7 +328,13 @@ def _resolve_closing_entries(raw_entries: list, source_path: Path) -> list[Closi
             skipped_disabled.append(entry_id)
             continue
 
-        resolved.append({"id": entry_id, "title": title})
+        resolved_entry: ClosingSubtask = {"id": entry_id, "title": title}
+        kind = entry.get("kind")
+        if isinstance(kind, str) and kind.strip():
+            # Optional: lets a planned unit of the same kind replace this
+            # closing subtask in `decompose --units` mode.
+            resolved_entry["kind"] = kind.strip()
+        resolved.append(resolved_entry)
 
     if skipped_disabled:
         # Info-level note to stderr (not a warning) so operators can see

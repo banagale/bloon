@@ -56,10 +56,11 @@ bloon edit bl-42 --done-when "- FTS5 index covers tags column
 
 ### 4. Decomposed (optional fork)
 
-For complex tasks, the success criteria get broken into individual subtasks. This is a fork, not a sequential stage: the parent becomes an organizer, and each child starts its own lifecycle from Captured.
+For complex tasks, the success criteria get grouped into work units, each a subtask. This is a fork, not a sequential stage: the parent becomes an organizer, and each child starts its own lifecycle. The agent plans the units (bloon coaches it and validates the plan); bloon creates them. See [decompose.md](decompose.md).
 
 ```bash
-bloon decompose bl-42 --execute
+bloon decompose bl-42 --json                              # coaching packet
+bloon decompose bl-42 --units @/tmp/bl-42-plan.json --execute
 ```
 
 **State:** Has subtasks.
@@ -160,7 +161,7 @@ Each transition maps to AI behavior, not CLI commands. The CLI commands are impl
 |-----------|-------------|
 | Captured --> Research | AI explores the problem: reads code, checks related tasks, builds understanding |
 | Research --> Defined | AI proposes done_when criteria. **Human approves at the definition gate.** |
-| Defined --> Decomposed | AI runs `bloon decompose --execute` to create subtasks |
+| Defined --> Decomposed | AI plans work units (`bloon decompose`, then `--units @plan.json --execute`) |
 | Defined --> In Progress | AI starts working directly (simple tasks that don't need decomposition) |
 | Decomposed --> In Progress | AI queues subtasks and begins executing through the queue |
 | In Progress --> Done | AI completes work, marks done, auto-advances to next task |

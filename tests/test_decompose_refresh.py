@@ -48,7 +48,7 @@ def _make_parent(runner, work) -> None:
     assert r.exit_code == 0, r.output
     r = _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA)
     assert r.exit_code == 0, r.output
-    r = _run(runner, work, "decompose", "dm-1", "--execute")
+    r = _run(runner, work, "decompose", "dm-1", "--per-item", "--execute")
     assert r.exit_code == 0, r.output
 
 
@@ -60,12 +60,14 @@ def test_refresh_creates_only_new_items_when_all_children_done():
             assert _run(runner, work, "done", tid).exit_code == 0
         _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA + "\n- Delta step")
 
-        preview = _run(runner, work, "decompose", "dm-1", "--refresh", "--json")
+        preview = _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--json")
         data = json.loads(preview.output)
         assert [i["new"] for i in data["items"]] == [False, False, False, True]
         assert data["will_delete"] == []
 
-        result = _run(runner, work, "decompose", "dm-1", "--refresh", "--execute", "--json")
+        result = _run(
+            runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--execute", "--json"
+        )
         assert result.exit_code == 0, result.output
         assert len(json.loads(result.output)["created"]) == 1
 
@@ -81,10 +83,12 @@ def test_refresh_keeps_matching_pending_and_deletes_stale_pending():
         # Replace Gamma with Omega; Beta stays pending and matches.
         _run(runner, work, "edit", "dm-1", "--done-when", "- Alpha step\n- Beta step\n- Omega step")
 
-        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--refresh", "--json").output)
+        preview = json.loads(
+            _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--json").output
+        )
         assert preview["will_delete"] == ["dm-4"]
 
-        result = _run(runner, work, "decompose", "dm-1", "--refresh", "--execute")
+        result = _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--execute")
         assert result.exit_code == 0, result.output
         titles = sorted(c["title"] for c in _children(runner, work, "dm-1"))
         assert titles == ["Alpha step", "Beta step", "Omega step"]
@@ -136,13 +140,15 @@ def test_preview_lists_closing_subtasks_that_execute_adds():
         runner, work = _setup_default_closing(tmpdir)
         _run(runner, work, "add", "Parent task", "-p", "demo", "--prefix", "dm")
         _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA)
-        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--json").output)
+        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--per-item", "--json").output)
         assert len(preview["closing_subtasks"]) == 2
         assert all("/review-prep" not in t for t in preview["closing_subtasks"])
-        human = _run(runner, work, "decompose", "dm-1").output
+        human = _run(runner, work, "decompose", "dm-1", "--per-item").output
         assert "Review: code review" in human
         assert "create 5 subtask(s)" in human
-        done = json.loads(_run(runner, work, "decompose", "dm-1", "--execute", "--json").output)
+        done = json.loads(
+            _run(runner, work, "decompose", "dm-1", "--per-item", "--execute", "--json").output
+        )
         assert len(done["created"]) == 5
 
 
@@ -151,7 +157,7 @@ def test_closing_subtasks_opt_out_shows_none_in_preview():
         runner, work = _setup(tmpdir)  # closing_subtasks: []
         _run(runner, work, "add", "Parent task", "-p", "demo", "--prefix", "dm")
         _run(runner, work, "edit", "dm-1", "--done-when", CRITERIA)
-        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--json").output)
+        preview = json.loads(_run(runner, work, "decompose", "dm-1", "--per-item", "--json").output)
         assert preview["closing_subtasks"] == []
 
 
@@ -159,5 +165,5 @@ def test_legends_for_decompose_and_tree_markers():
     with tempfile.TemporaryDirectory() as tmpdir:
         runner, work = _setup(tmpdir)
         _make_parent(runner, work)
-        assert "vague" in _run(runner, work, "decompose", "dm-1").output
+        assert "vague" in _run(runner, work, "decompose", "dm-1", "--per-item").output
         assert "o open" in _run(runner, work, "tree", "dm-1").output
