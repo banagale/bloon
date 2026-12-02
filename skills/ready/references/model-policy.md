@@ -1,6 +1,6 @@
-# Model and subagent policy (shadow skill family)
+# Model and subagent policy (ready skill family)
 
-Canonical model-routing policy for delegated seats in the `/shadow`, `/tech-briefing`, `/tdd`,
+Canonical model-routing policy for delegated seats in the `/ready`, `/tech-briefing`, `/tdd`,
 and `/execute` skills. Dated 2026-08-08.
 
 ## Policy
@@ -25,7 +25,7 @@ work).
 |---|---|---|
 | `/tech-briefing` | none required; the main author writes the brief | optional codebase recon; optional history research when prior decisions can materially affect the result |
 | `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
-| `/shadow` | orchestrator (main thread); delegates writing to `/tech-briefing` | recon reads; no separate writer seat of its own |
+| `/ready` | orchestrator (main thread); delegates writing to `/tech-briefing` | recon reads; no separate writer seat of its own |
 | `/execute` | impl-agent, design-agent (opus, pre-existing); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
 
 Skills that delegate use this file as their shared routing rationale. A skill may impose stronger

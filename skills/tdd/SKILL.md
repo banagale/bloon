@@ -13,7 +13,7 @@ This skill is invoked directly by the user, or by `/execute` only when the user'
 
 ## When to use
 
-Use `/tdd` for any feature or bugfix where new or intentionally changed behavior must be proven by a runnable test before the code is written. The entry artifact is a behavior list (see Entry point). If the task has zero new/update behavioral bullets, do not invoke `/tdd`; non-behavioral outcomes route to their own gates (grep/lint, interactive QA, recon artifact, naming scan, evidence check) per `skills/shadow/references/verification-modes.md`.
+Use `/tdd` for any feature or bugfix where new or intentionally changed behavior must be proven by a runnable test before the code is written. The entry artifact is a behavior list (see Entry point). If the task has zero new/update behavioral bullets, do not invoke `/tdd`; non-behavioral outcomes route to their own gates (grep/lint, interactive QA, recon artifact, naming scan, evidence check) per `skills/ready/references/verification-modes.md`.
 
 Do not use `/tdd` for behavior-preserving refactors. If the behavior list carries `[behavioral:preserve]`, or the title/description says to split, extract, move, rename, decompose, reduce file size, preserve tests, or keep assertions unchanged, stop and redirect to `/execute`'s behavior-preserving green gate. The correct proof is existing tests staying green plus any requested count/inventory/assertion-preservation checks, not a new red test.
 
@@ -223,7 +223,7 @@ Caveat (from `rules/agent-behavior.md`): native subagents re-inject the system p
 
 ## Criterion vs evidence, and the discovery-pivot protocol
 
-A behavioral bullet is the **criterion** (the observable behavior, stable across a pivot). The test is the **evidence** (revisable). The full semantics are in `skills/shadow/references/verification-modes.md`; the operational rule for this loop:
+A behavioral bullet is the **criterion** (the observable behavior, stable across a pivot). The test is the **evidence** (revisable). The full semantics are in `skills/ready/references/verification-modes.md`; the operational rule for this loop:
 
 - **Changing the test or approach to satisfy the same behavior is free.** Rewriting a test, picking a different test layer, restructuring the implementation are all evidence-level. The green agent and refactor gate may do this within their scope. No approval needed.
 - **Changing the BEHAVIOR itself is a scope change.** If implementation discovery shows a criterion is wrong, infeasible, or should differ, STOP and surface it to the user (what was discovered, what the criterion should become, why). Do not silently rewrite a criterion to match what was built. This is the one thing the green agent's escalation path feeds: "cannot pass without changing the test" is either a wrong test (back to red) or a moved behavior (surface to user).
@@ -233,7 +233,7 @@ A behavioral bullet is the **criterion** (the observable behavior, stable across
 This skill specifies the multi-agent ORCHESTRATION. It does not restate testing standards.
 
 - **Test quality, naming, assertion depth, bug-discovery protocol, skip/xfail governance:** `rules/test-quality.md` and the kept `/test` skill (`/skills/test/SKILL.md`). The red agent and verifier follow those for what makes a good test; this skill does not re-derive them.
-- **Verification-mode taxonomy and `done_when` semantics:** `skills/shadow/references/verification-modes.md`. This skill consumes the new/update behavioral subset and references that doc; it does not redefine the modes.
+- **Verification-mode taxonomy and `done_when` semantics:** `skills/ready/references/verification-modes.md`. This skill consumes the new/update behavioral subset and references that doc; it does not redefine the modes.
 - **E2E mechanics and policy:** `rules/e2e-testing.md`.
 - **Code quality, types, architecture:** the project's `rules/*.md`, loaded by `/execute`'s project-context step before this skill runs.
 

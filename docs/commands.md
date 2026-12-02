@@ -209,7 +209,7 @@ For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at"
 
 ## Skills
 
-Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/shadow`, `/tech-briefing`, `/tdd`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/ready`, `/tech-briefing`, `/tdd`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
 
 ```bash
 bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
@@ -229,10 +229,10 @@ The bundled skills and their roles:
 | `/start` | Orient a session: load focus/queue, suggest the next task, force the task list. |
 | `/bloon` | Natural-language access to the full bloon CLI (add, query, comment, attach, etc.). |
 | `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
-| `/shadow` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon shadow ready for `/execute`: authors the brief, attaches it, and derives a verification-mode-tagged `done_when`. |
-| `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/shadow` calls. |
+| `/ready` | Turn a problem (from the conversation or a tracker issue) into an enriched bloon task ready for `/execute`: authors the brief, attaches it, derives a verification-mode-tagged `done_when` and applies the decompose plan. Not the `bloon ready` command, which lists unblocked tasks. |
+| `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/ready` calls. |
 | `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
-| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/shadow` for a tracker ref with no shadow; TDD is opt-in. |
+| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/ready` for a tracker ref with no shadow; TDD is opt-in. |
 | `/triage` | Review and clean stale tasks; rebalance priorities. |
 | `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 

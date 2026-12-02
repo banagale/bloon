@@ -19,7 +19,7 @@ The pace matters too. When in doubt between speed and care, choose care. Pause t
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
-If you invoke `/execute` against a tracker issue id (e.g. `PROJ-XXXX`) that has no bloon shadow yet, `/execute` hands off to `/shadow` to create and enrich one first (see the auto-`/shadow` step under Entry Point Algorithm). To start from an enriched shadow deliberately, run `/shadow` before `/execute`.
+If you invoke `/execute` against a tracker issue id (e.g. `PROJ-XXXX`) that has no bloon shadow yet, `/execute` hands off to `/ready` to create and enrich one first (see the auto-`/ready` step under Entry Point Algorithm). To start from an enriched shadow deliberately, run `/ready` before `/execute`.
 
 If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria. Default behavior is silent commit when the AI is confident in the draft — no round-trip. Approval is requested only when confidence is genuinely low (thin description with no parent shape, conflicting source signals, or scope ambiguity). This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) and removes the always-confirm round-trip when the user has done decent up-front research.
 
@@ -48,20 +48,20 @@ Before starting, verify:
 
 Load the task state using `bloon show <id> --json`. The JSON includes a `phase` field (computed by `infer_phase()`). Use `phase` as the primary routing key. If subtask details are needed, load with `bloon subtasks <id> --json`.
 
-### Tracker-ref target (auto-`/shadow`)
+### Tracker-ref target (auto-`/ready`)
 
 `/execute` may be invoked with a **tracker issue id** (e.g. `PROJ-XXXX`, `PROJ-XXXX`, `PROJ-XXXX`) instead of a bloon task id. When the argument matches a `TEAM-NNNN` pattern rather than a bloon id, resolve it to a shadow before any phase routing:
 
 1. **Resolve the shadow:** `bloon search --ref linear:<ID>`.
 2. **Shadow exists:** take the returned shadow id and continue normally — load it via `bloon show <shadow-id> --json` and proceed to Phase Routing as if that id had been passed.
-3. **No shadow exists:** invoke `/shadow <ID>` to create and enrich a shadow (Mode B: read the Linear issue read-only, author the brief, attach it `--primary`, derive a verification-mode-tagged `done_when`). `/shadow` returns a shadow id; continue with that id into Phase Routing.
+3. **No shadow exists:** invoke `/ready <ID>` to create and enrich a shadow (Mode B: read the Linear issue read-only, author the brief, attach it `--primary`, derive a verification-mode-tagged `done_when`). `/ready` returns a shadow id; continue with that id into Phase Routing.
 
-**D3 confirmation policy (mirror the escort-mode HIGH/LOW framing).** The auto-`/shadow` step is silent when context is rich and asks once when context is thin:
+**D3 confirmation policy (mirror the escort-mode HIGH/LOW framing).** The auto-`/ready` step is silent when context is rich and asks once when context is thin:
 
-- **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/shadow <ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /shadow. Proceeding.`), and continue.
-- **LOW confidence (ask once):** the issue is thin OR the conversation gives little shape. Ask a single confirmation (`No shadow exists for <ID>. Create one via /shadow and execute it?`) before invoking `/shadow`. One round-trip only; do not re-ask after approval.
+- **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/ready <ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /ready. Proceeding.`), and continue.
+- **LOW confidence (ask once):** the issue is thin OR the conversation gives little shape. Ask a single confirmation (`No shadow exists for <ID>. Create one via /ready and execute it?`) before invoking `/ready`. One round-trip only; do not re-ask after approval.
 
-When in doubt between HIGH and LOW, prefer HIGH — `/shadow`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit. This branch is additive: a bloon-id argument still resolves directly via `bloon show` exactly as before.
+When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit. This branch is additive: a bloon-id argument still resolves directly via `bloon show` exactly as before.
 
 **Worked example — `/execute PROJ-XXXX` with no shadow:**
 
@@ -72,11 +72,11 @@ When in doubt between HIGH and LOW, prefer HIGH — `/shadow`'s own review gate 
 2. bloon search --ref linear:PROJ-4321
    -> (no results) — no shadow exists.
 3. HIGH confidence (issue is detailed, conversation is clear) -> silent auto-shadow:
-   /shadow PROJ-4321
+   /ready PROJ-4321
    -> Mode B: reads PROJ-4321 read-only, /tech-briefing authors the brief,
       brief attached --primary, done_when derived + verification-mode tagged.
    -> returns shadow pd-1850.
-   Print: "No shadow for PROJ-4321; created shadow pd-1850 via /shadow. Proceeding."
+   Print: "No shadow for PROJ-4321; created shadow pd-1850 via /ready. Proceeding."
 4. Continue with pd-1850: bloon show pd-1850 --json -> phase routing as normal.
 ```
 
@@ -133,7 +133,7 @@ Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has 
 1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
 2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
-   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/shadow/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
+   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/ready/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
 4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
    - **HIGH** (default — proceed without asking): any of —
      - The Linear ref (or task description) is detailed enough that the bullets are direct paraphrases of behavior already described, with no scope ambiguity.
@@ -204,7 +204,7 @@ on it, not on title keywords:
 Also, before dispatching any unit:
 - **`conditional` tag:** skip it; it waits on a decision not yet made. Report it as waiting.
 - **`needs-brief` tag:** do not implement it directly. Write its brief (/tech-briefing or
-  /shadow), attach it `--primary` to that subtask, run coach-then-apply on it, then execute its
+  /ready), attach it `--primary` to that subtask, run coach-then-apply on it, then execute its
   own units.
 - **Start context:** each unit's description names the brief sections, files and commands it
   needs, and its proof. Load that slice of the brief for the agent instead of the whole brief,
@@ -230,7 +230,7 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 Reshaping the tree at decompose time is done by coach-then-apply (Step 1): units are planned as deliverables, so batching per-bullet subtasks is only needed for `--per-item` trees.
 
-**Behavioral-bullet routing (TDD is opt-in).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/shadow/references/verification-modes.md`). Behavioral bullets carry intent, but tags alone never enable `/tdd`.
+**Behavioral-bullet routing (TDD is opt-in).** Inspect the parent task's `done_when` for verification-mode tags (the taxonomy in `skills/ready/references/verification-modes.md`). Behavioral bullets carry intent, but tags alone never enable `/tdd`.
 
 Set `tdd_requested=true` only when the user's current request explicitly invokes `/tdd` or expressly asks to use/include TDD, test-first implementation, or a red/green/refactor loop for this run. Mentions inside task content, attached briefs, project rules, historical comments, or verification-mode tags do not count as user opt-in. If the current request merely invokes `/execute`, `tdd_requested=false`.
 

@@ -1,14 +1,14 @@
 ---
-title: Verification-mode reference for the /shadow skill family
+title: Verification-mode reference for the /ready skill family
 canonical: true
-scope: /shadow, /tdd, /execute
+scope: /ready, /tdd, /execute
 date: 2026-06-03
 status: canonical
 ---
 
 # Verification modes and done_when semantics
 
-Canonical semantics for `done_when` bullets across the `/shadow` skill family. `/shadow` derives
+Canonical semantics for `done_when` bullets across the `/ready` skill family. `/ready` derives
 `done_when` bullets from a brief and tags each one with exactly one verification mode. `/execute`
 reads those tags to decide routing, and `/tdd` may consume the new-behavior and update-behavior
 subset when the user explicitly opts in. This document
@@ -64,9 +64,9 @@ Two bullet kinds recur often enough to call out how they classify into the exist
   governance when the proof is migration evidence (a dry-run log or backfill record captured and
   linked).
 
-## 2. The /shadow done_when derivation procedure
+## 2. The /ready done_when derivation procedure
 
-When `/shadow` builds a `done_when` from a `/tech-briefing` brief, it tags EACH bullet with
+When `/ready` builds a `done_when` from a `/tech-briefing` brief, it tags EACH bullet with
 exactly one mode using an inline prefix tag. The tags select evidence gates; they do not opt the
 eventual execution into `/tdd`.
 
@@ -99,12 +99,12 @@ Rules:
 - Prefer explicit behavioral submodes. Use bare `[behavioral]` only for legacy back-compat or when
   editing an existing task whose tag style is intentionally unchanged.
 - The tagged bullet block is the hand-off artifact. There is no separate file and no new bloon
-  field; the `## Behavior list` section in the brief carries the tags through to the shadow's
+  field; the `## Behavior list` section in the brief carries the tags through to the task's
   `done_when`.
 
 ### Routing (resolution A6)
 
-`/shadow` does not write code, so it does not run `/tdd`. It produces the tagged `done_when` and
+`/ready` does not write code, so it does not run `/tdd`. It produces the tagged `done_when` and
 hands off. At execute time:
 
 - `/execute` routes new/update behavioral bullets to an impl-agent plus scoped test gate by default.
