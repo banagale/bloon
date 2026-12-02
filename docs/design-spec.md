@@ -178,7 +178,7 @@ task:
   external:
     linear:
       team: PROJ                    # Linear team prefix
-      skill: example-tracker      # Skill to invoke for operations
+      skill: linear-integration      # Skill to invoke for operations
       user_id: "00000000-0000-0000-0000-000000000000"        # Your user ID in Linear
 ```
 
@@ -340,7 +340,7 @@ task:
   external:
     linear:
       team: PROJ                    # Linear team prefix
-      skill: example-tracker      # Skill to invoke for operations
+      skill: linear-integration      # Skill to invoke for operations
       user_id: "00000000-0000-0000-0000-000000000000"        # Your user ID in Linear
 ```
 

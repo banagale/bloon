@@ -27,7 +27,7 @@ task:
   external:
     linear:
       team: PROJ                              # Your Linear team prefix
-      skill: example-tracker                # Skill for Linear operations
+      skill: linear-integration                # Skill for Linear operations
       user_id: "00000000-0000-0000-0000-000000000000"       # Your Linear user ID
 ```
 
@@ -143,7 +143,7 @@ task:
   external:
     linear:
       team: PROJ                  # Required: Linear team prefix
-      skill: example-tracker    # Optional: Skill to use (default: linearis CLI)
+      skill: linear-integration    # Optional: Skill to use (default: linearis CLI)
       user_id: "uuid"              # Optional: Your Linear user ID for assignee filtering
 ```
 

@@ -173,7 +173,7 @@ The right approach depends on how much divergence accumulated:
 |---|---|
 | Many conflict copies all from a short window, all from this machine | **A: Pairwise audit** (most are subsumed; delete the dominated ones) |
 | Two machines diverged for days/weeks, both have unique data | **B: Two-machine reconciliation** (additive merge + status flips) |
-| Status divergences can't be resolved by timestamp alone (ID recycling, transient flips) | **C: History lookup** (session logs and git history) to research task history before deciding |
+| Status divergences can't be resolved by timestamp alone (ID recycling, transient flips) | **C: History lookup** (`/total-recall` if installed, otherwise your own session logs and git history) to research task history before deciding |
 
 In practice you usually need A first (clear out trivially-subsumed dupes), then B if real divergence remains, with C as the resolver for the awkward edge cases.
 
@@ -372,7 +372,7 @@ For each row, the side with the newer `updated_at` is almost always correct. App
 
 Latest-wins is wrong (or at least suspicious) in three patterns. When you spot any of them, research the task's actual history before applying the flip.
 
-Search past session logs for that history, or use `bloon log TASK`, `bloon history TASK` and `git log` on the repo the task belongs to.
+If the optional `/total-recall` skill is installed it searches your past AI sessions for that history. Without it, use `bloon log TASK`, `bloon history TASK` and `git log` on the repo the task belongs to.
 
 ##### Pattern 1: ID recycling
 

@@ -69,7 +69,7 @@ Now we had two configuration files with overlapping concerns:
 
 ### Phase 3: Task Tracker Integration
 
-AI coding assistants (Claude Code, Cursor, Codex) needed to know which task tracker a project uses. Workflow skills needed to read tasks from the right source.
+AI coding assistants (Claude Code, Cursor, Codex) needed to know which task tracker a project uses. The `/autopilot` and `/mission` skills needed to read tasks from the right source.
 
 Adding `task.type` to `.worktrees.json` seemed natural:
 
@@ -421,7 +421,7 @@ Following format conventions reduces cognitive load.
 
 This architecture was developed during session `00000000-0000-0000-0000-000000000000` on 2026-01-17, originating from work to:
 
-1. Make workflow skills project-management agnostic
+1. Make `/mission` and `/autopilot` skills project-management agnostic
 2. Migrate Example App from TODOS.md to Bloon
 3. Add session ID hooks for task provenance
 4. Standardize project configuration across tools

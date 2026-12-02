@@ -72,6 +72,14 @@ def test_ready_skill_replaced_shadow_everywhere():
     assert hits == []
 
 
+def test_shipped_skills_name_no_private_review_skill():
+    """Review skills come from the user's or project's config, never from shipped text."""
+    src = get_skills_source_dir()
+    private = re.compile(r"/review-(?:prep|loop)\b")
+    files = [*src.rglob("*.md"), *(src.parent / "src").rglob("*.py")]
+    assert [str(p) for p in files if private.search(p.read_text())] == []
+
+
 def test_discover_skills_parses_description(tmp_path):
     _make_fake_skills(tmp_path)
     skills = discover_skills(tmp_path)

@@ -646,9 +646,9 @@ resumption at 4c.
 
    **Otherwise:**
 
-   > "Audit passed. Merge `<branch>` to main (N commits, +X/-Y lines), or run another review pass first?"
+   > "Audit passed. Merging `<branch>` to main (N commits, +X/-Y lines). Or run another review pass first?"
 
-   Offer merge as the default choice and wait for the user to confirm.
+   Default is merge. The user must actively choose review.
 
 4. **If merge (default):**
    ```bash
@@ -850,8 +850,9 @@ Given task bl-100 with done_when:
    Spawn audit-agent (input: design-spec.md + git diff + test output)
    -> /tmp/bl-100-audit.md: PASS
 
-   "Audit passed. Merge the branch to main (5 commits, +380/-12), or review again?"
-   -> User confirms merge
+   "Audit passed. Merging bl-100-fts5-tags to main (5 commits, +380/-12).
+    Or run another review pass first?"
+   -> User: [enter] (default = merge)
 
    git checkout main-wb1
    git merge --no-ff bl-100-fts5-tags -m "Merge bl-100-fts5-tags: FTS5 index on tags"
