@@ -1043,7 +1043,7 @@ def unit_description(
         )
     if unit.needs_brief:
         parts.append(
-            "Needs a brief: before work starts, write one (/tech-briefing or /shadow), attach "
+            "Needs a brief: before work starts, write one (/tech-briefing or /ready), attach "
             "it to this subtask with --primary, then run `bloon decompose <id>` on it."
         )
     return "\n\n".join(parts)

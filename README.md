@@ -80,7 +80,7 @@ uv tool install --python 3.13 git+https://github.com/banagale/bloon
 #    or, from a clone (editable, so `git pull` updates the CLI):
 #    git clone https://github.com/banagale/bloon && cd bloon && uv tool install -e . --python 3.13
 
-# 2. Optional: install the skills (enables /bloon, /start, /execute, /shadow in Claude Code + Codex).
+# 2. Optional: install the skills (enables /bloon, /start, /execute, /ready in Claude Code + Codex).
 #    The CLI works without them; `bloon doctor` just reports them as a warning.
 bloon skills install
 
@@ -140,7 +140,7 @@ Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree
 ## Documentation
 
 - [Command reference](docs/commands.md) - every command group, with examples
-- [Workflows](docs/workflows.md) - how Bloon is used day to day, including `/execute` and `/shadow`
+- [Workflows](docs/workflows.md) - how Bloon is used day to day, including `/execute` and `/ready`
 - [Configuration](docs/configuration.md) - global and per-project config
 - [AI integration](docs/ai-integration.md) - sessions, Claude Code / Codex, external trackers, setup instructions for agents
 - [Decompose](docs/decompose.md) - coach-then-apply work-unit plans, refresh, gates and nudges

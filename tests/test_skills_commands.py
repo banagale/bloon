@@ -1,6 +1,7 @@
 """Tests for `bloon skills` CLI commands."""
 
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -48,6 +49,27 @@ def test_get_skills_source_dir_returns_real_skills():
     names = {s["name"] for s in skills}
     # Every shipped bloon skill should be discoverable.
     assert {"bloon", "start", "execute", "triage", "work-alignment", "bloon-resume"} <= names
+
+
+def test_ready_skill_replaced_shadow_everywhere():
+    """/ready is the only name: no shadow skill, link or /shadow command mention."""
+    src = get_skills_source_dir()
+    names = {s["name"] for s in discover_skills(src)}
+    assert "ready" in names
+    assert "shadow" not in names
+
+    root = src.parent
+    docs = [
+        root / "README.md",
+        root / "AGENTS.md",
+        *(root / "docs").rglob("*.md"),
+        *src.rglob("*.md"),
+        *(root / "src").rglob("*.py"),
+    ]
+    # `ticket/shadow` (the noun) is fine; `/shadow` as a command or path is not.
+    stale = re.compile(r"(?<![\w])/shadow\b|skills/shadow\b")
+    hits = [str(p.relative_to(root)) for p in docs if stale.search(p.read_text())]
+    assert hits == []
 
 
 def test_discover_skills_parses_description(tmp_path):

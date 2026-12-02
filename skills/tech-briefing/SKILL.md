@@ -1,13 +1,13 @@
 ---
 name: tech-briefing
-description: "Author a bounded, code-grounded engineering brief to /tmp/<slug>-briefing.md for a problem apparent from conversation or a tracker issue. Produces a scoped file inventory, an implementation or diagnostic plan, and one verification-mode-tagged behavior list ready to become a bloon done_when. Use when user says /tech-briefing, write a technical brief, brief this, deep-dive this problem, scope this engineering work, or when /shadow needs a brief."
+description: "Author a bounded, code-grounded engineering brief to /tmp/<slug>-briefing.md for a problem apparent from conversation or a tracker issue. Produces a scoped file inventory, an implementation or diagnostic plan, and one verification-mode-tagged behavior list ready to become a bloon done_when. Use when user says /tech-briefing, write a technical brief, brief this, deep-dive this problem, scope this engineering work, or when /ready needs a brief."
 ---
 
 # Tech Briefing Skill
 
-Author the minimum sufficient engineering brief for the problem the operator actually presented. The brief is the canonical reasoning artifact a bloon shadow attaches `--primary`; its single `## Behavior list` is the source for the shadow's `done_when`.
+Author the minimum sufficient engineering brief for the problem the operator actually presented. The brief is the canonical reasoning artifact a bloon task attaches `--primary`; its single `## Behavior list` is the source for the task's `done_when`.
 
-This skill is standalone: invoke it directly, or `/shadow` invokes it as its authoring step. It does not create a bloon shadow, write implementation code, run implementation tests, or mutate an external tracker. It writes one artifact and returns its path plus the artifact's tagged behavior bullets.
+This skill is standalone: invoke it directly, or `/ready` invokes it as its authoring step. It does not create a bloon task, write implementation code, run implementation tests, or mutate an external tracker. It writes one artifact and returns its path plus the artifact's tagged behavior bullets.
 
 ## Trigger phrases
 
@@ -16,7 +16,7 @@ This skill is standalone: invoke it directly, or `/shadow` invokes it as its aut
 - "brief this" / "brief this problem"
 - "deep-dive this problem"
 - "scope this engineering work"
-- Invoked by `/shadow` as its authoring step
+- Invoked by `/ready` as its authoring step
 
 ## Scope contract
 
@@ -44,7 +44,7 @@ Before authoring, verify:
 2. The relevant codebase is reachable.
 3. A short kebab-case slug can be derived from the issue ID or problem.
 
-If an external tracker is referenced, read it without modifying it. Working notes belong in the brief or eventual bloon shadow unless the current user explicitly requests a tracker write.
+If an external tracker is referenced, read it without modifying it. Working notes belong in the brief or eventual bloon task unless the current user explicitly requests a tracker write.
 
 ## Investigation depth
 
@@ -92,9 +92,9 @@ Format each entry as:
 
 ## Behavior list (canonical hand-off)
 
-End the artifact with exactly one `## Behavior list`. Its bullets are the criteria handed to `/shadow` and `/execute`; do not duplicate them in a second `done_when` subsection or fenced block. Return these same bullets verbatim to the caller as the paste-ready `done_when` text.
+End the artifact with exactly one `## Behavior list`. Its bullets are the criteria handed to `/ready` and `/execute`; do not duplicate them in a second `done_when` subsection or fenced block. Return these same bullets verbatim to the caller as the paste-ready `done_when` text.
 
-Use [`../shadow/references/verification-modes.md`](../shadow/references/verification-modes.md) as the source of truth for tag syntax, criterion-versus-evidence semantics, behavioral intent submodes, conditional-scope splitting, and downstream routing. Do not restate its taxonomy here.
+Use [`../ready/references/verification-modes.md`](../ready/references/verification-modes.md) as the source of truth for tag syntax, criterion-versus-evidence semantics, behavioral intent submodes, conditional-scope splitting, and downstream routing. Do not restate its taxonomy here.
 
 Each bullet must:
 

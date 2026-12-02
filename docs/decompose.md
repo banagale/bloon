@@ -59,7 +59,7 @@ so a reformatted `done_when` keeps its plan.
 
 ## Unit rules
 
-The packet repeats these; the bloon, execute and shadow skills tell agents to follow them.
+The packet repeats these; the bloon, execute and ready skills tell agents to follow them.
 
 1. **One deliverable per unit**, which a fresh agent session can pick up, land and verify: a few
    hours to a day of work for a strong implementer.
@@ -218,7 +218,7 @@ the operator needs and stop; the units it blocks wait.
 ### needs-brief and conditional units
 
 A `needs_brief` unit is a child issue that gets its own brief: write it with /tech-briefing or
-/shadow, attach it `--primary` to that subtask, and decompose it on its own. A `conditional`
+/ready, attach it `--primary` to that subtask, and decompose it on its own. A `conditional`
 unit gets a comment naming the decision it waits on, and agents do not dispatch it until that
 decision is made.
 
