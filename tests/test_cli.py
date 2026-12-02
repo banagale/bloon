@@ -2503,7 +2503,8 @@ def test_cli_context_primary_matches_reader_and_tracks_selection(context_workspa
     }
     assert [a["hash"] for a in data["attachments"]] == [first["hash"], second["hash"]]
     assert data["comments"][0]["body"] == "Example comment"
-    assert data["omissions"][0]["command"] == f"bloon attachment export {second['hash']} DEST"
+    assert data["omissions"][0]["command"] == f"bloon attachment show {second['hash']}"
+    assert run("attachment", "show", second["hash"]) == "Secondary attachment body"
 
     conn = get_connection(db_path)
     with conn:
@@ -2607,8 +2608,8 @@ def test_cli_context_omissions_match_available_task_data(context_workspace, monk
     }
     output = run("context", task_id, "--markdown")
     assert f"**Parent:** {parent} (Parent task)" in output
-    assert "Reference descriptions" in output
-    assert "Full Linear result for TEAM-123" in output
+    assert "reference descriptions" in output
+    assert "other Linear fields" in output
     assert f"bloon context {task_id} --json" in output
 
 

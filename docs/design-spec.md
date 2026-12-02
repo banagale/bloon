@@ -146,7 +146,7 @@ bloon context pd-1 --json
 ```
 
 Context includes attachment metadata and inlines eligible primary attachment
-text. It identifies omitted attachment content and gives export commands.
+text. It names omitted attachment content with the command that retrieves it.
 It carries the parent ID and points to the parent's brief when present.
 Use `bloon show TASK_ID --json` for subtasks and typed links and
 `bloon log TASK_ID` for the activity log.

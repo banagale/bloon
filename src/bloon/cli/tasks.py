@@ -4756,24 +4756,6 @@ def stats(project, json_output):
     console.print(f"  [dim]With Session:{with_session:4d}[/dim]")
 
 
-def _context_linear_fields_omitted(issue: dict) -> bool:
-    """Whether Markdown drops any fields from a successful Linear result."""
-    fields = {"identifier", "title", "state", "priority", "description", "comments"}
-    if issue.keys() - fields or any(key in issue and not issue[key] for key in fields):
-        return True
-    state = issue.get("state")
-    if isinstance(state, dict) and "name" in state and len(state) > 1:
-        return True
-    return any(
-        isinstance(comment, dict)
-        and (
-            ("body" in comment and bool(comment.keys() - {"body", "createdAt"}))
-            or len(comment.get("createdAt") or "") > 16
-        )
-        for comment in issue.get("comments", ())
-    )
-
-
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
@@ -4790,9 +4772,9 @@ def context(task_id, json_output, markdown_output):
     from contextlib import closing
     from dataclasses import asdict
 
-    from bloon.view.markdown_out import render_primary_attachment
+    from bloon.view.markdown_out import TEXT_DISPOSITIONS, render_primary_attachment
     from bloon.view.payload import attachment_loader, build_attachments
-    from bloon.view.safety import strip_terminal_sequences
+    from bloon.view.safety import classify_attachment, strip_terminal_sequences
 
     db_path = get_db_path()
     with closing(get_db()) as conn, conn:
@@ -4805,9 +4787,7 @@ def context(task_id, json_output, markdown_output):
         comments = get_comments(conn, actual_id)
         refs = get_refs(conn, actual_id)
         attachments, primary = build_attachments(conn, actual_id, db_path)
-        brief = render_primary_attachment(
-            primary, attachment_loader(conn, db_path), include_fallback=False
-        )
+        brief = render_primary_attachment(primary, attachment_loader(conn, db_path))
         has_subtasks, has_links, has_aliases = conn.execute(
             """
             SELECT EXISTS(SELECT 1 FROM tasks WHERE parent_id = :id),
@@ -4844,10 +4824,17 @@ def context(task_id, json_output, markdown_output):
             omit(material, "Unavailable locally", export, diagnostic=diagnostic)
         elif selected is not None and selected.reason:
             omit(material, selected.reason, export)
-        elif primary is None:
-            omit(material, "No brief is marked primary", export)
         else:
-            omit(material, "Only primary content is eligible for inlining", export)
+            disposition = classify_attachment(
+                attachment.filename, attachment.mime_type, attachment.size
+            ).disposition
+            omit(
+                material,
+                "No brief is marked primary" if primary is None else "Only the primary is inlined",
+                f"bloon attachment show {attachment.hash}"
+                if disposition in TEXT_DISPOSITIONS
+                else export,
+            )
 
     show_details = f"bloon show {actual_id} --json"
     if task["parent_id"]:
@@ -4863,19 +4850,14 @@ def context(task_id, json_output, markdown_output):
     if has_aliases:
         omit("Former task IDs", "Only the current ID is shown", show_details)
     context_json = f"bloon context {actual_id} --json"
-    if markdown_output:
-        if any(task.get(key) for key in ("created_at", "updated_at", "completed_at")):
-            omit("Task timestamps", "Markdown shows scheduling dates only", context_json)
-        if any(task.get(key) for key in (*CLAIM_FIELDS, "created_in_session")):
-            omit("Task claim and session metadata", "Markdown omits these fields", context_json)
-        if comments:
-            omit(
-                "Comment IDs and full timestamps", "Markdown shows time to the minute", context_json
-            )
-        if any(ref.get("description") for ref in refs):
-            omit(
-                "Reference descriptions", "Markdown lists reference values and labels", context_json
-            )
+    # What only the Markdown layout drops; one notice covers it all.
+    json_only = ["task timestamps"]
+    if any(task.get(key) for key in (*CLAIM_FIELDS, "created_in_session")):
+        json_only.append("claim and session metadata")
+    if comments:
+        json_only.append("comment IDs and seconds")
+    if any(ref.get("description") for ref in refs):
+        json_only.append("reference descriptions")
 
     # External lookups may block; the local snapshot is already closed.
     external = {}
@@ -4891,12 +4873,8 @@ def context(task_id, json_output, markdown_output):
                 ):
                     retry = f"linearis issues read {shlex.quote(value)}"
                 omit(f"Linear issue {value}", "Fetch failed", retry)
-            elif markdown_output and _context_linear_fields_omitted(issue):
-                omit(
-                    f"Full Linear result for {value}",
-                    "Markdown shows selected fields",
-                    context_json,
-                )
+            elif "other Linear fields" not in json_only:
+                json_only.append("other Linear fields")
         elif ref["ref_type"] == "github":
             qualified = re.fullmatch(
                 r"([\w.-]+/[\w.-]+)#([0-9]+)", value, flags=re.ASCII
@@ -4918,6 +4896,8 @@ def context(task_id, json_output, markdown_output):
                 )
 
     if markdown_output:
+        omit("Fields only in JSON", ", ".join(json_only), context_json)
+
         # Output as markdown
         output_lines = []
 
@@ -4971,7 +4951,7 @@ def context(task_id, json_output, markdown_output):
             )
         others = [attachment for attachment in attachments if attachment is not primary]
         if others:
-            output_lines.extend(["", "## Attachments", ""])
+            output_lines.extend(["", "## Other attachments" if primary else "## Attachments", ""])
             if primary is None:
                 output_lines.extend(
                     [
@@ -5054,18 +5034,17 @@ def context(task_id, json_output, markdown_output):
                             else:
                                 output_lines.append(f"- {comment}")
 
-        if omissions:
-            if output_lines[-1] != "":
-                output_lines.append("")
-            output_lines.extend(["## Omissions", ""])
-            for entry in omissions:
-                detail = f"{entry['material']} — {entry['reason']}"
-                line = f"- {' '.join(strip_terminal_sequences(detail).split())}. "
-                if diagnostic := entry.get("diagnostic"):
-                    line += f"Check with `{diagnostic}`. After recovery, use `{entry['command']}`."
-                else:
-                    line += f"Use `{entry['command']}`."
-                output_lines.append(line)
+        if output_lines[-1] != "":
+            output_lines.append("")
+        output_lines.extend(["## Omissions", ""])
+        for entry in omissions:
+            detail = f"{entry['material']}: {entry['reason']}"
+            line = f"- {' '.join(strip_terminal_sequences(detail).split())}. "
+            if diagnostic := entry.get("diagnostic"):
+                line += f"Check with `{diagnostic}`. After recovery, use `{entry['command']}`."
+            else:
+                line += f"Use `{entry['command']}`."
+            output_lines.append(line)
         click.echo("\n".join(output_lines))
     else:
         # Output as JSON (default)

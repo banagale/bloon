@@ -153,7 +153,8 @@ primary text up to 5 MiB. Markdown uses the same primary rendering as
 designate a brief, pass its local file to `bloon attachment add TASK_ID FILE --primary`.
 
 Follow the omissions in each response for the parent brief, subtasks and links,
-or attachment content. Replace `DEST` in `bloon attachment export HASH DEST`
+or attachment content: `bloon attachment show HASH` prints text, and other files
+are exported. Replace `DEST` in `bloon attachment export HASH DEST`
 with an output filename. For a missing blob, run the diagnostic first and
 export once the file is restored. Markdown points to `bloon context TASK_ID --json`
 for fields it leaves out. Context can initialize the database and participate

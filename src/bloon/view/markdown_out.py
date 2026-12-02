@@ -91,6 +91,11 @@ class Section:
 
 @dataclass(frozen=True, slots=True)
 class PrimaryAttachment:
+    """The rendered primary, plus what a caller needs to report it as data.
+
+    ``text`` is None, with a ``reason``, when the content is not inlined.
+    """
+
     section: Section
     text: str | None
     available: bool
@@ -290,8 +295,6 @@ def render_primary_attachment(
     attachment: AttachmentView | None,
     load_content: AttachmentLoader | None,
     inline_size_limit: int = DEFAULT_INLINE_SIZE_LIMIT,
-    *,
-    include_fallback: bool = True,
 ) -> PrimaryAttachment | None:
     """The designated canonical document, rendered inline when it is text.
 
@@ -332,7 +335,7 @@ def render_primary_attachment(
         else:
             lines.append(_fence(text))
 
-    if reason and include_fallback:
+    if reason:
         lines.extend([f"_{reason}._", "", _export_hint(attachment)])
 
     return PrimaryAttachment(
