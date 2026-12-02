@@ -1,8 +1,8 @@
 """Tests for the large-changeset review threshold used by `/execute`.
 
 The project-config.yaml `task.review.large_changeset_threshold_lines` setting
-controls whether /execute runs a second fresh-conversation /review-prep +
-/review-loop pass after round 1 ships. Default 1500; 0 disables; negative or
+controls whether /execute's built-in review runs a second pass with a fresh
+reviewer after the first pass approves. Default 1500; 0 disables; negative or
 malformed values fall back to the default.
 """
 

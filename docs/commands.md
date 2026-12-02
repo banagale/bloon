@@ -252,6 +252,16 @@ The bundled skills and their roles:
 | `/triage` | Review and clean stale tasks; rebalance priorities. |
 | `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 
+```bash
+bloon execute-settings          # Show resolved implementation, review and landing workflows
+bloon execute-settings --json   # Show settings with project, user or default sources
+```
+
+Run the command in the worktree for the task. It reads config files without
+opening the database or running sync. In JSON, `review.closing_titles` may list
+configured review titles that select a workflow for their matching closing
+subtasks. See [execution workflows](configuration.md#execution-workflows).
+
 The canonical install layout is:
 
 ```

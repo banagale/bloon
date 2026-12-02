@@ -368,7 +368,7 @@ Worktree {name} has unpushed commits. Run your worktree sync command to share ch
 
 ---
 
-Ready to proceed. Use `/handoff {path}` to resume previous context, or describe what you'd like to work on.
+Ready to proceed. Read the continuation document at `{path}` to resume the previous work.
 ```
 
 ## Non-Worktree Projects
@@ -413,7 +413,7 @@ For standard git projects (no `.worktrees.json`):
 - **Bloon decision tree (inline):** Runs queue > focus > suggest decision tree and forces TaskCreate when a bloon project is detected. This replaces the old "suggest /bloon-resume" pattern.
 - **`/bloon-resume` (utility):** Use `/bloon-resume bl-XXX` mid-session to switch to a specific task. The /start skill handles session-start task selection; /bloon-resume handles mid-session task switching.
 - **`/ready` (prepare work):** Use bare `/ready` for a problem in the conversation, `/ready PROJ-123` for a tracker shadow, or `/ready pd-12` to brief and decompose an existing task in place. Append `and /execute` when the user wants preparation and execution in one turn.
-- **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
+- **Continuation documents:** Detects saved context for resuming work.
 - **Uses worktree scripts:** Leverages your existing worktree tooling
 - **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `read`, `attachment list`, `attachment show`, `suggest`, `focus`, `unfocus`
 
@@ -496,7 +496,7 @@ def456 Add unit tests for auth module
 
 ---
 
-Ready to proceed. Use `/handoff /tmp/continuation-my-project-20260210-143022.md` to resume.
+Ready to proceed. Read `/tmp/continuation-my-project-20260210-143022.md` to resume.
 ```
 
 ## Optional: Set Up Worktree Feature Branches
@@ -514,7 +514,7 @@ After the session summary, you can optionally set up feature branches for assign
 **Step 1: Find assigned issues**
 
 ```bash
-# Find issues assigned to the user (use linear-integration skill or direct CLI)
+# Find issues assigned to the user with the project's tracker tooling
 linearis issues search "" --assignee "00000000-0000-0000-0000-000000000000" --status "Todo,In Progress" --limit 10
 ```
 

@@ -42,10 +42,10 @@ An explicit subject wins over loose conversation text. With bare `/ready`, a sin
 
 This skill never mutates a tracker issue and never creates one.
 
-- **Mode B** reads the referenced Linear issue **via the `linear-integration` skill**, read-only, for title, description, comments, and state context. It does **not** add comments, change status, reassign, or otherwise write to Linear unless the user explicitly asks in the current turn (and even then, the write is a separate, user-requested action, not part of the `/ready` flow). The issue id is carried into the shadow as `--ref linear:PROJ-XXXX` so the bloon shadow links back to it.
+- **Mode B** reads the referenced Linear issue with a read-only tracker tool, for title, description, comments, and state context. It does **not** add comments, change status, reassign, or otherwise write to Linear unless the user explicitly asks in the current turn (and even then, the write is a separate, user-requested action, not part of the `/ready` flow). The issue id is carried into the shadow as `--ref linear:PROJ-XXXX` so the bloon shadow links back to it.
 - **Mode A** creates **no** Linear issue. The problem lives only as a bloon task plus its attached brief. If the work later warrants a Linear issue, that is a separate, explicit user decision.
 
-**Hard call-level restriction.** When invoking the `linear-integration` skill from `/ready`, use **only READ operations** (read issue, read comments, read state). Do **not** call any comment / update / status-transition / assign / create API — not even to record a governance note. Governance notes, reconciliation notes, and any working commentary go on the **bloon task** (`bloon comment <task-id> "..."`), never on the Linear issue. The single exception is a Linear write the **current user turn explicitly requests**; even then it is a separate, user-authored action outside the `/ready` flow, not something `/ready` initiates on its own. This closes the indirect-mutation loophole where a reused skill or governance step writes to Linear without an explicit request.
+**Hard call-level restriction.** When looking up a tracker issue from `/ready`, use **only READ operations** (read issue, read comments, read state). Do **not** call any comment / update / status-transition / assign / create API — not even to record a governance note. Governance notes, reconciliation notes, and any working commentary go on the **bloon task** (`bloon comment <task-id> "..."`), never on the Linear issue. The single exception is a Linear write the **current user turn explicitly requests**; even then it is a separate, user-authored action outside the `/ready` flow, not something `/ready` initiates on its own. This closes the indirect-mutation loophole where a reused skill or governance step writes to Linear without an explicit request.
 
 This matches cross-cutting decision 5: Linear stays read-only by default; bloon is the working record.
 
@@ -53,7 +53,7 @@ This matches cross-cutting decision 5: Linear stays read-only by default; bloon 
 
 - `/ready` **calls** `/tech-briefing` to author the brief. It does not re-author the brief itself; `/tech-briefing` owns the bounded brief format, scoped file inventory, any material history pass, and the `## Behavior list`.
 - `/ready` **derives** the `done_when` from the brief's behavior list and **tags** each bullet with its verification mode, but it does **not run `/tdd`** - there is no code yet. The tags remain useful whether implementation uses the default behavioral gate or user-requested TDD.
-- `/execute` consumes the task this skill produces. `/execute` reads the verification-mode tags and routes each bullet to its evidence gate. Behavioral bullets use the normal impl-agent test gate by default and route to `/tdd` only when the user explicitly requests TDD for that run. `/execute` can call `/ready` for a tracker issue without a shadow. The combined invocation passes the verified task id directly into `/execute`.
+- `/execute` consumes the task this skill produces. `/execute` reads the verification-mode tags and routes each bullet to its evidence gate. Behavioral bullets use the implementation route with a scoped test gate by default and route to `/tdd` only when the user explicitly requests TDD for that run. `/execute` can call `/ready` for a tracker issue without a shadow. The combined invocation passes the verified task id directly into `/execute`.
 
 `/tech-briefing` is a bounded engineering implementation or diagnostic brief. It is not a product-requirements or spec-writing tool, and does not replace one.
 
@@ -79,9 +79,9 @@ The modes and their gates:
 
 | Tag | Default gate | TDD-eligible when requested? |
 |-----|------|-------------------|
-| `[behavioral:new]` | impl-agent plus scoped behavioral test | **Yes** |
-| `[behavioral:update]` | impl-agent plus scoped updated-contract test | **Yes** |
-| `[behavioral:preserve]` | impl-agent plus green gate; existing tests/assertions are preserved | No |
+| `[behavioral:new]` | Implementation plus scoped behavioral test | **Yes** |
+| `[behavioral:update]` | Implementation plus scoped updated-contract test | **Yes** |
+| `[behavioral:preserve]` | Implementation plus green gate; existing tests/assertions are preserved | No |
 | `[static]` | grep / lint / knip / typecheck over the diff | No |
 | `[manual]` | interactive-qa-script run + LLM inspection of the live surface | No |
 | `[recon]` | brief artifact / recorded decision | No |
@@ -91,7 +91,7 @@ The modes and their gates:
 Rules `/ready` applies when deriving the `done_when`:
 
 - **Carry the tags through verbatim.** The brief's behavior-list bullets already classify each outcome; the task's `done_when` is the same tagged block. Do not strip the tags - `/execute` reads them to route.
-- **Only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible.** They use the normal impl-agent behavioral test gate by default and route to `/tdd` only after explicit user opt-in. `[behavioral:preserve]` routes to the green gate, and the other five modes route to their own gates.
+- **Only `[behavioral:new]` and `[behavioral:update]` bullets are TDD-eligible.** They use the implementation route and scoped test gate by default and route to `/tdd` only after explicit user opt-in. `[behavioral:preserve]` routes to the green gate, and the other five modes route to their own gates.
 - **`/ready` derives, it does not choose TDD.** No code exists yet; the current user request at execute time decides whether eligible behavioral bullets use `/tdd`.
 - **Exactly one tag per bullet, no exceptions.** Conditional-scope outcomes use the SPLIT-bullet convention rather than a dual-tag single bullet (Section 5 of `verification-modes.md`):
   ```
@@ -105,9 +105,9 @@ The criterion-vs-evidence and discovery-pivot semantics in `verification-modes.m
 
 ## Conditional review gate (decision D2)
 
-Run `/review-loop` on the brief **only** when the brief is complex, ambiguous, or high-risk. Simple briefs skip the gate. This is conditional by default, not always-on.
+Review briefs that are complex, ambiguous or high-risk. Simple briefs skip the gate.
 
-**Risk-based triggers are DOMINANT over the bullet-count heuristic.** If any risk trigger fires, the brief is review-worthy regardless of how few bullets it has. A 2-bullet auth or data-deletion brief always reviews. Treat a brief as review-worthy (run `/review-loop` on the brief) when **any** of these hold:
+Review the brief when **any** of these hold, even if it has few bullets:
 
 - The change is high-risk (dominant triggers — these review regardless of bullet count): schema/migration changes, auth/authz, security-sensitive paths, data deletion, multi-surface changes, or anything the brief's Dependencies/Risks section marks as blocking.
 - The proposed solution spans multiple services, repos, or surfaces (broad blast radius).
@@ -116,7 +116,17 @@ Run `/review-loop` on the brief **only** when the brief is complex, ambiguous, o
 
 Skip the gate (proceed to task preparation) only when the brief is a contained, single-surface change with a clear root cause, a short unambiguous behavior list, **and** no risk trigger fired.
 
-When the gate runs: invoke `/review-loop` against the brief artifact if that skill is installed (it is an optional integration, not bundled with bloon). If it is not installed, review the brief yourself with this checklist instead: every behavior bullet is observable and tagged with a verification mode, the file inventory matches the code, risks and dependencies are stated, and the plan does not exceed the stated scope. Then fold in-scope approved findings back into the brief without expanding its user story or constraints, then continue. When it is skipped, note in the return that the review gate was skipped and why (so the user can ask for it).
+When the gate runs, read `bloon execute-settings --json` from the task's project worktree.
+Surface any warnings. Use `review.workflow` on the brief and follow the selected workflow's
+instructions. Run a list of workflows in order. Resolve skill names through the runtime and relative documents from the project
+root. If the selected workflow cannot review the brief, report the setting and source.
+Configured closing subtask titles apply only to branch reviews in `/execute`.
+
+For `built-in`, review the brief yourself. Check that each behavior bullet is observable
+and tagged with a verification mode, the file inventory matches the code, risks and
+dependencies are stated, and the plan stays within scope.
+
+Fold approved findings into the brief within its existing scope. If the gate was skipped, report why.
 
 Watch item: if conditional skips later prove to miss briefs that needed review, tighten the heuristic toward always-on.
 
@@ -167,7 +177,7 @@ Keep the summary short. Show changed criteria in the before/after when updating 
 4. **The brief is attached `--primary`.** The task's canonical reasoning artifact is the primary attachment.
 5. **`done_when` is verification-mode tagged.** Derive new criteria from the behavior list and preserve existing wording unless the user agrees to change it.
 6. **`/ready` does not run or request `/tdd`.** No code exists yet. The user must explicitly opt in at implementation time.
-7. **Conditional review gate.** Run `/review-loop` on the brief only for complex/ambiguous/high-risk briefs; simple briefs skip it (D2).
+7. **Conditional review gate.** Check risk and use the resolved review route when the gate applies (D2).
 8. **Verify before returning.** `bloon attachment dump <task-id>` must confirm the primary brief and a non-empty tagged `done_when`.
 9. **Use `bloon search --ref` to find existing shadows**, never `bloon list --ref`. Do not create duplicate shadows for the same Linear issue.
 10. **The task goes in the project the work belongs to**: the named one, else the detected one, else the repo's AGENTS.md routing. Never create a project by passing an unknown `-p`.

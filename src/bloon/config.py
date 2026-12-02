@@ -434,31 +434,123 @@ def get_large_changeset_threshold(
         start_path = Path.cwd()
 
     config_path = find_project_config(start_path)
-    if config_path is None:
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+    data = load_project_config(config_path) if config_path else {}
+    threshold = _large_changeset_threshold(data)
+    return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES if threshold is None else threshold
 
-    data = load_project_config(config_path)
+
+def _large_changeset_threshold(data: object) -> int | None:
+    for key in ("task", "review", "large_changeset_threshold_lines"):
+        if not isinstance(data, dict):
+            return None
+        data = data.get(key)
+    # A boolean is an int subclass but is not a line count.
+    return data if type(data) is int and data >= 0 else None
+
+
+# Defaults for the three independent workflow settings under task.execute.
+DEFAULT_EXECUTE_SETTINGS = {
+    "implementation": {"model": "opus"},
+    "review": {"workflow": "built-in"},
+    "landing": {"workflow": "merge"},
+}
+
+
+def _read_execute_config(path: Path | None) -> dict | None:
+    """Read a settings file without creating it. None means malformed."""
+    if path is None:
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, yaml.YAMLError):
+        print(f"warning: {path}: could not read config; using built-in settings", file=sys.stderr)
+        return None
+    if data is None:
+        return {}
     if not isinstance(data, dict):
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+        print(
+            f"warning: {path}: config must be a mapping; using built-in settings", file=sys.stderr
+        )
+        return None
+    return data
 
-    task_section = data.get("task")
-    if not isinstance(task_section, dict):
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
 
-    review_section = task_section.get("review")
-    if not isinstance(review_section, dict):
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
+def _execute_fields(data: dict | None, path: Path | None) -> dict | None:
+    for key in ("task", "execute"):
+        if data is None:
+            return None
+        section = data.get(key, {})
+        if not isinstance(section, dict):
+            name = "task" if key == "task" else "task.execute"
+            print(
+                f"warning: {path}: {name} must be a mapping; using built-in settings",
+                file=sys.stderr,
+            )
+            return None
+        data = section
+    return data
 
-    raw = review_section.get("large_changeset_threshold_lines")
-    # yaml.safe_load turns "yes"/"true" into bool, which is an int subclass.
-    # Reject bools explicitly so a misconfigured boolean doesn't silently
-    # become 0 (opt-out) or 1 (always-fire).
-    if isinstance(raw, bool):
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
-    if not isinstance(raw, int) or raw < 0:
-        return DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES
 
-    return raw
+def _normalize_execute_setting(field: str, value: object) -> dict[str, str | list[str]] | None:
+    if not isinstance(value, dict) or len(value) != 1:
+        return None
+    key, setting = next(iter(value.items()))
+    if isinstance(setting, str):
+        setting = setting.strip()
+        if setting and setting.isprintable():
+            if key == "workflow":
+                return {"workflow": setting}
+            if field == "implementation" and key == "model" and not any(map(str.isspace, setting)):
+                return {"model": setting}
+    if field == "review" and key == "workflow" and isinstance(setting, list) and setting:
+        if all(
+            isinstance(item, str) and item.strip() and item.strip().isprintable()
+            for item in setting
+        ):
+            workflows = [item.strip() for item in setting]
+            if "built-in" not in workflows:
+                return {"workflow": workflows}
+    return None
+
+
+def get_execute_settings(start_path: Path | None = None) -> dict:
+    """Resolve each workflow from project config, user config or built-in defaults."""
+    project_path = find_project_config(start_path or Path.cwd())
+    project_data = _read_execute_config(project_path)
+    project = _execute_fields(project_data, project_path)
+    user_path = get_config_path()
+    user = (
+        _execute_fields(_read_execute_config(user_path), user_path)
+        if project is not None and DEFAULT_EXECUTE_SETTINGS.keys() - project.keys()
+        else {}
+    )
+
+    result = {}
+    for field, default in DEFAULT_EXECUTE_SETTINGS.items():
+        source, path, fields = (
+            ("project", project_path, project)
+            if project is None or field in project
+            else ("user", user_path, user)
+        )
+        if fields is not None and field in fields:
+            setting = _normalize_execute_setting(field, fields[field])
+            if setting is not None:
+                result[field] = {**setting, "source": source}
+                continue
+            print(
+                f"warning: {path}: invalid task.execute.{field}; using built-in setting",
+                file=sys.stderr,
+            )
+        result[field] = {**default, "source": "default"}
+
+    threshold = _large_changeset_threshold(project_data)
+    result["large_changeset_threshold_lines"] = {
+        "value": DEFAULT_LARGE_CHANGESET_THRESHOLD_LINES if threshold is None else threshold,
+        "source": "default" if threshold is None else "project",
+    }
+    return result
 
 
 # ─────────────────────────────────────────────────────────────────
