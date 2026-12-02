@@ -52,6 +52,16 @@ bloon comment pd-1 "TODO: check if rate limiting applies to batch endpoint"
 bloon context pd-1 --json
 ```
 
+The JSON object contains `task` with ordered refs, `comments`, and `external`
+with the result or error for each Linear lookup. GitHub issue refs remain
+pointers. `attachments` lists attached files in attachment order and includes
+full hashes and local storage status. `primary_attachment` is null without a
+designated primary. Otherwise it carries the selected `hash`, whether the
+bytes are `available`, and decoded `text` when eligible for inlining.
+`omissions` lists material left out, with a reason and a retrieval command
+for each entry. When an entry has a `diagnostic` command, run it first and
+run the retrieval command after recovery.
+
 To pull your assigned issues in and create shadows for them in one pass:
 
 ```bash

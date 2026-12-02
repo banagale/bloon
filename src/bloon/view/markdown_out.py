@@ -89,6 +89,19 @@ class Section:
     body: str
 
 
+@dataclass(frozen=True, slots=True)
+class PrimaryAttachment:
+    """The rendered primary, plus what a caller needs to report it as data.
+
+    ``text`` is None, with a ``reason``, when the content is not inlined.
+    """
+
+    section: Section
+    text: str | None
+    available: bool
+    reason: str | None
+
+
 # ---------------------------------------------------------------------------
 # Small formatting helpers
 # ---------------------------------------------------------------------------
@@ -278,11 +291,11 @@ def build_metadata_lines(tv: TaskViewModel, *, include_claim: bool = True) -> li
     return [f"- **{label}:** {value}" for label, value in rows]
 
 
-def _primary_attachment_section(
-    tv: TaskViewModel,
+def render_primary_attachment(
+    attachment: AttachmentView | None,
     load_content: AttachmentLoader | None,
-    inline_size_limit: int,
-) -> Section | None:
+    inline_size_limit: int = DEFAULT_INLINE_SIZE_LIMIT,
+) -> PrimaryAttachment | None:
     """The designated canonical document, rendered inline when it is text.
 
     Inlining is what removes the export step this whole surface exists to
@@ -290,7 +303,6 @@ def _primary_attachment_section(
     safe to show *and* the disposition is one a text document can carry; an
     image is inline in HTML and is still a listing here.
     """
-    attachment = tv.primary_attachment
     if attachment is None:
         return None
 
@@ -306,18 +318,14 @@ def _primary_attachment_section(
 
     lines = [_attachment_line(attachment, disposition), ""]
 
+    text = None
+    reason = None
     if disposition.is_download:
-        lines.append(f"_Download only: {disposition.reason}._")
-        lines.append("")
-        lines.append(_export_hint(attachment))
+        reason = f"Download only: {disposition.reason}"
     elif disposition.disposition not in TEXT_DISPOSITIONS:
-        lines.append(f"_Not renderable as text ({disposition.label})._")
-        lines.append("")
-        lines.append(_export_hint(attachment))
+        reason = f"Not renderable as text ({disposition.label})"
     elif content is None:
-        lines.append("_Attachment content is unavailable._")
-        lines.append("")
-        lines.append(_export_hint(attachment))
+        reason = "Attachment content is unavailable"
     else:
         text = content.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
         if disposition.disposition is Disposition.INLINE_MARKDOWN:
@@ -327,10 +335,18 @@ def _primary_attachment_section(
         else:
             lines.append(_fence(text))
 
-    return Section(
-        key="primary-attachment",
-        title=f"Primary attachment: {attachment.display_name}",
-        body="\n".join(lines).rstrip(),
+    if reason:
+        lines.extend([f"_{reason}._", "", _export_hint(attachment)])
+
+    return PrimaryAttachment(
+        section=Section(
+            key="primary-attachment",
+            title=f"Primary attachment: {attachment.display_name}",
+            body="\n".join(lines).rstrip(),
+        ),
+        text=text,
+        available=content is not None,
+        reason=reason,
     )
 
 
@@ -447,9 +463,9 @@ def build_sections(
             )
         )
 
-    primary = _primary_attachment_section(tv, load_content, inline_size_limit)
+    primary = render_primary_attachment(tv.primary_attachment, load_content, inline_size_limit)
     if primary is not None:
-        sections.append(primary)
+        sections.append(primary.section)
 
     done_when = (tv.done_when or "").strip()
     if done_when:

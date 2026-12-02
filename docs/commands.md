@@ -36,6 +36,8 @@ bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --include-parents      # Also show parents (hidden by default when their children are listed)
 bloon tree bl-1 --all              # Whole hierarchy including done children
 bloon list --format csv             # Output as CSV (also: markdown, json)
+bloon context TASK_ID               # Task handoff as JSON
+bloon context TASK_ID --markdown    # Task handoff with the primary brief before comments
 bloon blocked                       # Tasks with blockers
 bloon search "keyword"              # Search titles, descriptions, and comments
 bloon search pd-123                 # Find an exact internal task ID (case-insensitive)
@@ -143,6 +145,20 @@ bloon serve                         # Live local server (127.0.0.1) until Ctrl-C
 Targets accept more than an ID: `latest`, `focus`, `parent` (or `umbrella`) and `root`. `latest` is the newest task in the detected project, so outside a project directory it needs `--global` or `-p NAME`.
 
 HTML and SVG attachments are never rendered inline: they are download-only, and `attachment dump` skips them as "not inlined: unsafe markup".
+
+For a task handoff, `bloon context TASK_ID` includes task fields, comments, refs,
+linked Linear results, and attachment metadata. Both formats include eligible
+primary text up to 5 MiB. Markdown uses the same primary rendering as
+`bloon read --markdown` and reports when attachments have no primary. To
+designate a brief, pass its local file to `bloon attachment add TASK_ID FILE --primary`.
+
+Follow the omissions in each response for the parent brief, subtasks and links,
+or attachment content: `bloon attachment show HASH` prints text, and other files
+are exported. Replace `DEST` in `bloon attachment export HASH DEST`
+with an output filename. For a missing blob, run the diagnostic first and
+export once the file is restored. Markdown points to `bloon context TASK_ID --json`
+for fields it leaves out. Context can initialize the database and participate
+in normal command-boundary sync.
 
 ## Work Queue and Suggestions
 

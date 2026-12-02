@@ -28,7 +28,7 @@ from bloon.cli.main import main
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from bloon.view.markdown_out import Section
-    from bloon.view.model import AttachmentView, TaskViewModel
+    from bloon.view.model import TaskViewModel
 
 #: Terminal style per status bucket, keyed by the bucket's value so this module
 #: never imports the view stack at load time. Chosen to survive both light and
@@ -201,9 +201,13 @@ def read(
       bloon read bl-152 --markdown    # paste the whole task into a session
     """
     from bloon.config import get_db_path
-    from bloon.db import get_attachment_content
     from bloon.view.markdown_out import build_sections, render_task_markdown
-    from bloon.view.payload import ViewDatabaseError, build_task_view, readonly_snapshot
+    from bloon.view.payload import (
+        ViewDatabaseError,
+        attachment_loader,
+        build_task_view,
+        readonly_snapshot,
+    )
     from bloon.view.resolve import TargetResolutionError, resolve_target
 
     db_path = get_db_path()
@@ -218,14 +222,7 @@ def read(
             if tv is None:  # pragma: no cover - resolve_target already proved it exists
                 _fail(f"Task {resolved.task_id} could not be read.")
 
-            def load_content(attachment: AttachmentView) -> bytes | None:
-                try:
-                    return get_attachment_content(conn, attachment.hash, db_path)
-                except Exception:
-                    # A missing external file or an unreadable blob degrades to
-                    # "content unavailable"; it never fails the whole read.
-                    return None
-
+            load_content = attachment_loader(conn, db_path)
             # Attachment content is read lazily, so the document has to be
             # assembled inside the snapshot to come from one consistent read.
             if as_markdown:

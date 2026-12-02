@@ -140,10 +140,16 @@ bloon comment pd-1 "Research: reference-capture approach looks promising"
 bloon comment pd-1 "Rate limit concern: check batch endpoint limits"
 bloon comment pd-1 "Ask PM: is 500ms latency acceptable?"
 
-# When switching AI sessions, get full context
+# When switching AI sessions, load the task handoff
 bloon context pd-1 --json
-# Returns task details, all comments, activity log, and the Linear ref
+# Returns task details, all comments, refs, Linear results, and the primary brief
 ```
+
+Context includes attachment metadata and inlines eligible primary attachment
+text. It names omitted attachment content with the command that retrieves it.
+It carries the parent ID and points to the parent's brief when present.
+Use `bloon show TASK_ID --json` for subtasks and typed links and
+`bloon log TASK_ID` for the activity log.
 
 The shadow ticket workflow keeps sensitive notes local while maintaining traceability to the original issue via the ref.
 

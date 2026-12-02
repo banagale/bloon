@@ -28,13 +28,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from bloon.cli.common import format_size, infer_phase
 from bloon.db import (
+    get_attachment_content,
     get_comments,
     get_links,
     get_refs,
@@ -66,6 +67,21 @@ logger = logging.getLogger(__name__)
 MAX_ANCESTOR_HOPS = 32
 
 PRIMARY_LABEL = "primary"
+
+
+def attachment_loader(
+    conn: sqlite3.Connection, db_path: Path
+) -> Callable[[AttachmentView], bytes | None]:
+    """Load attachment bytes within the caller's snapshot, if readable."""
+
+    def load(attachment: AttachmentView) -> bytes | None:
+        try:
+            return get_attachment_content(conn, attachment.hash, db_path)
+        except Exception:
+            # An unreadable blob must not prevent the rest of the task from loading.
+            return None
+
+    return load
 
 
 class ViewDatabaseError(RuntimeError):

@@ -170,6 +170,10 @@ bloon view <target>                  # Render a self-contained HTML file and ope
 bloon view <target> --no-open        # Write the artifact, print the path, don't launch
 bloon view <target> --link           # Print [bl-152](...) to paste into a reply
 bloon serve                          # Foreground live server (Ctrl-C to stop), loopback only
+
+# Task handoff (normal sync eligibility)
+bloon context TASK_ID                # JSON with the primary brief and retrieval instructions
+bloon context TASK_ID --markdown     # Eligible primary text before Comments
 ```
 
 Focus is stored in the local database under the physical worktree root. Session start reads
