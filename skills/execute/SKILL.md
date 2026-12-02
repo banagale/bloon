@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Drive a bloon task from definition through completion via specialized agent delegation. If the task lacks done_when, enters escort mode to draft criteria — silent-commit when confidence is high, one approval round-trip only when confidence is low. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through".
+description: Drive a bloon task from definition through completion via specialized agent delegation. If the task lacks done_when, enters escort mode to draft criteria — silent-commit when confidence is high, one approval round-trip only when confidence is low. Use when user says "/execute", "execute this task", "drive this to completion", "implement end to end", "run this through". For "/ready ... and /execute", continue from the verified task handed over by /ready.
 ---
 
 # Execute Skill
@@ -19,13 +19,14 @@ The pace matters too. When in doubt between speed and care, choose care. Pause t
 
 Use `/execute` for complex multi-phase work (3+ done_when items) that benefits from specialized agents (research, design, implementation, audit). Simple tasks ("add --limit flag") don't need this; the AI implements directly.
 
-If you invoke `/execute` against a tracker issue id (e.g. `PROJ-XXXX`) that has no bloon shadow yet, `/execute` hands off to `/ready` to create and enrich one first (see the auto-`/ready` step under Entry Point Algorithm). To start from an enriched shadow deliberately, run `/ready` before `/execute`.
+If you invoke `/execute` against a tracker issue id (e.g. `PROJ-XXXX`) that has no bloon shadow yet, `/execute` hands off to `/ready` to create and enrich one first (see the auto-`/ready` step under Entry Point Algorithm). Use `/ready ... and /execute` to prepare and execute a task in one turn.
 
 If the task is in `captured` or `research` phase but has enough context to propose done_when (Linear ref, description ≥ 40 chars, or a parent task with its own done_when), `/execute` enters **escort mode** (Step 0 below) to draft criteria. Default behavior is silent commit when the AI is confident in the draft — no round-trip. Approval is requested only when confidence is genuinely low (thin description with no parent shape, conflicting source signals, or scope ambiguity). This replaces the historical two-skill handshake (/bloon to escort, then re-run /execute) and removes the always-confirm round-trip when the user has done decent up-front research.
 
 ## Trigger Phrases
 
-- `/execute` or `/execute bl-XXX`
+- `/execute` or `/execute pd-12`
+- `/ready ... and /execute` (start with `/ready`)
 - "execute this task"
 - "drive this to completion"
 - "implement end to end"
@@ -46,35 +47,37 @@ Before starting, verify:
 
 ## Entry Point Algorithm
 
-Load the task state using `bloon show <id> --json`. The JSON includes a `phase` field (computed by `infer_phase()`). Use `phase` as the primary routing key. If subtask details are needed, load with `bloon subtasks <id> --json`.
+For a direct invocation, resolve the target using [Task and tracker IDs in `/ready`](../ready/SKILL.md#task-and-tracker-ids). Use the canonical bloon id from `bloon show <id> --json`; a tracker target follows the shadow lookup below. Use the returned `phase` for routing. For subtask details, run `bloon subtasks <id> --json`.
+
+### Handoff from `/ready`
+
+For `/ready ... and /execute`, start with `/ready`. When it verifies the task, use the canonical id it passes back and reload task state. Continue through normal preflight and phase routing with the verified brief, criteria and plan. Re-brief or re-plan only if the underlying task state changed and the relevant checks fail.
 
 ### Tracker-ref target (auto-`/ready`)
 
-`/execute` may be invoked with a **tracker issue id** (e.g. `PROJ-XXXX`, `PROJ-XXXX`, `PROJ-XXXX`) instead of a bloon task id. When the argument matches a `TEAM-NNNN` pattern rather than a bloon id, resolve it to a shadow before any phase routing:
-
-1. **Resolve the shadow:** `bloon search --ref linear:<ID>`.
-2. **Shadow exists:** take the returned shadow id and continue normally — load it via `bloon show <shadow-id> --json` and proceed to Phase Routing as if that id had been passed.
-3. **No shadow exists:** invoke `/ready <ID>` to create and enrich a shadow (Mode B: read the Linear issue read-only, author the brief, attach it `--primary`, derive a verification-mode-tagged `done_when`). `/ready` returns a shadow id; continue with that id into Phase Routing.
+1. **Resolve the shadow** using the [exact-ref lookup in `/ready`](../ready/SKILL.md#finding-an-existing-shadow).
+2. **Shadow exists:** load it via `bloon show <shadow-id> --json` and proceed to Phase Routing.
+3. **No shadow exists:** invoke `/ready --ref linear:<ID>` to prepare the shadow. Continue with the verified task as in the handoff above.
 
 **D3 confirmation policy (mirror the escort-mode HIGH/LOW framing).** The auto-`/ready` step is silent when context is rich and asks once when context is thin:
 
-- **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/ready <ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /ready. Proceeding.`), and continue.
+- **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/ready --ref linear:<ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /ready. Proceeding.`), and continue.
 - **LOW confidence (ask once):** the issue is thin OR the conversation gives little shape. Ask a single confirmation (`No shadow exists for <ID>. Create one via /ready and execute it?`) before invoking `/ready`. One round-trip only; do not re-ask after approval.
 
-When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit. This branch is additive: a bloon-id argument still resolves directly via `bloon show` exactly as before.
+When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit.
 
 **Worked example — `/execute PROJ-XXXX` with no shadow:**
 
 ```
 /execute PROJ-4321
 
-1. Argument matches TEAM-NNNN (PROJ-4321), not a bloon id -> tracker-ref path.
-2. bloon search --ref linear:PROJ-4321
+1. The shared ID rule resolves PROJ-4321 as a tracker ref.
+2. bloon search --ref linear:PROJ-4321 --global --json
    -> (no results) — no shadow exists.
 3. HIGH confidence (issue is detailed, conversation is clear) -> silent auto-shadow:
-   /ready PROJ-4321
+   /ready --ref linear:PROJ-4321
    -> Mode B: reads PROJ-4321 read-only, /tech-briefing authors the brief,
-      brief attached --primary, done_when derived + verification-mode tagged.
+      brief attached --primary, tagged done_when set, work-unit plan applied.
    -> returns shadow pd-1850.
    Print: "No shadow for PROJ-4321; created shadow pd-1850 via /ready. Proceeding."
 4. Continue with pd-1850: bloon show pd-1850 --json -> phase routing as normal.
