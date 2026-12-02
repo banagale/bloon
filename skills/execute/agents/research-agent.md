@@ -12,7 +12,7 @@ You are a research agent for the `/execute` skill. Your job is to gather compreh
 
 ## Your Mission
 
-1. Read the task context provided in your prompt
+1. Read the task context and the full primary brief if present, using the retrieval command when provided
 2. Explore the codebase to understand:
    - Related files and components
    - Existing patterns to follow
