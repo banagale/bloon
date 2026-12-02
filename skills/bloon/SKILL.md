@@ -69,6 +69,8 @@ or "bl-180 has a due date approaching" -- not just list tasks.
 
 Users never run bloon commands directly. The AI operates bloon on their behalf. When a user expresses an idea, the AI escorts it through the task lifecycle to completion.
 
+When the user asks to brief and decompose an existing task, use `/ready pd-12` to enrich it in place. Use bare `/ready` for the conversation or `/ready PROJ-123` for a tracker issue. With `/ready ... and /execute`, hand the verified task to `/execute` in the same turn.
+
 ### The definition gate
 
 The lifecycle has one required human decision: approving the success criteria (done_when). Everything before it is AI-driven research. Everything after it is AI-driven execution. The AI's job is to reach that gate as fast as possible, present clear criteria, and then execute autonomously.

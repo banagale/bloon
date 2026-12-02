@@ -130,14 +130,9 @@ bloon shadow PROJ-1234 --note "..." # Add initial notes
 
 The `bloon shadow` CLI command above is the low-level primitive: it creates a bare shadow task with a `linear:PROJ-XXXX` reference and, optionally, an initial note. It does not author a brief or derive success criteria.
 
-The `/ready` skill is the full enrichment workflow that wraps that primitive. When you run `/ready PROJ-1234` (or bare `/ready` to distill the problem from the current conversation), it:
+Run `/ready PROJ-123` to read the issue, prepare its shadow, attach the primary brief, set tagged success criteria, and apply a work-unit plan. An existing shadow can be prepared directly with its bloon id, such as `/ready pd-12`. For uppercase IDs that resolve in both systems, the skill asks which task you meant. Use `/ready --ref linear:PROJ-123` to select the tracker explicitly.
 
-1. Reads the referenced tracker issue read-only (or distills the problem from the conversation when no id is given).
-2. Calls `/tech-briefing` to author an engineering brief in `/tmp/`.
-3. Creates the shadow in the matching project (the same shadow `bloon shadow` would create) and attaches the brief as the primary attachment.
-4. Derives a `done_when` from the brief's behavior list, tagging each bullet with its verification mode.
-
-The result is a shadow that is ready to drive with `/execute`: brief attached, success criteria set. Reach for the `bloon shadow` CLI command when you only need a bare notes-layer shadow; reach for the `/ready` skill when you want the brief and `done_when` derived in one pass. The skill never creates or mutates a tracker issue (Linear stays read-only).
+Append `and /execute` to continue with the verified shadow in the same turn. Use the `bloon shadow` CLI command for a bare notes-layer shadow. Tracker access during `/ready` is read-only.
 
 ## Configuration Reference
 

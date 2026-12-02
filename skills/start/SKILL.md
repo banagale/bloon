@@ -410,7 +410,7 @@ For standard git projects (no `.worktrees.json`):
 
 - **Bloon decision tree (inline):** Runs queue > focus > suggest decision tree and forces TaskCreate when a bloon project is detected. This replaces the old "suggest /bloon-resume" pattern.
 - **`/bloon-resume` (utility):** Use `/bloon-resume bl-XXX` mid-session to switch to a specific task. The /start skill handles session-start task selection; /bloon-resume handles mid-session task switching.
-- **`/ready` (new work):** When the next thing to work on is a problem or a tracker issue without a bloon task yet, `/ready` turns it into an enriched task (brief + verification-mode-tagged `done_when`) ready for `/execute`. Use it instead of picking an existing task when you need to create the task first.
+- **`/ready` (prepare work):** Use bare `/ready` for a problem in the conversation, `/ready PROJ-123` for a tracker shadow, or `/ready pd-12` to brief and decompose an existing task in place. Append `and /execute` when the user wants preparation and execution in one turn.
 - **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
 - **Uses worktree scripts:** Leverages your existing worktree tooling
 - **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `suggest`, `focus`, `unfocus`

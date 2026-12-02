@@ -4,7 +4,9 @@ How Bloon is actually used. The CLI commands shown are what the AI runs; what yo
 
 ## Drive substantial work end-to-end
 
-For multi-phase work, the pattern is: write a brief, create a bloon issue with done_when, attach the brief, then `/execute`. The `/ready` skill automates exactly this sequence (brief -> task -> done_when -> subtasks): it calls `/tech-briefing` to author the brief, creates the task, attaches the brief as primary, and derives a verification-mode-tagged `done_when`. `/execute` then drives the task, using normal implementation and verification gates by default. Invoke `/tdd` directly or explicitly ask `/execute` to include TDD when the heavier red/green/refactor loop is worth the cost. The manual steps below remain valid; `/ready` is the one-shot path.
+For multi-phase work, `/ready` calls `/tech-briefing`, attaches the primary brief, sets a verification-mode-tagged `done_when`, and applies a work-unit plan. Use bare `/ready` for the current conversation, `/ready PROJ-123` for a tracker shadow, or `/ready pd-12` to prepare an existing task in place. Existing briefs and plans are reused when current, and changes to criterion wording need approval.
+
+Use `/ready and /execute` or `/ready pd-12 and /execute` to continue into execution in the same turn after verification. A pending review or decision can pause preparation. `/execute` runs its usual preflight and verification gates. Invoke `/tdd` directly or explicitly ask `/execute` to include TDD when you want the red/green/refactor loop.
 
 ```
 You:  write a tech brief for adding rate limiting on /search to /tmp/
