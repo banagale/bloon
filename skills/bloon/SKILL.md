@@ -782,7 +782,7 @@ this machine, not edits that arrived from another machine through cloud sync.
 
 ### Keeping descriptions current (description vs comments)
 
-Task descriptions are loaded at session start via `bloon show` and `bloon context`. Comments may be lost during context compaction. This has a critical implication:
+Session start reads the task with `bloon read --markdown` and loads any primary brief. Comments may be lost during context compaction. This has a critical implication:
 
 **When the intent or approach of a task fundamentally changes, update the description, not just add a comment.**
 

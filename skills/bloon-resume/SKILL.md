@@ -66,18 +66,35 @@ Continue regardless of warnings (they're informational, not blocking). This skil
 
 ### Step 2: Load Full Context
 
-Use `bloon context` as the primary data source (richer than `bloon show`):
+Load task metadata with `bloon context "$TASK_ID" --json`, falling back to
+`bloon show "$TASK_ID" --json`. With `context`, read task fields under `task`
+and comments and external issue data at the top level. If both commands fail,
+report the error and stop.
 
 ```bash
-bloon context $TASK_ID --json
+TASK_DIR=$(mktemp -d /tmp/bloon-resume.XXXXXX) &&
+    bloon read "$TASK_ID" --markdown > "$TASK_DIR/task.md"
 ```
 
-If `bloon context` fails, fall back to:
-```bash
-bloon show $TASK_ID --json
-```
+Read the file in bounded chunks through EOF to load the whole task and its
+inline primary brief. Run `bloon attachment list "$TASK_ID" --json` and look
+for `label: "primary"`.
 
-If both fail, report the error and stop.
+- If a primary is listed but its content is absent from the Markdown, set
+  `PRIMARY_HASH` to its listed hash. Save it with
+  `bloon attachment show "$PRIMARY_HASH" > "$TASK_DIR/primary"` and read the
+  saved file through EOF using the reader appropriate to its file type. If
+  loading fails, report the filename and error.
+- If attachments exist and none is primary, include the notice below in the
+  summary. `FILE` can be the original file or a copy recovered with
+  `bloon attachment export HASH DEST`.
+
+  > {task ID} has attachments ({filenames}) but no primary brief. Mark one primary with `bloon attachment add {task ID} FILE --primary`.
+
+- If the attachment list is empty, skip the notice.
+
+Record the filename and owning task ID when a brief loads. Report a failed
+task read or attachment lookup explicitly.
 
 ### Step 2.5: Auto-Load Skills
 
@@ -99,15 +116,21 @@ Do this automatically. Do not ask the user or mention the loading unless they as
 
 If none of the conditions are met (simple standalone task), skip skill loading. Simple tasks do not need the overhead.
 
-### Step 3: Load Parent Context (if applicable)
+### Step 3: Load Parent Context and Look for an Ancestor Brief
 
 If the task has a `parent_id`, also load the parent for broader context:
 
 ```bash
-bloon show $PARENT_ID --json
+bloon show "$PARENT_ID" --json
 ```
 
 Note the parent's title, done_when, and status. This helps understand where the current task fits in the bigger picture.
+
+If the opened task has no primary, check the immediate parent's attachments
+with `bloon attachment list "$PARENT_ID" --json`. If there is no primary, follow
+the parent's `parent_id` using the same two commands until you find the nearest
+primary or reach the root. Load that primary by hash using Step 2's file
+procedure.
 
 ### Step 4: Parse Task Data
 
@@ -160,6 +183,8 @@ Then present a concise summary:
 **Priority:** P{priority}
 **Status:** {status}
 {if parent: **Parent:** {parent title} ({parent ID})}
+{if loaded: **Primary brief:** {filename} from {owning task ID}}
+{if opened task has attachments but no primary: show the Step 2 notice}
 {if skills loaded: **Skills loaded:** /bloon, /execute}
 
 ### Progress
@@ -193,17 +218,18 @@ Mark the first incomplete task as `in_progress` in your task tracking.
 ## Example Session
 
 ```
-User: /bloon-resume bl-216
+User: /bloon-resume pd-12
 
-AI: [runs bloon context bl-216 --json]
-    [parses done_when: "1) skill exists and loads via bloon context; 2) creates TaskCreate items; 3) /start checks focus"]
-    [runs bloon focus bl-216]
+AI: [loads task metadata and reads the saved Markdown to EOF]
+    [confirms that briefing.md is primary]
+    [runs bloon focus pd-12]
 
-    ## Resuming: Create /bloon-resume skill (bl-216)
+    ## Resuming: Add search filters (pd-12)
 
-    **Project:** bloon
+    **Project:** product
     **Priority:** P2
     **Status:** open
+    **Primary brief:** briefing.md from pd-12
 
     ### Progress
     Fresh start - no comments or checkpoints found.
@@ -212,23 +238,22 @@ AI: [runs bloon context bl-216 --json]
     None
 
     ### External References
-    - bl-186 (related: resume-prompt skill for ending sessions)
+    - TEAM-123 (filter requirements)
 
     ### Next Action
-    Create the SKILL.md file with context loading and TaskCreate forcing logic.
+    Add the status filter.
 
     ---
     Task list created. First item is in progress.
 
-    [TaskCreate: "Create SKILL.md that loads task via bloon context --json" - in_progress]
-    [TaskCreate: "Implement automatic TaskCreate from done_when items" - pending]
-    [TaskCreate: "Add database focus check to /start skill" - pending]
+    [TaskCreate: "Add the status filter" - in_progress]
+    [TaskCreate: "Add the owner filter" - pending]
 ```
 
 ## Key Design Decisions
 
 1. **Mid-session utility, not session-start** - /start handles session-start task selection via its decision tree. /bloon-resume is for switching tasks during a session.
-2. **`bloon context` over `bloon show`** - context aggregates comments, refs, and external issue data in one call
+2. **Full brief at resume** - read the saved task Markdown through EOF and inherit the nearest ancestor's primary brief when the task has none
 3. **TaskCreate is mandatory** - the whole point of this skill is bridging "here is metadata" to "here is your work plan"
 4. **Queue-aware warnings** - warns when loading a task that's not the queue's next item, but doesn't block
 5. **Works globally** - bloon uses a global SQLite database, so `bloon show bl-XXX --json` works from any directory. No `project-config.yaml` required (unlike /start's decision tree which is project-scoped)

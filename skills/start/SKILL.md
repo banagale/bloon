@@ -239,8 +239,8 @@ If neither queue nor focus exists:
 Once a TARGET_TASK is selected (from any state above):
 
 1. **Set focus:** `bloon focus $TARGET_TASK`
-2. **Load full context:** `bloon context $TARGET_TASK --json` (fall back to `bloon show $TARGET_TASK --json`)
-3. **Load parent context** if `parent_id` exists: `bloon show $PARENT_ID --json`
+2. **Load task context and brief:** Follow Step 2 of the bundled [Bloon Resume skill](../bloon-resume/SKILL.md) with `TASK_ID` set to `TARGET_TASK`. Save `bloon read "$TARGET_TASK" --markdown` to a file under `/tmp` and read it through EOF as directed there.
+3. **Load parent context and any inherited brief:** Follow Step 3 of that skill if `parent_id` exists.
 4. **Parse task data:** Extract `done_when`, comments, blocked_by, refs, notes
 5. **Assess progress:** Count `done_when` items with explicit completion markers (checked checkboxes, "DONE:" prefix, comments explicitly stating completion). Progress = completed/total. If no explicit markers, report "progress unknown"
 
@@ -272,6 +272,8 @@ Once a TARGET_TASK is selected (from any state above):
    **Priority:** P{priority}
    **Status:** {status}
    {if parent: **Parent:** {parent title} ({parent ID})}
+   {if loaded: **Primary brief:** {filename} from {owning task ID}}
+   {if opened task has attachments but no primary: show the Bloon Resume Step 2 notice}
 
    **Progress:** {percentage estimate based on done_when completion}
    **Blockers:** {list or "None"}
@@ -413,7 +415,7 @@ For standard git projects (no `.worktrees.json`):
 - **`/ready` (prepare work):** Use bare `/ready` for a problem in the conversation, `/ready PROJ-123` for a tracker shadow, or `/ready pd-12` to brief and decompose an existing task in place. Append `and /execute` when the user wants preparation and execution in one turn.
 - **Works with `/handoff`:** This skill detects continuation docs; `/handoff` creates them
 - **Uses worktree scripts:** Leverages your existing worktree tooling
-- **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `suggest`, `focus`, `unfocus`
+- **Bloon CLI primitives used:** `queue list`, `queue next`, `show`, `context`, `read`, `attachment list`, `attachment show`, `suggest`, `focus`, `unfocus`
 
 ## Key Behaviors
 

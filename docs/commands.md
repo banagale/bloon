@@ -226,9 +226,9 @@ The bundled skills and their roles:
 
 | Skill | Role |
 |-------|------|
-| `/start` | Orient a session: load focus/queue, suggest the next task, force the task list. |
+| `/start` | Orient a session: select a task from the queue, focus, or suggestions, then load its context and primary brief and create the task list. |
 | `/bloon` | Natural-language access to the full bloon CLI (add, query, comment, attach, etc.). |
-| `/bloon-resume` | Switch mid-session to a specific task and reload its context. |
+| `/bloon-resume` | Switch mid-session to a specific task and load its context and primary brief. |
 | `/ready` | Brief, define, and decompose a problem from the conversation, a tracker issue (`/ready PROJ-123`), or an existing bloon task (`/ready pd-12`). Append `and /execute` to continue into execution after verification. The `bloon ready` CLI command lists unblocked tasks. |
 | `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/ready` calls. |
 | `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
