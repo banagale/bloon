@@ -4581,7 +4581,7 @@ def get_task_attachments(
     """
     cursor = conn.execute(
         """
-        SELECT ta.*, a.size, a.content, a.external_path, a.compression,
+        SELECT ta.*, a.size, a.content IS NOT NULL AS stored_in_db, a.external_path, a.compression,
                a.created_at as attachment_created_at
         FROM task_attachments ta
         JOIN attachments a ON ta.hash = a.hash
@@ -4596,7 +4596,7 @@ def get_task_attachments(
         attachment = dict(row)
 
         # Determine storage type
-        if attachment["content"] is not None:
+        if attachment.pop("stored_in_db"):
             attachment["storage"] = "database"
         else:
             attachment["storage"] = "external"
@@ -4605,14 +4605,11 @@ def get_task_attachments(
         if attachment["storage"] == "database":
             attachment["status"] = "ok"
         elif db_path is not None:
-            files_dir = get_files_dir(db_path)
+            files_dir = get_files_dir(db_path, create=False)
             file_path = files_dir / attachment["external_path"]
             attachment["status"] = "ok" if file_path.exists() else "missing"
         else:
             attachment["status"] = "unknown"
-
-        # Remove content blob from result (don't return actual bytes)
-        del attachment["content"]
 
         results.append(attachment)
 

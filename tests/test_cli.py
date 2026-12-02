@@ -5,6 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
@@ -23,6 +24,7 @@ from bloon.db import (
     get_comments,
     get_connection,
     get_events,
+    get_files_dir,
     get_links,
     get_task,
     get_task_aliases,
@@ -2329,6 +2331,9 @@ def test_cli_context_json():
         assert "comments" in data
         assert "refs" in data["task"]
         assert "external" in data
+        assert data["attachments"] == []
+        assert data["primary_attachment"] is None
+        assert data["omissions"] == []
 
         assert data["task"]["id"] == task_id
         assert data["task"]["title"] == "Context test task"
@@ -2449,6 +2454,162 @@ def test_cli_context_with_linear_ref_no_linearis():
         data = json.loads(result.output)
         assert "linear:PROJ-999" in data["external"]
         assert "error" in data["external"]["linear:PROJ-999"]
+        assert data["omissions"][0]["command"] == f"bloon context {task_id} --json"
+
+
+@pytest.fixture
+def context_workspace():
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+
+        def run(*args: str) -> str:
+            result = runner.invoke(main, list(args))
+            assert result.exit_code == 0, (result.output, result.exception)
+            return result.stdout
+
+        task_id = _extract_task_id(run("add", "Example task", "-p", "example", "--prefix", "ex"))
+        yield run, task_id, db_path
+
+
+def test_cli_context_primary_matches_reader_and_tracks_selection(context_workspace):
+    run, task_id, db_path = context_workspace
+    brief_text = "---\nkey: value\n---\n\n# Example\n\n\x1b[31mBrief text\x1b[0m\n"
+    brief = db_path.with_name("brief.md")
+    brief.write_text(brief_text)
+    other = db_path.with_name("other.txt")
+    other.write_text("Secondary attachment body")
+    run("comment", task_id, "Example comment")
+    first = json.loads(run("attachment", "add", task_id, str(brief), "--primary", "--json"))
+    second = json.loads(run("attachment", "add", task_id, str(other), "--json"))
+
+    def context_json():
+        return json.loads(run("context", task_id))
+
+    output = run("context", task_id, "--markdown")
+    read = run("read", task_id, "--markdown")
+    primary_section = read[read.index("## Primary attachment:") :].split("\n## ", 1)[0].strip()
+    assert primary_section in output
+    assert output.index(primary_section) < output.index("## Comments")
+    assert "\x1b" not in output
+    assert "Secondary attachment body" not in output
+    assert second["hash"] in output
+    data = context_json()
+    assert data["primary_attachment"] == {
+        "hash": first["hash"],
+        "text": brief_text.replace("\x1b", ""),
+        "available": True,
+    }
+    assert [a["hash"] for a in data["attachments"]] == [first["hash"], second["hash"]]
+    assert data["comments"][0]["body"] == "Example comment"
+    assert data["omissions"][0]["command"] == f"bloon attachment export {second['hash']} DEST"
+
+    conn = get_connection(db_path)
+    with conn:
+        conn.execute(
+            "UPDATE task_attachments SET label = 'primary', added_at = ? WHERE hash = ?",
+            ("2099-01-01 00:00:00", second["hash"]),
+        )
+    conn.close()
+    data = context_json()
+    assert data["primary_attachment"]["hash"] == first["hash"]
+    assert [a["is_primary"] for a in data["attachments"]] == [True, False]
+    assert data["attachments"][1]["label"] == "primary"
+
+    run("attachment", "add", task_id, str(other), "--primary")
+    assert context_json()["primary_attachment"]["hash"] == second["hash"]
+    run("attachment", "remove", task_id, second["hash"])
+    data = context_json()
+    assert data["primary_attachment"] is None
+    assert data["attachments"][0]["hash"] == first["hash"]
+    output = run("context", task_id, "--markdown")
+    assert "No brief is marked primary." in output
+    assert f"bloon attachment add {task_id} FILE --primary" in output
+
+
+@pytest.mark.parametrize(
+    ("filename", "body", "reason"),
+    [
+        ("example.html", b"<html>Example</html>", "active content type"),
+        ("example.svg", b"<svg>Example</svg>", "active content type"),
+        ("example.png", b"\x89PNG\r\n\x1a\n" + bytes(32), "Not renderable as text"),
+        ("example.bin", b"\x00\x01", "not on inline allowlist"),
+        ("example.txt", b"a" * (5 * 1024 * 1024 + 1), "exceeds inline limit"),
+    ],
+)
+def test_cli_context_excluded_primary(context_workspace, filename, body, reason):
+    run, task_id, db_path = context_workspace
+    path = db_path.with_name(filename)
+    path.write_bytes(body)
+    added = json.loads(run("attachment", "add", task_id, str(path), "--primary", "--json"))
+    data = json.loads(run("context", task_id))
+    assert data["primary_attachment"] == {"hash": added["hash"], "text": None, "available": True}
+    notice = data["omissions"][0]
+    assert reason in notice["reason"]
+    dest = db_path.with_name("exported")
+    run(*notice["command"].split()[1:-1], str(dest))
+    assert dest.read_bytes() == body
+    markdown = run("context", task_id, "--markdown")
+    assert reason in markdown
+    assert notice["command"] in markdown
+
+
+def test_cli_context_missing_primary_does_not_create_store(context_workspace):
+    run, task_id, db_path = context_workspace
+    path = db_path.with_name("large.txt")
+    path.write_bytes(b"a" * (600 * 1024))
+    added = json.loads(run("attachment", "add", task_id, str(path), "--primary", "--json"))
+    store = get_files_dir(db_path, create=False)
+    saved = store.rename(db_path.with_name("saved"))
+
+    data = json.loads(run("context", task_id))
+    assert data["attachments"][0]["status"] == "missing"
+    assert data["primary_attachment"] == {"hash": added["hash"], "text": None, "available": False}
+    notice = data["omissions"][0]
+    assert notice["diagnostic"] == "bloon verify --attachments"
+    output = run("context", task_id, "--markdown")
+    assert "Unavailable locally" in output
+    assert "After recovery" in output
+    assert notice["command"] in output
+    run("read", task_id, "--markdown")
+    assert not store.exists()
+    saved.rename(store)
+
+
+def test_cli_context_omissions_match_available_task_data(context_workspace, monkeypatch):
+    run, task_id, db_path = context_workspace
+    parent = _extract_task_id(run("add", "Parent task", "-p", "example"))
+    child = _extract_task_id(run("add", "Child task", "-p", "example", "--parent", task_id))
+    issue = {"identifier": "TEAM-123", "priority": 0, "title": "Example issue"}
+
+    def fetch(identifier):
+        assert identifier == issue["identifier"]
+        return issue
+
+    monkeypatch.setattr("bloon.cli.tasks.fetch_linear_issue", fetch)
+    conn = get_connection(db_path)
+    update_task(conn, task_id, parent_id=parent)
+    add_link(conn, task_id, "relates_to", child)
+    add_ref(conn, task_id, "doc", "/tmp/example.md", description="Reference details")
+    add_ref(conn, task_id, "linear", issue["identifier"])
+    add_ref(conn, task_id, "github", "example/repo#42")
+    conn.close()
+    data = json.loads(run("context", task_id))
+    assert data["external"] == {"linear:TEAM-123": issue}
+    assert data["task"]["parent_id"] == parent
+    assert data["task"]["refs"][0]["description"] == "Reference details"
+    assert {entry["material"]: entry["command"] for entry in data["omissions"]} == {
+        "Parent task details": f"bloon read {parent} --markdown",
+        "Subtasks and progress": f"bloon show {task_id} --json",
+        "Task links": f"bloon show {task_id} --json",
+        "GitHub issue example/repo#42": "gh issue view 42 --repo=example/repo",
+    }
+    output = run("context", task_id, "--markdown")
+    assert f"**Parent:** {parent} (Parent task)" in output
+    assert "Reference descriptions" in output
+    assert "Full Linear result for TEAM-123" in output
+    assert f"bloon context {task_id} --json" in output
 
 
 def test_cli_project_list_json_includes_linear_config():

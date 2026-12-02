@@ -168,12 +168,17 @@ def test_reserve_alias_keeps_old_ids_working_across_commands(runner, tmp_path):
 
     note = tmp_path / "note.txt"
     note.write_text("attached through an old id")
-    _ok(runner, "attach", "al-3", str(note))
+    _ok(runner, "attach", "al-3", str(note), "--primary")
     data = json.loads(_ok(runner, "attachment", "list", "be-3", "--json").stdout)
     assert len(data) == 1
 
     context = json.loads(_ok(runner, "context", "al-1", "--json").stdout)
-    assert json.dumps(context).count("be-1") >= 1
+    assert context["task"]["id"] == "be-1"
+    context = json.loads(_ok(runner, "context", "al-3", "--json").stdout)
+    assert context["task"]["id"] == "be-3"
+    assert context["primary_attachment"]["text"] == "attached through an old id"
+    assert context["attachments"][0]["hash"] == data[0]["hash"]
+    assert any(entry["command"] == "bloon show be-3 --json" for entry in context["omissions"])
 
     result = _ok(runner, "done", "al-2", "--json")
     assert "be-2" in result.stdout and "al-2" not in result.stdout

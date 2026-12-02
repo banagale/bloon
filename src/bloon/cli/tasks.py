@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -4755,6 +4756,24 @@ def stats(project, json_output):
     console.print(f"  [dim]With Session:{with_session:4d}[/dim]")
 
 
+def _context_linear_fields_omitted(issue: dict) -> bool:
+    """Whether Markdown drops any fields from a successful Linear result."""
+    fields = {"identifier", "title", "state", "priority", "description", "comments"}
+    if issue.keys() - fields or any(key in issue and not issue[key] for key in fields):
+        return True
+    state = issue.get("state")
+    if isinstance(state, dict) and "name" in state and len(state) > 1:
+        return True
+    return any(
+        isinstance(comment, dict)
+        and (
+            ("body" in comment and bool(comment.keys() - {"body", "createdAt"}))
+            or len(comment.get("createdAt") or "") > 16
+        )
+        for comment in issue.get("comments", ())
+    )
+
+
 @main.command()
 @click.argument("task_id", type=TASK_ID)
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON (default)")
@@ -4762,32 +4781,141 @@ def stats(project, json_output):
     "--markdown", "markdown_output", is_flag=True, help="Output as Markdown for AI consumption"
 )
 def context(task_id, json_output, markdown_output):
-    """Aggregate all context for a task including external issues.
+    """Load a task, its comments, attached brief, refs, and linked Linear issues.
 
-    Fetches task details, comments, refs, and linked external issues (Linear).
-    Useful for AI agents that need full context before working on a task.
-
-    JSON keys: task (with its refs, in the order they were added), comments,
-    external. Timestamps are local time without an offset.
+    Lists all attachments, inlines eligible primary text, and gives retrieval
+    instructions for omitted material. JSON keys: task (with ordered refs),
+    comments, external, attachments, primary_attachment, omissions.
     """
-    conn = get_db()
+    from contextlib import closing
+    from dataclasses import asdict
 
-    # Get task
-    task = get_task(conn, task_id)
-    if not task:
-        fail(f"Task {task_id} not found")
+    from bloon.view.markdown_out import render_primary_attachment
+    from bloon.view.payload import attachment_loader, build_attachments
+    from bloon.view.safety import strip_terminal_sequences
 
-    # Get comments and refs
-    comments = get_comments(conn, task_id)
-    refs = get_refs(conn, task_id)
+    db_path = get_db_path()
+    with closing(get_db()) as conn, conn:
+        conn.execute("BEGIN")
+        task = get_task(conn, task_id)
+        if not task:
+            fail(f"Task {task_id} not found")
 
-    # Fetch external issues for linear refs
+        actual_id = task["id"]
+        comments = get_comments(conn, actual_id)
+        refs = get_refs(conn, actual_id)
+        attachments, primary = build_attachments(conn, actual_id, db_path)
+        brief = render_primary_attachment(
+            primary, attachment_loader(conn, db_path), include_fallback=False
+        )
+        has_subtasks, has_links, has_aliases = conn.execute(
+            """
+            SELECT EXISTS(SELECT 1 FROM tasks WHERE parent_id = :id),
+                   EXISTS(SELECT 1 FROM task_links
+                          WHERE source_task_id = :id OR target_task_id = :id),
+                   EXISTS(SELECT 1 FROM task_aliases WHERE new_id = :id)
+            """,
+            {"id": actual_id},
+        ).fetchone()
+        if markdown_output:
+            blockers = _blocker_citations(conn, task["blocked_by"]) if task["blocked_by"] else None
+            parent = _task_citation(conn, task["parent_id"]) if task["parent_id"] else None
+
+    omissions: list[dict[str, str]] = []
+
+    def omit(material: str, reason: str, command: str, *, diagnostic: str | None = None) -> None:
+        entry = {"material": material, "reason": reason, "command": command}
+        if diagnostic:
+            entry["diagnostic"] = diagnostic
+        omissions.append(entry)
+
+    for attachment in attachments:
+        selected = brief if attachment is primary else None
+        if selected is not None and selected.text is not None:
+            continue
+        export = f"bloon attachment export {attachment.hash} DEST"
+        material = f"Attachment content ({attachment.display_name})"
+        if attachment.status == "missing" or (selected is not None and not selected.available):
+            diagnostic = (
+                "bloon verify --attachments"
+                if attachment.status == "missing"
+                else f"bloon attachment list {actual_id} --json"
+            )
+            omit(material, "Unavailable locally", export, diagnostic=diagnostic)
+        elif selected is not None and selected.reason:
+            omit(material, selected.reason, export)
+        elif primary is None:
+            omit(material, "No brief is marked primary", export)
+        else:
+            omit(material, "Only primary content is eligible for inlining", export)
+
+    show_details = f"bloon show {actual_id} --json"
+    if task["parent_id"]:
+        omit(
+            "Parent task details",
+            "Only a parent reference is included",
+            f"bloon read {task['parent_id']} --markdown",
+        )
+    if has_subtasks:
+        omit("Subtasks and progress", "Only the requested task is loaded", show_details)
+    if has_links:
+        omit("Task links", "Typed links are outside the context output", show_details)
+    if has_aliases:
+        omit("Former task IDs", "Only the current ID is shown", show_details)
+    context_json = f"bloon context {actual_id} --json"
+    if markdown_output:
+        if any(task.get(key) for key in ("created_at", "updated_at", "completed_at")):
+            omit("Task timestamps", "Markdown shows scheduling dates only", context_json)
+        if any(task.get(key) for key in (*CLAIM_FIELDS, "created_in_session")):
+            omit("Task claim and session metadata", "Markdown omits these fields", context_json)
+        if comments:
+            omit(
+                "Comment IDs and full timestamps", "Markdown shows time to the minute", context_json
+            )
+        if any(ref.get("description") for ref in refs):
+            omit(
+                "Reference descriptions", "Markdown lists reference values and labels", context_json
+            )
+
+    # External lookups may block; the local snapshot is already closed.
     external = {}
     for ref in refs:
+        value = ref["ref_value"]
         if ref["ref_type"] == "linear":
-            linear_id = ref["ref_value"]
-            key = f"linear:{linear_id}"
-            external[key] = fetch_linear_issue(linear_id)
+            key = f"linear:{value}"
+            issue = external[key] = fetch_linear_issue(value)
+            if "error" in issue:
+                retry = context_json
+                if issue["error"] != "linearis CLI not found" and re.fullmatch(
+                    r"[a-zA-Z0-9][a-zA-Z0-9_-]*", value
+                ):
+                    retry = f"linearis issues read {shlex.quote(value)}"
+                omit(f"Linear issue {value}", "Fetch failed", retry)
+            elif markdown_output and _context_linear_fields_omitted(issue):
+                omit(
+                    f"Full Linear result for {value}",
+                    "Markdown shows selected fields",
+                    context_json,
+                )
+        elif ref["ref_type"] == "github":
+            qualified = re.fullmatch(
+                r"([\w.-]+/[\w.-]+)#([0-9]+)", value, flags=re.ASCII
+            ) or re.fullmatch(
+                r"https://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)", value, flags=re.ASCII
+            )
+            if qualified:
+                repo, number = qualified.groups()
+                omit(
+                    f"GitHub issue {value}",
+                    "Body is not fetched",
+                    f"gh issue view {number} --repo={repo}",
+                )
+            elif re.fullmatch(r"#?[0-9]+", value):
+                omit(
+                    f"GitHub issue {value}",
+                    "Supply the repository as OWNER/REPO to fetch the body",
+                    f"gh issue view {value.lstrip('#')} --repo OWNER/REPO",
+                )
 
     if markdown_output:
         # Output as markdown
@@ -4809,10 +4937,10 @@ def context(task_id, json_output, markdown_output):
             output_lines.append(f"**Owner:** {task['owner']}")
         if task["tags"]:
             output_lines.append(f"**Tags:** {format_tags(task['tags'])}")
-        if task["blocked_by"]:
-            output_lines.append(f"**Blocked by:** {_blocker_citations(conn, task['blocked_by'])}")
-        if task["parent_id"]:
-            output_lines.append(f"**Parent:** {_task_citation(conn, task['parent_id'])}")
+        if blockers is not None:
+            output_lines.append(f"**Blocked by:** {blockers}")
+        if parent is not None:
+            output_lines.append(f"**Parent:** {parent}")
         if task.get("done_when"):
             output_lines.append(f"**Done when:** {task['done_when']}")
 
@@ -4831,6 +4959,38 @@ def context(task_id, json_output, markdown_output):
             for ref in refs:
                 label = f" ({ref['label']})" if ref["label"] else ""
                 output_lines.append(f"- [{ref['ref_type']}] {ref['ref_value']}{label}")
+
+        if brief is not None:
+            output_lines.extend(
+                [
+                    "",
+                    f"## {strip_terminal_sequences(brief.section.title)}",
+                    "",
+                    strip_terminal_sequences(brief.section.body),
+                ]
+            )
+        others = [attachment for attachment in attachments if attachment is not primary]
+        if others:
+            output_lines.extend(["", "## Attachments", ""])
+            if primary is None:
+                output_lines.extend(
+                    [
+                        "No brief is marked primary. To designate a file, use "
+                        f"`bloon attachment add {actual_id} FILE --primary`.",
+                        "",
+                    ]
+                )
+            for attachment in others:
+                parts = [
+                    f"`{attachment.display_name}`",
+                    attachment.size_display,
+                    f"`{attachment.hash}`",
+                ]
+                if attachment.label:
+                    parts.append(f"label: {attachment.label}")
+                output_lines.append(
+                    " ".join(strip_terminal_sequences("- " + " · ".join(parts)).split())
+                )
 
         # Comments section
         if comments:
@@ -4894,6 +5054,18 @@ def context(task_id, json_output, markdown_output):
                             else:
                                 output_lines.append(f"- {comment}")
 
+        if omissions:
+            if output_lines[-1] != "":
+                output_lines.append("")
+            output_lines.extend(["## Omissions", ""])
+            for entry in omissions:
+                detail = f"{entry['material']} — {entry['reason']}"
+                line = f"- {' '.join(strip_terminal_sequences(detail).split())}. "
+                if diagnostic := entry.get("diagnostic"):
+                    line += f"Check with `{diagnostic}`. After recovery, use `{entry['command']}`."
+                else:
+                    line += f"Use `{entry['command']}`."
+                output_lines.append(line)
         click.echo("\n".join(output_lines))
     else:
         # Output as JSON (default)
@@ -4908,6 +5080,26 @@ def context(task_id, json_output, markdown_output):
                 for c in comments
             ],
             "external": external,
+            "attachments": [
+                {
+                    **asdict(attachment),
+                    "added_at": attachment.added_at.isoformat() if attachment.added_at else None,
+                    "is_primary": attachment is primary,
+                }
+                for attachment in attachments
+            ],
+            "primary_attachment": (
+                {
+                    "hash": primary.hash,
+                    "text": strip_terminal_sequences(brief.text)
+                    if brief.text is not None
+                    else None,
+                    "available": brief.available,
+                }
+                if primary is not None
+                else None
+            ),
+            "omissions": omissions,
         }
         click.echo(json.dumps(output, indent=2))
 
