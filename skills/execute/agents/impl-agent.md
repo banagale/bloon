@@ -16,11 +16,11 @@ You will receive:
 1. Task description and success criteria
 2. Design spec path (if a design subtask preceded this one)
 3. Research findings path (if a research subtask preceded this one)
-4. Parent task context (overall done_when for broader context)
+4. Parent task context, including overall done_when and the full primary brief or its retrieval command
 
 ## Workflow
 
-1. Read all input artifacts before starting
+1. Read all input artifacts before starting, including the full primary brief if present
 2. Implement the changes described in the task
 3. After each significant change, run build/lint to verify
 4. Use `bloon checkpoint <task-id> "<progress message>"` after completing major steps

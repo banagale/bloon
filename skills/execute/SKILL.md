@@ -110,6 +110,7 @@ After phase routing, before execution:
 2. Mark the parent task in progress: `bloon edit <task-id> --status in_progress` (only if the parent itself is the active work item and has no active subtasks yet)
 3. Check for blockers in `blocked_by` field. If blocked, report blockers and stop.
 4. Load parent context if this task has a `parent_id` (for broader context).
+   Load the active task's brief using Step 2b-5b before drafting, planning, or starting work.
 5. **Project-level preflight hook.** If the repo-root `project-config.yaml` defines `hooks.pre_execute`, invoke it with the task id as the sole argument. The hook's exit code governs flow: exit 1 means BLOCKED — print the hook's stderr output and stop (do NOT decompose or dispatch subagents). Exit 0 means proceed; any stdout the hook emits is structured data (e.g., a Linear reconciliation report) that the orchestrator should interpret per the project's `.claude/rules/*.md`. If `hooks.pre_execute` is unset or the file is missing, treat as a no-op. This lets projects enforce their own issue-governance rules (e.g. Linear Epic→Feature→Capability decomposition) without this skill knowing the details.
 6. **Stacked-branch upstream guard.** When executing in a nested product repo on a local work branch (`fix/`, `feature/`, `hotfix/`, or `release/`), verify that the branch is not still tracking a different remote work branch from an earlier stacked-PR setup. This guard is intentionally narrow: it must NOT delete, reset, rebase, or push anything; it only clears stale tracking metadata when the upstream is another work branch with a different name. Run this before implementation and again before the first commit if the active repo changed:
    ```bash
@@ -134,7 +135,7 @@ Skip this step if the task is already `defined` or later. Runs ONLY when Phase R
 Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has enough up-front research to draft criteria with high confidence and should NOT stop to ask — silent commit is the default. Only stop for explicit approval when confidence is genuinely low.
 
 1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
-2. Also read auto-loaded bloon task context (Step 2b-5b) and any relevant briefing attachments on the task.
+2. Use the task context and verified primary brief from Step 2b-5b.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
    - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/ready/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
 4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
@@ -160,8 +161,8 @@ If starting from "defined" phase (no subtasks yet), plan work units with coach-t
 run a bare `bloon decompose --execute`; bloon refuses it.
 
 1. **Coach.** Run `bloon decompose <parent-id> --json`. Read the packet: the items and their
-   stable IDs, the primary brief (`bloon attachment show <hash>`, especially its Implementation
-   Plan), existing subtasks, the closing subtasks, the unit rules and the schema.
+   stable IDs, existing subtasks, the closing subtasks, the unit rules and the schema. Use the
+   verified primary brief from Step 2b-5b, especially its Implementation Plan.
 2. **Plan.** Write `/tmp/<parent-id>-plan.json` per the packet's schema and rules: one concern
    per unit, not finer than a deliverable, every item covered exactly once (or kept in
    `parent_items`), items verbatim, every real dependency in `blocked_by`, a `kind` on every unit,
@@ -209,9 +210,9 @@ Also, before dispatching any unit:
 - **`needs-brief` tag:** do not implement it directly. Write its brief (/tech-briefing or
   /ready), attach it `--primary` to that subtask, run coach-then-apply on it, then execute its
   own units.
-- **Start context:** each unit's description names the brief sections, files and commands it
-  needs, and its proof. Load that slice of the brief for the agent instead of the whole brief,
-  and make the proof the agent's completion check.
+- **Start context:** use the brief sections, files and commands named in the unit description
+  to guide the worker through the full brief handoff in Step 3c-agent. Make the unit's proof
+  the worker's completion check.
 - **Ready set:** dispatch only units whose blockers are done; `ready_now` and `wave` in the
   apply output give the parallel waves.
 
@@ -229,7 +230,7 @@ The classification is a guide, not a rigid rule. Override if the subtask context
 
 **Important:** The audit-agent is NEVER assigned via classification. It is only used as a synthetic step in POST-EXECUTION. Subtasks with words like "verify" or "review" go to impl-agent.
 
-**Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch rather than one per subtask. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
+**Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch with the brief handoff in Step 3c-agent. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
 
 Reshaping the tree at decompose time is done by coach-then-apply (Step 1): units are planned as deliverables, so batching per-bullet subtasks is only needed for `--per-item` trees.
 
@@ -270,7 +271,7 @@ When `tdd_requested=false`, route new/update behavioral bullets to a single impl
 When `tdd_requested=true` and the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
 
 1. **Extract the TDD behavioral block.** Collect every `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
-2. **Invoke `/tdd <parent-id>`** with that behavior list plus the primary-attachment context (the brief; already loaded into `project_context` via Step 2b-5b). One invocation per parent consumes all behavioral bullets; `/tdd` internally loops red/green/refactor once per bullet.
+2. **Invoke `/tdd <parent-id>`** with that behavior list and the brief handoff from Step 3c-agent. Carry the handoff into each TDD worker prompt. One invocation per parent consumes all behavioral bullets. `/tdd` loops red/green/refactor once per bullet.
 3. **Treat `/tdd`'s completion summary as the implementation artifact** for the behavioral slice (the same role an impl-agent's `impl-report.json` plays). Its summary lists behavioral bullets covered, commits created, and verification commands run.
 4. **Close the corresponding behavioral implementation subtask(s)** per Step 3d's artifact/close-note expectations: if `bloon decompose` produced subtasks that map to the behavioral bullets, close those contiguous subtasks in a single multi-ID `bloon done` call with `/tdd`'s summary as the note. If no clean mapping exists (decompose did not split the behavioral block into discrete subtasks), create and close one synthetic subtask `bloon add "TDD behavioral implementation" -p <project> --parent <parent-id>` then `bloon done <synthetic-id> --note "Implemented via /tdd. <summary>. Commits: <hashes>."`.
 5. **Continue with non-behavioral gates.** After `/tdd` returns, resume the Step 3 queue loop for the remaining non-behavioral subtasks, routing each by the gate table below.
@@ -292,7 +293,7 @@ When the parent `done_when` carries `[behavioral:preserve]` bullets, or the lega
 
 #### Non-behavioral gate routing table
 
-Non-behavioral bullets must be **verified at their own gate**, not silently dropped to impl-agent. Route each tagged non-behavioral bullet as follows and record the gate output on the closing subtask note:
+Verify each tagged non-behavioral bullet at its own gate and record the gate output on the closing subtask note. Use the verified brief to prepare operator gates and run verification gates. When delegating gate work, use the brief handoff in Step 3c-agent.
 
 | Tag | Gate action |
 |-----|-------------|
@@ -368,7 +369,7 @@ No hardcoded filenames. Matching is purely keyword-based: domain keywords agains
 
 **2b-5b. Load bloon task context**
 
-Before reading matched rules/skills, load the parent bloon task's description, substantive comments, and text-like attachments. This is the one skill-level place where bloon task enrichment surfaces into every subagent prompt — it eliminates the starter-prompt workaround of telling the next agent to "read the attachments before starting."
+Load the active parent task's description, substantive comments, and text-like attachments in pre-flight. Reuse this context in dispatch prompts and reload it if the primary brief changes during the run.
 
 Pick the budget dynamically, then dump:
 
@@ -385,23 +386,25 @@ bloon attachment dump <parent-task-id> --budget <bytes>
 The recommendation policy (priority order):
 
 1. **Config override:** If `project-config.yaml` defines `task.execute.context_budget` as a positive int, the helper returns that value.
-2. **Primary attachment present:** A single attachment tagged `--label primary` elevates the budget to **32768** (32KB) so the canonical brief survives.
+2. **Primary attachment present:** A single attachment labeled `primary` elevates the budget to **32768** (32KB).
 3. **Multiple text attachments:** Two or more text-like attachments (`.md`, `.txt`, `.yaml`, etc., minus binaries) also elevate to **32768** (32KB).
 4. **Otherwise:** The baseline **12288** (12KB) — same as Bloon's conservative dump default.
 
-This is a `/execute`-side workflow decision; Bloon's `attachment dump` CLI default stays at 12288 so non-`/execute` callers (humans, ad-hoc scripts) keep small, predictable output. If `recommend-budget` is unavailable in an older Bloon install, fall back to invoking `attachment dump` without `--budget` (it will use Bloon's 12KB default) — do not abort dispatch.
+If `recommend-budget` is unavailable, run `attachment dump` without `--budget` to use its 12KB default.
 
-The helper's stdout is a self-contained markdown document with these sections in order: Description, Done when, Comments (newest-first, body ≥100 chars, max 5), Attachments (text-like extensions only; primary-labeled attachment first when exactly one exists, otherwise newest-first by `added_at`), and a terminating `### Bloon context manifest` listing every loaded/skipped/truncated item with byte counts. Binary attachments (PDF, images, archives) are excluded from the text sections but listed in the manifest so the subagent can request them via Read if needed.
+The dump contains the description, done_when, substantive comments, text-like attachments, and a trailing `### Bloon context manifest` ending with `- Budget: … bytes used`. Save stdout to a scratch file and read it in ranges if the tool limits output. Keep the manifest with the task context.
 
-Prepend the helper's stdout to `project_context` under a top-level `## Bloon task context (auto-loaded)` header. Do NOT strip or summarize the manifest — it is the deterministic surface the subagent uses to judge whether to request skipped content.
+**Verify the primary brief before work starts.**
 
-If the helper exits non-zero, emit a stub `## Bloon task context (auto-loaded)\n\n### Bloon context manifest\n- error: <stderr>` block and continue to matched rules/skills; do not abort dispatch.
+1. Run `bloon attachment list <parent-task-id> --json` and record the filename, full hash, and size of the attachment labeled `primary`. If the list confirms there is no primary, use the available task context. If the list fails or shows multiple primaries, resolve which brief is current before proceeding.
+2. Use the dump's primary body when the trailing manifest marks the matching filename and size as `label=primary` and `loaded`, and you have read the entire body. A `(truncated at budget)` marker on the primary body, a primary listed as `truncated at budget` or `skipped:`, a missing or mismatched entry or body, or a failed or incomplete dump requires reading the attachment directly.
+3. For a direct read, redirect `bloon attachment show <full-hash>` to a scratch file. Require a successful exit and check the file with `wc -c < "$brief_file"` (set `brief_file` to the saved path). The count must match the listed size. The dump normalizes text, so use the size check on the raw file only. Read the saved file through its end using bounded reads if needed. If the attachment cannot be read completely, stop and report the failure.
 
-**Integration with Step 0 ESCORT (landed separately via bl-375 Tier 2).** Escort-mode drafting for captured/research-phase tasks MUST also consume 2b-5b output so enriching context is available to all task phases, not just defined-phase execution.
+If the dump fails but the primary has been verified or the list confirms none exists, record the dump error in the context manifest and continue.
 
 **2b-5. Read matched files and build project context**
 
-Read the content of each matched file. Assemble into a single `project_context` string formatted as:
+Read the content of each matched file. Assemble the rules and skills as:
 
 ```
 ## Project Context (auto-loaded by /execute)
@@ -418,11 +421,11 @@ Read the content of each matched file. Assemble into a single `project_context` 
 <content>
 ```
 
-If no files matched, set `project_context` to empty (do not inject an empty section).
+If no files matched, omit this section.
 
 **2b-6. Token budget check**
 
-If the combined project context exceeds approximately 4000 tokens (~16KB of text), truncate to the most relevant matches using this priority order:
+Apply the approximately 4000-token (~16KB) limit to project rules and skills using this priority order:
 
 1. Always-load rules (highest priority)
 2. Domain-matched rules
@@ -430,7 +433,7 @@ If the combined project context exceeds approximately 4000 tokens (~16KB of text
 
 Within each tier, prefer files whose filenames contain keywords from more matched domains.
 
-Store the final `project_context` string for use in Step 3.
+Keep the task context from Step 2b-5b alongside the selected rules and skills. Preserve the manifest and replace any partial primary body with the handoff in Step 3c-agent.
 
 ### Step 3: EXECUTION LOOP
 
@@ -452,7 +455,7 @@ Gather inputs for the agent:
 - Predecessor artifacts: read completion notes from done subtasks to find `/tmp/<id>-*.ext` paths. Verify the files still exist before passing to agents.
 - For impl subtasks after a design subtask: pass the design-spec artifact path
 - For impl subtasks after a research subtask: pass the research artifact path
-- Bloon-loaded parent task context (description, substantive comments, text-like attachments) is already injected into `project_context` via Step 2b-5b; no additional action is needed here. Step 3b still matters for artifact paths and predecessor outputs that live on disk.
+- Parent task context and the verified primary brief from Step 2b-5b.
 
 **3c. Execute subtask**
 
@@ -461,12 +464,13 @@ Before executing, mark the subtask in progress:
 bloon edit <subtask-id> --status in_progress
 ```
 
-Check the classification from Step 2. If the subtask is classified as **main thread**, go to **3c-review** below. Otherwise, continue with **3c-agent**.
+Check the classification from Step 2. Follow its gate or TDD route when applicable. For a review, go to **3c-review**. For a worker, continue with **3c-agent**.
 
 **3c-agent. Spawn agent**
 
 Use the Task tool to spawn the appropriate agent. The prompt should include (in this order):
-- Project context (rules and skills): if `project_context` from Step 2b is non-empty, include it BEFORE the task-specific content. This ensures the agent treats project rules as constraints that govern its work. Place the full `project_context` string as-is at the top of the prompt.
+- Project rules and skills, followed by the parent task context and its manifest.
+- **Brief handoff:** When there is a primary brief, include it in full once, inline if it fits. Otherwise include the exact `bloon attachment show <full-hash>` command with the hash filled in, the expected byte count, and instructions to read the full output before starting. If the tool limits output, the worker uses the file and bounded-read procedure in Step 2b-5b. For a worker without shell access, also save and verify the raw file using that procedure if needed, then give the worker its path and have it read through the end. Use this handoff for single workers, batches, and retries.
 - The subtask description and success criteria
 - The parent task's done_when for overall context
 - Paths to predecessor artifacts (research.json, design-spec.md, etc.)
@@ -492,7 +496,7 @@ This step reviews the branch before merge. Where this document says "`/review-pr
 - **Both installed: integrated review.** Follow the procedure below as written. It runs directly in the main conversation and MUST NOT be delegated to a subagent, because `/review-loop` needs browser automation (Playwright) and iterative feedback implementation.
 - **Either missing: built-in review.** Run this instead, and treat every later reference to the review loop as meaning this:
   1. Capture `CHANGESET_LINES` as in procedure step 1, so the large-changeset rule still applies.
-  2. If `/code-review` is available, run it on the branch diff against the base. Otherwise dispatch a fresh subagent (no implementation history) with only the diff (`git diff $(git merge-base origin/main HEAD)..HEAD`), the parent task's `done_when`, and this checklist: correctness against each `done_when` bullet; edge cases and error paths; tests that would fail without the change; leftover debug code, secrets and unrelated edits; docs or `--help` text that no longer match; security-sensitive paths.
+  2. If `/code-review` is available, run it on the branch diff against the base. Otherwise dispatch a fresh subagent with the diff (`git diff $(git merge-base origin/main HEAD)..HEAD`), the parent task's `done_when`, the brief handoff from Step 3c-agent, and this checklist: correctness against each `done_when` bullet; edge cases and error paths; tests that would fail without the change; leftover debug code, secrets and unrelated edits; docs or `--help` text that no longer match; security-sensitive paths.
   3. Have the reviewer label each finding P0, P1, P2 or P3. Fix every P0 and P1, rerun the tests, and re-review until no P0/P1 remains. Fixing P2/P3 is optional; note what you deferred.
   4. Close the subtask with `bloon done <subtask-id> --note "Built-in review: N rounds, no remaining P0/P1. Deferred: <list or none>"`. The "interrupt to skip" rule below still applies.
   The built-in review has no ChatGPT round, so the round-2 second pass for large changesets becomes a second fresh-subagent pass.
@@ -626,7 +630,7 @@ Exit-code semantics:
 
 - **0 = PASS:** continue to 4a (audit) normally. Any stdout the hook emits is informational; surface it briefly to the user but do not gate on it.
 - **1 = BLOCK:** treat as a hard failure unrelated to fixable findings (e.g., missing dependency, malformed diff, infrastructure problem). Print the hook's stdout and stderr to the user, leave the parent task open, and stop. The next `/execute` resume picks up here.
-- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Treat the stdout as input for a fresh impl-agent spawn whose subtask is "Address pre-review findings: <one-line summary>". After the impl-agent completes its commit, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
+- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Pass the list and the Step 3c-agent brief handoff to a fresh impl-agent whose subtask is "Address pre-review findings: <one-line summary>". After the impl-agent completes its commit, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
 
 If `hooks.pre_review` is unset or the file is missing, treat as a no-op and continue to 4a.
 
@@ -648,7 +652,7 @@ Allowed inputs for audit-agent (exhaustive list):
 - The git diff of all changes: `git diff "$(git merge-base origin/main HEAD)"..HEAD` (requires clean working tree; if `origin/main` doesn't exist, use `main` as fallback)
 - Test results: run the project's test command and capture output
 
-**Never pass to audit-agent:** impl-report.json files, bloon checkpoints, bloon comments, completion notes, project_context from Step 2b, or any implementation agent reasoning. This enforces blind review. (Project context is intentionally omitted from audit-agent prompts to preserve blind review.)
+**Never pass to audit-agent:** the primary brief or its retrieval command, impl-report.json files, bloon checkpoints, bloon comments, completion notes, project_context from Step 2b, or any implementation agent reasoning.
 
 **4b. Handle audit result**
 
@@ -826,7 +830,7 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
 8. **Run the review subtask.** The review closing subtask must execute to its termination on an approval signal (integrated mode: /review-prep + /review-loop when installed; otherwise the built-in review in 3c-review), or explicitly fail (non-blocking). Marking it done without running the review is a skill violation. A `block` or `request-changes` iter-01 verdict requires iter-02 — see review-loop SKILL.md for the canonical block→fix→iter-02→approve path.
 9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If merge is blocked (conflicts, CODEOWNERS, CI red), leave the parent open and record the blocker in a comment.
-10. **Parent-task context is mandatory.** Any dispatched subagent that relies on parent-task context MUST receive the parent task's description, substantive comments, and text-like attachments (up to the bloon-context budget), along with a deterministic manifest of what was loaded, skipped, or truncated. It is a failure mode to dispatch a research, design, or impl agent against only the done_when bullets when enriching context exists on the parent. Step 2b-5b enforces this; audit-agent is the sole exception (blind-review requirement, invariant 3).
+10. **Parent-task context is mandatory.** Verify the primary brief before work starts (Step 2b-5b). Give dispatched subtask workers the full verified brief or the exact command to retrieve it (Step 3c-agent), along with the budgeted task context and manifest where applicable. The blind audit uses only the inputs in Step 4a.
 
 ## Integration with /mission
 

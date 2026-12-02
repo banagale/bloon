@@ -16,6 +16,7 @@ You will receive:
 1. Research summary (research.json path)
 2. Task context (title, done_when, project)
 3. Any user decisions on open questions
+4. The parent brief, inline or as a verified file to read in full before starting
 
 ## Output
 

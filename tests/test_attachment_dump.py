@@ -120,7 +120,7 @@ def test_dump_over_budget_truncation():
         big = Path(tmpdir) / "big.md"
         big.write_text("A" * 2000)
 
-        result = runner.invoke(main, ["attachment", "add", task_id, str(big)])
+        result = runner.invoke(main, ["attachment", "add", task_id, str(big), "--primary"])
         assert result.exit_code == 0, result.output
 
         result = runner.invoke(main, ["attachment", "dump", task_id, "--budget", "500"])
@@ -128,9 +128,11 @@ def test_dump_over_budget_truncation():
         out = result.output
 
         assert "(truncated at budget)" in out
-        # Manifest should show the truncation with explicit byte counts.
-        assert "truncated at budget" in out
-        assert "big.md" in out
+        manifest = out.rsplit("### Bloon context manifest", 1)[1]
+        assert (
+            "- Attachment: big.md, label=primary "
+            "(2000 bytes, truncated at budget (500 bytes included))"
+        ) in manifest
         # The included body should be smaller than the original 2000 bytes.
         # Isolate the body between the `#### big.md` header and the
         # `(truncated at budget)` marker and count payload bytes.
