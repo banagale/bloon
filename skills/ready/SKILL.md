@@ -1,13 +1,15 @@
 ---
 name: ready
-description: "Prepare a bloon task for /execute with a technical brief, tagged done_when, and an applied work-unit plan. Bare /ready uses the conversation; /ready PROJ-123 prepares a tracker shadow; /ready pd-12 enriches an existing bloon task. Use for /ready, /ready what we've been talking about, ready this, get this ready, brief and decompose this, brief and decompose pd-12, ready this issue, make a shadow for PROJ-123, or turn this into a bloon task. Use /ready what we've been talking about and /execute, /ready pd-12 and /execute, or ready this and execute it to prepare and execute in one turn. The bloon ready CLI command lists unblocked tasks."
+description: "Prepare a bloon task for /execute with a technical brief, tagged done_when, and an applied work-unit plan. Bare /ready uses the conversation; /ready PROJ-123 prepares a tracker shadow; /ready pd-12 enriches an existing bloon task. Use for /ready, /ready what we've been talking about, ready this, get this ready, brief and decompose this, brief and decompose pd-12, ready this issue, make a shadow for PROJ-123, or turn this into a bloon task. Use /ready what we've been talking about and /execute, /ready pd-12 and /execute, or ready this and execute it to prepare and execute in one turn. Not the bloon ready CLI command, which lists unblocked tasks."
 ---
 
 # Ready Skill
 
 Prepare work for `/execute` from the conversation, a tracker issue, or an existing bloon task. `/ready` calls `/tech-briefing`, applies the conditional review gate, attaches the brief as primary, sets a verification-mode-tagged `done_when`, and applies a work-unit plan. After verification, return the task id or hand it directly to `/execute` when the user requested both.
 
-`bloon ready` lists open, unblocked tasks. A *shadow* is a bloon task linked to a tracker issue. Implementation and any explicitly requested TDD start in `/execute`.
+**Not `bloon ready`.** `bloon ready` is a CLI command that lists open, unblocked tasks; `/ready` is this skill and makes one task ready to execute. When the user asks what is ready or what to work on, run the CLI command, not this skill.
+
+A *shadow* is a bloon task linked to a tracker issue. Implementation and any explicitly requested TDD start in `/execute`.
 
 ## Working stance
 
@@ -141,7 +143,7 @@ Watch item: if conditional skips later prove to miss briefs that needed review, 
 
 ## Finding an existing shadow
 
-Before creating a shadow, run `bloon search --ref linear:PROJ-123 --json`. Search matches partial refs, so check each candidate's `refs` with `bloon show <id> --json` for an exact match. Enrich a single matching task. If multiple tasks match exactly, name them and ask which to use.
+Before creating a shadow, run `bloon search --ref linear:PROJ-123 --global --json` (the shadow may be in another project). Search matches partial refs, so check each candidate's `refs` with `bloon show <id> --json` for an exact match. Enrich a single matching task. If multiple tasks match exactly, name them and ask which to use.
 
 ## Output budget
 

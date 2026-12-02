@@ -72,7 +72,7 @@ When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate a
 /execute PROJ-4321
 
 1. The shared ID rule resolves PROJ-4321 as a tracker ref.
-2. bloon search --ref linear:PROJ-4321 --json
+2. bloon search --ref linear:PROJ-4321 --global --json
    -> (no results) — no shadow exists.
 3. HIGH confidence (issue is detailed, conversation is clear) -> silent auto-shadow:
    /ready --ref linear:PROJ-4321
