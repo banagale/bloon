@@ -232,7 +232,7 @@ A behavioral bullet is the **criterion** (the observable behavior, stable across
 
 This skill specifies the multi-agent ORCHESTRATION. It does not restate testing standards.
 
-- **Test quality, naming, assertion depth, bug-discovery protocol, skip/xfail governance:** `rules/test-quality.md` and the kept `/test` skill (`/skills/test/SKILL.md`). The red agent and verifier follow those for what makes a good test; this skill does not re-derive them.
+- **Test quality, naming, assertion depth, bug-discovery protocol, skip/xfail governance.** Follow the project's testing guidelines and applicable test-quality rules.
 - **Verification-mode taxonomy and `done_when` semantics:** `skills/ready/references/verification-modes.md`. This skill consumes the new/update behavioral subset and references that doc; it does not redefine the modes.
 - **E2E mechanics and policy:** `rules/e2e-testing.md`.
 - **Code quality, types, architecture:** the project's `rules/*.md`, loaded by `/execute`'s project-context step before this skill runs.
@@ -263,7 +263,7 @@ If invoked by `/execute`, return this as a compact structured summary (the paren
 4. **Red is verified before green.** A red test that fails for the wrong reason never reaches the green agent.
 5. **Never run a full suite locally; it belongs to CI.** Run the narrowest command first and widen only to named adjacent files. In pnpm/turbo repos that specifically means never `pnpm test` from a repo root; see `references/pnpm-turbo-stack.md`.
 6. **Behavior list in, runnable red out.** `/tdd` consumes `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy `[behavioral]` plan bullets and writes or updates the runnable red tests at execute time (D1). It does not invent behaviors, broaden scope, or handle behavior-preserving refactors.
-7. **Standards are referenced, not duplicated.** `/test` + `rules/test-quality.md` own test quality; `verification-modes.md` owns the taxonomy; this skill owns the loop.
+7. **Standards are referenced, not duplicated.** Follow the project's testing guidelines for test quality and `verification-modes.md` for the taxonomy.
 8. **State passes via filesystem, not conversation.** Roles exchange staged changes, commits, and structured returns; no role reads another's reasoning (mirrors `/execute`).
 9. **Out-of-scope findings are observations, not scope.** Risk-review files follow-ups; it never expands the loop.
 10. **No E2E without an explicit request** (`rules/e2e-testing.md`), and no lint/type suppressions without approval.

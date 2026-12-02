@@ -143,6 +143,7 @@ class AliasedGroup(click.Group):
 
     _AUTO_SYNC_EXCLUDED = {
         "cloud",
+        "execute-settings",
         "read",
         "view",
         "serve",

@@ -1646,33 +1646,11 @@ bloon daemon logs                  # View daemon logs
 - Default: `~/.local/share/bloon/bloon.db`
 - Custom: Set in config.yaml
 
-## Integration with /autopilot and /mission
+## Integration with project workflows
 
-When using Bloon with workflow skills:
-
-### For /autopilot
-
-Pass Bloon task ID:
-```
-/autopilot bl-83ca
-```
-
-The autopilot skill reads task context via:
-```bash
-bloon show bl-83ca --json
-```
-
-### For /mission
-
-Add tasks to mission queue:
-```
-/mission queue add bl-83ca
-```
-
-Mark complete when merged:
-```
-/mission done bl-83ca
-```
+Pass the Bloon task ID to the workflow. Use `bloon show pd-1 --json` for task
+context and `bloon subtasks pd-1 --json` for progress. Follow `/execute` for
+the task's configured workflows and landing rules.
 
 ## Shadow Tickets for External Issue Trackers
 
@@ -1731,7 +1709,7 @@ bloon comment pd-1 "Found root cause in auth.py:234"
 bloon ref pd-1 --add markdown:docs/auth-notes.md
 ```
 
-### Workflow for /autopilot Handoff
+### Tracker issue handoff
 
 When given an external issue (e.g., Linear PROJ-XXX) to work on:
 

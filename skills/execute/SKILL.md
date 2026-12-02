@@ -11,9 +11,9 @@ Drive a bloon task from definition through completion via specialized agent dele
 
 When running `/execute`, work as a **principal software engineer**: slowly, methodically, deliberately. Treat every output as if a panel of similarly senior engineers will review it. That means: read code before changing it, check assumptions explicitly, verify tests cover the actual failure mode, write commit messages that explain *why*, and keep the change set surgical.
 
-**Do not gold-plate, but do not turn a blind eye either.** A principal engineer recognizes that the smallest correct change is usually right for the change at hand — resist growing the current scope with surrounding-code refactors, abstractions for hypothetical futures, or optional improvements the spec didn't ask for. That restraint is not the same as ignoring problems you notice while working. When you spot credible cruft, an implementation gap affecting correctness or customer experience, a measurable opportunity to improve, or a load-bearing concern the spec doesn't address, **file a follow-up bloon issue** (`bloon add ... -p <project>`) with enough context that it stands on its own, then keep working the current scope. Drive-by improvements belong in their own tickets where they get the attention they deserve.
+**Do not gold-plate, but do not turn a blind eye either.** A principal engineer recognizes that the smallest correct change is usually right for the change at hand — resist growing the current scope with surrounding-code refactors, abstractions for hypothetical futures, or optional improvements the spec didn't ask for. That restraint is not the same as ignoring problems you notice while working. When you spot credible cruft, an implementation gap affecting correctness or customer experience, a measurable opportunity to improve, or a risk outside the task's scope, **file a follow-up bloon issue** (`bloon add ... -p <project>`) with enough context that it stands on its own, then keep working the current scope. Drive-by improvements belong in their own tickets where they get the attention they deserve.
 
-The pace matters too. When in doubt between speed and care, choose care. Pause to confirm direction at meaningful decision points (merge gate, scope changes, ambiguous failure modes), but do not pause for routine procedural steps the skill already prescribes (e.g., the synthetic audit — that runs automatically).
+The pace matters too. When in doubt between speed and care, choose care. Pause to confirm direction at meaningful decision points (landing gate, scope changes, ambiguous failure modes), but do not pause for routine procedural steps the skill already prescribes (e.g., the synthetic audit — that runs automatically).
 
 ## When to Use
 
@@ -64,7 +64,7 @@ For `/ready ... and /execute`, start with `/ready`. When it verifies the task, u
 - **HIGH confidence (silent, default):** the Linear issue is detailed AND the current conversation makes the work clear. Invoke `/ready --ref linear:<ID>` without prompting, print a one-line update (`No shadow for <ID>; created shadow <shadow-id> via /ready. Proceeding.`), and continue.
 - **LOW confidence (ask once):** the issue is thin OR the conversation gives little shape. Ask a single confirmation (`No shadow exists for <ID>. Create one via /ready and execute it?`) before invoking `/ready`. One round-trip only; do not re-ask after approval.
 
-When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate and the `/execute` merge gate are downstream checks, and a shadow is cheap to edit.
+When in doubt between HIGH and LOW, prefer HIGH — `/ready`'s own review gate and the `/execute` landing gate are downstream checks, and a shadow is cheap to edit.
 
 **Worked example — `/execute PROJ-XXXX` with no shadow:**
 
@@ -98,7 +98,7 @@ Start at the DECOMPOSE step below. This is the most common entry point.
 Check coverage first: `bloon decompose <parent-id> --refresh --json`. If items are uncovered or the definition changed since the last applied plan, re-plan (Step 1, "If subtasks already exist"). Then load existing subtasks, classify them, queue them, and begin the EXECUTION LOOP.
 
 **in_progress** (some subtasks done, some open):
-This is a resume. Read completed subtask notes to recover artifact paths. **Check first:** if all subtasks (including audit) are done but the parent is still open, this means a previous session completed the audit but did not merge. Skip directly to **4c. Merge gate**. Otherwise, find the next incomplete subtask and continue the EXECUTION LOOP from there.
+This is a resume. Read completed subtask notes to recover artifact paths. **Check first:** if all subtasks (including audit) are done but the parent is still open, this means a previous session completed the audit and landing is pending. Resolve workflows in pre-flight and skip directly to Step 4c. Otherwise, find the next incomplete subtask and continue the EXECUTION LOOP from there.
 
 **done**:
 > "Task is already complete."
@@ -126,6 +126,15 @@ After phase routing, before execution:
    ```
    This catches the edge case where a branch was created from an unlanded dependency branch (for example `feature/A` tracking `origin/feature/B`), then later reoriented to `origin/dev` after the dependency landed. Correctly tracked feature branches, branches with no upstream, and branches tracking `origin/dev` are left alone.
 
+**Resolve workflows before Step 1.** On every run, including a resume that jumps to Step 4c,
+run `bloon execute-settings --json` from the worktree where the task will run. Read
+`implementation`, `review` and `landing` with their sources, and surface any warnings.
+Resolve configured skill names through the active runtime and relative document paths
+from the project root. Read the selected instructions before invoking a workflow. If a
+selected workflow or model is unavailable, report the setting and source and pause that route.
+Use the landing ref specified by the project or its landing workflow for review and audit.
+If neither specifies a base, use `origin/main` or local `main`.
+
 ## Execution Flow
 
 ### Step 0: ESCORT (captured/research phase only)
@@ -134,10 +143,10 @@ Skip this step if the task is already `defined` or later. Runs ONLY when Phase R
 
 Goal: produce a done_when and proceed to DECOMPOSE. Most of the time the AI has enough up-front research to draft criteria with high confidence and should NOT stop to ask — silent commit is the default. Only stop for explicit approval when confidence is genuinely low.
 
-1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also read the Linear issue via the `linear-integration` skill. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
+1. Load task context: `bloon show <task-id> --json`. If a `linear:XXX-NNN` ref is present, also look up the exact issue with a read-only tracker tool. If a `parent_id` is present, read the parent's done_when via `bloon show <parent-id>`.
 2. Use the task context and verified primary brief from Step 2b-5b.
 3. Draft a bullet-formatted done_when modeled on the user's recent approved shape (look at `/tmp/*-done-when.md` or recently-closed sibling tasks under the same parent for style). Keep bullets granular: one observable behavior per bullet. Include a closing `Review:` item and a `Documentation:` item per the project's `task.decompose.closing_subtasks` config (or bloon's defaults if unconfigured).
-   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/ready/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) remains on the existing impl-agent path. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the impl-agent path.
+   - **Apply verification-mode tags when confident.** When the escort draft expresses a clear observable behavior, tag each bullet with its verification mode per `skills/ready/references/verification-modes.md` (e.g. `[behavioral]`, `[static]`, `[manual]`) so `/execute` can select the right verification gate. Tags describe evidence; they do **not** opt the run into `/tdd`. Legacy untagged `done_when` (drafted without confident tags, or pre-existing on the task) uses the implementation route in 3c-agent. Do not force a tag onto a bullet whose mode is genuinely unclear — leave it untagged and it follows the implementation route.
 4. **Self-assess confidence in the draft.** Classify as HIGH or LOW using this rubric:
    - **HIGH** (default — proceed without asking): any of —
      - The Linear ref (or task description) is detailed enough that the bullets are direct paraphrases of behavior already described, with no scope ambiguity.
@@ -176,8 +185,7 @@ run a bare `bloon decompose --execute`; bloon refuses it.
    `kind`, `gate`, `conditional`, `needs_brief`, `wave` and `ready_now`; `closing_subtasks[]`
    lists the closers (added once at the parent, blocked by every unit, skipped when a unit has
    the same kind). **Trust bloon's output** for closing-subtask policy: it reads
-   `task.decompose.closing_subtasks[]` from `project-config.yaml` if present, or emits its
-   defaults. The skill never re-creates closing subtasks.
+   `task.decompose.closing_subtasks[]` from project or user config, with built-in defaults. The skill never re-creates closing subtasks.
 5. Queue all subtasks: `bloon queue add --from-subtasks <parent-id>`
 6. Proceed to classification
 
@@ -201,7 +209,7 @@ on it, not on title keywords:
 |-----------|-------|
 | `research` | research-agent |
 | `design` | design-agent |
-| `implementation`, `rollout`, `docs`, `verification` | impl-agent (batched when units share an edit surface) |
+| `implementation`, `rollout`, `docs`, `verification` | implementation route in 3c-agent (batch units that share an edit surface) |
 | `review` | main thread (3c-review) |
 | `operator` or tag `gate` | **operator gate**: prepare what the operator needs (dry-run output, a summary, the exact command), post it as a comment, `say` it, and stop that lane. Only the operator closes a gate (`bloon done <id> --operator`); never pass `--operator` yourself. Units it blocks wait. |
 
@@ -221,16 +229,16 @@ back to the title-keyword heuristic below:
 
 | Keywords in title | Agent type | When to use |
 |------------------|-----------|-------------|
+| "Review:" or an exact title in `review.closing_titles` | main thread | Run 3c-review |
 | "research", "investigate", "explore", "analyze", "understand", "debug", "triage", "root cause", "benchmark", "profile" | research-agent | Gathering context, reading code, understanding existing patterns |
 | "design", "spec", "specification", "architecture", "technical plan", "rfc", "proposal", "interface" | design-agent | Creating technical specifications and design documents |
-| "/review-prep", "/review-loop", "Review:" | main thread | Run the review step (see 3c-review: the optional /review-prep + /review-loop integration if installed, otherwise the built-in review) in the main conversation. The integration needs browser automation and iterative feedback, so it never runs in a subagent |
-| Everything else (including "verify", "test", "Documentation:") | impl-agent | Code changes, tests, documentation, verification, configuration |
+| Everything else (including "verify", "test", "Documentation:") | implementation route | Code changes, tests, documentation, verification, configuration |
 
 The classification is a guide, not a rigid rule. Override if the subtask context makes a different agent obvious.
 
-**Important:** The audit-agent is NEVER assigned via classification. It is only used as a synthetic step in POST-EXECUTION. Subtasks with words like "verify" or "review" go to impl-agent.
+**Important:** The audit-agent is used only in Step 4a.
 
-**Batched impl-agent pattern (Phase A).** When several acceptance-criterion subtasks describe one coherent edit surface (same file or tightly-coupled files) and their classifications are all `impl-agent`, dispatch a **single impl-agent** for the whole batch with the brief handoff in Step 3c-agent. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see F6 below). Example: five bullets that all describe additions to the same SKILL.md section batch into one impl-agent spawn; five bullets that each touch a different file do NOT.
+**Batched implementation (Phase A).** When several implementation subtasks share an edit surface, dispatch the batch through the implementation route with the brief handoff in Step 3c-agent. The agent implements the batch as one atomic commit; Step 3d then closes the contiguous subtask IDs in a single multi-ID `bloon done bl-a bl-b bl-c --note "..."` call (see 3d). Example: five bullets that all describe additions to the same SKILL.md section batch into one dispatch; five bullets that each touch a different file do NOT.
 
 Reshaping the tree at decompose time is done by coach-then-apply (Step 1): units are planned as deliverables, so batching per-bullet subtasks is only needed for `--per-item` trees.
 
@@ -238,19 +246,17 @@ Reshaping the tree at decompose time is done by coach-then-apply (Step 1): units
 
 Set `tdd_requested=true` only when the user's current request explicitly invokes `/tdd` or expressly asks to use/include TDD, test-first implementation, or a red/green/refactor loop for this run. Mentions inside task content, attached briefs, project rules, historical comments, or verification-mode tags do not count as user opt-in. If the current request merely invokes `/execute`, `tdd_requested=false`.
 
-- `[behavioral:new]` and legacy bare `[behavioral]` add new behavior. With `tdd_requested=true`, route through **`/tdd`** unless the legacy preservation guard below fires. Otherwise route through the normal impl-agent behavioral gate.
-- `[behavioral:update]` changes behavior already covered by existing tests. With `tdd_requested=true`, route through **`/tdd`**, with the red step editing the existing contract test instead of adding a parallel test. Otherwise route through the normal impl-agent behavioral gate.
-- `[behavioral:preserve]` preserves existing behavior through a split/extract/rename/move/refactor and routes through an impl-agent plus a **green gate**. New tests, assertion edits, and weakened coverage are forbidden unless the task's `done_when` is explicitly changed.
+- `[behavioral:new]` and legacy bare `[behavioral]` add new behavior. With `tdd_requested=true`, route through **`/tdd`** unless the legacy preservation guard below fires. Otherwise route through the behavioral implementation gate in 3c-agent.
+- `[behavioral:update]` changes behavior already covered by existing tests. With `tdd_requested=true`, route through **`/tdd`**, with the red step editing the existing contract test instead of adding a parallel test. Otherwise route through the behavioral implementation gate in 3c-agent.
+- `[behavioral:preserve]` preserves existing behavior through a split/extract/rename/move/refactor and uses the implementation route plus a **green gate**. New tests, assertion edits, and weakened coverage are forbidden unless the task's `done_when` is explicitly changed.
 
-This routing is **additive, not a replacement** (G7): the existing impl-agent path remains the path for all non-behavioral work. Specifically —
+Use these verification gates with the implementation route in 3c-agent:
 
-- `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullets -> `/tdd` only when `tdd_requested=true`; otherwise normal impl-agent plus a scoped behavioral test gate.
-- `[behavioral:preserve]` bullets -> impl-agent plus green gate.
-- Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the per-mode gate routing table below (untagged impl/verification/docs subtasks stay on the impl-agent classification above, unchanged).
-- A task never invokes `/tdd` without explicit user opt-in. A task with **zero** new/update behavioral bullets cannot invoke `/tdd` even when requested; it follows the existing impl-agent / batched-impl-agent flow plus any preserve green gates exactly as before.
-- **Escort mode is preserved unchanged for simple tasks** (or-750): genuinely simple work that does not warrant the full pipeline still uses Step 0 ESCORT and the lone impl-agent. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
-
-Because this is a new routing branch beside the existing one (no impl-agent routing line is deleted), the hard-cutover citation does not apply.
+- `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullets -> `/tdd` only when `tdd_requested=true`; otherwise the implementation route plus a scoped behavioral test gate.
+- `[behavioral:preserve]` bullets -> implementation route plus green gate.
+- Non-behavioral bullets (`[static]`, `[manual]`, `[recon]`, `[hygiene]`, `[governance]`, and any untagged impl/verification/docs subtask) -> the per-mode gate routing table below (untagged impl/verification/docs subtasks use the implementation route).
+- A task never invokes `/tdd` without explicit user opt-in. A task with **zero** new/update behavioral bullets cannot invoke `/tdd` even when requested; it follows the implementation route plus any preserve green gates.
+- **Escort mode is preserved unchanged for simple tasks** (or-750): genuinely simple work that does not warrant the full pipeline uses Step 0 ESCORT and one implementation dispatch. `/tdd` is engaged only when behavioral bullets are present, not as a blanket replacement for direct implementation.
 
 **Legacy preservation guard.** Bare `[behavioral]` is legacy syntax and normally means `[behavioral:new]`. Before invoking `/tdd` for a bare `[behavioral]` block, scan the parent title, description, primary brief, and `done_when` for preservation/refactor signals. If any signal hits, downgrade the bare behavioral block to the `[behavioral:preserve]` path and log a one-line routing note: `routing: behavioral->green-gate (refactor/preserve detected: <signal>)`.
 
@@ -260,15 +266,15 @@ Signals include:
 - A `done_when` bullet contains `no assertion added`, `no assertion removed`, `no assertion weakened`, `no test reworded`, `byte-identical`, `pure move`, `deleted (no shim)`, `unchanged hash`, or `multiset preserved`.
 - The intended diff is test-file to test-file relocation/splitting and the task demands matching test count, assertion inventory, or unchanged coverage.
 
-When the guard fires, do not invoke `/tdd`. Route to impl-agent with an explicit green gate: run the existing scoped test command(s), confirm the count/inventory/assertion-preservation checks, and close with the routing note plus gate evidence. Green tests prove the suite passes, not that behavior is unchanged (a weakened-but-passing assertion stays green), so for a preservation contract include an artifact-matched preservation check (for a test-file move, a body/assertion-level comparison such as a normalized body-hash multiset) even when the `done_when` does not explicitly request one.
+When the guard fires, do not invoke `/tdd`. Use the implementation route with an explicit green gate: run the existing scoped test command(s), confirm the count/inventory/assertion-preservation checks, and close with the routing note plus gate evidence. Green tests prove the suite passes, not that behavior is unchanged (a weakened-but-passing assertion stays green), so for a preservation contract include an artifact-matched preservation check (for a test-file move, a body/assertion-level comparison such as a normalized body-hash multiset) even when the `done_when` does not explicitly request one.
 
 #### Default behavioral implementation branch
 
-When `tdd_requested=false`, route new/update behavioral bullets to a single impl-agent (or the normal batched impl-agent when they share an edit surface). Require the agent to add or update appropriate behavioral tests and run the narrowest scoped test command, but do not require a recorded red failure, separate red/green agents, one commit per behavior, a refactor agent, or a TDD risk-review. Record the implementation summary, test files, commands, and results in the close note. This is the default path.
+When `tdd_requested=false`, dispatch new/update behavioral bullets through 3c-agent, batching ones that share an edit surface. Require the worker to add or update appropriate behavioral tests and run the narrowest scoped test command, but do not require a recorded red failure, separate red/green agents, one commit per behavior, a refactor agent, or a TDD risk-review. Record the implementation summary, test files, commands, and results in the close note. This is the default path.
 
 #### `/tdd` opt-in dispatch branch (concrete handoff)
 
-When `tdd_requested=true` and the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **replaces the impl-agent spawn for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
+When `tdd_requested=true` and the parent `done_when` carries `[behavioral:new]`, `[behavioral:update]`, or unguarded legacy bare `[behavioral]` bullets, `/tdd` **takes over implementation for that behavioral slice** in the Step 3 queue loop. It runs **once per parent**, consuming the whole new/update behavioral block (not once per decomposed subtask). The dispatch procedure:
 
 1. **Extract the TDD behavioral block.** Collect every `[behavioral:new]`, `[behavioral:update]`, and unguarded legacy bare `[behavioral]` bullet from the parent's `done_when` into one behavior list. This is `/tdd`'s acceptance contract.
 2. **Invoke `/tdd <parent-id>`** with that behavior list and the brief handoff from Step 3c-agent. Carry the handoff into each TDD worker prompt. One invocation per parent consumes all behavioral bullets. `/tdd` loops red/green/refactor once per bullet.
@@ -280,14 +286,14 @@ If `bloon decompose` rewrites or strips behavioral tags from the subtask titles,
 
 **Idempotency on resume.** Before invoking `/tdd`, check whether the behavioral slice is already done: if the synthetic "TDD behavioral implementation" subtask, or the mapped behavioral subtasks, are already closed, do NOT re-run `/tdd`. A resumed `/execute` skips straight to the non-behavioral gates. `/tdd` runs once per parent per run, never twice.
 
-**Availability fallback (when explicitly requested `/tdd` is not installed).** `/tdd` is not present in every environment. If `tdd_requested=true`, confirm it resolves (a `tdd` skill / `.claude/skills/tdd*`); if it does not, preserve the user's requested test-first discipline by routing the behavioral block to a single impl-agent with an explicit TDD instruction: author the failing test(s) first, confirm they fail for the right reason (record the red evidence), then implement, then confirm green. When `tdd_requested=false`, do not perform this availability check or fallback.
+**Availability fallback (when explicitly requested `/tdd` is not installed).** `/tdd` is not present in every environment. If `tdd_requested=true`, confirm it resolves (a `tdd` skill / `.claude/skills/tdd*`); if it does not, preserve the user's requested test-first discipline by routing the behavioral block through 3c-agent with an explicit TDD instruction: author the failing test(s) first, confirm they fail for the right reason (record the red evidence), then implement, then confirm green. When `tdd_requested=false`, do not perform this availability check or fallback.
 
 #### Behavior-preserving green-gate branch
 
-When the parent `done_when` carries `[behavioral:preserve]` bullets, or the legacy preservation guard downgrades bare `[behavioral]` bullets, keep the implementation on the impl-agent path and attach a green gate:
+When the parent `done_when` carries `[behavioral:preserve]` bullets, or the legacy preservation guard downgrades bare `[behavioral]` bullets, use the implementation route with a green gate:
 
 1. **Extract the preserve block.** Collect every `[behavioral:preserve]` bullet plus any downgraded legacy bare `[behavioral]` bullet.
-2. **Dispatch impl-agent with preservation constraints.** Include the preserve block, the detected routing signal if applicable, and the explicit rule: do not add tests, remove tests, weaken assertions, or rewrite assertions unless the task already says to update behavior.
+2. **Dispatch with preservation constraints.** Include the preserve block, the detected routing signal if applicable, and the explicit rule: do not add tests, remove tests, weaken assertions, or rewrite assertions unless the task already says to update behavior.
 3. **Run the green gate.** Execute the existing scoped test command(s) named by the task or discovered from the affected tests. "Scoped" means an **explicit file list** (the affected tests plus named adjacent files covering the change), recorded with file names and counts — a workspace's bare test script counts as full-suite regardless of workspace scoping and belongs to CI, never a local gate. Also run any requested inventory checks: matching test count, matching describe/test-name list, assertion multiset preservation, deleted-original/no-shim check, or unchanged hash checks.
 4. **Close preserve subtasks with evidence.** Record the routing note, implementation summary, scoped command(s), and preservation checks in the `bloon done` note. If no clean subtask mapping exists, create and close one synthetic subtask named `Behavior-preserving implementation`.
 
@@ -303,9 +309,9 @@ Verify each tagged non-behavioral bullet at its own gate and record the gate out
 | `[hygiene]` | Run naming / private-path / leak scans over the changed artifacts and record the result. |
 | `[governance]` | Verify the closure note, evidence, follow-up task, or deferral marker exists and is linked. |
 
-Untagged impl/verification/docs subtasks (legacy `done_when` with no verification-mode tags) stay on the existing impl-agent classification unchanged.
+Untagged implementation, verification and documentation subtasks use 3c-agent.
 
-**Live behavioral probe (recommended for UI behavior).** Unit tests (from `/tdd` or the impl-agent) prove the contract in isolation, but for behavioral UI bullets the single highest-signal verification is **driving the running app and asserting the real observable**. When a dev server is available, after the behavioral slice is green, drive the actual route (headless browser over the running server) and assert the concrete transition the bullet promises — e.g. focus the control and assert the menu opens, type and assert the list filters, select and assert the URL/state persists. This routinely catches two classes of problem unit tests and blind audits miss: (a) behavior that is *data-dependent* (works only with a populated fixture/seed — see the Choose/Recon data-dependence check in `/super-execute`), and (b) wiring that passes a mocked test but is inert against the real render path. Record the probe command and observed result on the closing subtask note. Treat a failed probe as a blocker even when unit tests are green.
+**Live behavioral probe (recommended for UI behavior).** Unit tests (from `/tdd` or the impl-agent) prove the contract in isolation, but for behavioral UI bullets the single highest-signal verification is **driving the running app and asserting the real observable**. When a dev server is available, after the behavioral slice is green, drive the actual route (headless browser over the running server) and assert the concrete transition the bullet promises — e.g. focus the control and assert the menu opens, type and assert the list filters, select and assert the URL/state persists. This routinely catches two classes of problem unit tests and blind audits miss: (a) behavior that is *data-dependent* (works only with a populated fixture or seed), and (b) wiring that passes a mocked test but is inert against the real render path. Record the probe command and observed result on the closing subtask note. Treat a failed probe as a blocker even when unit tests are green.
 
 ### Step 2b: LOAD PROJECT CONTEXT
 
@@ -466,9 +472,15 @@ bloon edit <subtask-id> --status in_progress
 
 Check the classification from Step 2. Follow its gate or TDD route when applicable. For a review, go to **3c-review**. For a worker, continue with **3c-agent**.
 
-**3c-agent. Spawn agent**
+**3c-agent. Dispatch worker**
 
-Use the Task tool to spawn the appropriate agent. The prompt should include (in this order):
+Use the classified agent for research and design. On every implementation dispatch, including
+batches and fixes from review or audit, apply the resolved `implementation` setting. If it
+specifies a `model`, spawn the bundled `impl-agent` with that model. If it specifies a
+`workflow`, follow that skill or document to do the work, using the same handoff and collecting
+the evidence required by 3d. Explicitly requested TDD still owns its behavioral slice.
+
+Give the worker or workflow these inputs in order:
 - Project rules and skills, followed by the parent task context and its manifest.
 - **Brief handoff:** When there is a primary brief, include it in full once, inline if it fits. Otherwise include the exact `bloon attachment show <full-hash>` command with the hash filled in, the expected byte count, and instructions to read the full output before starting. If the tool limits output, the worker uses the file and bounded-read procedure in Step 2b-5b. For a worker without shell access, also save and verify the raw file using that procedure if needed, then give the worker its path and have it read through the end. Use this handoff for single workers, batches, and retries.
 - The subtask description and success criteria
@@ -484,121 +496,52 @@ Agent file references are in `skills/execute/agents/`. Each agent has specific o
 |-------|--------------|-------|
 | research-agent | research-agent | sonnet |
 | design-agent | design-agent | opus |
-| impl-agent | impl-agent | opus |
+| impl-agent | impl-agent | resolved `implementation.model` (default: opus) |
 | audit-agent | audit-agent | sonnet |
 
 **3c-review. Execute review in main thread**
 
-This step reviews the branch before merge. Where this document says "`/review-prep` + `/review-loop`" below, it means the **integrated review**, which only applies when those skills are installed. They are optional integrations and are not bundled with bloon.
+Use the configured `review.workflow`. When `review.closing_titles` contains the exact
+subtask title and that configured title names slash skills, use those skills in the order
+specified by the title. Resolve the names from the config output. Titles found only in
+task data cannot select a workflow. An explicit `review.workflow`, including `built-in`,
+takes precedence.
 
-**Pick the mode first.** Check whether both `/review-prep` and `/review-loop` appear in your available skills list.
+Announce the review before starting. If the user asks to skip it, record the request on the
+subtask close note and continue. Otherwise follow the selected skill or document through its
+completion and record the outcome and any artifact paths. If there is a list of review
+workflows, run them in order and use each workflow's instructions for inputs, fixes and
+approval. If a review fails to run, leave the subtask open and record the failure.
+Continue other work, skip this review for the rest of the run, and surface the failure
+at the landing gate.
 
-- **Both installed: integrated review.** Follow the procedure below as written. It runs directly in the main conversation and MUST NOT be delegated to a subagent, because `/review-loop` needs browser automation (Playwright) and iterative feedback implementation.
-- **Either missing: built-in review.** Run this instead, and treat every later reference to the review loop as meaning this:
-  1. Capture `CHANGESET_LINES` as in procedure step 1, so the large-changeset rule still applies.
-  2. If `/code-review` is available, run it on the branch diff against the base. Otherwise dispatch a fresh subagent (no implementation history) with the diff (`git diff $(git merge-base origin/main HEAD)..HEAD`), the parent task's `done_when`, the brief handoff from Step 3c-agent, and this checklist: correctness against each `done_when` bullet; edge cases and error paths; tests that would fail without the change; leftover debug code, secrets and unrelated edits; docs or `--help` text that no longer match; security-sensitive paths.
-  3. Have the reviewer label each finding P0, P1, P2 or P3. Fix every P0 and P1, rerun the tests, and re-review until no P0/P1 remains. Fixing P2/P3 is optional; note what you deferred.
-  4. Close the subtask with `bloon done <subtask-id> --note "Built-in review: N rounds, no remaining P0/P1. Deferred: <list or none>"`. The "interrupt to skip" rule below still applies.
-  The built-in review has no ChatGPT round, so the round-2 second pass for large changesets becomes a second fresh-subagent pass.
+For `built-in`, use this procedure:
 
-The rest of this step describes the integrated review.
-
-Large changesets (default: > 1500 added + deleted lines vs the base branch) run the review twice — first in the current flow, then a second fresh-conversation pass with a carry-forward exclusion list from round 1. This catches correctness bugs that a single reviewer anchored to their own prior framing tends to miss. Round 2 is an additive quality signal, not a gate — round 1's ship status governs merge eligibility.
-
-> [!IMPORTANT]
-> In integrated mode, run both `/review-prep` and `/review-loop` to their own termination. Mark the subtask done only after the loop terminates on an approval signal. A `block` or `request-changes` verdict on iter-01 requires iter-02: implement the blockers, submit iter-02 to the same conversation, and terminate on iter-02's approval.
-
-**Default behavior: auto-run, interrupt-to-skip. Do NOT prompt the user with an AskUserQuestion asking which review approach to take. The default is the full `/review-prep --loop-mode` + `/review-loop branch` flow.** Before submitting iter-01, print a single user-visible line announcing the imminent submission and the size of the changeset, e.g. `Running /review-loop on bl-XXX (N lines, M commits). Interrupt with "skip review" if you want to bypass it.` That announcement IS the interrupt window — the user can opt out by saying any of: `skip review`, `no review`, `don't review`, `skip the loop`, or by canceling the next tool call. If the user interrupts before submission, close the review subtask with note `bloon done <subtask-id> --note "Review skipped by user (CHANGESET_LINES=<N>). Manual review recommended."` and continue to POST-EXECUTION.
-
-For `CHANGESET_LINES > 125` the auto-run path is non-negotiable except via the explicit interrupt above. For `CHANGESET_LINES <= 125` the same default applies, but the announcement may include the size hint (`small changeset, interrupt with "skip review" to skip`) so the user knows skipping is a reasonable choice.
-
-Procedure:
-
-1. **Capture changeset size (before round 1).** Measure the incoming branch size vs the base branch. Do this ONCE, before `/review-prep` runs, so round 1's fixes don't move the goalpost.
+1. Before review fixes, capture the branch diff since the merge base and its added plus
+   deleted line count. With `base` set to the landing ref from pre-flight:
    ```bash
-   BASE="$(git config --get init.defaultBranch 2>/dev/null || echo main)"
-   # Prefer the project's canonical landing branch if project-config.yaml defines one.
-   if command -v bloon >/dev/null 2>&1; then
-     CANONICAL=$(bloon project show --json 2>/dev/null \
-       | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('worktrees') or {}).get('canonical_branch') or '')" 2>/dev/null)
-     [ -n "$CANONICAL" ] && BASE="$CANONICAL"
-   fi
-   # Fetch is optional — stale counts are still indicative.
-   git fetch origin "$BASE" --quiet 2>/dev/null || true
-   if git rev-parse --verify "origin/$BASE" >/dev/null 2>&1; then
-     CHANGESET_LINES=$(git diff --numstat "origin/${BASE}..HEAD" 2>/dev/null \
-       | awk '{added+=$1; removed+=$2} END {print (added+removed)+0}')
-   else
-     # Fallback: treat as below threshold; round 2 will not fire.
-     CHANGESET_LINES=0
-   fi
+   git diff "$base"...HEAD &&
+     git diff --numstat "$base"...HEAD | awk '{added+=$1; removed+=$2} END {print added+removed+0}'
    ```
-   Store `CHANGESET_LINES` for use in step 4.
-
-2. **Read the large-changeset threshold.** From the repo-root `project-config.yaml`, read `task.review.large_changeset_threshold_lines`. Default when unset: **1500**. A value of **0** disables the second-pass branch entirely (opt-out). Negative or non-integer values fall back to the default.
-   ```bash
-   THRESHOLD=$(python3 -c "
-   import yaml, sys
-   from pathlib import Path
-   for p in [Path.cwd(), *Path.cwd().parents]:
-       f = p / 'project-config.yaml'
-       if f.exists():
-           data = yaml.safe_load(f.read_text()) or {}
-           v = ((data.get('task') or {}).get('review') or {}).get('large_changeset_threshold_lines')
-           if isinstance(v, int) and v >= 0:
-               print(v); sys.exit()
-           break
-   print(1500)
-   " 2>/dev/null || echo 1500)
-   ```
-   Bloon's typed accessor `config.get_large_changeset_threshold()` returns the same value for scripts that prefer a library call over inline YAML.
-
-3. **Run round 1 — `/review-prep` + `/review-loop`.**
-   ```
-   /review-prep --loop-mode
-   /review-loop branch
-   ```
-   `/review-prep --loop-mode` produces `/tmp/review-loop-<slug>/iter-01-request.md`. `/review-loop branch` submits to ChatGPT and iterates up to 4 rounds.
-
-4. **If round 1 ships, decide whether to run round 2.** Round 2 fires when all of these are true:
-   - Round 1 reported a ship signal (reviewer approved)
-   - `THRESHOLD > 0`
-   - `CHANGESET_LINES > THRESHOLD`
-
-   If any condition is false, skip to step 6.
-
-5. **Run round 2 — fresh conversation, carry-forward exclusion list.**
-   1. Read `/tmp/review-loop-<slug>/iter-NN-decisions.md` (the latest decisions file from round 1). Extract rows whose "Address Now?" column contains "No - defer" or "defer".
-   2. Regenerate the round-2 request via `/review-prep --loop-mode`, then rewrite its intent section to append an "Out-of-scope reminder (from round 1)" section listing each deferred row as `<issue title>: <rationale>`. If round 1 deferred nothing, the section is omitted (empty carry-forward is a valid state).
-   3. Invoke round 2 with a distinct artifact directory:
-      ```
-      /review-loop branch --slug-suffix round2
-      ```
-      The `--slug-suffix` argument causes `/review-loop` to write into `/tmp/review-loop-<slug>-round2/` instead of clobbering round 1's directory. Round 2's iter-01 submission omits `--conversation-url` (the `/review-loop` default for first iterations), which makes it genuinely a fresh ChatGPT conversation.
-
-6. **Handle failures.**
-   - **Round 1 failure** (3 retries exhausted): leave the subtask open, log `bloon comment <subtask-id> "SKIPPED: round 1 review-loop failed after 3 retries (<reason>). Manual review recommended."`, `say "Review loop failed. Proceeding with warning."`, and continue. Round 1 failure is the gate — do not attempt round 2.
-   - **Round 2 failure** (3 retries exhausted): do NOT leave the subtask open. Round 2 is non-blocking. Close the subtask with a failure-note that records the round-1 success:
-     ```
-     bloon done <subtask-id> --note "Round 1: N iterations, approved. Round 2 (large changeset, <CHANGESET_LINES> lines > <THRESHOLD>): failed after 3 retries (<reason>). Manual round 2 recommended. Artifacts: /tmp/review-loop-<slug>/"
-     ```
-     Notify: `say "Round 2 review failed. Round 1 approved; proceeding."`
-
-7. **On success, record close-note.**
-   - **Round 2 ran and shipped:**
-     ```
-     bloon done <subtask-id> --note "Round 1: N iterations, approved. Round 2 (large changeset, <CHANGESET_LINES> lines > <THRESHOLD>): M iterations, approved. Artifacts: /tmp/review-loop-<slug>/, /tmp/review-loop-<slug>-round2/"
-     ```
-   - **Round 2 did NOT run** (threshold not crossed, threshold=0, or `CHANGESET_LINES` measurement failed):
-     ```
-     bloon done <subtask-id> --note "Review loop: N iterations, approved. Artifacts: /tmp/review-loop-<slug>/"
-     ```
-   Notify: `say "Review loop complete"`.
+   If the base cannot be resolved, report the error before dispatching the reviewer.
+2. Dispatch a fresh reviewer with only that diff, the parent `done_when`, the verified brief
+   (use the Step 3c-agent brief handoff), and this checklist. Check each criterion, edge
+   cases and error paths, regression tests, accidental debug code or secrets, unrelated edits,
+   security-sensitive paths, and stale docs or help text. Keep implementation history out of
+   the reviewer prompt.
+3. Have the reviewer grade each finding P0 through P3. Fix every P0 and P1 through 3c-agent,
+   rerun the relevant tests, and re-review until no P0/P1 remains. Record any deferred findings.
+4. After approval, if the incoming line count exceeds the resolved
+   `large_changeset_threshold_lines.value` and that threshold is positive, run a second
+   pass with a fresh reviewer on the updated diff. A threshold of 0 disables this pass.
+   Handle findings as in Step 3. If the second pass cannot run, record that in the close
+   note with the first pass's outcome.
+5. Record the passes and their outcome in the subtask close note in 3d.
 
 **3d. Process result**
 
-When the agent returns (for 3c-agent) or the review completes (for 3c-review):
-1. Read the artifact it produced (path returned in agent output)
+When the worker or workflow returns:
+1. Read the outcome and any artifacts the worker or workflow returns.
 2. **MANDATORY: inspect git state in the affected repo before closing the subtask.**
    - Run `git status --short` in the repo that contains the changed files
    - If the subtask produced tracked file changes, create an atomic commit for that subtask before marking it done
@@ -606,15 +549,15 @@ When the agent returns (for 3c-agent) or the review completes (for 3c-review):
    - Follow the active repo's branching policy automatically:
      - parent/tooling repo work: commit on the current worktree branch
      - nested product repo work: use a proper feature branch from the repo's landing branch
-3. Mark the subtask(s) done. For a single-subtask spawn: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`. For a **batched impl-agent** that closed multiple contiguous acceptance-criterion subtasks in one atomic commit (Step 2's batched pattern), close them all in a single multi-ID call: `bloon done bl-a bl-b bl-c --note "Artifact: /tmp/bl-a-impl-report.json. Summary: <brief>. Commits: <hashes>"`. This is the canonical close shape for batched work — do NOT loop one `bloon done` per subtask.
+3. Mark the subtask(s) done. For a single-subtask spawn: `bloon done <subtask-id> --note "Artifact: /tmp/<subtask-id>-<type>.<ext>. Summary: <brief>. Commits: <hashes or none>"`. For a **batched implementation** covering multiple contiguous acceptance-criterion subtasks in one atomic commit (Step 2's batched pattern), close them all in a single multi-ID call: `bloon done bl-a bl-b bl-c --note "Artifact: /tmp/bl-a-impl-report.json. Summary: <brief>. Commits: <hashes>"`. This is the canonical close shape for batched work — do NOT loop one `bloon done` per subtask.
 4. Notify: `say "<type> complete for <subtask title>"`
 5. Loop back to 3a for next subtask
 
 **3e. Handle agent failure**
 
-If an agent returns blocked or failed:
+If a worker or its workflow returns blocked or failed:
 1. Record the issue: `bloon comment <subtask-id> "Agent failed: <reason>"`
-2. If retryable: spawn a NEW agent (never resume) with failure context
+2. If retryable, retry via the selected route with the failure context. Spawn a fresh agent for an agent retry.
 3. If blocked on external dependency: pause and ask user for guidance
 4. After 2 failed attempts on same subtask: pause and present the issue to user
 
@@ -624,23 +567,23 @@ After all subtasks from done_when are complete:
 
 **4 pre-audit. Project-level pre-review hook.**
 
-Before running the synthetic audit (4a), if the repo-root `project-config.yaml` defines `hooks.pre_review`, invoke it with the parent task id as the sole argument. This hook is intended for project-level rule-vs-diff verification — e.g. scoring the branch diff against the project's loaded rule files before any audit or external-reviewer round, so the project owns rule enforcement rather than delegating it to `/review-loop`.
+Before running the synthetic audit (4a), if the repo-root `project-config.yaml` defines `hooks.pre_review`, invoke it with the parent task id as the sole argument. This hook is intended for project-level rule-vs-diff verification — e.g. scoring the branch diff against the project's loaded rule files before audit.
 
 Exit-code semantics:
 
 - **0 = PASS:** continue to 4a (audit) normally. Any stdout the hook emits is informational; surface it briefly to the user but do not gate on it.
 - **1 = BLOCK:** treat as a hard failure unrelated to fixable findings (e.g., missing dependency, malformed diff, infrastructure problem). Print the hook's stdout and stderr to the user, leave the parent task open, and stop. The next `/execute` resume picks up here.
-- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Pass the list and the Step 3c-agent brief handoff to a fresh impl-agent whose subtask is "Address pre-review findings: <one-line summary>". After the impl-agent completes its commit, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
+- **2 = FIX REQUESTED:** the hook found in-scope violations and produced a fix list on stdout. Use 3c-agent to address the findings with the fix list and brief. After the fixes are committed, re-run the hook. Cap retries at **2 iterations**; if findings persist after the cap, surface the third-iteration findings to the user and ask whether to proceed to audit anyway, file follow-up tasks for the unresolved findings, or stop.
 
 If `hooks.pre_review` is unset or the file is missing, treat as a no-op and continue to 4a.
 
 The hook script owns its own output format. Recommended shape: stdout starts with either the literal token `PASS` or a list of findings prefixed with `[blocking]` (gates exit 2) or `[advisory]` (informational, exits 0). The orchestrator should NOT try to parse the hook's reasoning — it just dispatches based on exit code and feeds stdout to the next agent when exit is 2.
 
-This hook is distinct from `hooks.pre_execute` in two ways: (a) it fires post-implementation, when a real diff exists, rather than pre-decomposition; (b) it has a third "fix requested" exit code that loops back to impl-agent, while `pre_execute` only has block / proceed.
+This hook is distinct from `hooks.pre_execute` in two ways: (a) it fires post-implementation, when a real diff exists, rather than pre-decomposition; (b) it has a third "fix requested" exit code that loops back to implementation, while `pre_execute` only has block / proceed.
 
 **4a. Synthetic audit**
 
-**Run automatically. Do NOT pause to ask the user before running the audit.** Audit is a non-blocking blind review — it produces a verdict; the merge gate (4c) is where user input is required, not here. Going straight from "all subtasks done" into the audit is the expected behavior.
+**Run automatically. Do NOT pause to ask the user before running the audit.** Audit is a non-blocking blind review. Apply the landing approval rules in 4c. Going straight from "all subtasks done" into the audit is the expected behavior.
 
 Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`
 
@@ -649,7 +592,8 @@ Add an audit subtask: `bloon add "Audit implementation" -p <project> --parent <p
 Allowed inputs for audit-agent (exhaustive list):
 - The design-spec artifact (if one was produced by a design subtask)
 - The parent task's done_when criteria (as the "spec" if no formal design-spec)
-- The git diff of all changes: `git diff "$(git merge-base origin/main HEAD)"..HEAD` (requires clean working tree; if `origin/main` doesn't exist, use `main` as fallback)
+- The git diff of all changes from a clean worktree. Set `base` to the landing ref from
+  pre-flight and run `git diff "$base"...HEAD`.
 - Test results: run the project's test command and capture output
 
 **Never pass to audit-agent:** the primary brief or its retrieval command, impl-report.json files, bloon checkpoints, bloon comments, completion notes, project_context from Step 2b, or any implementation agent reasoning.
@@ -659,7 +603,7 @@ Allowed inputs for audit-agent (exhaustive list):
 If PASS:
 - Run pre-push checks if the project has them (check project-config.yaml or AGENTS.md for lint/test commands)
 - Mark audit subtask done
-- Proceed to **4c. Merge gate** (do NOT mark parent done yet)
+- Proceed to **4c. Landing gate** (do NOT mark parent done yet)
 
 If FAIL:
 - Present audit findings to user
@@ -667,9 +611,14 @@ If FAIL:
 - If fix: create new subtasks for each critical issue, add to queue, return to EXECUTION LOOP
 - If proceed: mark audit done with note, proceed to **4c** with caveat
 
-**4c. Merge gate**
+**4c. Landing gate**
 
-The task is not done until the code is in main. This step is biased toward merging: merge is the default, review is the opt-in.
+Read the active repo's landing rules in `AGENTS.md` and apply the resolved
+`landing.workflow` within those rules. For a named skill or document, follow its
+instructions and approval gates. For `merge`, follow the procedure in `AGENTS.md` if
+specified. Otherwise use the gate below. Verify the landing outcome before closing the
+parent. If landing is blocked, record the blocker on the parent and leave it open for
+resumption at 4c.
 
 1. **Show merge state:**
    ```bash
@@ -691,15 +640,15 @@ The task is not done until the code is in main. This step is biased toward mergi
    INSERTIONS=$(git diff --stat "$(git merge-base origin/main HEAD)"..HEAD | tail -1 | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
    ```
 
-   **If insertions > 550 AND this is the first review round:** Strongly recommend a second review pass (`/review-prep` + `/review-loop` if installed, otherwise another built-in review) before merging. Large changesets benefit from fresh-eyes review - the first round catches structural issues, the second catches edge cases that only emerge after the first round's fixes.
+   **If insertions > 550 AND the branch has had only one review pass:** Recommend a second pass using the review route in 3c-review. Large changesets benefit from fresh-eyes review - the first round catches structural issues, the second catches edge cases that only emerge after the first round's fixes.
 
-   > "Audit passed. **This is a large changeset (+X insertions).** Strongly recommend running a second /review-prep /review-loop before merging. Merge `<branch>` to main (N commits, +X/-Y lines), or run another review round first?"
+   > "Audit passed. Merge `<branch>` to main (N commits, +X/-Y lines), or run a second review pass first? I recommend a second pass for a change this size."
 
-   **If insertions <= 550 OR this is already the second+ review round:**
+   **Otherwise:**
 
-   > "Audit passed. Merging `<branch>` to main (N commits, +X/-Y lines). Or run another round of /review-prep /review-loop first?"
+   > "Audit passed. Merge `<branch>` to main (N commits, +X/-Y lines), or run another review pass first?"
 
-   Default is merge. The user must actively choose review.
+   Offer merge as the default choice and wait for the user to confirm.
 
 4. **If merge (default):**
    ```bash
@@ -718,10 +667,8 @@ The task is not done until the code is in main. This step is biased toward mergi
    - Notify: `say "Task complete. Merged to main."`
 
 5. **If review:**
-   - Run the review as chosen in 3c-review: `/review-prep --loop-mode` then `/review-loop branch` when both are installed, otherwise the built-in review
+   - Run 3c-review again using the same review selection. Record the result on the parent if the review subtask is already closed.
    - After review completes, loop back to step 3 of this gate (re-prompt for merge)
-
-6. **If merge is blocked** (conflicts, CODEOWNERS team review pending, CI red on a required check), leave the parent task open and record the blocker in a comment. The next `/execute` run on this parent will resume at step 4c when the gate clears.
 
 ## Artifact Naming Convention
 
@@ -768,14 +715,14 @@ The bloon task tree IS the state. An interrupted `/execute` resumes cleanly beca
 - Continues from where it left off
 
 **Review and merge are the last gates.** When resuming, check:
-1. The review subtask (title starts with "Review:"). If open, prioritize it.
-2. Whether all subtasks (including audit) are done but the parent is still open. This means the merge gate (4c) was not reached. Complete the merge before doing anything else.
+1. The review subtask (identified in Step 2). If open, prioritize it.
+2. Whether all subtasks (including audit) are done but the parent is still open. Resume at the landing gate (4c).
 
 If a user interrupts `/execute`, record the current repo state before stopping:
 - affected repo path(s)
 - active branch name(s)
 - committed vs uncommitted status from `git status --short`
-- whether parent repo `/sync-parent`, nested-repo push, review, or merge is still pending
+- which repository updates, reviews or landing steps are still pending
 
 ### Agent Failure
 
@@ -828,19 +775,9 @@ Use `say` for audio notifications at key milestones (macOS only; skip if `say` i
 5. **Subagent output budget.** Expect 5-10 bullet summaries from agents, not full context dumps.
 6. **No separate state file.** The bloon task tree is the single source of truth. Never create state.json or workflow directories.
 7. **Queue is authoritative.** Use `bloon queue next` for ordering, not subtask creation order.
-8. **Run the review subtask.** The review closing subtask must execute to its termination on an approval signal (integrated mode: /review-prep + /review-loop when installed; otherwise the built-in review in 3c-review), or explicitly fail (non-blocking). Marking it done without running the review is a skill violation. A `block` or `request-changes` iter-01 verdict requires iter-02 — see review-loop SKILL.md for the canonical block→fix→iter-02→approve path.
-9. **Never mark parent done without merging.** Audit pass is not task completion. The merge gate (4c) must run before `bloon done` on the parent. If merge is blocked (conflicts, CODEOWNERS, CI red), leave the parent open and record the blocker in a comment.
+8. **Run the review subtask.** Use 3c-review and record the result. Close it after approval or an explicit skip from the user. Record a failure to run on the open subtask.
+9. **Verify landing before closing the parent.** Use Step 4c and record the landing evidence.
 10. **Parent-task context is mandatory.** Verify the primary brief before work starts (Step 2b-5b). Give dispatched subtask workers the full verified brief or the exact command to retrieve it (Step 3c-agent), along with the budgeted task context and manifest where applicable. The blind audit uses only the inputs in Step 4a.
-
-## Integration with /mission
-
-The `/mission` skill (multi-worktree orchestrator) reads task progress from bloon, not from filesystem state:
-
-- Mission queries: `bloon show <task-id> --json` for phase, `bloon subtasks <task-id> --json` for N/M progress
-- No `/tmp/workflow-*/` directories to poll
-- Worktree assignment is tracked in mission's `current-mission.yaml`, not in bloon
-
-This means `/execute` works transparently with `/mission` - no special integration needed. Mission sees subtask completion progress in real-time via bloon queries.
 
 ## Example Walkthrough
 
@@ -856,6 +793,9 @@ Given task bl-100 with done_when:
 ```
 /execute bl-100
 
+   bloon execute-settings --json
+   -> impl-agent model opus, built-in review, merge (all defaults)
+
 1. DECOMPOSE
    bloon decompose bl-100 --json            # coaching packet: items i-..., schema
    write /tmp/bl-100-plan.json              # units: research, design, implementation x2, verification
@@ -869,7 +809,7 @@ Given task bl-100 with done_when:
    bl-103 kind implementation -> impl-agent
    bl-104 kind implementation -> impl-agent
    bl-105 kind verification -> impl-agent
-   bl-106 "Review: /review-prep..." -> main thread (review-loop)
+   bl-106 "Review: code review..." -> main thread (built-in review)
    bl-107 "Documentation: check..." -> impl-agent
 
 2b. LOAD PROJECT CONTEXT
@@ -897,9 +837,9 @@ Given task bl-100 with done_when:
    bl-105: Spawn impl-agent -> commits + test results
    bloon done bl-105 --note "All tests passing, <50ms search time"
 
-   bl-106: Run /review-prep --loop-mode, then /review-loop on the branch
-   Implement feedback, re-submit until approved or max iterations
-   bloon done bl-106 --note "Review approved after 2 iterations"
+   bl-106: Run the built-in review on the branch
+   Fix blocking findings and re-review the updated diff
+   bloon done bl-106 --note "Built-in review approved after two passes"
 
    bl-107: Spawn impl-agent to audit docs (ops guides, env vars, API docs)
    Update affected docs, create follow-up issues for gaps
@@ -910,9 +850,8 @@ Given task bl-100 with done_when:
    Spawn audit-agent (input: design-spec.md + git diff + test output)
    -> /tmp/bl-100-audit.md: PASS
 
-   "Audit passed. Merging bl-100-fts5-tags to main (5 commits, +380/-12). 
-    Or run another round of /review-prep /review-loop first?"
-   -> User: [enter] (default = merge)
+   "Audit passed. Merge the branch to main (5 commits, +380/-12), or review again?"
+   -> User confirms merge
 
    git checkout main-wb1
    git merge --no-ff bl-100-fts5-tags -m "Merge bl-100-fts5-tags: FTS5 index on tags"

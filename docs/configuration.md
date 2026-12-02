@@ -48,3 +48,44 @@ task:
         title: "Documentation: check and update affected docs"
         enabled: true
 ```
+
+## Execution workflows
+
+`/execute` reads `task.execute` from the nearest `project-config.yaml`. Each of
+`implementation`, `review` and `landing` falls back independently to the same
+key in the user config (`BLOON_CONFIG_PATH` or `~/.config/bloon/config.yaml`).
+Omitted settings use the built-in defaults. An invalid setting warns on stderr
+and uses its built-in default. Ask the project operator before enabling a
+workflow in a project config.
+
+```yaml
+task:
+  execute:
+    implementation:
+      model: example-model
+    review:
+      workflow: docs/review.md
+    landing:
+      workflow: docs/landing.md
+```
+
+| Setting | Accepted values | Default |
+|---|---|---|
+| `implementation` | Either `model: <alias>` for the bundled implementation agent or `workflow: <skill name or document path>` | Bundled implementation agent with `opus` |
+| `review.workflow` | `built-in`, a skill name or document path, or an ordered list of skills or documents | Built-in review |
+| `landing.workflow` | `merge`, a skill name or a document path | Existing merge gate, subject to the project's landing rules |
+
+Relative document paths start at the project root. Skill names and model aliases
+must resolve in the runtime running the skill. `/ready` uses the same
+`review.workflow` when a brief needs review. The built-in branch review runs a
+second fresh pass above `task.review.large_changeset_threshold_lines` in project
+config. The threshold defaults to 1500 added plus deleted lines. Set it to 0 to
+disable the second pass.
+
+If no valid `review.workflow` is configured, a review title in the effective
+`task.decompose.closing_subtasks` list can still name slash skills. That
+selection applies to the matching closing subtask in `/execute`. An explicit
+`review.workflow: built-in` selects the built-in review for all review units.
+
+Run `bloon execute-settings --json` from the worktree to inspect the resolved
+settings and their sources.
