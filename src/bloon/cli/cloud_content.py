@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from bloon.db import _decompress_attachment_content, get_files_dir
+from bloon.ids import normalize_prefix
 
 PRODUCER = "bloon"
 TASK_KIND = "task"
@@ -752,9 +753,16 @@ def _apply_alias(conn: sqlite3.Connection, _sid: str, c: dict, deleted: bool, _d
     if deleted:
         remote = None
     else:
-        new_id = _task_id(conn, c.get("new_task_uuid")) or c["new_id"]
+        task_uuid = c.get("new_task_uuid")
+        new_id = _task_id(conn, task_uuid) if task_uuid else c["new_id"]
+        if new_id is None:
+            return _missing_task(conn, task_uuid)
         if not isinstance(new_id, str) or not new_id:
             raise TypeError("alias new_id must be a string")
+        if new_id == old_id:
+            # The UUID still has the old friendly id here. Let the rename
+            # record arrive before applying its redirect.
+            return DEFERRED if c["new_id"] != old_id else SKIPPED
         remote = (new_id, c.get("moved_at"), c.get("session_id"))
     current = None if local is None else tuple(local)
     if remote == current:
@@ -810,6 +818,9 @@ def _apply_project_rename(
         for col in ("project", "old_name", "new_name", "old_prefix", "new_prefix", "renamed_at"):
             if not isinstance(c.get(col), str) or not c[col]:
                 raise TypeError(f"project rename {col} must be a string")
+        for col in ("old_prefix", "new_prefix"):
+            if normalize_prefix(c[col]) != c[col]:
+                raise ValueError(f"project rename {col} must be lowercase")
         remote = tuple(
             int(c.get(col) or 0) if col in ("max_seq", "reserved") else c.get(col)
             for col in PROJECT_RENAME_COLUMNS
@@ -975,11 +986,11 @@ def applying_remote(conn: sqlite3.Connection):
     conn.execute("INSERT OR IGNORE INTO sync_apply_guard (active) VALUES (1)")
     try:
         yield
+        conn.execute("DELETE FROM sync_apply_guard")
+        conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    conn.execute("DELETE FROM sync_apply_guard")
-    conn.commit()
 
 
 def _apply_entries(
@@ -989,6 +1000,11 @@ def _apply_entries(
     db_path: Path,
     stats: dict[str, int],
 ) -> None:
+    from bloon.cli.cloud import _replay_project_renames
+    from bloon.cli.common import refresh_focus_cache
+
+    replay_renames = False
+    roots: set[str] = set()
     with applying_remote(conn):
         for entry in entries:
             kind = getattr(entry, "kind", None)
@@ -998,6 +1014,8 @@ def _apply_entries(
             content = getattr(entry, "content", None) or "{}"
             deleted = bool(getattr(entry, "is_deleted", False))
             status = apply_entry(conn, kind, source_id, content, deleted, db_path)
+            if kind == PROJECT_RENAME and status == APPLIED:
+                replay_renames = True
             if status == DEFERRED:
                 conn.execute(
                     "INSERT OR REPLACE INTO cloud_pending_content "
@@ -1007,6 +1025,10 @@ def _apply_entries(
             else:
                 conn.execute("DELETE FROM cloud_pending_content WHERE source_id = ?", (source_id,))
             stats[status] = stats.get(status, 0) + 1
+        if replay_renames:
+            roots = _replay_project_renames(conn)
+    for root in roots:
+        refresh_focus_cache(conn, root)
 
 
 def retry_pending(conn: sqlite3.Connection, db_path: Path, stats: dict[str, int]) -> None:

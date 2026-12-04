@@ -5,10 +5,11 @@ import importlib.util
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
@@ -25,8 +26,21 @@ from bloon.cli.common import (
     task_to_dict,
 )
 from bloon.cli.main import main
-from bloon.db import KeepReferences, get_task, list_tasks, task_id_token_pattern
+from bloon.db import (
+    KeepReferences,
+    ProjectRenameRoutes,
+    get_prefix_reservation,
+    get_project_renames,
+    get_task,
+    list_focus,
+    list_tasks,
+    project_rename_routes,
+    rekey_task_ids,
+    resolve_task_alias,
+    task_id_token_pattern,
+)
 from bloon.identity import CLAIM_FIELDS
+from bloon.ids import parse_friendly_id
 
 if TYPE_CHECKING:
     from valt.client import Valt
@@ -67,7 +81,8 @@ class CollisionRecord(TypedDict, total=False):
 
     Persisted in cloud_state and returned by the detection/plan helpers.
     ``incoming_task`` is the full remote payload, kept so a row skipped behind
-    the pull cursor can be re-inserted once its id is freed. ``new_id`` is
+    the pull cursor can be re-inserted once its id is freed. A rename collision
+    instead points to the live row under ``rename_source_id``. ``new_id`` is
     present only on reconcile plan entries, as is ``references``: every
     reference to the contested id sorted into ``local`` (follows the renumber),
     ``incoming`` (keeps the id) and ``ambiguous`` (kept and reported).
@@ -81,6 +96,8 @@ class CollisionRecord(TypedDict, total=False):
     incoming_title: str | None
     local_title: str | None
     incoming_task: dict | None
+    rename_source_id: str
+    rename_project: str
     new_id: str
     references: dict[str, list[dict]]
     seen_at: str
@@ -518,7 +535,8 @@ def _contested_incoming_uuids(conn: sqlite3.Connection, task_id: str) -> set[str
         incoming_uuid = rec.get("incoming_uuid")
         if not isinstance(incoming_uuid, str) or incoming_uuid == holder["uuid"]:
             continue
-        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+        incoming = conn.execute("SELECT id FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone()
+        if (incoming["id"] if incoming else None) != rec.get("rename_source_id"):
             continue  # already converged here under another id
         found.add(incoming_uuid)
     return found
@@ -582,7 +600,7 @@ def _set_pending_parent(
         )
 
 
-def _resolve_pending_parent_links(conn: sqlite3.Connection) -> int:
+def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = True) -> int:
     """Restore deferred links whose parent rows have reached this machine.
 
     A link with a parent uuid resolves to whatever friendly id that task has
@@ -631,7 +649,8 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection) -> int:
                  WHERE tasks.uuid = cloud_pending_parents.task_uuid
             )"""
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return len(rows)
 
 
@@ -816,21 +835,13 @@ def _record_id_collision(conn: sqlite3.Connection, task_dict: dict, incoming_uui
     inserted, so its payload would be lost once the cursor advances past it.
     Record enough for `bloon cloud status` and `bloon cloud reconcile` to
     surface it: the contested id, both uuids, and the incoming title. The list
-    is bounded and de-duplicated by (id, incoming_uuid) so repeated pulls of the
-    same collision do not grow it without limit.
+    is de-duplicated by (id, incoming_uuid) so repeated pulls do not add duplicates.
     """
     incoming_id = task_dict.get("id")
     local = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
     local_uuid = local["uuid"] if local else None
 
-    raw = _get_cloud_state(conn, "id_collisions")
-    try:
-        items = json.loads(raw) if raw else []
-    except (json.JSONDecodeError, TypeError):
-        items = []
-    if not isinstance(items, list):
-        items = []
-
+    items = _load_id_collision_records(conn)
     key = (incoming_id, incoming_uuid)
     items = [it for it in items if (it.get("id"), it.get("incoming_uuid")) != key]
     items.append(
@@ -855,6 +866,224 @@ def _record_id_collision(conn: sqlite3.Connection, task_dict: dict, incoming_uui
     _set_cloud_state(conn, "id_collisions", json.dumps(items))
 
 
+def _replay_rename_registrations(
+    conn: sqlite3.Connection, records: list[dict], routes: ProjectRenameRoutes
+) -> set[tuple[str, str]]:
+    """Advance local registrations, preserving their checkout metadata."""
+    sources: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for record in records:
+        source = record["old_name"], record["old_prefix"]
+        if routes[source] != source:
+            sources.setdefault(routes[source], set()).add(source)
+
+    blocked = set()
+    for (name, prefix), history in sources.items():
+        rows = conn.execute("SELECT * FROM projects WHERE name = ? OR prefix = ?", (name, prefix))
+        conflict = next(
+            (row for row in rows if (row["name"], row["prefix"]) not in history | {(name, prefix)}),
+            None,
+        )
+        if conflict:
+            local = json.dumps(dict(conflict))
+            remote = json.dumps({"name": name, "prefix": prefix})
+            conn.execute(
+                """INSERT INTO cloud_conflicts
+                       (task_id, local_snapshot, remote_snapshot, resolution)
+                   SELECT ?, ?, ?, 'project_rename_registration_conflict'
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM cloud_conflicts
+                       WHERE local_snapshot = ? AND remote_snapshot = ?
+                         AND resolution = 'project_rename_registration_conflict')""",
+                (name, local, remote, local, remote),
+            )
+            blocked.add((name, prefix))
+            continue
+
+        target = conn.execute(
+            "SELECT * FROM projects WHERE name = ? AND prefix = ?", (name, prefix)
+        ).fetchone()
+        # A newer record can arrive first and register the destination before
+        # this machine learns how its original registration connects to it.
+        previous = [
+            row
+            for old_name, old_prefix in sorted(history - {(name, prefix)})
+            if (
+                row := conn.execute(
+                    "SELECT * FROM projects WHERE name = ? AND prefix = ?", (old_name, old_prefix)
+                ).fetchone()
+            )
+        ]
+        floor = (
+            max(
+                record["max_seq"]
+                for record in records
+                if (record["old_name"], record["old_prefix"]) in history
+            )
+            + 1
+        )
+        if not target and not previous:
+            conn.execute(
+                "INSERT INTO projects (name, prefix, next_seq) VALUES (?, ?, ?)",
+                (name, prefix, floor),
+            )
+        elif previous:
+            keeper = target or previous.pop(0)
+            metadata = next((row for row in [keeper, *previous] if row["path"]), keeper)
+            next_seq = max(floor, *(row["next_seq"] or 1 for row in [keeper, *previous]))
+            conn.executemany(
+                "DELETE FROM projects WHERE name = ?", [(row["name"],) for row in previous]
+            )
+            conn.execute(
+                """UPDATE projects SET name = ?, prefix = ?, next_seq = ?,
+                       path = ?, has_project_config = ? WHERE name = ?""",
+                (
+                    name,
+                    prefix,
+                    next_seq,
+                    metadata["path"],
+                    metadata["has_project_config"],
+                    keeper["name"],
+                ),
+            )
+        elif (target["next_seq"] or 1) < floor:
+            conn.execute("UPDATE projects SET next_seq = ? WHERE name = ?", (floor, name))
+    return blocked
+
+
+def _active_project_rename_routes(
+    conn: sqlite3.Connection, records: list[dict]
+) -> ProjectRenameRoutes:
+    routes = project_rename_routes(records)
+    if not routes:
+        return routes
+    registrations = {
+        (row["name"], row["prefix"]): row["created_at"]
+        for row in conn.execute("SELECT name, prefix, created_at FROM projects")
+    }
+    for record in records:
+        source = record["old_name"], record["old_prefix"]
+        created = registrations.get(source)
+        if (
+            not record["reserved"]
+            and record["old_prefix"] != record["new_prefix"]
+            and created
+            and created.replace(" ", "T", 1) > record["renamed_at"].replace(" ", "T", 1)
+            and routes[source] in registrations
+            and routes[source] != source
+        ):
+            # The released name/prefix pair has been registered again, after
+            # the rename, alongside the destination. Its tasks are independent.
+            routes[source] = source
+    return routes
+
+
+def _replay_project_renames(conn: sqlite3.Connection) -> set[str]:
+    """Replay rename history inside the echo-suppressed content transaction."""
+    records = get_project_renames(conn)
+    if not records:
+        return set()
+    routes = _active_project_rename_routes(conn, records)
+    blocked = _replay_rename_registrations(conn, records, routes)
+    moves: list[tuple[str, str]] = []
+    project_updates = []
+    aliases: set[tuple[str, str]] = set()
+    collisions = _load_id_collision_records(conn)
+    previous_collisions = {
+        (item["id"], item["incoming_uuid"]): item
+        for item in collisions
+        if item.get("rename_source_id")
+    }
+    current_collisions = [item for item in collisions if not item.get("rename_source_id")]
+    reserved: dict[tuple[str, str], list[dict]] = {}
+    for record in records:
+        source = record["old_name"], record["old_prefix"]
+        final = routes[source]
+        if record["reserved"] and source[1] != final[1]:
+            reserved.setdefault(final, []).append(record)
+
+    claimed: dict[str, str] = {}
+    rows = conn.execute("SELECT id, uuid, title, project FROM tasks ORDER BY id").fetchall()
+    taken = {row["id"]: row["uuid"] for row in rows}
+    for row in rows:
+        task_id = row["id"]
+        parsed = parse_friendly_id(task_id)
+        if not parsed:
+            continue
+        prefix, seq = parsed
+        project = row["project"]
+        final = routes.get((project, prefix), (project, prefix))
+        name, new_prefix = final
+        new_id = task_id if prefix == new_prefix else f"{new_prefix}-{seq}"
+        if new_id != task_id and (new_id in taken or new_id in claimed):
+            previous = previous_collisions.get((new_id, row["uuid"]), {})
+            current_collisions.append(
+                {
+                    "id": new_id,
+                    "local_uuid": taken.get(new_id) or claimed.get(new_id),
+                    "incoming_uuid": row["uuid"],
+                    "incoming_title": row["title"],
+                    "rename_source_id": task_id,
+                    "rename_project": name,
+                    "seen_at": previous.get("seen_at") or _auto_now().isoformat(),
+                }
+            )
+            continue
+        if final in blocked:
+            continue
+        if task_id != new_id:
+            moves.append((task_id, new_id))
+            claimed[new_id] = row["uuid"]
+        if name != project:
+            project_updates.append((name, row["uuid"]))
+        for record in reserved.get(final, ()):
+            old_prefix = record["old_prefix"]
+            if seq <= record["max_seq"] or prefix == old_prefix:
+                aliases.add((f"{old_prefix}-{seq}", new_id))
+
+    moved_ids = {old for old, _ in moves}
+    roots = (
+        {row["worktree_root"] for row in list_focus(conn) if row["task_id"] in moved_ids}
+        if moves
+        else set()
+    )
+    if moves:
+        conn.execute("PRAGMA defer_foreign_keys = ON")
+        rekey_task_ids(conn, moves)
+        conn.executemany(
+            """UPDATE cloud_pending_parents SET parent_id = ?
+                 WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
+            [(new, old, taken[old]) for old, new in moves],
+        )
+    conn.executemany("UPDATE tasks SET project = ? WHERE uuid = ?", project_updates)
+    conn.executemany(
+        """INSERT OR IGNORE INTO task_aliases (old_id, new_id)
+           SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?)
+                         AND NOT EXISTS (
+                           SELECT 1 FROM cloud_pending_content WHERE source_id = ?)""",
+        [(old, new, old, f"alias:{old}") for old, new in sorted(aliases)],
+    )
+    conn.execute("DELETE FROM task_aliases WHERE old_id = new_id")
+    if current_collisions != collisions:
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_state (key, value) VALUES ('id_collisions', ?)",
+            (json.dumps(current_collisions),),
+        )
+    _resolve_pending_parent_links(conn, commit=False)
+    return roots
+
+
+def _replay_stored_project_renames(conn: sqlite3.Connection) -> None:
+    """Heal records stored by an older version, and retry any refused task IDs."""
+    if not conn.execute("SELECT 1 FROM project_renames LIMIT 1").fetchone():
+        return
+    from bloon.cli.common import refresh_focus_cache
+
+    with cloud_content.applying_remote(conn):
+        roots = _replay_project_renames(conn)
+    for root in roots:
+        refresh_focus_cache(conn, root)
+
+
 def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
     """Re-insert skipped collision rows whose contested id has become free.
 
@@ -867,6 +1096,8 @@ def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
     """
     replayed = 0
     for rec in list(_load_id_collision_records(conn)):
+        if rec.get("rename_source_id"):
+            continue  # the rename replays the live task, including local edits
         incoming_id = rec.get("id")
         incoming_uuid = rec.get("incoming_uuid")
         if not incoming_id or not incoming_uuid:
@@ -901,6 +1132,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     # Recover any previously-skipped collision rows whose id is now free before
     # advancing the cursor further past them.
     _replay_resolved_id_collisions(conn)
+    _replay_stored_project_renames(conn)
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
     client = _get_automatic_valt_client()
     with client:
@@ -914,6 +1146,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     final_cursor = page.next_cursor
 
     conn.execute("PRAGMA foreign_keys = ON")
+    routes = _active_project_rename_routes(conn, get_project_renames(conn))
     applied = 0
     for entry in entries:
         task_uuid = entry.source_id
@@ -944,8 +1177,11 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         task_dict = _entry_to_task_dict(entry)
         if not task_dict:
             raise RuntimeError(f"remote task {task_uuid} has invalid task content")
+        original_id = task_dict.get("id")
+        task_dict = _normalize_renamed_task(conn, task_dict, routes)
         if local:
             task_id = local["id"]
+            _remember_late_rename_alias(conn, original_id, task_dict, task_id)
             if not _remote_is_newer(local, task_dict):
                 continue
             if _has_local_changes(conn, task_id):
@@ -953,6 +1189,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
             _apply_remote_task(conn, task_id, task_dict)
             applied += 1
         elif _insert_remote_task(conn, task_dict, task_uuid):
+            _remember_late_rename_alias(conn, original_id, task_dict, task_dict["id"])
             applied += 1
         else:
             # A display-id collision: the incoming friendly id already names a
@@ -1208,7 +1445,59 @@ def setup(server_url: str, api_key: str) -> None:
 @click.option("--dry-run", is_flag=True, help="Show what would be pushed without pushing")
 def push(project: str | None, push_all: bool, dry_run: bool):
     """Push local tasks to Valt."""
-    conn = get_db()
+    _push(get_db(), project=project, push_all=push_all, dry_run=dry_run)
+
+
+def push_after_project_rename(conn: sqlite3.Connection, *, json_output: bool) -> None:
+    """Drain a committed rename with the same paced push as the cloud command."""
+    if not automatic_sync_status()[0]:
+        return
+    reason = None
+    needs_pull = False
+    try:
+        with _automatic_sync_lock() as acquired:
+            if acquired:
+                with redirect_stdout(sys.stderr) if json_output else nullcontext():
+                    _ensure_cloud_tables(conn)
+                    bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
+                    needs_pull = (
+                        _get_cloud_state(conn, "auto_sync_push_blocked") == "true"
+                        or not cloud_content.is_bootstrapped(conn)
+                        or bool(cloud_content.waiting_for_pull(conn))
+                    )
+                    if bootstrapped and needs_pull:
+                        # The bounded pre-command pull can have more pages.
+                        # Keep the normal reconciliation guard before pushing.
+                        _pull(conn, full=False, dry_run=False)
+                        needs_pull = False
+                    _push(conn)
+                if cloud_content.outbox_count(conn):
+                    reason = "some content is still pending"
+                    needs_pull = not cloud_content.is_bootstrapped(conn) or bool(
+                        cloud_content.waiting_for_pull(conn)
+                    )
+            else:
+                reason = "another sync is in progress"
+    except (Exception, SystemExit) as exc:
+        reason = str(exc) if not isinstance(exc, SystemExit) or isinstance(exc.code, str) else ""
+    if reason is not None:
+        detail = f" ({reason})" if reason else ""
+        recovery = "'bloon cloud pull', then " if needs_pull else ""
+        click.secho(
+            f"Warning: project rename saved locally. Cloud push did not finish{detail}. "
+            f"Run {recovery}'bloon cloud push' to retry.",
+            fg="yellow",
+            err=True,
+        )
+
+
+def _push(
+    conn: sqlite3.Connection,
+    *,
+    project: str | None = None,
+    push_all: bool = False,
+    dry_run: bool = False,
+) -> None:
     _ensure_cloud_tables(conn)
 
     # Enforce the push block for the MANUAL path too, not just automatic sync.
@@ -1475,7 +1764,10 @@ def pull(full: bool, dry_run: bool):
         )
         raise SystemExit(1)
 
-    conn = get_db()
+    _pull(get_db(), full=full, dry_run=dry_run)
+
+
+def _pull(conn: sqlite3.Connection, *, full: bool, dry_run: bool) -> None:
     _ensure_cloud_tables(conn)
     # Python's sqlite3 leaves foreign keys OFF, so the ON DELETE CASCADE on
     # child rows does not fire unless it is turned on for this connection.
@@ -1500,6 +1792,7 @@ def pull(full: bool, dry_run: bool):
         # rows whose id is now free, before the cursor moves further past them.
         _set_cloud_state(conn, "auto_sync_push_blocked", "true")
         _replay_resolved_id_collisions(conn)
+        _replay_stored_project_renames(conn)
 
     cursor = 0
     if not full:
@@ -1559,6 +1852,7 @@ def pull(full: bool, dry_run: bool):
     skipped = 0
     conflicts = 0
     remote_uuids: set[str] = set()
+    routes = _active_project_rename_routes(conn, get_project_renames(conn))
 
     for entry in entries:
         # source_id is a UUID. Resolve identity by UUID only: the friendly id
@@ -1596,9 +1890,12 @@ def pull(full: bool, dry_run: bool):
         if not task_dict:
             skipped += 1
             continue
+        original_id = task_dict.get("id")
+        task_dict = _normalize_renamed_task(conn, task_dict, routes)
 
         if local:
             task_id = local["id"]
+            _remember_late_rename_alias(conn, original_id, task_dict, task_id)
             # A remote row older than ours is not an update. Applying it
             # anyway (the previous behaviour: remote always won, regardless of
             # age) also rewrote updated_at backwards, after which the row read
@@ -1618,6 +1915,7 @@ def pull(full: bool, dry_run: bool):
             _apply_remote_task(conn, task_id, task_dict)
             applied += 1
         elif _insert_remote_task(conn, task_dict, task_uuid):
+            _remember_late_rename_alias(conn, original_id, task_dict, task_dict["id"])
             applied += 1
         else:
             # Display-id collision (see _automatic_pull_once). Record it so
@@ -1718,6 +2016,59 @@ def _manual_content_pull(conn: sqlite3.Connection, full: bool, task_start_cursor
         if stats.get(key):
             parts.append(f"{stats[key]} {label}")
     console.print(f"[green]Pulled content: {', '.join(parts)}[/green]")
+
+
+def _normalize_renamed_task(
+    conn: sqlite3.Connection, task: dict, routes: ProjectRenameRoutes
+) -> dict:
+    """Translate a stale sender's task and structural references on arrival."""
+    if not routes or not all(isinstance(task.get(key), str) for key in ("id", "project")):
+        return task
+    project = task["project"]
+
+    def destination(task_id: str) -> tuple[str, str]:
+        parsed = parse_friendly_id(task_id)
+        if not parsed:
+            return project, task_id
+        prefix, seq = parsed
+        name, new_prefix = routes.get((project, prefix), (project, prefix))
+        return name, task_id if prefix == new_prefix else f"{new_prefix}-{seq}"
+
+    def reference(task_id: str) -> str:
+        if conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone():
+            return task_id
+        return resolve_task_alias(conn, task_id) or destination(task_id)[1]
+
+    name, task_id = destination(task["id"])
+    if (name, task_id) != (project, task["id"]) and not conn.execute(
+        "SELECT 1 FROM projects WHERE name = ? AND prefix = ?",
+        (name, task_id.partition("-")[0]),
+    ).fetchone():
+        return task  # registration conflict: replay will retry after it is cleared
+    normalized = {**task, "project": name, "id": task_id}
+    if isinstance(task.get("parent_id"), str) and not task.get("parent_uuid"):
+        normalized["parent_id"] = reference(task["parent_id"])
+    blockers = task.get("blocked_by")
+    if isinstance(blockers, list) and all(isinstance(blocker, str) for blocker in blockers):
+        normalized["blocked_by"] = [reference(blocker) for blocker in blockers]
+    return normalized
+
+
+def _remember_late_rename_alias(
+    conn: sqlite3.Connection, old_id: str | None, task: dict, local_id: str
+) -> None:
+    """Keep a reserved old id working even for a task created after the rename."""
+    if not old_id or old_id == task["id"] or task["id"] != local_id:
+        return
+    prefix = old_id.partition("-")[0]
+    reservation = get_prefix_reservation(conn, prefix)
+    if reservation and reservation["project"] == task["project"]:
+        with cloud_content.applying_remote(conn):
+            conn.execute(
+                """INSERT OR IGNORE INTO task_aliases (old_id, new_id)
+                   SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?)""",
+                (old_id, local_id, old_id),
+            )
 
 
 def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) -> None:
@@ -1917,7 +2268,8 @@ def _insert_remote_task(conn: sqlite3.Connection, task_dict: dict, task_uuid: st
 
 def _load_id_collision_records(conn: sqlite3.Connection) -> list[CollisionRecord]:
     """Parse the recorded display-id collisions from cloud_state."""
-    raw = _get_cloud_state(conn, "id_collisions")
+    row = conn.execute("SELECT value FROM cloud_state WHERE key = 'id_collisions'").fetchone()
+    raw = row["value"] if row else None
     try:
         items = json.loads(raw) if raw else []
     except (json.JSONDecodeError, TypeError):
@@ -1948,7 +2300,8 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
         # (e.g. a later pull inserted it under a renumbered id). The collision is
         # resolved even if the old contested id is still occupied, so reconcile
         # must not renumber the local task on the strength of a stale record.
-        if conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone():
+        incoming = conn.execute("SELECT id FROM tasks WHERE uuid = ?", (incoming_uuid,)).fetchone()
+        if (incoming["id"] if incoming else None) != rec.get("rename_source_id"):
             continue
         local = conn.execute(
             "SELECT id, uuid, title FROM tasks WHERE id = ?", (incoming_id,)
@@ -1964,6 +2317,7 @@ def _detect_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
                 "incoming_uuid": incoming_uuid,
                 "incoming_title": rec.get("incoming_title"),
                 "incoming_task": rec.get("incoming_task"),
+                **{key: rec[key] for key in ("rename_source_id", "rename_project") if key in rec},
             }
         )
     return live
@@ -2220,7 +2574,10 @@ def _plan_reconcile(conn: sqlite3.Connection, rescan: bool = False) -> list[Coll
     With ``rescan``, collisions come from an authoritative remote pull-scan;
     otherwise from the records resilient pulls have written.
     """
-    collisions = _rescan_id_collisions(conn) if rescan else _detect_id_collisions(conn)
+    collisions = _detect_id_collisions(conn)
+    if rescan:
+        collisions = [item for item in collisions if item.get("rename_source_id")]
+        collisions.extend(_rescan_id_collisions(conn))
 
     # N-way guard: if two different remote uuids both claim one local id, the
     # plan would try to renumber that id twice. The first renumber commits and
@@ -2388,7 +2745,10 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
     # Healing needs the incoming payload to re-insert the row once its id is
     # freed. Legacy metadata-only records (recorded before the payload was
     # persisted) cannot converge; require --rescan to rediscover them in full.
-    if any(not isinstance(item.get("incoming_task"), dict) for item in plan):
+    if any(
+        not item.get("rename_source_id") and not isinstance(item.get("incoming_task"), dict)
+        for item in plan
+    ):
         raise click.ClickException(
             "one or more collisions lack the incoming payload needed to "
             "converge; rerun with --rescan before --apply"
@@ -2399,6 +2759,17 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
     # never after renumber_task_atomic has already committed the local rename,
     # which would leave a partial reconcile.
     for item in plan:
+        if item.get("rename_source_id"):
+            prefix = item["id"].partition("-")[0]
+            if not conn.execute(
+                "SELECT 1 FROM projects WHERE name = ? AND prefix = ?",
+                (item["rename_project"], prefix),
+            ).fetchone():
+                raise click.ClickException(
+                    f"rename destination for {item['id']} has a project registration conflict. "
+                    "See 'bloon cloud conflicts'."
+                )
+            continue  # replay uses the live row; there is no snapshot to insert
         try:
             _validate_remote_task_payload(item["incoming_task"])
         except ValueError as exc:
@@ -2447,7 +2818,12 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
         # 3. Insert the incoming task under the now-free id so the fleet
         #    converges immediately, instead of hoping a later pull replays a row
         #    that is already behind the cursor.
-        inserted = _insert_remote_task(conn, item["incoming_task"], item["incoming_uuid"])
+        if item.get("rename_source_id"):
+            _replay_stored_project_renames(conn)
+            row = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (item["id"],)).fetchone()
+            inserted = bool(row and row["uuid"] == item["incoming_uuid"])
+        else:
+            inserted = _insert_remote_task(conn, item["incoming_task"], item["incoming_uuid"])
         # 4. Advance next_seq past the id we just minted, so it is never reused.
         prefix, seq = item["new_id"].rsplit("-", 1)
         conn.execute(
@@ -2470,6 +2846,10 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
         )
 
     _resolve_pending_parent_links(conn)
+    if any(item.get("rename_source_id") for item in plan):
+        from bloon.config import get_db_path
+
+        cloud_content.retry_pending(conn, get_db_path(), {})
     conn.commit()
 
     if as_json:

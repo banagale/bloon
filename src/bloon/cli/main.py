@@ -275,7 +275,7 @@ class AliasedGroup(click.Group):
                 except (Exception, SystemExit):
                     pass
             result = super().invoke(ctx)
-            if auto_sync:
+            if auto_sync and not ctx.meta.get("bloon.paced_push"):
                 try:
                     from bloon.cli.cloud import auto_sync_after
 

@@ -708,6 +708,11 @@ def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, forc
     except ValueError as e:
         fail(f"Error: {e}" if not json_output else str(e), json_output=json_output)
 
+    from bloon.cli.cloud import push_after_project_rename
+
+    click.get_current_context().meta["bloon.paced_push"] = True
+    push_after_project_rename(conn, json_output=json_output)
+
     id_mapping = renamed.id_mapping
     if json_output:
         result = {

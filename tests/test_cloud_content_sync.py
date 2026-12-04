@@ -36,6 +36,8 @@ from bloon.db import (
     delete_task,
     get_attachment_content,
     get_connection,
+    get_prefix_reservation,
+    get_project,
     init_db,
     link_attachment,
     link_primary_attachment,
@@ -43,6 +45,7 @@ from bloon.db import (
     remove_link,
     remove_ref,
     rename_project,
+    resolve_task_alias,
     unlink_attachment,
     update_comment,
 )
@@ -1151,3 +1154,323 @@ def test_rename_reservation_and_redirects_reach_a_peer(
     result = runner.invoke(main, ["project", "add", "gamma", "--prefix", "al"])
     assert result.exit_code != 0
     assert "reserved" in result.output and "'alpha'" in result.output
+
+
+@pytest.mark.parametrize("record_first", [False, True], ids=["tasks-first", "record-first"])
+def test_project_rename_replays_with_references_in_either_order(
+    valt: FakeValtServer, tmp_path: Path, record_first: bool
+) -> None:
+    origin = _machine(tmp_path, "origin")
+    peer = _machine(tmp_path, "peer")
+    _cli(origin, "pull")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        create_project(conn, "other", "ot")
+        parent = create_task_with_next_id(conn, "Parent", "alpha", description="See al-2")
+        create_task_with_next_id(conn, "Child", "alpha", parent_id="al-1", blocked_by="al-1")
+        create_task_with_next_id(conn, "Dependent", "other", blocked_by="al-2")
+        add_comment(conn, "al-1", "See al-2")
+        add_ref(conn, "al-1", "url", "https://example.test/parent")
+        add_link(conn, "al-2", "relates_to", "ot-1")
+        attachment, _, _ = add_attachment_from_bytes(conn, b"Example attachment", origin)
+        link_attachment(conn, "al-1", attachment, filename="example.txt")
+        conn.execute("INSERT INTO task_aliases (old_id, new_id) VALUES ('ex-1', 'al-1')")
+    _cli(origin, "push")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        create_project(conn, "alpha", "al")
+        conn.execute("UPDATE projects SET path = '/tmp/example' WHERE name = 'alpha'")
+        conn.execute(
+            "INSERT INTO focus (machine, worktree_root, task_id) VALUES (?, ?, 'al-1')",
+            ("example", "/tmp/example"),
+        )
+        conn.execute("INSERT INTO work_queue (task_id, position) VALUES ('al-2', 1)")
+        before = dict(conn.execute("SELECT uuid, updated_at FROM tasks"))
+
+    with get_connection(origin) as conn:
+        rename_project(conn, "alpha", "beta", "be", reserve_alias=True, rewrite_text=True)
+        conn.execute("UPDATE tasks SET updated_at = '2030-01-01T00:00:00' WHERE project = 'beta'")
+    _cli(origin, "push")
+
+    hidden = {
+        key: valt.rows.pop(key)
+        for key, row in list(valt.rows.items())
+        if (row["kind"] == "task") == record_first
+    }
+    if record_first:
+        request_count = valt.push_requests
+        runner = CliRunner(env={"BLOON_DB_PATH": str(peer), "BLOON_AUTO_SYNC": "1"})
+        result = runner.invoke(main, ["list", "--global", "--json"], catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+        assert valt.push_requests == request_count
+    else:
+        _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        if record_first:
+            assert dict(conn.execute("SELECT uuid, updated_at FROM tasks")) == before
+            assert get_project(conn, "beta")["prefix"] == "be"
+        else:
+            assert conn.execute("SELECT project FROM tasks WHERE id = 'al-1'").fetchone()[0] == (
+                "beta"
+            )
+    valt.rows.update(hidden)
+    _cli(peer, "pull")
+
+    with get_connection(peer) as conn:
+        assert get_project(conn, "alpha") is None
+        project = get_project(conn, "beta")
+        assert (project["prefix"], project["path"]) == ("be", "/tmp/example")
+        row = conn.execute("SELECT uuid, description FROM tasks WHERE id = 'be-1'").fetchone()
+        assert tuple(row) == (parent["uuid"], "See be-2")
+        row = conn.execute("SELECT parent_id, blocked_by FROM tasks WHERE id = 'be-2'").fetchone()
+        assert tuple(row) == ("be-1", "be-1")
+        blocker = conn.execute("SELECT blocked_by FROM tasks WHERE id = 'ot-1'").fetchone()
+        assert blocker[0] == "be-2"
+        assert tuple(conn.execute("SELECT task_id, body FROM task_comments").fetchone()) == (
+            "be-1",
+            "See be-2",
+        )
+        for table in ("task_refs", "task_attachments", "focus"):
+            assert conn.execute(f"SELECT task_id FROM {table}").fetchone()[0] == "be-1"
+        assert conn.execute("SELECT task_id FROM work_queue").fetchone()[0] == "be-2"
+        link = conn.execute("SELECT source_task_id, target_task_id FROM task_links").fetchone()
+        assert tuple(link) == ("be-2", "ot-1")
+        assert resolve_task_alias(conn, "al-1") == resolve_task_alias(conn, "ex-1") == "be-1"
+        assert get_prefix_reservation(conn, "al")["reserved"] == 1
+        assert not conn.execute("SELECT 1 FROM task_aliases WHERE old_id = new_id").fetchone()
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+        assert not cloud._has_pending_auto_push(conn)
+    snapshot = _fingerprint(peer)
+    with get_connection(peer) as conn:
+        cloud._set_cloud_state(conn, cloud_content.ROWS.cursor_key, "0")
+    _cli(peer, "pull")
+    assert _fingerprint(peer) == snapshot
+    assert _outbox(peer) == []
+
+
+def test_stored_project_rename_heals_legacy_peer_and_keeps_local_edit(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    peer = _machine(tmp_path, "peer")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        create_project(conn, "alpha", "al")
+        clean = create_task_with_next_id(conn, "Clean", "alpha")
+        dirty = create_task_with_next_id(conn, "Original", "alpha")
+        conn.execute("UPDATE tasks SET project = 'beta'")
+        cloud._record_remote_applied(conn, clean["uuid"])
+        conn.execute("UPDATE tasks SET title = 'Local edit' WHERE uuid = ?", (dirty["uuid"],))
+        with cloud_content.applying_remote(conn):
+            conn.execute(
+                """INSERT INTO project_renames
+                       (sync_id, project, old_name, new_name, old_prefix, new_prefix,
+                        max_seq, reserved, renamed_at)
+                   VALUES ('rename-1', 'beta', 'alpha', 'beta', 'al', 'be', 2, 1, '2026-01-01')"""
+            )
+            conn.execute("INSERT INTO task_aliases (old_id, new_id) VALUES ('al-1', 'al-1')")
+        before = dict(conn.execute("SELECT uuid, updated_at FROM tasks"))
+        conn.execute("UPDATE schema_version SET version = 25")
+        conn.execute("DROP TRIGGER trg_tasks_updated_at")
+        conn.executescript(
+            """CREATE TRIGGER trg_tasks_updated_at AFTER UPDATE ON tasks
+               WHEN NEW.updated_at IS OLD.updated_at BEGIN
+                 UPDATE tasks SET updated_at = '2030-01-01T00:00:00' WHERE id = NEW.id;
+               END;"""
+        )
+
+    _cli(peer, "pull")  # Valt has no entries, including no rename to re-deliver.
+    with get_connection(peer) as conn:
+        assert get_project(conn, "beta")["prefix"] == "be"
+        assert resolve_task_alias(conn, "al-1") == "be-1"
+        assert resolve_task_alias(conn, "al-2") == "be-2"
+        assert dict(conn.execute("SELECT uuid, updated_at FROM tasks")) == before
+        assert not cloud._has_local_changes(conn, "be-1")
+        assert cloud._has_local_changes(conn, "be-2")
+        title = conn.execute("SELECT title FROM tasks WHERE id = 'be-2'").fetchone()
+        assert title[0] == "Local edit"
+    assert _outbox(peer) == []
+
+
+@pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
+def test_late_old_prefix_task_uses_current_project_and_id(
+    valt: FakeValtServer, tmp_path: Path, automatic: bool
+) -> None:
+    origin = _machine(tmp_path, "origin")
+    peer = _machine(tmp_path, "peer")
+    late = _machine(tmp_path, "late")
+    _cli(origin, "pull")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        create_task_with_next_id(conn, "Parent", "alpha")
+    _cli(origin, "push")
+    _cli(late, "pull")
+    with get_connection(late) as conn:
+        create_project(conn, "alpha", "al")
+        child = create_task_with_next_id(
+            conn, "Late task", "alpha", parent_id="al-1", blocked_by="al-1"
+        )
+    with get_connection(origin) as conn:
+        rename_project(conn, "alpha", "beta", "be", reserve_alias=True)
+    _cli(origin, "push")
+    _cli(peer, "pull")
+    _cli(late, "push")  # This sender has never seen the rename.
+    if automatic:
+        request_count = valt.push_requests
+        runner = CliRunner(env={"BLOON_DB_PATH": str(peer), "BLOON_AUTO_SYNC": "1"})
+        result = runner.invoke(main, ["list", "--global", "--json"], catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+        assert valt.push_requests == request_count
+    else:
+        _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        row = conn.execute(
+            "SELECT id, project, parent_id, blocked_by FROM tasks WHERE uuid = ?", (child["uuid"],)
+        ).fetchone()
+        assert tuple(row) == ("be-2", "beta", "be-1", "be-1")
+        assert resolve_task_alias(conn, "al-2") == "be-2"
+        assert not cloud._has_pending_auto_push(conn)
+    assert _outbox(peer) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["chronological", "reverse"])
+def test_project_rename_chain_converges_and_name_only_change_keeps_ids(
+    valt: FakeValtServer, tmp_path: Path, reverse: bool
+) -> None:
+    origin = _machine(tmp_path, "origin")
+    peer = _machine(tmp_path, "peer")
+    _cli(origin, "pull")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        create_task_with_next_id(conn, "Task", "alpha")
+    _cli(origin, "push")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        create_project(conn, "alpha", "al")
+        conn.execute("UPDATE projects SET path = '/tmp/example' WHERE name = 'alpha'")
+    with get_connection(origin) as conn:
+        rename_project(conn, "alpha", "beta", "be", reserve_alias=True)
+        rename_project(conn, "beta", "gamma", "be")
+        entries = [
+            entry
+            for row in conn.execute("SELECT key FROM sync_outbox WHERE kind = 'project_rename'")
+            for entry in cloud_content.serialize(conn, "project_rename", row["key"], origin)[0]
+        ]
+    entries.sort(key=lambda entry: json.loads(entry["content"])["renamed_at"], reverse=reverse)
+    for entry in entries:
+        valt.push([entry])
+        _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        assert not get_project(conn, "alpha") and not get_project(conn, "beta")
+        assert get_project(conn, "gamma")["path"] == "/tmp/example"
+        assert tuple(conn.execute("SELECT id, project FROM tasks").fetchone()) == ("be-1", "gamma")
+        assert resolve_task_alias(conn, "al-1") == "be-1"
+    assert _outbox(peer) == []
+
+
+def test_project_rename_collision_can_reconcile_live_task(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    origin = _machine(tmp_path, "origin")
+    peer = _machine(tmp_path, "peer")
+    _cli(origin, "pull")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        old = create_task_with_next_id(conn, "Source task", "alpha")
+    _cli(origin, "push")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        create_project(conn, "beta", "be")
+        holder = create_task_with_next_id(conn, "Local holder", "beta")
+        conn.execute("UPDATE tasks SET title = 'Unpushed edit' WHERE uuid = ?", (old["uuid"],))
+        conn.execute(
+            "UPDATE tasks SET updated_at = '2030-01-01T00:00:00' WHERE uuid = ?", (old["uuid"],)
+        )
+        add_comment(conn, "al-1", "Keep my local comment")
+    with get_connection(origin) as conn:
+        rename_project(conn, "alpha", "beta", "be", reserve_alias=True)
+    _cli(origin, "push")
+    _cli(peer, "pull")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        assert dict(conn.execute("SELECT id, uuid FROM tasks")) == {
+            "be-1": holder["uuid"],
+            "al-1": old["uuid"],
+        }
+        assert len(cloud._load_id_collision_records(conn)) == 1
+        assert resolve_task_alias(conn, "al-1") is None
+    assert "Display-ID Collisions" in _cli(peer, "status")
+    plan = json.loads(_cli(peer, "reconcile", "--json"))["collisions"]
+    assert [(row["id"], row["incoming_uuid"]) for row in plan] == [("be-1", old["uuid"])]
+    _cli(peer, "reconcile", "--apply", "--yes")
+    with get_connection(peer) as conn:
+        assert not cloud._load_id_collision_records(conn)
+        assert dict(conn.execute("SELECT id, uuid FROM tasks")) == {
+            plan[0]["new_id"]: holder["uuid"],
+            "be-1": old["uuid"],
+        }
+        assert conn.execute("SELECT title FROM tasks WHERE id = 'be-1'").fetchone()[0] == (
+            "Unpushed edit"
+        )
+        assert conn.execute("SELECT task_id FROM task_comments").fetchone()[0] == "be-1"
+        assert resolve_task_alias(conn, "al-1") == "be-1"
+
+
+def test_project_rename_leaves_a_reused_name_and_unreserved_prefix_alone(
+    valt: FakeValtServer, tmp_path: Path
+) -> None:
+    peer = _machine(tmp_path, "peer")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        create_project(conn, "alpha", "al")
+        original = create_task_with_next_id(conn, "Original project", "alpha")
+        rename_project(conn, "alpha", "beta", "be")
+        create_project(conn, "alpha", "al")
+        reused = create_task_with_next_id(conn, "Independent project", "alpha")
+    _cli(peer, "pull")
+    with get_connection(peer) as conn:
+        assert dict(conn.execute("SELECT id, uuid FROM tasks")) == {
+            "be-1": original["uuid"],
+            "al-1": reused["uuid"],
+        }
+        assert get_project(conn, "alpha")["prefix"] == "al"
+        assert get_prefix_reservation(conn, "al") is None
+
+
+@pytest.mark.parametrize("push_fails", [False, True], ids=["success", "failure"])
+def test_rename_command_pushes_large_backlog_and_reports_failure(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, push_fails: bool
+) -> None:
+    origin = _machine(tmp_path, "origin")
+    _cli(origin, "pull")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        for seq in range(cloud._AUTO_PUSH_MAX_ENTRIES + 1):
+            create_task_with_next_id(conn, f"Task {seq}", "alpha")
+    _cli(origin, "push")
+    before = valt.push_requests
+    if push_fails:
+
+        def reject_push(**_kwargs: object) -> None:
+            raise RuntimeError("example network failure")
+
+        monkeypatch.setattr(valt, "push", reject_push)
+
+    runner = CliRunner(env={"BLOON_DB_PATH": str(origin), "BLOON_AUTO_SYNC": "1"})
+    result = runner.invoke(
+        main,
+        ["project", "rename", "alpha", "beta", "--prefix", "be", "--reserve-alias", "--json"],
+        catch_exceptions=False,
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["tasks_migrated"] == cloud._AUTO_PUSH_MAX_ENTRIES + 1
+    with get_connection(origin) as conn:
+        assert get_project(conn, "beta")["prefix"] == "be"
+    if push_fails:
+        assert "example network failure" in result.stderr
+        assert "Run 'bloon cloud push' to retry" in result.stderr
+        assert _outbox(origin)
+    else:
+        assert valt.push_requests >= before + 3
+        assert valt.live("project_rename")
+        assert all(json.loads(row["content"])["project"] == "beta" for row in valt.live("task"))
+        assert _outbox(origin) == []
