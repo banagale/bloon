@@ -58,7 +58,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from bloon.db import _decompress_attachment_content, get_files_dir
+from bloon.db import (
+    _decompress_attachment_content,
+    alias_reason,
+    get_files_dir,
+    get_prefix_reservation,
+    list_focus,
+    preserve_task_updated_at,
+    rekey_task_ids,
+)
+from bloon.ids import normalize_prefix, parse_friendly_id
 
 PRODUCER = "bloon"
 TASK_KIND = "task"
@@ -445,11 +454,18 @@ def serialize(
         row = conn.execute("SELECT * FROM task_aliases WHERE old_id = ?", (key,)).fetchone()
         if row is None:
             return [_entry(kind, sid, {"old_id": key}, deleted=True)], None
-        target = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (row["new_id"],)).fetchone()
+        target = conn.execute(
+            "SELECT uuid, project FROM tasks WHERE id = ?", (row["new_id"],)
+        ).fetchone()
         content = {
             "old_id": row["old_id"],
             "new_id": row["new_id"],
-            "new_task_uuid": target[0] if target else None,
+            "new_task_uuid": target["uuid"] if target else None,
+            "move_project": (
+                target["project"]
+                if target and alias_reason(conn, row["old_id"], row["new_id"]) == "moved"
+                else None
+            ),
             "moved_at": row["moved_at"],
             "session_id": row["session_id"],
         }
@@ -543,6 +559,8 @@ def apply_entry(
     content: str | None,
     is_deleted: bool,
     db_path: Path,
+    *,
+    move_focus_roots: set[str] | None = None,
 ) -> str:
     """Apply one pulled content entry inside the caller's guarded transaction."""
     try:
@@ -552,6 +570,8 @@ def apply_entry(
     if not isinstance(payload, dict):
         return INVALID
     try:
+        if kind == ALIAS:
+            return _apply_alias(conn, payload, bool(is_deleted), move_focus_roots)
         handler = _APPLIERS.get(kind)
         if handler is None:
             return INVALID
@@ -742,29 +762,95 @@ def _apply_task_attachment(
     return APPLIED
 
 
-def _apply_alias(conn: sqlite3.Connection, _sid: str, c: dict, deleted: bool, _db: Path) -> str:
+def _pending_move_project(conn: sqlite3.Connection, c: dict, holder: sqlite3.Row) -> str | None:
+    """Find a safe destination for an alias whose UUID still holds the old id."""
+    source = parse_friendly_id(c["old_id"])
+    target = parse_friendly_id(c["new_id"])
+    if not source or not target or get_prefix_reservation(conn, source[0]):
+        return None
+    if "move_project" in c:
+        project = c["move_project"]
+        if not isinstance(project, str) or not project:
+            return None  # an explicitly identified rename waits for rename replay
+    else:
+        if _get_state(conn, "auto_sync_push_blocked") == "true" or ROWS in blocked_streams(conn):
+            return None
+        # Legacy aliases carry no operation or project. The task stream has
+        # supplied the project, and pending rename records have been replayed.
+        project = holder["project"]
+    registrations = conn.execute(
+        "SELECT name, prefix FROM projects WHERE name = ? OR prefix = ?", (project, target[0])
+    )
+    if any((row["name"], row["prefix"]) != (project, target[0]) for row in registrations):
+        return None
+    if conn.execute(
+        "SELECT id FROM tasks WHERE id = ? "
+        "UNION ALL SELECT old_id FROM task_aliases WHERE old_id = ?",
+        (c["new_id"], c["new_id"]),
+    ).fetchone():
+        return None
+    return project
+
+
+def _apply_alias(
+    conn: sqlite3.Connection, c: dict, deleted: bool, move_focus_roots: set[str] | None
+) -> str:
     old_id = c["old_id"]
     if not isinstance(old_id, str) or not old_id:
         raise TypeError("alias old_id must be a string")
     local = conn.execute(
         "SELECT new_id, moved_at, session_id FROM task_aliases WHERE old_id = ?", (old_id,)
     ).fetchone()
+    move_project = None
     if deleted:
         remote = None
     else:
-        new_id = _task_id(conn, c.get("new_task_uuid")) or c["new_id"]
-        if not isinstance(new_id, str) or not new_id:
+        advertised_id = c["new_id"]
+        if not isinstance(advertised_id, str) or not advertised_id:
             raise TypeError("alias new_id must be a string")
+        task_uuid = c.get("new_task_uuid")
+        holder = conn.execute("SELECT uuid, project FROM tasks WHERE id = ?", (old_id,)).fetchone()
+        if holder and (not task_uuid or holder["uuid"] != task_uuid):
+            _log_conflict(conn, old_id, ALIAS, dict(holder), c, "alias_source_occupied")
+            return SKIPPED
+        new_id = _task_id(conn, task_uuid) if task_uuid else advertised_id
+        if new_id is None:
+            return _missing_task(conn, task_uuid)
+        if new_id == old_id:
+            if advertised_id == old_id:
+                return SKIPPED
+            # Retry after the content page so a project rename record has a
+            # chance to re-key the task before processing an ordinary move.
+            if holder is None or move_focus_roots is None:
+                return DEFERRED
+            move_project = _pending_move_project(conn, c, holder)
+            if move_project is None:
+                return DEFERRED
+            new_id = advertised_id
         remote = (new_id, c.get("moved_at"), c.get("session_id"))
     current = None if local is None else tuple(local)
-    if remote == current:
+    if remote == current and move_project is None:
         return SKIPPED
     if _is_dirty(conn, ALIAS, old_id):
         _log_conflict(
             conn, old_id, ALIAS, {"row": current, **c}, {"row": remote, **c}, "local_wins"
         )
         return SKIPPED
-    if current is not None:
+    if move_project is not None:
+        assert move_focus_roots is not None
+        move_focus_roots.update(
+            row["worktree_root"] for row in list_focus(conn) if row["task_id"] == old_id
+        )
+        conn.execute("PRAGMA defer_foreign_keys = ON")
+        with preserve_task_updated_at(conn):
+            rekey_task_ids(conn, [(old_id, new_id)])
+            conn.execute("UPDATE tasks SET project = ? WHERE id = ?", (move_project, new_id))
+            conn.execute(
+                """UPDATE cloud_pending_parents SET parent_id = ?
+                   WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
+                (new_id, old_id, task_uuid),
+            )
+    if current is not None and remote != current:
         _preserve_overwrite(conn, old_id, ALIAS, {"row": current, **c}, {"row": remote, **c})
     if remote is None:
         conn.execute("DELETE FROM task_aliases WHERE old_id = ?", (old_id,))
@@ -810,6 +896,9 @@ def _apply_project_rename(
         for col in ("project", "old_name", "new_name", "old_prefix", "new_prefix", "renamed_at"):
             if not isinstance(c.get(col), str) or not c[col]:
                 raise TypeError(f"project rename {col} must be a string")
+        for col in ("old_prefix", "new_prefix"):
+            if normalize_prefix(c[col]) != c[col]:
+                raise ValueError(f"project rename {col} must be lowercase")
         remote = tuple(
             int(c.get(col) or 0) if col in ("max_seq", "reserved") else c.get(col)
             for col in PROJECT_RENAME_COLUMNS
@@ -959,7 +1048,6 @@ _APPLIERS: dict[str, Callable[[sqlite3.Connection, str, dict, bool, Path], str]]
     REF: _apply_ref,
     LINK: _apply_link,
     TASK_ATTACHMENT: _apply_task_attachment,
-    ALIAS: _apply_alias,
     PROJECT_RENAME: _apply_project_rename,
     ATTACHMENT: _apply_attachment,
     CHUNK: _apply_chunk,
@@ -975,11 +1063,11 @@ def applying_remote(conn: sqlite3.Connection):
     conn.execute("INSERT OR IGNORE INTO sync_apply_guard (active) VALUES (1)")
     try:
         yield
+        conn.execute("DELETE FROM sync_apply_guard")
+        conn.commit()
     except BaseException:
         conn.rollback()
         raise
-    conn.execute("DELETE FROM sync_apply_guard")
-    conn.commit()
 
 
 def _apply_entries(
@@ -989,6 +1077,11 @@ def _apply_entries(
     db_path: Path,
     stats: dict[str, int],
 ) -> None:
+    from bloon.cli.cloud import _replay_project_renames
+    from bloon.cli.common import refresh_focus_cache
+
+    replay_renames = False
+    roots: set[str] = set()
     with applying_remote(conn):
         for entry in entries:
             kind = getattr(entry, "kind", None)
@@ -998,6 +1091,8 @@ def _apply_entries(
             content = getattr(entry, "content", None) or "{}"
             deleted = bool(getattr(entry, "is_deleted", False))
             status = apply_entry(conn, kind, source_id, content, deleted, db_path)
+            if kind == PROJECT_RENAME and status == APPLIED:
+                replay_renames = True
             if status == DEFERRED:
                 conn.execute(
                     "INSERT OR REPLACE INTO cloud_pending_content "
@@ -1007,10 +1102,17 @@ def _apply_entries(
             else:
                 conn.execute("DELETE FROM cloud_pending_content WHERE source_id = ?", (source_id,))
             stats[status] = stats.get(status, 0) + 1
+        if replay_renames:
+            roots = _replay_project_renames(conn)
+    for root in roots:
+        refresh_focus_cache(conn, root)
 
 
 def retry_pending(conn: sqlite3.Connection, db_path: Path, stats: dict[str, int]) -> None:
     """Re-apply deferred entries whose task, blob or chunks may now be here."""
+    from bloon.cli.common import refresh_focus_cache
+
+    roots: set[str] = set()
     with applying_remote(conn):
         rows = conn.execute(
             "SELECT source_id, kind, content, is_deleted FROM cloud_pending_content "
@@ -1018,10 +1120,14 @@ def retry_pending(conn: sqlite3.Connection, db_path: Path, stats: dict[str, int]
             (CHUNK,),
         ).fetchall()
         for row in rows:
-            status = apply_entry(conn, row[1], row[0], row[2], bool(row[3]), db_path)
+            status = apply_entry(
+                conn, row[1], row[0], row[2], bool(row[3]), db_path, move_focus_roots=roots
+            )
             if status != DEFERRED:
                 conn.execute("DELETE FROM cloud_pending_content WHERE source_id = ?", (row[0],))
                 stats[f"pending_{status}"] = stats.get(f"pending_{status}", 0) + 1
+    for root in roots:
+        refresh_focus_cache(conn, root)
 
 
 # ---------------------------------------------------------------------------

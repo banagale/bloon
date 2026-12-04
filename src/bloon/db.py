@@ -6,7 +6,8 @@ import re
 import sqlite3
 import uuid as uuid_module
 import warnings
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from bloon.identity import CLAIM_FIELDS, claim_values, machine_name
 from bloon.ids import normalize_prefix, parse_friendly_id
 
 # Schema version - increment when schema changes
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,8 @@ ANNOTATION_EVENT_TYPES = {
 # All known event types
 KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
 
+_SYNC_GUARD = "NOT EXISTS (SELECT 1 FROM sync_apply_guard)"
+
 # Push selection is `updated_at >= watermark`, so updated_at has to be true for
 # every write path, not just the well-behaved ones. It was not: merge_conflicts
 # copies a source row's old updated_at verbatim, its status-rollback repair and
@@ -107,17 +110,47 @@ KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPE
 # .isoformat() (local, 'T' separator) because these values are compared as
 # strings; SQLite's CURRENT_TIMESTAMP would be UTC and space-separated, and
 # would sort inconsistently against every other row.
-UPDATED_AT_TRIGGER = """
+UPDATED_AT_TRIGGER = f"""
 CREATE TRIGGER IF NOT EXISTS trg_tasks_updated_at
 AFTER UPDATE ON tasks
 FOR EACH ROW
 WHEN NEW.updated_at IS OLD.updated_at
+    AND {_SYNC_GUARD}
 BEGIN
     UPDATE tasks
        SET updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime')
      WHERE id = NEW.id;
 END;
 """
+
+
+@contextmanager
+def preserve_task_updated_at(conn: sqlite3.Connection) -> Iterator[None]:
+    """Suspend timestamp stamping during a structural rewrite, even with a legacy trigger."""
+    # Keep the rewrite and trigger replacement atomic. executescript would
+    # commit the caller's transaction, including any active sync guard.
+    conn.execute("SAVEPOINT preserve_task_updated_at")
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS trg_tasks_updated_at")
+        yield
+        conn.execute(UPDATED_AT_TRIGGER)
+    except BaseException:
+        conn.execute("ROLLBACK TO preserve_task_updated_at")
+        raise
+    finally:
+        conn.execute("RELEASE preserve_task_updated_at")
+
+
+def _ensure_updated_at_trigger(conn: sqlite3.Connection) -> None:
+    trigger = conn.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_tasks_updated_at'"
+    ).fetchone()
+    if trigger is None:
+        conn.execute(UPDATED_AT_TRIGGER)
+    elif _SYNC_GUARD.upper() not in " ".join(trigger[0].upper().split()):
+        with preserve_task_updated_at(conn):
+            pass  # Reinstall the trigger with its guard.
+
 
 # Content sync change tracking.
 #
@@ -145,7 +178,6 @@ END;
 # Deletes that happen because the owning task was deleted (FK cascade) are not
 # journaled: the task tombstone already removes them on every peer, and
 # journaling them would turn one task delete into hundreds of entries.
-_SYNC_GUARD = "NOT EXISTS (SELECT 1 FROM sync_apply_guard)"
 _US = "char(31)"
 
 
@@ -1294,6 +1326,12 @@ def migrate_db(conn: sqlite3.Connection) -> None:
     if current_version < 25:
         conn.execute("UPDATE schema_version SET version = 25")
 
+    if current_version < 26:
+        # Pulled structural changes preserve the task timestamp and therefore
+        # its existing push eligibility and remote-version ordering.
+        conn.execute("DROP TRIGGER IF EXISTS trg_tasks_updated_at")
+        conn.execute("UPDATE schema_version SET version = 26")
+
     # Also outside the gate, and for the same reason as the trigger: a row
     # written by a build that predates the uuid column has no sync identity, so
     # it would be silently invisible to push. Three rows on this machine reached
@@ -1306,14 +1344,9 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 (str(uuid_module.uuid4()), row[0]),
             )
 
-    # Deliberately outside the version gate. The trigger is a standing
-    # invariant, not a one-time step, and CREATE TRIGGER IF NOT EXISTS is
-    # idempotent. Gating it means a database that reached this version from an
-    # intermediate build without the trigger can never acquire it: the gate is
-    # already satisfied, so the migration is skipped forever and push silently
-    # stops seeing edits from write paths that forget updated_at. Running it
-    # every time also self-heals such a database on the next command.
-    conn.executescript(UPDATED_AT_TRIGGER)
+    # Current-version databases may already have the legacy trigger without
+    # its sync guard, or may be missing the trigger entirely.
+    _ensure_updated_at_trigger(conn)
 
     conn.commit()
 
@@ -1812,11 +1845,15 @@ def create_task(
 
 
 def resolve_task_alias(conn: sqlite3.Connection, task_id: str, max_hops: int = 10) -> str | None:
-    """Follow alias chain to find the current task ID. Returns None if no alias exists."""
+    """Follow redirects, stopping whenever an exact live task owns the id."""
     current = task_id
     seen = set()
     for _ in range(max_hops):
-        cursor = conn.execute("SELECT new_id FROM task_aliases WHERE old_id = ?", (current,))
+        cursor = conn.execute(
+            """SELECT new_id FROM task_aliases WHERE old_id = ?
+               AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?)""",
+            (current, current),
+        )
         row = cursor.fetchone()
         if not row:
             return current if current != task_id else None
@@ -2838,7 +2875,12 @@ def get_prefix_reservation(conn: sqlite3.Connection, prefix: str) -> dict | None
         "ORDER BY renamed_at DESC LIMIT 1",
         (prefix,),
     ).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    record = dict(row)
+    source = record["old_name"], prefix
+    name, current_prefix = project_rename_routes(get_project_renames(conn))[source]
+    return None if prefix == current_prefix else {**record, "project": name}
 
 
 def prefix_exists(conn: sqlite3.Connection, prefix: str) -> bool:
@@ -3030,27 +3072,7 @@ def rename_project(
         # Begin explicit transaction
         conn.execute("BEGIN IMMEDIATE")
 
-        # Phase 1: Rename all task IDs to temporary IDs to avoid conflicts
-        temp_mapping = []
-        for old_id, new_id in id_mapping:
-            temp_id = f"__rename_temp__{old_id}"
-            temp_mapping.append((old_id, temp_id, new_id))
-
-            # Update all references to this task
-            _update_task_id_refs(conn, old_id, temp_id)
-
-        # Phase 2: Rename from temp IDs to final IDs
-        for old_id, temp_id, new_id in temp_mapping:
-            _update_task_id_refs(conn, temp_id, new_id)
-
-        if id_mapping:
-            # A redirect whose old id is a real task again (a project returning
-            # to a prefix it gave up) would only loop; the task itself wins.
-            placeholders = ",".join("?" for _ in id_mapping)
-            conn.execute(
-                f"DELETE FROM task_aliases WHERE old_id IN ({placeholders})",
-                [new_id for _, new_id in id_mapping],
-            )
+        rekey_task_ids(conn, id_mapping)
 
         if result.reserved:
             for old_id, new_id in id_mapping:
@@ -3144,13 +3166,43 @@ def rename_project(
 
 def get_project_renames(conn: sqlite3.Connection, project: str | None = None) -> list[dict]:
     """Recorded renames, oldest first, optionally for one project (current name)."""
+    rows = conn.execute("SELECT * FROM project_renames ORDER BY renamed_at, sync_id")
+    records = [dict(row) for row in rows]
     if project is None:
-        rows = conn.execute("SELECT * FROM project_renames ORDER BY renamed_at").fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM project_renames WHERE project = ? ORDER BY renamed_at", (project,)
-        ).fetchall()
-    return [dict(r) for r in rows]
+        return records
+    routes = project_rename_routes(records)
+    return [
+        record
+        for record in records
+        if routes[record["old_name"], record["old_prefix"]][0] == project
+    ]
+
+
+type ProjectRenameRoutes = dict[tuple[str, str], tuple[str, str]]
+
+
+def project_rename_routes(
+    records: list[dict],
+) -> ProjectRenameRoutes:
+    """Map historical (name, prefix) pairs to their final pair, including mixed rows."""
+    routes: ProjectRenameRoutes = {}
+    for record in reversed(records):
+        source = record["old_name"], record["old_prefix"]
+        destination = record["new_name"], record["new_prefix"]
+        routes[source] = routes.get(destination, destination)
+    # Exact transitions take precedence over combinations caused by pulling
+    # the name and the friendly id at different times.
+    for record in reversed(records):
+        source = record["old_name"], record["old_prefix"]
+        destination = record["new_name"], record["new_prefix"]
+        final = routes[source]
+        for name, prefix in (
+            (destination[0], source[1]),
+            (source[0], destination[1]),
+            (final[0], source[1]),
+        ):
+            routes.setdefault((name, prefix), final)
+    return routes
 
 
 def reserve_project_aliases(conn: sqlite3.Connection, project: str) -> dict:
@@ -3443,6 +3495,22 @@ def _update_task_id_refs(
 
     # Update the task itself
     conn.execute("UPDATE tasks SET id = ? WHERE id = ?", (new_id, old_id))
+
+
+def rekey_task_ids(conn: sqlite3.Connection, id_mapping: list[tuple[str, str]]) -> None:
+    """Move IDs and their references in the caller's transaction.
+
+    The caller checks destination collisions under its writer lock and
+    arranges for FK constraints to be checked after the full rewrite.
+    """
+    marker = uuid_module.uuid4().hex
+    temporary = [(old, f"__rename_temp__{marker}_{old}", new) for old, new in id_mapping]
+    for old, temp, _ in temporary:
+        _update_task_id_refs(conn, old, temp)
+    for _, temp, new in temporary:
+        _update_task_id_refs(conn, temp, new)
+        # A live task wins over a historical redirect from its new ID.
+        conn.execute("DELETE FROM task_aliases WHERE old_id = ?", (new,))
 
 
 def get_distinct_projects_from_tasks(conn: sqlite3.Connection) -> list[str]:

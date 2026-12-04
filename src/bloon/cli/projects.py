@@ -609,6 +609,8 @@ def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, forc
     done_when and comments in every project, and reports how many it changed.
     Attachment contents are never rewritten.
     """
+    from bloon.cli.cloud import project_rename_pull_guard, push_after_project_rename
+
     conn = get_db()
 
     # Get old project
@@ -697,14 +699,20 @@ def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, forc
 
     # Perform the rename
     try:
-        renamed = rename_project(
-            conn,
-            old_name,
-            new_name,
-            prefix,
-            reserve_alias=reserve,
-            rewrite_text=rewrite_text,
-        )
+        with project_rename_pull_guard(conn, json_output=json_output):
+            if prefix_changed and reserve_alias is None and count_tasks_for_project(conn, old_name):
+                fail(
+                    "Tasks arrived during sync. Choose --reserve-alias or --no-reserve-alias.",
+                    json_output=json_output,
+                )
+            renamed = rename_project(
+                conn,
+                old_name,
+                new_name,
+                prefix,
+                reserve_alias=reserve,
+                rewrite_text=rewrite_text,
+            )
     except ValueError as e:
         fail(f"Error: {e}" if not json_output else str(e), json_output=json_output)
 
@@ -725,32 +733,32 @@ def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, forc
             "id_mapping": [{"old": old, "new": new} for old, new in id_mapping],
         }
         click.echo(json.dumps(result, indent=2))
-        return
-
-    console.print(f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
-    console.print(f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
-    if id_mapping:
-        console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
-        # Show first few mappings
-        for old_id, new_id in id_mapping[:5]:
-            console.print(f"  {old_id} -> {new_id}")
-        if len(id_mapping) > 5:
-            console.print(f"  ... and {len(id_mapping) - 5} more")
-    if renamed.reserved:
-        console.print(
-            f"Old ids redirect to the new ones ({renamed.aliases_written} alias(es)); "
-            f"prefix '{old_prefix}' is reserved"
-        )
-    elif prefix_changed and task_count > 0:
-        console.print(
-            f"[dim]Prefix '{old_prefix}' is free and old ids no longer resolve. "
-            f"To keep them after all: bloon project reserve-alias {new_name}[/dim]"
-        )
-    if rewrite_text:
-        console.print(
-            f"Rewrote {renamed.text_rewrites} old id(s) in "
-            f"{renamed.text_fields} description(s), done_when(s) and comment(s)"
-        )
+    else:
+        console.print(f"Renamed project [cyan]{old_name}[/cyan] -> [green]{new_name}[/green]")
+        console.print(f"Updated prefix [cyan]{old_prefix}-[/cyan] -> [green]{prefix}-[/green]")
+        if id_mapping:
+            console.print(f"Migrated [yellow]{len(id_mapping)}[/yellow] task ID(s)")
+            for old_id, new_id in id_mapping[:5]:
+                console.print(f"  {old_id} -> {new_id}")
+            if len(id_mapping) > 5:
+                console.print(f"  ... and {len(id_mapping) - 5} more")
+        if renamed.reserved:
+            console.print(
+                f"Old ids redirect to the new ones ({renamed.aliases_written} alias(es)); "
+                f"prefix '{old_prefix}' is reserved"
+            )
+        elif prefix_changed and id_mapping:
+            console.print(
+                f"[dim]Prefix '{old_prefix}' is free and old ids no longer resolve. "
+                f"To keep them after all: bloon project reserve-alias {new_name}[/dim]"
+            )
+        if rewrite_text:
+            console.print(
+                f"Rewrote {renamed.text_rewrites} old id(s) in "
+                f"{renamed.text_fields} description(s), done_when(s) and comment(s)"
+            )
+    click.get_text_stream("stdout").flush()
+    push_after_project_rename(conn, json_output=json_output)
 
 
 @project.command("reserve-alias")

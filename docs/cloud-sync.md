@@ -235,6 +235,38 @@ local change over the remote one. Either way the losing version is written to
 pending, so a differing remote version replaces it; the replaced row is still
 written to `cloud_conflicts` with resolution `server_wins_before_backfill`.
 
+### Project renames
+
+A project rename travels as a record alongside the task rows and aliases.
+On pull, Bloon updates the local project registration, or creates it if it
+is missing, and moves old-prefix task IDs to the new prefix with their same
+numbers. Local checkout paths, focus and queue entries follow the rename.
+Parent links, blockers, comments, references and attachments also follow the
+IDs. A name-only rename keeps the IDs. Edits made by `--rewrite-text` sync
+through the ordinary task and comment streams.
+
+The record and the task rows can arrive in either order. Bloon follows chains
+in rename timestamp order and translates old-prefix task rows from peers that
+have yet to receive the rename. Pulling a record again is safe. The next
+automatic or manual pull also repairs records older clients stored without
+re-keying IDs, including redirects that used to point to themselves. The
+replay keeps existing task timestamps and creates no new outbound changes.
+
+`--reserve-alias` keeps the old IDs working and reserves the old prefix on
+every peer. If a different task holds a destination ID, Bloon keeps both
+tasks and lists the collision in `bloon cloud status` and `bloon cloud
+reconcile`. Reconcile can free the destination and move the existing task
+with its local edits intact. An unrelated project registration occupying the
+destination name or prefix is left intact and logged in `bloon cloud conflicts`.
+A live task ID takes precedence over a redirect. Bloon records an incoming
+redirect that would shadow a different live task in `bloon cloud conflicts`.
+
+With automatic sync enabled, `bloon project rename` pulls through the end of
+each stream before changing task rows. If the pull fails, retry the rename
+after sync recovers. Once the rename commits, Bloon prints the result and
+starts a paced cloud push. If that push fails, is interrupted, or leaves
+content pending, the command prints the recovery commands.
+
 ### Attachments
 
 Attachment bytes are hex encoded. Valt builds a full-text index over every
@@ -407,7 +439,7 @@ bloon cloud push         # Push immediately with paced retries for large backlog
 `bloon cloud pull --full` is destructive and retains its environment-variable
 safety guard. Follow the command's warning before using it. It also restarts
 the content streams from 0. `bloon cloud pull --dry-run` previews task rows
-only.
+without applying changes or advancing any cursor.
 
 `bloon cloud backfill` uploads existing content once per machine; see
 [Content sync](#content-sync).
