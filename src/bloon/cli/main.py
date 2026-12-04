@@ -263,7 +263,8 @@ class AliasedGroup(click.Group):
         # Argument types (TASK_ID) read this to keep notes off --json output.
         ctx.meta["bloon.argv"] = invoked_args
         command = args[0] if args else "unknown"
-        auto_sync = command not in self._AUTO_SYNC_EXCLUDED
+        # Rename reconciles and drains explicitly because it stamps many task rows.
+        auto_sync = command not in self._AUTO_SYNC_EXCLUDED and args[:2] != ["project", "rename"]
         try:
             if auto_sync:
                 # Import lazily: cloud registers this root group and importing
@@ -275,7 +276,7 @@ class AliasedGroup(click.Group):
                 except (Exception, SystemExit):
                     pass
             result = super().invoke(ctx)
-            if auto_sync and not ctx.meta.get("bloon.paced_push"):
+            if auto_sync:
                 try:
                     from bloon.cli.cloud import auto_sync_after
 

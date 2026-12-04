@@ -1845,11 +1845,15 @@ def create_task(
 
 
 def resolve_task_alias(conn: sqlite3.Connection, task_id: str, max_hops: int = 10) -> str | None:
-    """Follow alias chain to find the current task ID. Returns None if no alias exists."""
+    """Follow redirects, stopping whenever an exact live task owns the id."""
     current = task_id
     seen = set()
     for _ in range(max_hops):
-        cursor = conn.execute("SELECT new_id FROM task_aliases WHERE old_id = ?", (current,))
+        cursor = conn.execute(
+            """SELECT new_id FROM task_aliases WHERE old_id = ?
+               AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?)""",
+            (current, current),
+        )
         row = cursor.fetchone()
         if not row:
             return current if current != task_id else None

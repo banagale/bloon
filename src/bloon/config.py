@@ -100,7 +100,7 @@ def load_config() -> dict:
     return config
 
 
-def get_db_path() -> Path:
+def get_db_path(*, create_parent: bool = True) -> Path:
     """Get database path from config or BLOON_DB_PATH env var."""
     import os
 
@@ -108,16 +108,12 @@ def get_db_path() -> Path:
     env_path = os.environ.get("BLOON_DB_PATH")
     if env_path:
         path = Path(env_path)
+    else:
+        config = load_config()
+        path = Path(config["database"]["path"]).expanduser()
+
+    if create_parent:
         path.parent.mkdir(parents=True, exist_ok=True)
-        return path
-
-    config = load_config()
-    path_str = config["database"]["path"]
-
-    # Expand ~ and resolve
-    path = Path(path_str).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
-
     return path
 
 

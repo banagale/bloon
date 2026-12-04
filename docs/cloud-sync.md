@@ -258,11 +258,14 @@ tasks and lists the collision in `bloon cloud status` and `bloon cloud
 reconcile`. Reconcile can free the destination and move the existing task
 with its local edits intact. An unrelated project registration occupying the
 destination name or prefix is left intact and logged in `bloon cloud conflicts`.
+A live task ID takes precedence over a redirect. Bloon records an incoming
+redirect that would shadow a different live task in `bloon cloud conflicts`.
 
-With automatic sync enabled, `bloon project rename` finishes a pending pull
-when necessary and uses the paced cloud push so a large rename can reach
-peers in one invocation. If sync fails or content remains pending, the rename
-stays committed locally and the command prints the recovery commands.
+With automatic sync enabled, `bloon project rename` pulls through the end of
+each stream before changing task rows. If the pull fails, retry the rename
+after sync recovers. Once the rename commits, Bloon prints the result and
+starts a paced cloud push. If that push fails, is interrupted, or leaves
+content pending, the command prints the recovery commands.
 
 ### Attachments
 
@@ -436,7 +439,7 @@ bloon cloud push         # Push immediately with paced retries for large backlog
 `bloon cloud pull --full` is destructive and retains its environment-variable
 safety guard. Follow the command's warning before using it. It also restarts
 the content streams from 0. `bloon cloud pull --dry-run` previews task rows
-only.
+without applying changes or advancing any cursor.
 
 `bloon cloud backfill` uploads existing content once per machine; see
 [Content sync](#content-sync).
