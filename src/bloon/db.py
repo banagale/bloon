@@ -6,7 +6,8 @@ import re
 import sqlite3
 import uuid as uuid_module
 import warnings
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -94,6 +95,8 @@ ANNOTATION_EVENT_TYPES = {
 # All known event types
 KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPES
 
+_SYNC_GUARD = "NOT EXISTS (SELECT 1 FROM sync_apply_guard)"
+
 # Push selection is `updated_at >= watermark`, so updated_at has to be true for
 # every write path, not just the well-behaved ones. It was not: merge_conflicts
 # copies a source row's old updated_at verbatim, its status-rollback repair and
@@ -107,18 +110,47 @@ KNOWN_EVENT_TYPES = STATE_EVENT_TYPES | WORK_EVENT_TYPES | ANNOTATION_EVENT_TYPE
 # .isoformat() (local, 'T' separator) because these values are compared as
 # strings; SQLite's CURRENT_TIMESTAMP would be UTC and space-separated, and
 # would sort inconsistently against every other row.
-UPDATED_AT_TRIGGER = """
+UPDATED_AT_TRIGGER = f"""
 CREATE TRIGGER IF NOT EXISTS trg_tasks_updated_at
 AFTER UPDATE ON tasks
 FOR EACH ROW
 WHEN NEW.updated_at IS OLD.updated_at
-    AND NOT EXISTS (SELECT 1 FROM sync_apply_guard)
+    AND {_SYNC_GUARD}
 BEGIN
     UPDATE tasks
        SET updated_at = strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime')
      WHERE id = NEW.id;
 END;
 """
+
+
+@contextmanager
+def preserve_task_updated_at(conn: sqlite3.Connection) -> Iterator[None]:
+    """Suspend timestamp stamping during a structural rewrite, even with a legacy trigger."""
+    # Keep the rewrite and trigger replacement atomic. executescript would
+    # commit the caller's transaction, including any active sync guard.
+    conn.execute("SAVEPOINT preserve_task_updated_at")
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS trg_tasks_updated_at")
+        yield
+        conn.execute(UPDATED_AT_TRIGGER)
+    except BaseException:
+        conn.execute("ROLLBACK TO preserve_task_updated_at")
+        raise
+    finally:
+        conn.execute("RELEASE preserve_task_updated_at")
+
+
+def _ensure_updated_at_trigger(conn: sqlite3.Connection) -> None:
+    trigger = conn.execute(
+        "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_tasks_updated_at'"
+    ).fetchone()
+    if trigger is None:
+        conn.execute(UPDATED_AT_TRIGGER)
+    elif _SYNC_GUARD.upper() not in " ".join(trigger[0].upper().split()):
+        with preserve_task_updated_at(conn):
+            pass  # Reinstall the trigger with its guard.
+
 
 # Content sync change tracking.
 #
@@ -146,7 +178,6 @@ END;
 # Deletes that happen because the owning task was deleted (FK cascade) are not
 # journaled: the task tombstone already removes them on every peer, and
 # journaling them would turn one task delete into hundreds of entries.
-_SYNC_GUARD = "NOT EXISTS (SELECT 1 FROM sync_apply_guard)"
 _US = "char(31)"
 
 
@@ -1313,14 +1344,9 @@ def migrate_db(conn: sqlite3.Connection) -> None:
                 (str(uuid_module.uuid4()), row[0]),
             )
 
-    # Deliberately outside the version gate. The trigger is a standing
-    # invariant, not a one-time step, and CREATE TRIGGER IF NOT EXISTS is
-    # idempotent. Gating it means a database that reached this version from an
-    # intermediate build without the trigger can never acquire it: the gate is
-    # already satisfied, so the migration is skipped forever and push silently
-    # stops seeing edits from write paths that forget updated_at. Running it
-    # every time also self-heals such a database on the next command.
-    conn.executescript(UPDATED_AT_TRIGGER)
+    # Current-version databases may already have the legacy trigger without
+    # its sync guard, or may be missing the trigger entirely.
+    _ensure_updated_at_trigger(conn)
 
     conn.commit()
 

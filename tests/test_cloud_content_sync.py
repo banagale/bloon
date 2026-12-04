@@ -1248,46 +1248,110 @@ def test_project_rename_replays_with_references_in_either_order(
     assert _outbox(peer) == []
 
 
-def test_stored_project_rename_heals_legacy_peer_and_keeps_local_edit(
-    valt: FakeValtServer, tmp_path: Path
+def _install_legacy_task_timestamp_trigger(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """DROP TRIGGER trg_tasks_updated_at;
+           CREATE TRIGGER trg_tasks_updated_at AFTER UPDATE ON tasks
+           WHEN NEW.updated_at IS OLD.updated_at BEGIN
+             UPDATE tasks SET updated_at = '2030-01-01T00:00:00' WHERE id = NEW.id;
+           END;"""
+    )
+
+
+def test_current_schema_repairs_legacy_task_timestamp_trigger(tmp_path: Path) -> None:
+    peer = _machine(tmp_path, "peer")
+    with get_connection(peer) as conn:
+        create_project(conn, "alpha", "al")
+        create_task_with_next_id(conn, "Task", "alpha")
+        conn.execute("UPDATE tasks SET updated_at = '2000-01-01T00:00:00'")
+        _install_legacy_task_timestamp_trigger(conn)
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
+
+    with get_connection(peer) as conn:
+        init_db(conn)
+        with cloud_content.applying_remote(conn):
+            conn.execute("UPDATE tasks SET title = 'Remote edit'")
+        assert conn.execute("SELECT updated_at FROM tasks").fetchone()[0] == "2000-01-01T00:00:00"
+        conn.execute("UPDATE tasks SET title = 'Local edit'")
+        assert conn.execute("SELECT updated_at FROM tasks").fetchone()[0] > "2000-01-01T00:00:00"
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "pulled"])
+def test_project_rename_replay_keeps_push_selection_with_legacy_trigger(
+    valt: FakeValtServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: bool
 ) -> None:
     peer = _machine(tmp_path, "peer")
     _cli(peer, "pull")
+    monkeypatch.setenv("BLOON_DB_PATH", str(peer))
     with get_connection(peer) as conn:
         create_project(conn, "alpha", "al")
+        create_project(conn, "other", "ot")
         clean = create_task_with_next_id(conn, "Clean", "alpha")
         dirty = create_task_with_next_id(conn, "Original", "alpha")
-        conn.execute("UPDATE tasks SET project = 'beta'")
-        cloud._record_remote_applied(conn, clean["uuid"])
-        conn.execute("UPDATE tasks SET title = 'Local edit' WHERE uuid = ?", (dirty["uuid"],))
-        with cloud_content.applying_remote(conn):
-            conn.execute(
-                """INSERT INTO project_renames
-                       (sync_id, project, old_name, new_name, old_prefix, new_prefix,
-                        max_seq, reserved, renamed_at)
-                   VALUES ('rename-1', 'beta', 'alpha', 'beta', 'al', 'be', 2, 1, '2026-01-01')"""
-            )
-            conn.execute("INSERT INTO task_aliases (old_id, new_id) VALUES ('al-1', 'al-1')")
-        before = dict(conn.execute("SELECT uuid, updated_at FROM tasks"))
-        conn.execute("UPDATE schema_version SET version = 25")
-        conn.execute("DROP TRIGGER trg_tasks_updated_at")
-        conn.executescript(
-            """CREATE TRIGGER trg_tasks_updated_at AFTER UPDATE ON tasks
-               WHEN NEW.updated_at IS OLD.updated_at BEGIN
-                 UPDATE tasks SET updated_at = '2030-01-01T00:00:00' WHERE id = NEW.id;
-               END;"""
+        dependent = create_task_with_next_id(
+            conn, "Dependent", "other", parent_id="al-1", blocked_by="al-2"
         )
+        cloud._mark_pushed(conn, "2000-02-01T00:00:00")
+        conn.execute("UPDATE tasks SET updated_at = '2000-03-01T00:00:00' WHERE project = 'alpha'")
+        conn.execute(
+            "UPDATE tasks SET updated_at = '2000-01-01T00:00:00' WHERE uuid = ?",
+            (dependent["uuid"],),
+        )
+        if stored:
+            # Reproduce the half-applied state left by an older pull.
+            with cloud_content.applying_remote(conn):
+                conn.execute("UPDATE tasks SET project = 'beta' WHERE project = 'alpha'")
+                conn.execute("INSERT INTO task_aliases (old_id, new_id) VALUES ('al-1', 'al-1')")
+        cloud._record_remote_applied(conn, clean["uuid"])
+        cloud._record_remote_applied(conn, dirty["uuid"])
+        conn.execute(
+            "UPDATE tasks SET title = 'Local edit', updated_at = '2000-04-01T00:00:00' "
+            "WHERE uuid = ?",
+            (dirty["uuid"],),
+        )
+        before = dict(conn.execute("SELECT uuid, updated_at FROM tasks"))
+        assert not cloud._has_local_changes(conn, "al-1")
+        assert cloud._has_local_changes(conn, "al-2")
+        assert not cloud._has_local_changes(conn, "ot-1")
+        _install_legacy_task_timestamp_trigger(conn)
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == SCHEMA_VERSION
 
-    _cli(peer, "pull")  # Valt has no entries, including no rename to re-deliver.
+    origin = _machine(tmp_path, "origin")
+    with get_connection(origin) as conn:
+        create_project(conn, "alpha", "al")
+        create_task_with_next_id(conn, "First", "alpha")
+        create_task_with_next_id(conn, "Second", "alpha")
+        rename_project(conn, "alpha", "beta", "be", reserve_alias=True)
+        key = conn.execute("SELECT sync_id FROM project_renames").fetchone()[0]
+        entries, _ = cloud_content.serialize(conn, "project_rename", key, origin)
+
+    # Bypass init_db so timestamp preservation is tested with the legacy
+    # trigger still installed, independent of schema repair at CLI entry.
     with get_connection(peer) as conn:
+        if stored:
+            entry = entries[0]
+            with cloud_content.applying_remote(conn):
+                applied = cloud_content.apply_entry(
+                    conn, "project_rename", entry["source_id"], entry["content"], False, peer
+                )
+                assert applied == cloud_content.APPLIED
+            cloud._replay_stored_project_renames(conn)
+        else:
+            valt.push(entries)
+            cloud._pull(conn, full=False, dry_run=False)
+
         assert get_project(conn, "beta")["prefix"] == "be"
         assert resolve_task_alias(conn, "al-1") == "be-1"
         assert resolve_task_alias(conn, "al-2") == "be-2"
         assert dict(conn.execute("SELECT uuid, updated_at FROM tasks")) == before
         assert not cloud._has_local_changes(conn, "be-1")
         assert cloud._has_local_changes(conn, "be-2")
-        title = conn.execute("SELECT title FROM tasks WHERE id = 'be-2'").fetchone()
-        assert title[0] == "Local edit"
+        assert not cloud._has_local_changes(conn, "ot-1")
+        title = conn.execute("SELECT title FROM tasks WHERE id = 'be-2'").fetchone()[0]
+        assert title == "Local edit"
+        assert tuple(
+            conn.execute("SELECT parent_id, blocked_by FROM tasks WHERE id = 'ot-1'").fetchone()
+        ) == ("be-1", "be-2")
     assert _outbox(peer) == []
 
 

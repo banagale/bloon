@@ -34,6 +34,7 @@ from bloon.db import (
     get_task,
     list_focus,
     list_tasks,
+    preserve_task_updated_at,
     project_rename_routes,
     rekey_task_ids,
     resolve_task_alias,
@@ -635,8 +636,8 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = Tr
         # so restore the remote timestamp after changing only the deferred
         # relationship; otherwise the row is mistaken for a new local edit.
         conn.execute(
-            "UPDATE tasks SET updated_at = ? WHERE uuid = ?",
-            (row["updated_at"], row["task_uuid"]),
+            "UPDATE tasks SET updated_at = ? WHERE uuid = ? AND updated_at IS NOT ?",
+            (row["updated_at"], row["task_uuid"], row["updated_at"]),
         )
         conn.execute(
             "DELETE FROM cloud_pending_parents WHERE task_uuid = ?",
@@ -1046,15 +1047,19 @@ def _replay_project_renames(conn: sqlite3.Connection) -> set[str]:
         if moves
         else set()
     )
-    if moves:
-        conn.execute("PRAGMA defer_foreign_keys = ON")
-        rekey_task_ids(conn, moves)
-        conn.executemany(
-            """UPDATE cloud_pending_parents SET parent_id = ?
-                 WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
-            [(new, old, taken[old]) for old, new in moves],
-        )
-    conn.executemany("UPDATE tasks SET project = ? WHERE uuid = ?", project_updates)
+    # An identity rewrite keeps every task's original push eligibility,
+    # including tasks in other projects whose references are rewritten.
+    if moves or project_updates:
+        with preserve_task_updated_at(conn):
+            if moves:
+                conn.execute("PRAGMA defer_foreign_keys = ON")
+                rekey_task_ids(conn, moves)
+                conn.executemany(
+                    """UPDATE cloud_pending_parents SET parent_id = ?
+                         WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
+                    [(new, old, taken[old]) for old, new in moves],
+                )
+            conn.executemany("UPDATE tasks SET project = ? WHERE uuid = ?", project_updates)
     conn.executemany(
         """INSERT OR IGNORE INTO task_aliases (old_id, new_id)
            SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?)
