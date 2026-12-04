@@ -235,6 +235,35 @@ local change over the remote one. Either way the losing version is written to
 pending, so a differing remote version replaces it; the replaced row is still
 written to `cloud_conflicts` with resolution `server_wins_before_backfill`.
 
+### Project renames
+
+A project rename travels as a record alongside the task rows and aliases.
+On pull, Bloon updates the local project registration, or creates it if it
+is missing, and moves old-prefix task IDs to the new prefix with their same
+numbers. Local checkout paths, focus and queue entries follow the rename.
+Parent links, blockers, comments, references and attachments also follow the
+IDs. A name-only rename keeps the IDs. Edits made by `--rewrite-text` sync
+through the ordinary task and comment streams.
+
+The record and the task rows can arrive in either order. Bloon follows chains
+in rename timestamp order and translates old-prefix task rows from peers that
+have yet to receive the rename. Pulling a record again is safe. The next
+automatic or manual pull also repairs records older clients stored without
+re-keying IDs, including redirects that used to point to themselves. The
+replay keeps existing task timestamps and creates no new outbound changes.
+
+`--reserve-alias` keeps the old IDs working and reserves the old prefix on
+every peer. If a different task holds a destination ID, Bloon keeps both
+tasks and lists the collision in `bloon cloud status` and `bloon cloud
+reconcile`. Reconcile can free the destination and move the existing task
+with its local edits intact. An unrelated project registration occupying the
+destination name or prefix is left intact and logged in `bloon cloud conflicts`.
+
+With automatic sync enabled, `bloon project rename` finishes a pending pull
+when necessary and uses the paced cloud push so a large rename can reach
+peers in one invocation. If sync fails or content remains pending, the rename
+stays committed locally and the command prints the recovery commands.
+
 ### Attachments
 
 Attachment bytes are hex encoded. Valt builds a full-text index over every
