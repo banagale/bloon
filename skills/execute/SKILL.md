@@ -211,7 +211,7 @@ on it, not on title keywords:
 | `design` | design-agent |
 | `implementation`, `rollout`, `docs`, `verification` | implementation route in 3c-agent (batch units that share an edit surface) |
 | `review` | main thread (3c-review) |
-| `operator` or tag `gate` | **operator gate**: prepare what the operator needs (dry-run output, a summary, the exact command), post it as a comment, `say` it, and stop that lane. Only the operator closes a gate (`bloon done <id> --operator`); never pass `--operator` yourself. Units it blocks wait. |
+| `operator` or tag `gate` | **operator gate**: prepare what the operator needs (dry-run output, a summary, the exact command), post it as a comment, `say` it, and stop that lane. Units it blocks wait. Close it with `bloon done <id> --operator` only when the operator has approved closing it in the current conversation, or has done the gated action themselves and you have verified the result and recorded the evidence on the gate; otherwise leave closing to the operator. Never pass `--operator` to skip a decision the operator has not made. |
 
 Also, before dispatching any unit:
 - **`conditional` tag:** skip it; it waits on a decision not yet made. Report it as waiting.
