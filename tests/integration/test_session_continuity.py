@@ -4,6 +4,179 @@ Integration tests for session lifecycle and continuity.
 Tests session start/end hooks and interrupted session detection.
 """
 
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from click.testing import CliRunner
+
+from bloon.cli import main
+
+
+def _add_interruption(conn, session_id, task_id, root, hours_ago):
+    conn.execute(
+        "INSERT INTO sessions (id, task_id, started_at, worktree_root) "
+        "VALUES (?, ?, datetime('now', ?), ?)",
+        (session_id, task_id, f"-{hours_ago} hours", root),
+    )
+
+
+def _startup_data(workspace, session_id, *flags):
+    result = CliRunner().invoke(
+        main, ["hook", "session-start", "--cwd", str(workspace), "--session-id", session_id, *flags]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_compact_projection_preserves_legacy_state_and_skips_enrichment(
+    integration_env, monkeypatch
+):
+    from bloon import config, db, external_pm
+    from bloon.cli.common import focus_cache_path
+
+    env = integration_env
+    conn = env.conn
+    organizer = env.create_task("Organizer detail")
+    focus = env.create_task("Focused detail " + "試" * 1000)
+    db.update_task(conn, focus, parent_id=organizer, done_when="Criteria detail " * 100)
+    db.add_comment(conn, focus, "Checkpoint detail " * 100)
+    env.focus_task(focus)
+    first_p0 = organizer
+    db.update_task(conn, first_p0, priority=0, due="2099-01-01")
+    for _ in range(5):
+        db.update_task(conn, env.create_task("Priority detail", "other", "ot"), priority=0)
+    p1 = env.create_task("Lower priority detail")
+    db.update_task(conn, p1, priority=1)
+
+    for index in range(4):
+        _add_interruption(conn, f"prior-session-{index}", focus, env.worktree_root, 3 + index)
+    _add_interruption(conn, "prior-wrong-task", p1, env.worktree_root, 2)
+    _add_interruption(conn, "prior-wrong-root", focus, "/tmp/example/other", 2)
+    db.queue_add(conn, organizer)
+    for _ in range(6):
+        db.queue_add(conn, env.create_task("Queue detail", "other", "ot"))
+    conn.commit()
+    legacy_path = env.tmp_path / "legacy.db"
+    compact_path = env.tmp_path / "compact.db"
+    for path in (legacy_path, compact_path):
+        copied = db.get_connection(path)
+        conn.backup(copied)
+        copied.close()
+
+    register = Mock(wraps=db.create_session)
+    comments = Mock(wraps=db.get_comments)
+    monkeypatch.setattr(db, "create_session", register)
+    monkeypatch.setattr(db, "get_comments", comments)
+    monkeypatch.setattr(config, "get_project_from_cwd", lambda: "test")
+    monkeypatch.setattr(
+        external_pm, "get_external_pm_config", lambda _: SimpleNamespace(pm_type="test")
+    )
+    unshadowed = Mock(return_value=SimpleNamespace(success=True, issues=[]))
+    stale = Mock(return_value=SimpleNamespace(stale=[], skipped_count=0, error=None))
+    monkeypatch.setattr(external_pm, "get_unshadowed_issues", unshadowed)
+    monkeypatch.setattr(external_pm, "find_stale_shadows", stale)
+
+    monkeypatch.setenv("BLOON_DB_PATH", str(legacy_path))
+    legacy = _startup_data(env.tmp_path, "current-session", "--json")
+    assert {"warnings", "stored_focus", "focus", "parent", "external_pm"} <= legacy.keys()
+    assert legacy["ok"] and legacy["session_started"]
+    assert legacy["stored_focus"] == legacy["task_id"] == focus
+    assert legacy["focus"]["title"].endswith("試" * 1000)
+    assert legacy["parent"]["id"] == organizer
+    assert len(legacy["p0_tasks"]) == 3
+    assert legacy["p1_suggestions"] == []
+    assert [row["session_id"] for row in legacy["interrupted_sessions"]] == [
+        "prior-session-0",
+        "prior-session-1",
+    ]
+    assert legacy["interrupted_sessions"][0]["recent_comments"][0]["body"].startswith("Checkpoint")
+    assert legacy["queue"]["count"] == 7
+    assert len(legacy["queue"]["items"]) == 5
+    assert legacy["queue"]["next"]["id"] == focus
+    assert register.call_count == 1
+    assert comments.call_count == 2
+    assert unshadowed.call_count == stale.call_count == 1
+
+    register.reset_mock()
+    comments.reset_mock()
+    unshadowed.reset_mock()
+    stale.reset_mock()
+    cache = focus_cache_path(env.worktree_root)
+    legacy_cache = cache.read_bytes()
+    cache.unlink()
+    monkeypatch.setenv("BLOON_DB_PATH", str(compact_path))
+    compact = _startup_data(env.tmp_path, "current-session", "--startup-context", "--json")
+    context = compact.pop("startup_context")
+    assert compact == {
+        key: legacy[key] for key in ("ok", "session_id", "task_id", "session_started")
+    }
+    assert len(context.encode("utf-8")) <= 640
+    assert f"bloon read {focus} --markdown" in context
+    assert f"P0 {organizer} (5 omitted)" in context
+    assert "bloon list --global --status open --priority 0 --include-parents" in context
+    assert "Interrupted prior-session-0 (3 omitted)" in context
+    assert "match exact session_id" in context
+    assert f"bloon session check --task {focus} --json" in context
+    assert f"Queue (6 omitted): next {focus}, queued {organizer}" in context
+    assert "bloon queue list --global" in context
+    assert "detail" not in context
+    assert "P1" not in context
+    assert register.call_count == 1
+    comments.assert_not_called()
+    unshadowed.assert_not_called()
+    stale.assert_not_called()
+    assert cache.read_bytes() == legacy_cache
+
+    for path in (legacy_path, compact_path):
+        copied = db.get_connection(path)
+        session = db.get_session(copied, "current-session")
+        assert session["task_id"] == focus
+        assert session["worktree_root"] == env.worktree_root
+        assert db.get_focus(copied, env.worktree_root)["task_id"] == focus
+        activity = db.get_activity(copied, focus, session_id="current-session")
+        assert [entry["event_type"] for entry in activity] == ["started"]
+        copied.close()
+
+
+def test_compact_fresh_start_counts_all_p1_rows(integration_env, monkeypatch):
+    from bloon.db import update_task
+
+    env = integration_env
+    for _ in range(6):
+        update_task(env.conn, env.create_task("Fresh start detail", "other", "ot"), priority=1)
+    env.conn.commit()
+    monkeypatch.setenv("BLOON_DB_PATH", env.env["BLOON_DB_PATH"])
+
+    data = _startup_data(env.tmp_path, "new-session", "--startup-context")
+    context = data["startup_context"]
+    assert data["session_started"] is True
+    assert data["task_id"] is None
+    assert "No focused task." in context
+    assert "P1 ot-1 (5 omitted)" in context
+    assert "bloon list --global --status open --priority 1 --include-parents" in context
+    assert "Fresh start detail" not in context
+
+
+def test_compact_projection_drops_optional_queue_sample_at_byte_limit():
+    from bloon.cli.hooks import _render_startup_context
+
+    current, focus, priority, prior, ready, queued = [char * 48 for char in "abcdef"]
+    context = _render_startup_context(
+        current,
+        focus,
+        [{"id": priority}] * 101,
+        [],
+        [{"id": prior, "task_id": focus}] * 101,
+        [{"task_id": queued}] * 101,
+        {"id": ready},
+    )
+    assert len(context.encode("utf-8")) <= 640
+    assert f"P0 {priority} (100 omitted)" in context
+    assert f"Interrupted {prior} (100 omitted)" in context
+    assert f"Queue (101 omitted): next {ready}; bloon queue list --global" in context
+    assert queued not in context
+
 
 class TestSessionLifecycle:
     """Test complete session lifecycle via hooks."""

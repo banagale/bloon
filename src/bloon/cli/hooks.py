@@ -1863,53 +1863,113 @@ def hook():
     pass
 
 
+STARTUP_CONTEXT_MAX_BYTES = 640
+_STARTUP_DISPLAY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")
+
+
+def _startup_display_id(identifier: str | None) -> str | None:
+    return identifier if identifier and _STARTUP_DISPLAY_ID.fullmatch(identifier) else None
+
+
+def _render_startup_context(
+    session_id: str,
+    task_id: str | None,
+    p0_tasks: list[dict],
+    p1_tasks: list[dict],
+    interrupted: list[dict],
+    queue_items: list[dict],
+    next_task: dict | None,
+) -> str:
+    session = _startup_display_id(session_id) or "(ID omitted)"
+    lines = [f"Session {session}; bloon session list --all --json"]
+    if task_id:
+        focus = _startup_display_id(task_id) or "focus"
+        lines.append(f"Focus: bloon read {focus} --markdown")
+    else:
+        lines.append("No focused task.")
+
+    if p0_tasks or p1_tasks:
+        priority, tasks = (0, p0_tasks) if p0_tasks else (1, p1_tasks)
+        sample = _startup_display_id(tasks[0]["id"])
+        label = f"P{priority} {sample}" if sample else f"P{priority}"
+        lines.append(
+            f"{label} ({len(tasks) - bool(sample)} omitted); "
+            f"bloon list --global --status open --priority {priority} --include-parents"
+        )
+
+    if interrupted:
+        prior = _startup_display_id(interrupted[0]["id"])
+        prior_task = _startup_display_id(interrupted[0].get("task_id"))
+        lookup = f" --task {prior_task}" if prior_task else ""
+        label = f"Interrupted {prior}" if prior else "Interrupted session ID omitted"
+        match = "match exact session_id: " if prior else ""
+        lines.append(
+            f"{label} ({len(interrupted) - bool(prior)} omitted); "
+            f"{match}bloon session check{lookup} --json"
+        )
+
+    if queue_items:
+        next_id = _startup_display_id(next_task["id"]) if next_task else None
+        if next_id:
+            action = f"next {next_id}"
+        elif next_task:
+            action = "next ID omitted; bloon queue next --global"
+        else:
+            action = "no ready action"
+        # A ready descendant may be absent from the actual queue rows.
+        queued_ids = [item["task_id"] for item in queue_items]
+        omitted = len(queued_ids) - queued_ids.count(next_id)
+        sample = next(
+            (task for task in queued_ids if task != next_id and _startup_display_id(task)), None
+        )
+        lookup = "bloon queue list --global"
+        if sample:
+            expanded = "\n".join(
+                [*lines, f"Queue ({omitted - 1} omitted): {action}, queued {sample}; {lookup}"]
+            )
+            if len(expanded.encode("utf-8")) <= STARTUP_CONTEXT_MAX_BYTES:
+                return expanded
+        lines.append(f"Queue ({omitted} omitted): {action}; {lookup}")
+
+    context = "\n".join(lines)
+    if len(context.encode("utf-8")) > STARTUP_CONTEXT_MAX_BYTES:
+        raise ValueError("Startup context exceeds its byte budget")
+    return context
+
+
 @hook.command("session-start")
 @click.option("--session-id", required=True, help="Claude Code session UUID")
 @click.option("--cwd", required=True, type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--transcript", help="Path to transcript file")
 @click.option("--model", help="Model name")
+@click.option("--startup-context", is_flag=True, help="Return compact startup pointers")
 @click.option("--json", "json_output", is_flag=True, default=True, help="Output as JSON")
-def hook_session_start(session_id, cwd, transcript, model, json_output):
+def hook_session_start(session_id, cwd, transcript, model, startup_context, json_output):
     """Consolidated SessionStart hook data (internal).
 
-    Returns all data needed by the SessionStart hook in a single call:
-    - P0 critical tasks
-    - Interrupted sessions from this worktree only
-    - Queue state and next task
-    - Current focus info
-    - Parent task info
-    - P1 suggestions for fresh start
-    - Starts the session atomically
+    Register the session and return startup data as JSON. With --startup-context,
+    return bounded pointers instead of the legacy detailed response.
 
-    The new session is linked only to this worktree's stored focus. An
-    interrupted session is reported, never adopted: its task does not become
-    the focus, the new session is not linked to it, and nothing is logged on
-    it (bl-662).
-
-    This replaces 6-8 separate bloon invocations with one, reducing
-    hook latency significantly.
-
-    ALWAYS outputs valid JSON, even on errors (fail-open for hook reliability).
+    Only validated stored focus controls the new session's task and activity.
+    Interrupted sessions are advisory and scoped to the same worktree.
     """
-    # Initialize result structure - always output valid JSON
     result = {
         "ok": True,
         "session_id": session_id,
         "task_id": None,
-        "stored_focus": None,
-        "warnings": [],
-        "p0_tasks": [],
-        "interrupted_sessions": [],
-        "queue": {
-            "count": 0,
-            "items": [],
-            "next": None,
-        },
-        "focus": None,
-        "parent": None,
-        "p1_suggestions": [],
-        "session_started": False,
     }
+    if not startup_context:
+        result.update(
+            stored_focus=None,
+            warnings=[],
+            p0_tasks=[],
+            interrupted_sessions=[],
+            queue={"count": 0, "items": [], "next": None},
+            focus=None,
+            parent=None,
+            p1_suggestions=[],
+        )
+    result["session_started"] = False
 
     try:
         from bloon.cli.common import focus_root, get_db, refresh_focus_cache
@@ -1930,7 +1990,8 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
         root = focus_root(cwd)
         stored = get_focus(conn, root)
         task_id = stored["task_id"] if stored else None
-        result["stored_focus"] = task_id
+        if not startup_context:
+            result["stored_focus"] = task_id
 
         # Validate task exists if provided
         if task_id:
@@ -1938,18 +1999,20 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
             if task:
                 # A completed task must not link a new session.
                 if task["status"] == "done":
-                    result["stale_focus"] = True
-                    result["stale_focus_task"] = {
-                        "id": task["id"],
-                        "title": task["title"],
-                        "status": task["status"],
-                    }
+                    if not startup_context:
+                        result["stale_focus"] = True
+                        result["stale_focus_task"] = {
+                            "id": task["id"],
+                            "title": task["title"],
+                            "status": task["status"],
+                        }
                     clear_focus(conn, root)
                     conn.commit()
-                    result["stored_focus"] = None
-                    task_id = None  # Don't link new session to done task
+                    if not startup_context:
+                        result["stored_focus"] = None
                 else:
                     result["task_id"] = task_id
+                if result["task_id"] and not startup_context:
                     result["focus"] = {
                         **{key: task.get(key) for key in CLAIM_FIELDS},
                         "id": task["id"],
@@ -1972,17 +2035,18 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
                             }
             else:
                 # Defensive for databases written with foreign keys disabled.
-                result["warnings"].append(
-                    {
-                        "code": "AUTO_TASK_NOT_FOUND",
-                        "task_id": task_id,
-                        "message": f"Auto-detected task {task_id} not found in database",
-                    }
-                )
+                if not startup_context:
+                    result["warnings"].append(
+                        {
+                            "code": "AUTO_TASK_NOT_FOUND",
+                            "task_id": task_id,
+                            "message": f"Auto-detected task {task_id} not found in database",
+                        }
+                    )
                 clear_focus(conn, root)
                 conn.commit()
-                result["stored_focus"] = None
-                task_id = None  # Clear so we don't try to link session
+                if not startup_context:
+                    result["stored_focus"] = None
 
         # Only the stored DB focus, never an interrupted-session suggestion,
         # controls the derived shell cache.
@@ -1990,9 +2054,10 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
 
         # Check for P0 tasks
         p0_tasks = list_tasks(conn, priority=0, status="open")
-        result["p0_tasks"] = [
-            {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p0_tasks[:3]
-        ]
+        if not startup_context:
+            result["p0_tasks"] = [
+                {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p0_tasks[:3]
+            ]
 
         # Check for interrupted sessions, from this worktree only. A global
         # lookup surfaced other projects' sessions here, and adopting their
@@ -2004,6 +2069,8 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
         # so alerting about the "interrupted" session is noise.
         filtered_interrupted = []
         for s in interrupted:
+            if startup_context and s["id"] == session_id:
+                continue  # A repeated resume can itself be older than the interruption cutoff.
             if s.get("task_id"):
                 s_task = get_task(conn, s["task_id"])
                 if s_task and s_task["status"] == "done":
@@ -2015,7 +2082,7 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
         if result["task_id"]:
             interrupted = [s for s in interrupted if s.get("task_id") == result["task_id"]]
 
-        for sess in interrupted[:2]:
+        for sess in [] if startup_context else interrupted[:2]:
             session_info = {
                 "session_id": sess["id"],
                 "task_id": sess.get("task_id"),
@@ -2042,19 +2109,20 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
 
         # Get queue state
         queue_items = queue_list(conn)
-        result["queue"]["count"] = len(queue_items)
-        result["queue"]["items"] = [
-            {
-                "task_id": item["task_id"],
-                "title": item.get("title", ""),
-                "position": item["position"],
-            }
-            for item in queue_items[:5]
-        ]
+        if not startup_context:
+            result["queue"]["count"] = len(queue_items)
+            result["queue"]["items"] = [
+                {
+                    "task_id": item["task_id"],
+                    "title": item.get("title", ""),
+                    "position": item["position"],
+                }
+                for item in queue_items[:5]
+            ]
 
         # Get next actionable task
         next_task = queue_next(conn)
-        if next_task:
+        if next_task and not startup_context:
             result["queue"]["next"] = {
                 "id": next_task["id"],
                 "title": next_task["title"],
@@ -2062,75 +2130,74 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
             }
 
         # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
-        if (
-            not result["task_id"]
-            and not result["p0_tasks"]
-            and not result["interrupted_sessions"]
-            and result["queue"]["count"] == 0
-        ):
+        p1_tasks = []
+        if not (result["task_id"] or p0_tasks or interrupted or queue_items):
             p1_tasks = list_tasks(conn, priority=1, status="open")
-            result["p1_suggestions"] = [
-                {"id": t["id"], "title": t["title"], "project": t["project"]} for t in p1_tasks[:3]
-            ]
+            if not startup_context:
+                result["p1_suggestions"] = [
+                    {"id": t["id"], "title": t["title"], "project": t["project"]}
+                    for t in p1_tasks[:3]
+                ]
 
-        # External PM sync check (bl-152)
-        result["external_pm"] = None
-        try:
-            from bloon.config import get_project_from_cwd, get_project_settings
-            from bloon.external_pm import (
-                find_stale_shadows,
-                get_external_pm_config,
-                get_unshadowed_issues,
-            )
+        if not startup_context:
+            # External PM sync check (bl-152)
+            result["external_pm"] = None
+            try:
+                from bloon.config import get_project_from_cwd, get_project_settings
+                from bloon.external_pm import (
+                    find_stale_shadows,
+                    get_external_pm_config,
+                    get_unshadowed_issues,
+                )
 
-            project = get_project_from_cwd()
-            if project:
-                settings = get_project_settings(project)
-                pm_config = get_external_pm_config(settings)
+                project = get_project_from_cwd()
+                if project:
+                    settings = get_project_settings(project)
+                    pm_config = get_external_pm_config(settings)
 
-                if pm_config:
-                    # Only check "in_progress" issues for auto-sync
-                    unshadowed_result = get_unshadowed_issues(conn, pm_config, "in_progress")
-                    # Project-scoped stale check with bounded latency
-                    stale_result = find_stale_shadows(conn, pm_config, project=project)
+                    if pm_config:
+                        # Only check "in_progress" issues for auto-sync
+                        unshadowed_result = get_unshadowed_issues(conn, pm_config, "in_progress")
+                        # Project-scoped stale check with bounded latency
+                        stale_result = find_stale_shadows(conn, pm_config, project=project)
 
-                    # Build result with error info if applicable
-                    pm_result = {
-                        "project": project,
-                        "pm_type": pm_config.pm_type,
-                    }
+                        # Build result with error info if applicable
+                        pm_result = {
+                            "project": project,
+                            "pm_type": pm_config.pm_type,
+                        }
 
-                    if unshadowed_result.success:
-                        pm_result["unshadowed_count"] = len(unshadowed_result.issues)
-                        pm_result["unshadowed"] = [
-                            {"id": i.id, "title": i.title[:60]}
-                            for i in unshadowed_result.issues[:5]
+                        if unshadowed_result.success:
+                            pm_result["unshadowed_count"] = len(unshadowed_result.issues)
+                            pm_result["unshadowed"] = [
+                                {"id": i.id, "title": i.title[:60]}
+                                for i in unshadowed_result.issues[:5]
+                            ]
+                        else:
+                            pm_result["unshadowed_error"] = unshadowed_result.error_type
+
+                        pm_result["stale_count"] = len(stale_result.stale)
+                        pm_result["stale"] = [
+                            {"task_id": t[0], "external_id": t[1]} for t in stale_result.stale[:3]
                         ]
-                    else:
-                        pm_result["unshadowed_error"] = unshadowed_result.error_type
+                        if stale_result.skipped_count > 0:
+                            pm_result["stale_skipped"] = stale_result.skipped_count
 
-                    pm_result["stale_count"] = len(stale_result.stale)
-                    pm_result["stale"] = [
-                        {"task_id": t[0], "external_id": t[1]} for t in stale_result.stale[:3]
-                    ]
-                    if stale_result.skipped_count > 0:
-                        pm_result["stale_skipped"] = stale_result.skipped_count
-
-                    # Only include if there's something to report
-                    if (
-                        unshadowed_result.issues
-                        or stale_result.stale
-                        or not unshadowed_result.success
-                        or stale_result.error
-                    ):
-                        result["external_pm"] = pm_result
-        except Exception:
-            # Don't let external PM errors break the hook
-            pass
+                        # Only include if there's something to report
+                        if (
+                            unshadowed_result.issues
+                            or stale_result.stale
+                            or not unshadowed_result.success
+                            or stale_result.error
+                        ):
+                            result["external_pm"] = pm_result
+            except Exception:
+                # Don't let external PM errors break the hook
+                pass
 
         # Start the session
         try:
-            sess = create_session(
+            create_session(
                 conn,
                 session_id=session_id,
                 task_id=result["task_id"],
@@ -2152,7 +2219,19 @@ def hook_session_start(session_id, cwd, transcript, model, json_output):
 
             result["session_started"] = True
         except Exception as e:
-            result["session_error"] = str(e)
+            if not startup_context:
+                result["session_error"] = str(e)
+
+        if startup_context:
+            result["startup_context"] = _render_startup_context(
+                session_id,
+                result["task_id"],
+                p0_tasks,
+                p1_tasks,
+                interrupted,
+                queue_items,
+                next_task,
+            )
 
     except Exception as e:
         # Top-level catch: always emit valid JSON for hook reliability
