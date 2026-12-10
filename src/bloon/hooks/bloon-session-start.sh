@@ -2,8 +2,8 @@
 # Bloon SessionStart hook. Keep the decoded context within 700 UTF-8 bytes.
 # Dependency, producer and rendering failures must emit valid JSON and exit zero.
 
-# Version marker - synced with bloon Python package
-BLOON_HOOKS_VERSION="0.1.0"
+# Canonical marker for installed Bloon hooks.
+BLOON_HOOKS_VERSION="0.1.1"
 
 fail_open() {
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Bloon startup context unavailable."}}'

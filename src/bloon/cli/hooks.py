@@ -1881,7 +1881,7 @@ def _render_startup_context(
     next_task: dict | None,
 ) -> str:
     session = _startup_display_id(session_id) or "(ID omitted)"
-    lines = [f"Session {session}; bloon session list --all --json"]
+    lines = [f"Session {session}; bloon session list --all --limit -1 --json"]
     if task_id:
         focus = _startup_display_id(task_id) or "focus"
         lines.append(f"Focus: bloon read {focus} --markdown")
@@ -1907,6 +1907,8 @@ def _render_startup_context(
             f"{label} ({len(interrupted) - bool(prior)} omitted); "
             f"{match}bloon session check{lookup} --json"
         )
+        if prior_task and not task_id:
+            lines.append(f"Task: bloon read {prior_task} --markdown")
 
     if queue_items:
         next_id = _startup_display_id(next_task["id"]) if next_task else None
