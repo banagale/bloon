@@ -145,6 +145,10 @@ Find command examples, task workflows, configuration, recovery and development i
 
 ## About
 
+<p align="center">
+  <img src="assets/hero.png" width="320" alt="The Bloon crew">
+</p>
+
 Built by the team behind [Contextify](https://contextify.sh), which remembers what your AI sessions did; bloon tracks what they still need to do.
 
 ## License
