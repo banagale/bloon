@@ -1,10 +1,7 @@
 # TDD guardrails: pnpm / turbo monorepo stacks
 
-Load this before the red agent runs, when the target repo is a pnpm turbo monorepo (the Product
-repos and their siblings). Ignore it entirely for other stacks; use the project's own test
-invocation from its `AGENTS.md`.
-
-Merged from the single-agent `commands/tdd.md`.
+Read before the red agent runs in a pnpm/turbo monorepo and apply to every role that runs tests
+or checks there. For other stacks, use the project's own test invocation from its `AGENTS.md`.
 
 ## Test command scoping (critical)
 
@@ -49,6 +46,6 @@ writing an E2E test. A run that needs an E2E regression check uses the existing 
 - Before the reviewer commits, lint and typecheck must pass for the changed files. Use check-only
   commands matching CI: `pnpm turbo typecheck lint --filter=<app>`. Do NOT run `lint:fix` (it
   auto-fixes the whole app and rewrites unrelated files).
-- Never add lint/type/format suppression comments to make a gate pass. Fix the underlying code; if
-  a suppression is genuinely required, get explicit user approval with the narrowest scope
+- Never add lint/type/format suppression comments to make a gate pass. Fix the underlying code.
+  If a suppression is genuinely required, get explicit user approval with the narrowest scope
   (`rules/code-quality.md`).
