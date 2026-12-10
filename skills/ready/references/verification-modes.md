@@ -10,7 +10,7 @@ This is the canonical tag and routing contract for Tech Briefing, Ready, Execute
 | Static or structural | Code shape such as a required export, type, removed stub or forbidden pattern | Static analysis over the diff or tree, such as search, lint, unused-code analysis or type checks |
 | Manual or visual | An outcome requiring inspection of the running surface, such as layout, reference fidelity or an interactive flow | Interactive QA script and model inspection of the live surface |
 | Recon or decision | Investigation, reproduction, a confirmed contract or a recorded decision | Brief, decision note or Bloon comment recording the result |
-| Hygiene or naming | Naming and leakage obligations on a product or client-facing artifact | Reference-app naming and private-path or leakage scans over the changed artifacts |
+| Hygiene or naming | Naming, placeholder and disclosure requirements for changed artifacts | Check that the changed files follow the applicable naming and disclosure rules. |
 | Governance | Evidence capture, documented deferral, closure or a filed and linked follow-up | Verify the evidence or closure artifact exists and is linked |
 
 For performance and migration criteria, distinguish runtime behavior, a static budget or schema shape, and a recorded evidence obligation. For examples and proof routes, open verification cases from [Ready](../SKILL.md#brief-review-and-prepare).
