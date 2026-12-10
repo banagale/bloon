@@ -26,9 +26,9 @@ briefing or planning only if the underlying state changed and its checks no long
 
 ## Preflight
 
-1. Read `bloon show <task-id> --json`. Check freeform `blocked_by` entries and incoming
-   `blocks` links whose `target_task_id` is this task. Inspect each source task's current status.
-   Stop and report unresolved blockers on the active parent. Handle child gates in the scoped loop.
+1. Check `bloon show <task-id> --json` for freeform or legacy `blocked_by` entries and incoming
+   `blocks` links (`target_task_id` is the active task). Resolve the current status of blocker
+   tasks and stop for any unresolved parent blocker. Child gates are handled in the scoped loop.
 2. Find the owning checkout and read its project instructions. Set `bloon focus <task-id>`.
    Mark the parent `in_progress` only if it is the active work item and there are no active
    children. Read its ancestor's context if it is itself a subtask.

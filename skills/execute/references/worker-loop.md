@@ -4,26 +4,26 @@
 
 Use `bloon queue list --json` in the worktree and retain queue order among eligible open or
 interrupted `in_progress` children of the active parent. Check `parent_id`, status and live
-blocker states and deferrals with `bloon show <id> --json`. Check both `blocked_by` and
-incoming `blocks` links as in [Preflight](entry-and-preflight.md#preflight). Queue rows do not
-carry blockers. Never dispatch an
-unrelated queue item or select with global queue-next. Recover progress before taking over any
-interrupted unit. Leave a live worker in control of its own unit.
+blocker states and deferrals with `bloon show <id> --json`. Check both `blocked_by` and incoming
+`blocks` links, whose `target_task_id` is the child. Look up the status of their source tasks.
+Queue rows do not carry blockers. Never dispatch unrelated queue items or select with global
+queue-next. Recover progress before taking over an interrupted unit, and leave a live worker in
+control of its own unit.
 
 If the queue has no eligible child, use `bloon subtasks <parent-id> --json` and choose the first
-eligible child by `created_at`. The listing may sort by priority first. Apply classification to both sources. An actionable operator
-gate can receive a handoff, never an implementation worker. A conditional or blocked child
-remains waiting. An existing audit child is owned by the post-execution route, including
-after interruption. If neither source has an eligible unit, check the entire active tree and report
-unresolved children. Do not advance to final audit or closure while prerequisite work, an operator gate or an implementation dependency is unresolved. When
+eligible child by `created_at`. The listing may sort by priority first. Apply classification to
+both sources. An actionable operator gate can receive a handoff, never an implementation worker.
+A conditional or blocked child remains waiting. An existing audit child belongs to the
+post-execution route, including after interruption. If neither source has an eligible unit, check
+the entire active tree and report unresolved children. Do not advance to final audit or closure
+while prerequisite work, an operator gate or an implementation dependency is unresolved. When
 only the audit child remains, resume post-execution.
 
 ## Dispatch
 
 Read the selected child with `bloon show <id> --json`. Recover required research or design
 artifacts from predecessor close notes and check that they exist. Include recorded operator
-decisions where relevant. Use the verification branch
-from the Execute entry for any proof or TDD gate, and Step 3c-review for reviews. Mark each
+decisions where relevant. Use the verification branch from the Execute entry for any proof or TDD gate, and Step 3c-review for reviews. Mark each
 selected active unit `in_progress` before starting it.
 
 Apply the resolved `implementation` setting to every implementation dispatch including
