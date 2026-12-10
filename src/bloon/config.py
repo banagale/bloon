@@ -873,33 +873,13 @@ def detect_project_settings(path: Path) -> dict:
         "description": description,
         "canonical_branch": canonical_branch,
         "remote": remote,
-        "sync": {
-            "strategy": "merge",
-            "push_landing": True,
-            "publish_to_canonical": False,
-        },
-        "hooks": {
-            "pre_sync_all": None,
-            "post_sync_all": None,
-            "pre_sync": None,
-            "post_sync": None,
-            "post_init": None,
-        },
         "task": {
             "type": "bloon",
         },
-        "color_palette": [
-            "#ECD078",  # Gold
-            "#D95B43",  # Terracotta
-            "#C02942",  # Crimson
-            "#542437",  # Plum
-            "#53777A",  # Teal
-        ],
         "worktrees": [
             {
                 "name": "primary",
                 "path": project_path,
-                "landing_branch": canonical_branch,
             }
         ],
     }
@@ -1038,47 +1018,11 @@ def create_comprehensive_project_config(path: Path, settings: dict) -> Path:
     lines.append(f"remote: {settings['remote']}")
     lines.append("")
 
-    # Sync section
-    sync = settings.get("sync", {})
-    lines.append("sync:")
-    lines.append(f"  strategy: {sync.get('strategy', 'merge')}")
-    lines.append(f"  push_landing: {str(sync.get('push_landing', True)).lower()}")
-    lines.append(f"  publish_to_canonical: {str(sync.get('publish_to_canonical', False)).lower()}")
-    lines.append("")
-
-    # Hooks section
-    hooks = settings.get("hooks", {})
-    lines.append("hooks:")
-    for key in ("pre_sync_all", "post_sync_all", "pre_sync", "post_sync"):
-        val = hooks.get(key)
-        if val is None:
-            lines.append(f"  {key}: null")
-        else:
-            lines.append(f"  {key}: {val}")
-    post_init = hooks.get("post_init")
-    if post_init is None:
-        lines.append("  post_init: null")
-    elif isinstance(post_init, list):
-        lines.append("  post_init:")
-        for hook in post_init:
-            lines.append(f"    - {hook}")
-    else:
-        lines.append(f"  post_init: {post_init}")
-    lines.append("")
-
     # Task section
     task = settings.get("task", {})
     lines.append("task:")
     lines.append(f"  type: {task.get('type', 'bloon')}")
     lines.append("")
-
-    # Color palette
-    palette = settings.get("color_palette", [])
-    if palette:
-        lines.append("color_palette:")
-        for color in palette:
-            lines.append(f'  - "{color}"')
-        lines.append("")
 
     # Worktrees
     worktrees = settings.get("worktrees", [])
@@ -1087,7 +1031,6 @@ def create_comprehensive_project_config(path: Path, settings: dict) -> Path:
         for wt in worktrees:
             lines.append(f"  - name: {wt['name']}")
             lines.append(f"    path: {wt['path']}")
-            lines.append(f"    landing_branch: {wt['landing_branch']}")
     lines.append("")
 
     config_path = path / "project-config.yaml"

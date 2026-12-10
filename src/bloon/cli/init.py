@@ -249,10 +249,6 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
             settings["canonical_branch"] = click.prompt(
                 "  Canonical branch", default=settings["canonical_branch"]
             )
-            # Update worktree landing branch to match
-            if settings.get("worktrees"):
-                settings["worktrees"][0]["landing_branch"] = settings["canonical_branch"]
-
             while True:
                 suggested_prefix = _suggest_registration_prefix(settings["repo"], existing_prefixes)
                 prefix_input = click.prompt(
