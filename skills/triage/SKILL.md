@@ -1,198 +1,61 @@
 ---
 name: triage
-description: AI-assisted task review and cleanup for bloon.
+description: 'Use for "review my backlog" or "clean up stale tasks". Identify duplicates and priority changes, then apply the cleanup the user approves.'
 ---
 
-# Triage Skill
+# Triage
 
-AI-assisted task review and cleanup for bloon.
+First check `command -v bloon` and resolve the explicit project or the current
+worktree's valid focus from `BLOON_AUTO_SYNC=0 bloon status --json`
+(`focus_task.project` for an open or in-progress task). Confirm the exact project
+in `BLOON_AUTO_SYNC=0 bloon project list --json`. If the project is unknown, ask
+which one to review. If the CLI is missing, report it and offer `uv tool install bloon`.
 
-## Trigger Phrases
+## Review the scoped backlog
 
-- "/triage"
-- "/triage bloon" (specific project)
-- "clean up tasks"
-- "review my backlog"
-- "too many open issues"
-- "triage the tasks"
-- "groom the backlog"
+Run `BLOON_AUTO_SYNC=0 bloon list -p "$PROJECT" --include-parents --json` to review
+active tasks, including organizers. Verify the returned scope. If the project is
+empty, report it and finish.
 
-## Preconditions
+Evaluate each task for age since last update, clarity of `done_when`, priority fit,
+duplication, and continuing relevance. Stale thresholds are P0 after 24 hours,
+P1 after 48 hours, P2 after 7 days, and P3 after 14 days. Apply requested filters
+locally within the scoped set:
 
-```bash
-command -v bloon || echo "BLOON_NOT_INSTALLED"
-```
+- `--stale` keeps tasks past their priority threshold.
+- `--untagged` keeps tasks with no tags.
+- `--p2-plus` keeps P2 and P3 tasks.
 
-## Execution
+## Propose an approval batch
 
-### Step 1: Gather Open Tasks
+Show a row for each proposed change with task ID and title, action, reason, and
+the resulting state. Include the target and which information will be retained for
+a merge. For example, `pd-12` “Review results” could move from P2 to P1 because it
+blocks a delivery. Give totals by action and state how many rows are omitted when
+presentation is bounded. Only propose the displayed rows for approval.
 
-```bash
-# Get project from argument or current focus
-PROJECT="${1:-$(bloon status --json 2>/dev/null | jq -r '.focus_task.project // empty')}"
+| Decision | Use when | Command after approval |
+|---|---|---|
+| Close | Obsolete, completed, superseded, or a past one-time event | `bloon done ID --note REASON` |
+| Merge | Duplicate of a task in the same project | Preserve approved unique context on the target with `bloon comment TARGET NOTE`, then `bloon done SOURCE --duplicate-of TARGET --note REASON` |
+| Reprioritize | Urgency changed | `bloon edit ID --priority PRIORITY` |
+| Defer | Not actionable now | `bloon edit ID --priority 3 --add-tag backlog` |
+| Clarify | Acceptance criteria need definition | `bloon edit ID --done-when CRITERIA` |
+| Keep | No change needed | No write |
 
-# Get all open tasks for project
-bloon list -p "$PROJECT" --json 2>/dev/null
-```
+Ask whether to approve all displayed changes, select particular rows, or decline.
+If declined, report that the backlog was left as reviewed. For an edited batch,
+confirm the resulting scope before making writes.
 
-### Step 2: Analyze Each Task
+## Apply and verify
 
-For each task, evaluate:
+Apply only approved rows through Bloon. Recheck task state and scope if the review
+could be stale. Warn during review if closing a focused task can change focus
+under the [completion rules](../../docs/focus-continuity.md#focus-after-completion).
+For a merge, verify the target note before closing the source. If an operation
+partially fails, report what succeeded and what remains. Avoid repeating a note
+that already succeeded.
 
-1. **Staleness** - When was it last updated? Use priority-aware thresholds: P0 stale after 24h, P1 after 48h, P2 after 7 days, P3 after 14 days
-2. **Clarity** - Does it have clear done_when criteria?
-3. **Priority fit** - Is priority appropriate for actual urgency?
-4. **Duplicates** - Does it overlap with another task?
-5. **Relevance** - Is it still needed given current project state?
-
-### Step 3: Generate Recommendations
-
-Categorize into actions:
-
-**CLOSE** - Obsolete, completed, superseded, or one-time events that have passed
-```bash
-bloon done <task-id> --note "<reason>"
-```
-
-**MERGE** - Duplicate of another task (close the duplicate, note the target)
-```bash
-bloon note <target> "Absorbed: <source> - <reason>"
-bloon done <source> --note "Merged into <target>"
-```
-
-**REPRIORITIZE** - Wrong priority level
-```bash
-bloon edit <task-id> --priority <0-3>
-```
-
-**DEFER** - Not actionable now, add to backlog
-```bash
-bloon edit <task-id> --priority 3 --add-tag backlog
-```
-
-**CLARIFY** - Needs better definition
-```bash
-bloon edit <task-id> --done-when "<clear criteria>"
-```
-
-**KEEP** - No changes needed
-
-### Step 4: Present Batch Recommendations
-
-Format output as:
-
-```
-## Triage: <project> (<count> open tasks)
-
-### CLOSE (X tasks)
-- <task-id>: <title> - <reason>
-- ...
-
-### MERGE (X tasks)
-- <source> -> <target>: <reason>
-- ...
-
-### REPRIORITIZE (X tasks)
-- <task-id>: P<old> -> P<new> - <reason>
-- ...
-
-### DEFER (X tasks)
-- <task-id>: <reason>
-- ...
-
-### KEEP (X tasks)
-- <task-id>: <title>
-- ...
-
----
-Approve all recommendations? [y/n/edit]
-```
-
-### Step 5: Execute Approved Changes
-
-On approval, run the bloon commands for each recommendation.
-
-After execution, show summary:
-```
-Triage complete:
-  X closed
-  X merged
-  X reprioritized
-  X deferred
-  X kept
-
-Remaining open tasks: Y
-```
-
-## Filters
-
-Support optional filters:
-
-- `/triage bloon --stale` - Only tasks exceeding their priority-based staleness threshold
-- `/triage bloon --untagged` - Only tasks with no tags
-- `/triage bloon --p2-plus` - Only P2 and lower priority
-
-## Example Session
-
-```
-User: /triage bloon
-
-AI: Analyzing 19 open tasks in bloon...
-
-## Triage: bloon (19 open tasks)
-
-### CLOSE (2 tasks)
-- bl-131: Test task for audit - stale test artifact, no longer needed
-- bl-154: Review loop for bl-152 - parent bl-152 is done, obsolete
-
-### MERGE (1 task)
-- bl-171 -> bl-150: Both cover "project onboarding workflow", consolidate
-
-### REPRIORITIZE (2 tasks)
-- bl-188: P2 -> P1 - worktree awareness is blocking daily work
-- bl-74: P2 -> P3 - ASCII celebrations are nice-to-have
-
-### DEFER (1 task)
-- bl-170: auto-bump version - low urgency, add to backlog
-
-### KEEP (13 tasks)
-- bl-193, bl-189, bl-188, bl-133, bl-134, bl-150, bl-169,
-  bl-98 (with subtasks), bl-3
-
----
-Approve all recommendations? [y/n/edit]
-
-User: y
-
-AI: Executing triage...
-  Closed bl-131
-  Closed bl-154
-  Merged bl-171 into bl-150
-  Reprioritized bl-188 to P1
-  Reprioritized bl-74 to P3
-  Deferred bl-170 (tagged backlog)
-
-Triage complete:
-  2 closed
-  1 merged
-  2 reprioritized
-  1 deferred
-  13 kept
-
-Remaining open tasks: 16
-```
-
-## Integration
-
-- Pairs with bl-189 (30-min cadence) - triage runs at review time
-- Uses bloon CLI for all mutations
-- Outputs summary for artifact collection if needed
-
-## Error Handling
-
-| Scenario | Response |
-|----------|----------|
-| No bloon CLI | "bloon not installed. Run: uv tool install bloon" |
-| No project specified and no focus | "Specify project: /triage <project>" |
-| Empty project | "No open tasks in <project>" |
-| User declines | "Triage cancelled. No changes made." |
+Read back the affected tasks and the scoped remaining backlog with boundary sync
+disabled. Finish by reporting verified outcomes, remaining open work, omitted or
+unapproved rows, and failures. Attach a summary only if requested.

@@ -1,0 +1,42 @@
+# Gather and select
+
+## Reuse gathered data
+
+The JSON structure has these top-level keys (reference only - do NOT run these as shell commands):
+- `queue` (array): Queue items for decision tree
+- `focus.task_id` (string|null): Currently focused task ID
+- `focus.task_json` (object|null): Full task data for focused task
+- `suggestions` (array): Ranked task candidates from `bloon suggest`
+- `recent_done` (array): Recently completed tasks
+- `recent_created` (array): Recently created tasks
+- `worktree_context` (object|null): Worktree name, path, branches, siblings
+- `worktree_status` (string|null): Multi-line sync status table
+- `p0_alerts` (array): P0 priority tasks across all projects
+- `continuation_docs` (string|null): Newline-separated paths to continuation docs
+
+Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. Treat individual null or empty fields as absent. The packaged script needs `jq` and can emit empty JSON fields for failed subcommands. Check that task rows used for selection belong to the verified project, including when an empty project causes gather to consult focus for scope.
+
+## Scoped fallback
+
+If the gather command fails or produces malformed output, use these reads from the repository root for a verified project. Keep `BLOON_AUTO_SYNC=0` for these reads and the selection queries.
+
+```bash
+bloon queue list -p "$PROJECT" --json
+bloon status -p "$PROJECT" --json
+bloon suggest -p "$PROJECT" --json --limit 5
+bloon list -p "$PROJECT" --status done --sort recent --limit 3 --json
+bloon list -p "$PROJECT" --sort newest --limit 5 --json
+bloon list -p "$PROJECT" --priority 0 --json
+```
+
+Read the focused task with `bloon show ID --json` when status has `current_focus`. Check that its project matches before selecting it. If task data is unavailable, report that and continue checkout orientation. For missing worktree or continuation fields, return to the checkout-summary branch in [Start](../SKILL.md).
+
+## Selection order
+
+1. **Queue.** When scoped queue rows exist, run `bloon queue next --json` from the same root, adding `-p "$PROJECT"` if needed to keep the scope. It can return a ready child of a queued organizer. If a valid task is returned, select it and explain a mismatch with focus if present. If the command returns `{"next": null}`, report that no queue item is runnable and fall through. For a failed query, report the error and fall through without calling all items blocked.
+2. **Focus.** Use `focus.task_id` and a matching task record in the verified project. The database focus row belongs to the physical worktree. If focus is done or archived, report it and clear it with `bloon unfocus` only when automatic focus changes are allowed, then fall through. If the focused task is blocked, read its blockers with `bloon show ID --json`. Select the first one that is active, unblocked, and available to work on in scope. Explain the choice. If none is actionable, fall through. Otherwise resume valid focus.
+3. **Suggestions.** Present up to three ranked candidates with IDs, titles, priorities, and reasons. Mention the most recent one or two completions and recent creations that may be top of mind. Note candidates related to completed work (e.g. common parent or tags). Keep recency context distinct from ranking. Wait for the user to pick. Only set a queue if requested. With no ready tasks, verify whether bootstrap applies. Depending on scope, offer adding tasks, [triage](../../triage/SKILL.md), or authorized tracker sync.
+
+## Stale focus
+
+Warn after 24 hours for P0, 48 hours for P1 (skip weekends), 7 days for P2, and 14 days for P3. Always surface a stale P0. For P1–P3, warn only if suggestions include a meaningful alternative of equal or higher priority. When warning, state the age and threshold and show up to three alternatives. Resume valid focus by default.
