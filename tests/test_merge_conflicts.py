@@ -230,9 +230,9 @@ class TestConflictWithOnlyDupes:
 
 
 class TestMixedConflicts:
-    """Test mixed scenario: orphans, dupes, suspected noise, and near-dupes.
+    """Test mixed scenario: orphans, dupes, and near-dupes.
 
-    Under the data-safety contract, suspected noise and near-duplicates are
+    Under the data-safety contract, near-duplicates are
     reported but still merged by default (no silent deletion of distinct
     tasks). --drop-similar is the explicit opt-in to skip them.
     """
@@ -244,7 +244,7 @@ class TestMixedConflicts:
                 {"id": "tp-1", "title": "Task 1"},
                 {
                     "id": "tp-2",
-                    "title": "claude-patch: auto fix lint",
+                    "title": "Generated lint fix",
                     "status": "done",
                 },
                 {
@@ -260,10 +260,10 @@ class TestMixedConflicts:
             [
                 # Dupe of tp-1 (not an orphan)
                 {"id": "tp-1", "title": "Task 1", "project": "test-project"},
-                # Suspected noise: claude-patch matching a done canonical title
+                # Exact title of a done canonical task: a suspected duplicate
                 {
                     "id": "tp-10",
-                    "title": "claude-patch: auto fix lint",
+                    "title": "Generated lint fix",
                     "project": "test-project",
                     "status": "open",
                 },
@@ -297,9 +297,8 @@ class TestMixedConflicts:
             )
             assert result.exit_code == 0
             data = json.loads(result.output)
-            assert data["suspected_noise"] == ["tp-10"]
-            # tp-11 is a near-duplicate; tp-10's title also matches a done row
-            assert "tp-11" in data["suspected_duplicates"]
+            assert "suspected_noise" not in data
+            assert set(data["suspected_duplicates"]) == {"tp-10", "tp-11"}
             # All three orphans merged (nothing silently dropped)
             assert data["tasks_merged"] == 3
 

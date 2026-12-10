@@ -31,8 +31,9 @@ def start_gather(args):
     Usage:
         bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]
 
-    Needs jq. Worktree data appears only if wt-context.sh and wt-status.sh
-    are on PATH; without them those fields are null.
+    Needs jq. With --worktree, worktree data comes from the commands in
+    BLOON_WORKTREE_CONTEXT_CMD (JSON) and BLOON_WORKTREE_STATUS_CMD (text);
+    unset, those fields are null.
     """
     result = subprocess.run(
         ["bash", gather_script_path(), *args], capture_output=True, text=True, check=False

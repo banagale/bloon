@@ -1,6 +1,6 @@
 """Two-machine sync round-trip tests.
 
-Every failure behind the 82-day silent divergence only manifests with two
+Every failure behind a long silent divergence only manifests with two
 databases, and nothing in the suite ever opened two. These tests stand up two
 independent bloon DBs against an in-memory stand-in for Valt (upsert by
 source_id, last-writer-wins, cursor-ordered pull) and exercise the paths that
