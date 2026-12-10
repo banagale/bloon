@@ -1,4 +1,4 @@
-"""add, comment and checkpoint reject empty or whitespace-only text (bl-632)."""
+"""add, comment and checkpoint reject empty or whitespace-only text."""
 
 import tempfile
 from pathlib import Path

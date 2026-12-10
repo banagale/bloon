@@ -1,4 +1,4 @@
-"""Tests for tree command enhancements (bl-180).
+"""Tests for tree command enhancements.
 
 Tests the helper functions and tree display features added for the roadmap command.
 """

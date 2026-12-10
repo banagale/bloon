@@ -1,4 +1,4 @@
-"""Tests for auto-advance focus when task marked done (bl-178, bl-207)."""
+"""Tests for auto-advance focus when task marked done."""
 
 import json as json_module
 import tempfile
@@ -579,7 +579,7 @@ class TestDoneAutoAdvanceFocus:
 
 
 class TestQueueAuthoritativeFocusAdvance:
-    """Tests for queue-authoritative focus advancement (bl-207).
+    """Tests for queue-authoritative focus advancement.
 
     When a completed task is in the queue, focus should advance to the next
     queue item, not the next sibling. Queue is authoritative over sibling logic.

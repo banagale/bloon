@@ -664,7 +664,7 @@ CREATE TABLE IF NOT EXISTS task_aliases (
 
 CREATE INDEX IF NOT EXISTS idx_task_aliases_new_id ON task_aliases(new_id);
 
--- One row per project rename (bl-663). It records the old and new prefix and
+-- One row per project rename. It records the old and new prefix and
 -- the highest task number renamed, so `bloon project reserve-alias` can add
 -- old-id redirects after the fact. reserved = 1 keeps old_prefix from going to
 -- another project; `project` is the renamed project's current name.
@@ -1311,7 +1311,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE schema_version SET version = 23")
 
     # Migration to v24: record where each session started, so session start
-    # reports only interrupted sessions from the same worktree (bl-662).
+    # reports only interrupted sessions from the same worktree.
     # Sessions are machine-local, so this never reaches sync. Check-before-alter,
     # so it is safe to renumber.
     if current_version < 24:
@@ -1320,7 +1320,7 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE sessions ADD COLUMN worktree_root TEXT")
         conn.execute("UPDATE schema_version SET version = 24")
 
-    # Migration to v25: project rename records and reserved prefixes (bl-663).
+    # Migration to v25: project rename records and reserved prefixes.
     # SCHEMA creates the table itself; this only advances the version, after
     # which ensure_sync_tracking adds its sync triggers.
     if current_version < 25:
@@ -2733,7 +2733,7 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     Mints ``{prefix}-{seq}`` from the local counter (max of the stored
     ``next_seq`` and the highest existing numeric id, + 1). Cross-machine
     display-id collisions in a Valt-synced fleet are addressed by the canonical
-    uuid + hash-placeholder display-id architecture (bl-434), not here; when a
+    uuid + hash-placeholder display-id architecture, not here; when a
     collision does occur it is now non-fatal (cloud.py skips-and-records) and
     healed by ``bloon cloud reconcile``.
     """

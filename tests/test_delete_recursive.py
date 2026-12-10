@@ -1,4 +1,4 @@
-"""Regression tests for delete refusing to cascade silently (bl-627)."""
+"""Regression tests for delete refusing to cascade silently."""
 
 import tempfile
 from pathlib import Path

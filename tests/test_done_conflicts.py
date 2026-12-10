@@ -1,4 +1,4 @@
-"""done flag conflicts and re-completion (bl-633)."""
+"""done flag conflicts and re-completion."""
 
 import json
 import tempfile

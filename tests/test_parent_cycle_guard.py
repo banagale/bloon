@@ -1,4 +1,4 @@
-"""Regression tests for parent-cycle safety (bl-600).
+"""Regression tests for parent-cycle safety.
 
 Covers three guards against parent cycles:
 1. ``edit --parent`` rejects any change that would place a task in its own

@@ -9,7 +9,7 @@ import pytest
 
 
 class TestSubtaskProgress:
-    """Test subtask-based progress calculation (bl-114)."""
+    """Test subtask-based progress calculation."""
 
     def test_progress_shown_in_show_command(self, integration_env):
         """
@@ -82,7 +82,7 @@ class TestSubtaskProgress:
 
 
 class TestCheckpointCommand:
-    """Test explicit checkpoint functionality (bl-115)."""
+    """Test explicit checkpoint functionality."""
 
     def test_checkpoint_command_creates_entry(self, integration_env):
         """
@@ -125,11 +125,11 @@ class TestCheckpointCommand:
 
 
 class TestGitCommitLogging:
-    """Test git commit auto-logging (bl-116)."""
+    """Test git commit auto-logging."""
 
     def test_git_hook_install_command(self, integration_env):
         """
-        RED TEST (bl-116): bloon hooks install --git should exist.
+        RED TEST: bloon hooks install --git should exist.
         """
         exit_code, stdout, stderr = integration_env.run_bloon(
             "hooks", "install", "--project", "--git"
@@ -172,12 +172,12 @@ class TestGitCommitLogging:
 
 
 class TestSubagentLogging:
-    """Test subagent work logging (bl-119)."""
+    """Test subagent work logging."""
 
     @pytest.mark.xfail(reason="bl-119: SubagentStart hook doesn't exist")
     def test_subagent_start_logged(self, integration_env):
         """
-        RED TEST (bl-119): SubagentStart should log to bloon.
+        RED TEST: SubagentStart should log to bloon.
         """
         task_id = integration_env.create_task("Subagent task")
         integration_env.focus_task(task_id)
@@ -205,7 +205,7 @@ class TestSubagentLogging:
     @pytest.mark.xfail(reason="bl-119: SubagentStop hook doesn't exist")
     def test_subagent_stop_logged(self, integration_env):
         """
-        RED TEST (bl-119): SubagentStop should log completion.
+        RED TEST: SubagentStop should log completion.
         """
         task_id = integration_env.create_task("Subagent stop task")
         integration_env.focus_task(task_id)
@@ -226,12 +226,12 @@ class TestSubagentLogging:
 
 
 class TestPreCompactCheckpointing:
-    """Test context compaction checkpointing (bl-121)."""
+    """Test context compaction checkpointing."""
 
     @pytest.mark.xfail(reason="bl-121: PreCompact hook doesn't exist")
     def test_precompact_hook_checkpoints(self, integration_env):
         """
-        RED TEST (bl-121): PreCompact hook should force checkpoint.
+        RED TEST: PreCompact hook should force checkpoint.
         """
         task_id = integration_env.create_task("PreCompact task")
         integration_env.focus_task(task_id)

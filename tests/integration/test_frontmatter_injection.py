@@ -1,5 +1,5 @@
 """
-Integration tests for frontmatter injection in subagent contexts (bl-124).
+Integration tests for frontmatter injection in subagent contexts.
 
 These tests validate that the bloon-frontmatter-inject.sh hook correctly
 detects session_id from environment variables when running in Task subagent

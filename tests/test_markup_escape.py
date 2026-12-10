@@ -1,4 +1,4 @@
-"""User text in square brackets prints literally, never as Rich markup (bl-660).
+"""User text in square brackets prints literally, never as Rich markup.
 
 Done_when bullets carry verification tags like ``[behavioral:new]``; Rich
 parsed them as style tags and dropped them, and a stray ``[/]`` raised a

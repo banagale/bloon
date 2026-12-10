@@ -35,7 +35,7 @@ def test_hooks_list_json():
 def test_hooks_install_fresh():
     """Test hooks install in a fresh directory.
 
-    BL-208: No longer copies files - settings.json points to source hooks.
+    No longer copies files - settings.json points to source hooks.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -111,7 +111,7 @@ def test_hooks_install_global_project_conflict():
 def test_hooks_install_json():
     """Test hooks install with JSON output.
 
-    BL-208: New JSON format reflects source-path approach.
+    New JSON format reflects source-path approach.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -130,7 +130,7 @@ def test_hooks_install_json():
 def test_hooks_install_idempotent():
     """Test that hooks install is idempotent - running twice has no effect.
 
-    BL-208: Install is idempotent, not skip-based.
+    Install is idempotent, not skip-based.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -159,7 +159,7 @@ def test_hooks_install_idempotent():
 def test_hooks_install_force():
     """Test hooks install with --force updates even if no changes detected.
 
-    BL-208: --force ensures settings are written even if they appear current.
+    --force ensures settings are written even if they appear current.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -217,7 +217,7 @@ def test_hooks_status_not_installed():
 def test_hooks_status_installed():
     """Test hooks status after installation.
 
-    BL-208: Status now checks settings.json for hook configuration,
+    Status now checks settings.json for hook configuration,
     not for copied files in .claude/hooks/.
     Uses --project flag since default is now global.
     """
@@ -230,7 +230,7 @@ def test_hooks_status_installed():
             # Check status
             result = runner.invoke(main, ["hooks", "status"])
             assert result.exit_code == 0
-            # BL-208: Output now shows "Configured" with hook count and source path
+            # Output now shows "Configured" with hook count and source path
             assert "Configured" in result.output
             assert "hook(s)" in result.output
             assert "Source:" in result.output
@@ -239,7 +239,7 @@ def test_hooks_status_installed():
 def test_hooks_status_json():
     """Test hooks status with JSON output.
 
-    BL-208: Status JSON reflects settings.json configuration, not copied files.
+    Status JSON reflects settings.json configuration, not copied files.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -260,7 +260,7 @@ def test_hooks_status_json():
 def test_hooks_install_statusline_conflict():
     """Test that hooks install errors when non-bloon statusLine exists.
 
-    BL-208: Protect existing statusLine configuration.
+    Protect existing statusLine configuration.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -292,7 +292,7 @@ def test_hooks_install_statusline_conflict():
 def test_hooks_install_backup():
     """Test that hooks install creates backup of settings.json.
 
-    BL-208: Backup settings before modification.
+    Backup settings before modification.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
@@ -427,7 +427,7 @@ def test_remove_project_local_bloon_hooks_missing_file():
 
 
 def test_hook_alignment_update_no_focus():
-    """Test alignment update with no focus set (bl-179)."""
+    """Test alignment update with no focus set."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -450,7 +450,7 @@ def test_hook_alignment_update_no_focus():
 
 
 def test_hook_alignment_update_with_focus():
-    """Test alignment update with a focused task (bl-179)."""
+    """Test alignment update with a focused task."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -479,7 +479,7 @@ def test_hook_alignment_update_with_focus():
             assert result.exit_code == 0
 
             # Run alignment update - must pass --task-id explicitly since
-            # alignment-update no longer falls back to cwd-based lookup (bl-185)
+            # alignment-update no longer falls back to cwd-based lookup
             result = runner.invoke(
                 main, ["hook", "alignment-update", "--task-id", task_id, "--json"]
             )
@@ -493,14 +493,14 @@ def test_hook_alignment_update_with_focus():
 
 
 def test_is_bloon_hook_command():
-    """Test is_bloon_hook_command with various command formats (BL-208)."""
+    """Test is_bloon_hook_command with various command formats."""
     from bloon.cli.hooks import is_bloon_hook_command
 
     # Direct execution paths
     assert is_bloon_hook_command("/path/to/bloon-session-start.sh") is True
     assert is_bloon_hook_command("/path/bloon/hooks/bloon-statusline.sh") is True
 
-    # Bash wrapper format (new BL-208 format)
+    # Bash wrapper format (current format)
     assert is_bloon_hook_command("/bin/bash /path/to/bloon-session-start.sh") is True
     assert is_bloon_hook_command("/bin/bash /path/to/bloon-checkpoint.sh") is True
     assert is_bloon_hook_command("bash /path/to/bloon-session-start.sh") is True  # Also works
@@ -527,7 +527,7 @@ def test_is_bloon_hook_command():
 
 
 def test_merge_settings_deep_copy():
-    """Test that merge_settings does not mutate the input dict (BL-208)."""
+    """Test that merge_settings does not mutate the input dict."""
     from bloon.cli.hooks import merge_settings
 
     # Create target with nested hooks structure
@@ -566,7 +566,7 @@ def test_merge_settings_deep_copy():
 
 
 def test_generate_settings_bash_format():
-    """Test that generated settings use '/bin/bash <scriptpath>' format (BL-208)."""
+    """Test that generated settings use '/bin/bash <scriptpath>' format."""
     from pathlib import Path
 
     from bloon.cli.hooks import generate_settings_for_source_hooks
@@ -584,7 +584,7 @@ def test_generate_settings_bash_format():
 
 
 def test_daemon_plist_uses_source_dir(monkeypatch, tmp_path):
-    """Test that artifact daemon plist uses source hooks directory (BL-208 regression test).
+    """Test that artifact daemon plist uses source hooks directory (regression test).
 
     The daemon plist must point to the source hooks directory, not ~/.claude/hooks/.
     This is a critical regression test for the P0 daemon path bug.
@@ -700,7 +700,7 @@ def _write_global_settings(home: Path, commands: list[str]) -> None:
 
 
 def test_hooks_check_accepts_interpreter_prefixed_commands(tmp_path, monkeypatch):
-    """bl-615 regression: '/bin/bash <script>' is valid when the script exists."""
+    """Regression: '/bin/bash <script>' is valid when the script exists."""
     home = tmp_path / "home"
     hooks_dir = tmp_path / "source dir" / "hooks"
     hooks_dir.mkdir(parents=True)

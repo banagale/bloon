@@ -559,7 +559,7 @@ def _parent_link_for_remote_task(conn: sqlite3.Connection, task_dict: dict) -> P
     older payload is resolved by friendly id, except when that id is a
     recorded display-id collision: then the sender meant the remote task that
     was skipped at that id, so the link waits for it rather than attaching the
-    child to the unrelated local task that holds the label (bl-621).
+    child to the unrelated local task that holds the label.
     """
     parent_id = task_dict.get("parent_id") or None
     parent_uuid = task_dict.get("parent_uuid") or None
@@ -2528,7 +2528,7 @@ def _classify_collision_references(
 
     Renumbering the local side used to rewrite every reference on every row,
     so rows pulled from the colliding machine, which mean the incoming task,
-    were dragged onto the renumbered local task (bl-621). See
+    were dragged onto the renumbered local task. See
     docs/conflict-reconciliation.md for the rule.
     """
     out: dict[str, list[dict]] = {"local": [], "incoming": [], "ambiguous": []}
