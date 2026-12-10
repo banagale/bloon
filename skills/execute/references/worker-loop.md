@@ -4,7 +4,9 @@
 
 Use `bloon queue list --json` in the worktree and retain queue order among eligible open or
 interrupted `in_progress` children of the active parent. Check `parent_id`, status and live
-blocker states and deferrals with `bloon show <id> --json`. Queue rows do not carry blockers. Never dispatch an
+blocker states and deferrals with `bloon show <id> --json`. Check both `blocked_by` and
+incoming `blocks` links as in [Preflight](entry-and-preflight.md#preflight). Queue rows do not
+carry blockers. Never dispatch an
 unrelated queue item or select with global queue-next. Recover progress before taking over any
 interrupted unit. Leave a live worker in control of its own unit.
 

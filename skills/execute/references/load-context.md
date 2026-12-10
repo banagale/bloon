@@ -6,6 +6,9 @@ Run this mandatory step for the active task, including a child executed as its o
 it before escort, decomposition or dispatch, even when the optional scan finds nothing. Reload
 if the primary changes.
 
+Before the dump, list the task attachments with `--json` and record its primary hash or
+confirmed absence. Compare against the independent list after the dump before trusting its body.
+
 1. Run `bloon attachment recommend-budget <task-id> --json`. Read its `budget` and pass it to
    `bloon attachment dump <task-id> --budget <bytes>`. If the helper is unavailable, use the
    dump's default by omitting `--budget`. A positive `task.execute.context_budget` overrides the
@@ -18,7 +21,8 @@ if the primary changes.
    full hash and byte size of the attachment labeled `primary`. A successful list with none
    confirms absence. A failed or ambiguous list blocks work until you can establish which brief
    is current or confirm there is none.
-4. With one primary, accept its dump body only when the dump succeeded, its complete manifest
+4. With one primary, accept its dump body only when the same primary hash appeared before and
+   after the dump, the dump succeeded, its complete manifest
    identifies the matching filename and size as `label=primary` and `loaded`, and you read its
    complete body. Truncated or skipped content, a missing or mismatched body or entry, a failed
    dump or an incomplete read requires direct retrieval:
@@ -30,8 +34,9 @@ if the primary changes.
 
    Require successful retrieval and a raw file byte count equal to the listed size. The dump
    normalizes text, so use the byte comparison on the raw file only. Read the raw file through
-   EOF, in bounded ranges when necessary. If it is unreadable, the byte count mismatches or the
-   full read cannot be confirmed, stop before planning or dispatch.
+   EOF, in bounded ranges when necessary. Confirm the listed primary still has that hash before
+   handing it off. If it changed, restart the primary read. If the file is unreadable, the byte
+   count mismatches or the full read cannot be confirmed, stop before planning or dispatch.
 5. Retain the dump manifest and record any dump failure or incomplete output. If the independent
    primary read passed or the attachment list confirmed absence, record the available context and
    continue. Replace a partial primary body with the verified primary in the handoff from the
