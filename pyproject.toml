@@ -52,6 +52,20 @@ packages = ["src/bloon"]
 # force-including it again produces a duplicate-path error in hatchling.
 # skills/ lives outside the package tree, so it still needs a force-include.
 "skills" = "bloon/skills"
+# Installed skills link to these guides relative to their physical package paths.
+"docs/ai-integration.md" = "bloon/docs/ai-integration.md"
+"docs/cloud-sync.md" = "bloon/docs/cloud-sync.md"
+"docs/commands.md" = "bloon/docs/commands.md"
+"docs/configuration.md" = "bloon/docs/configuration.md"
+"docs/conflict-reconciliation.md" = "bloon/docs/conflict-reconciliation.md"
+"docs/decompose.md" = "bloon/docs/decompose.md"
+"docs/design-spec.md" = "bloon/docs/design-spec.md"
+"docs/edit-safety.md" = "bloon/docs/edit-safety.md"
+"docs/external-pm-integration.md" = "bloon/docs/external-pm-integration.md"
+"docs/focus-continuity.md" = "bloon/docs/focus-continuity.md"
+"docs/reading-surface.md" = "bloon/docs/reading-surface.md"
+"docs/task-lifecycle.md" = "bloon/docs/task-lifecycle.md"
+"docs/work-alignment-guide.md" = "bloon/docs/work-alignment-guide.md"
 
 [tool.hatch.build.targets.sdist]
 exclude = [

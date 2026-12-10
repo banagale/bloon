@@ -1,4 +1,4 @@
-"""start-gather.sh ships in the package and /start resolves it from there."""
+"""The wheel ships start-gather and the resources its bundled skills use."""
 
 import json
 import shutil
@@ -60,7 +60,7 @@ def test_start_gather_requires_repo_root():
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv is needed to build the wheel")
-def test_built_wheel_contains_the_script(tmp_path):
+def test_built_wheel_contains_skill_resources(tmp_path):
     out = tmp_path / "dist"
     proc = subprocess.run(
         ["uv", "build", "--wheel", "--out-dir", str(out), str(REPO)],
@@ -72,7 +72,36 @@ def test_built_wheel_contains_the_script(tmp_path):
     wheels = list(out.glob("*.whl"))
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as zf:
-        assert "bloon/scripts/start-gather.sh" in zf.namelist()
+        names = set(zf.namelist())
+        assert {
+            "bloon/scripts/start-gather.sh",
+            "bloon/hooks/README.md",
+            "bloon/skills/execute/agents/audit-agent.md",
+            "bloon/skills/execute/agents/design-agent.md",
+            "bloon/skills/execute/agents/impl-agent.md",
+            "bloon/skills/execute/agents/research-agent.md",
+        } <= names
+        # The offline skill routes carry the canonical guides into the package.
+        guides = {
+            "ai-integration.md",
+            "cloud-sync.md",
+            "commands.md",
+            "configuration.md",
+            "conflict-reconciliation.md",
+            "decompose.md",
+            "design-spec.md",
+            "edit-safety.md",
+            "external-pm-integration.md",
+            "focus-continuity.md",
+            "reading-surface.md",
+            "task-lifecycle.md",
+            "work-alignment-guide.md",
+        }
+        assert {name for name in names if name.startswith("bloon/docs/")} == {
+            f"bloon/docs/{guide}" for guide in guides
+        }
+        for guide in sorted(guides):
+            assert zf.read(f"bloon/docs/{guide}") == (REPO / "docs" / guide).read_bytes()
 
 
 def test_start_skill_does_not_use_a_repo_relative_script():
