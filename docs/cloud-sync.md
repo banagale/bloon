@@ -156,8 +156,8 @@ has to remember to mark anything. Rows applied by a pull are not recorded
 back. Deleting a task removes its content locally and on peers through the
 task tombstone; those cascade deletes are not journaled separately.
 
-**Streams and cursors.** Content is pulled on two streams, attachment bytes
-first and then rows, each with its own cursor. They are separate from the
+**Streams and cursors.** Attachment bytes and content rows have separate
+pull streams, each with its own cursor. They are separate from the
 task cursor, so a machine upgrading from a task-only client starts them at 0
 and receives content that peers pushed while it was still on the old
 version. Content that arrives before its task, its attachment bytes or all of
@@ -170,6 +170,12 @@ apart.
 does, after `bloon cloud pull`, and pushes it with the same pacing as `bloon
 cloud push`. Valt skips rows it already holds unchanged, so rerunning it is
 safe and an interrupted run resumes where it stopped.
+
+**Manual transfer.** Manual pull reads the attachment stream before the
+dependent content rows. After task rows, manual push drains the eligible
+content outbox in sequence order with paced batches. It can send large
+attachments within the transfer cap. Run a pull first if the relevant
+stream is still catching up.
 
 **Automatic limits.** Automatic sync starts with small pages (two blob
 entries or 100 rows) because it runs inside ordinary commands with a short
@@ -278,12 +284,11 @@ split into `attachment_chunk` entries so each entry stays under Valt's 1 MB
 content limit. The receiver checks the SHA-256 of the decoded bytes before
 storing them.
 
-Files of 512 KB and up live in `files/` beside the database rather than in
-SQLite. They sync like any other attachment, chunked, up to
-`BLOON_SYNC_MAX_ATTACHMENT_BYTES` (default 64 MiB). Above that cap a file is
-deliberately machine-local: peers receive its hash and size, its task links
-apply, and it reads as `missing` there. An external file that is absent on the
-pushing machine is not uploaded at all.
+For local storage and backup, see [Storage strategy](design-spec.md#storage-strategy).
+External files sync up to `BLOON_SYNC_MAX_ATTACHMENT_BYTES` (default
+64 MiB). Above that cap peers receive the hash and size and apply the
+task links, but report the file as missing. An external file absent on
+the pushing machine cannot be uploaded.
 
 ### Edit history stays local
 
@@ -364,13 +369,13 @@ The canonical sync key is `tasks.uuid`. The friendly id `{prefix}-{seq}` (for
 example `pd-142`) is a display label, so Valt matches rows across machines by
 UUID and never by that label.
 
-Friendly ids are still minted from a local counter (`{prefix}-{seq}`), so two
-machines that create tasks while disconnected can mint the same `{prefix}-{seq}`
-for different tasks. A collision-proof, zero-config allocation scheme (canonical
-UUID plus a hash-derived placeholder display id, no central coordinator and no
-per-machine configuration) is tracked separately and is the going-forward fix.
-Until it lands, bloon makes such collisions non-fatal and repairable rather than
-preventing them at mint time.
+Normal task creation uses a machine-local project counter. Bloon takes the
+SQLite writer lock and repairs a stale counter by choosing the greater of
+the stored next sequence and one past the largest numeric suffix already
+in use for that prefix. Advancing the counter and inserting the task are
+part of the same write transaction. This serializes concurrent creation
+on one database. Two machines with independent counters can still mint
+the same friendly ID for different tasks while disconnected.
 
 A display-id collision is one friendly id naming two different tasks (two
 different UUIDs). An automatic pull that meets an incoming friendly id already
@@ -384,10 +389,9 @@ recorded collision is not linked to the unrelated local task holding that id;
 its link waits for the remote parent.
 
 Heal existing collisions with `bloon cloud reconcile`, which renumbers one side
-to a free id while the UUID stays canonical. Only references written on the
-renumbering machine follow the renumber. See
-[Reconciliation](conflict-reconciliation.md) for how collisions arise and how
-`bloon cloud reconcile` resolves them.
+to a free id while the UUID stays canonical. See
+[Healing collisions](conflict-reconciliation.md#healing-collisions-bloon-cloud-reconcile)
+for preview, apply and how references follow the renumber.
 
 ## Offline behavior and retry
 
@@ -428,7 +432,7 @@ or `in 2 minutes` so recent activity and retry timing are easy to scan.
 
 ## Manual recovery controls
 
-The explicit commands remain available to diagnose or force recovery:
+Use explicit cloud commands to diagnose sync and run recovery:
 
 ```bash
 bloon cloud status       # Local auto-sync state, backlog, and remote position
@@ -436,10 +440,10 @@ bloon cloud pull         # Pull immediately, ignoring the automatic interval
 bloon cloud push         # Push immediately with paced retries for large backlogs
 ```
 
-`bloon cloud pull --full` is destructive and retains its environment-variable
-safety guard. Follow the command's warning before using it. It also restarts
-the content streams from 0. `bloon cloud pull --dry-run` previews task rows
-without applying changes or advancing any cursor.
+`bloon cloud pull --dry-run` previews task rows without applying changes or
+advancing a cursor. The destructive `bloon cloud pull --full` requires
+`BLOON_ALLOW_FULL_PULL=1` and restarts the content streams from zero. Follow
+the command's warning before using it.
 
 `bloon cloud backfill` uploads existing content once per machine; see
 [Content sync](#content-sync).

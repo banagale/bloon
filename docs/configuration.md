@@ -6,7 +6,6 @@ Config file: `~/.config/bloon/config.yaml`
 
 ```yaml
 defaults:
-  project: myproject
   owner: yourname
   priority: 2
 
@@ -14,9 +13,19 @@ database:
   path: ~/.local/share/bloon/bloon.db
 ```
 
+Use `BLOON_CONFIG_PATH` to override the configuration file path and
+`BLOON_DB_PATH` to override `database.path`. Bloon uses built-in defaults
+for omitted settings. For the matching database and external files backup,
+see [Backup considerations](design-spec.md#backup-considerations).
+
 ## Project Config
 
-Per-project settings in `project-config.yaml` (created by `bloon init`):
+Put structured, commentable settings in `project-config.yaml` and
+keep agent instructions in `AGENTS.md`. Bloon finds the nearest project
+config by walking up from the current directory. `bloon init` can
+create this file. The `repo` key names the project. For commands that
+infer project scope, `task.project` can direct that lookup to another
+project. See [Project selection](commands.md#project-selection).
 
 ```yaml
 repo: myproject

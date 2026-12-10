@@ -117,6 +117,10 @@ bloon ref TASK                                      # List references
 
 ## Attachments
 
+See [attachment storage and recovery](design-spec.md#attachments) for
+storage, complete backups and restore, missing bytes, orphan cleanup and
+explicit legacy inline compression.
+
 ```bash
 bloon attachment add TASK ./file.pdf        # Attach file to task
 bloon attach TASK ./file.pdf                # Shorthand for attachment add
@@ -140,9 +144,16 @@ bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
                                         # `project-config.yaml`'s
                                         # `task.execute.context_budget` wins.
 bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
+bloon gc --attachments --dry-run        # Preview orphan cleanup
 bloon gc --attachments                  # Clean orphaned attachments
-bloon verify --attachments              # Check integrity
+bloon verify --attachments              # Report missing external files
+bloon attachment migrate-compress      # Compress eligible legacy inline blobs
 ```
+
+A hash prefix must select a single attachment. For directory export, Bloon
+uses the linked filename if it is unambiguous. Pass `--task TASK` to choose
+a task's filename or supply an explicit output filename. Add `--force` to
+overwrite an existing file.
 
 ## Reading a Task
 
@@ -366,7 +377,7 @@ bloon bootstrap --file candidates.json --yes
 
 ## Legacy Dropbox Recovery
 
-`bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. See [conflict reconciliation](conflict-reconciliation.md).
+`bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. Follow [Recover legacy conflict copies](conflict-reconciliation.md#recover-legacy-conflict-copies) for preflight and backups.
 
 ## Priority Levels
 
