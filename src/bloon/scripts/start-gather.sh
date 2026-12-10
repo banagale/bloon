@@ -13,7 +13,7 @@
 # Arguments:
 #   $1          REPO_ROOT (required) - absolute path to the git repo root
 #   --bloon     Bloon project detected (has project-config.yaml + bloon installed)
-#   --worktree  Worktree-managed project (has .worktrees.json)
+#   --worktree  Worktree-managed project: run the optional worktree helpers
 #   --project NAME  Scope bloon data to this project (optional; uses cwd auto-detection if absent)
 #
 # Output:
@@ -23,7 +23,10 @@
 # Dependencies:
 #   - jq (required, fails fast if missing)
 #   - bloon (optional, returns nulls/empty if missing)
-#   - wt-context.sh, wt-status.sh (optional, for worktree data)
+#   - optional worktree helpers, named by two environment variables:
+#       BLOON_WORKTREE_CONTEXT_CMD  prints a JSON object  -> worktree_context
+#       BLOON_WORKTREE_STATUS_CMD   prints a text summary -> worktree_status
+#     Each is run with bash -c; unset leaves the field null.
 #
 
 set -euo pipefail
@@ -185,8 +188,8 @@ fi
 # 6. Worktree context (worktree-managed only)
 if [ "$IS_WORKTREE" = true ]; then
     (
-        if command -v wt-context.sh &>/dev/null; then
-            result=$(wt-context.sh --json 2>/dev/null) || result="null"
+        if [ -n "${BLOON_WORKTREE_CONTEXT_CMD:-}" ]; then
+            result=$(bash -c "$BLOON_WORKTREE_CONTEXT_CMD" 2>/dev/null) || result="null"
             echo "$result" > "$TMPDIR_GATHER/worktree_context.json"
         fi
     ) &
@@ -195,8 +198,8 @@ fi
 # 7. Worktree status (worktree-managed only)
 if [ "$IS_WORKTREE" = true ]; then
     (
-        if command -v wt-status.sh &>/dev/null; then
-            result=$(wt-status.sh --no-fetch 2>/dev/null) || result=""
+        if [ -n "${BLOON_WORKTREE_STATUS_CMD:-}" ]; then
+            result=$(bash -c "$BLOON_WORKTREE_STATUS_CMD" 2>/dev/null) || result=""
             if [ -n "$result" ]; then
                 # Store as JSON string
                 echo "$result" > "$TMPDIR_GATHER/worktree_status.txt"

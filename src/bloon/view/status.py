@@ -1,7 +1,7 @@
 """Status and priority normalization for the view layer.
 
-``tasks.status`` is not an enum. A scan of the production database returns 16
-distinct values, several of which are punctuation or spelling variants of the
+``tasks.status`` is not an enum. Real databases hold many distinct values,
+several of which are punctuation or spelling variants of the
 same state (``wontfix``/``wont_fix``, ``in_progress``/``in-progress``,
 ``cancelled``/``canceled``). Keying styles off exact strings would render the
 variants unstyled, and having no fallback would render an unrecognized value

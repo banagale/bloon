@@ -1,7 +1,7 @@
 """Tests for :mod:`bloon.view.status`.
 
-The status column is not an enum. These tests pin the full 16-value domain
-measured against the production database, the mandatory unknown fallback, and
+The status column is not an enum. These tests pin a 16-value domain of
+observed spellings, the mandatory unknown fallback, and
 the rule that the raw string always survives normalization.
 """
 

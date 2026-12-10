@@ -11,8 +11,8 @@ Data-safety contract (see bl-599):
   different tasks across machines. The uuid is the stable sync identity.
 * The command is non-destructive by default (dry-run). ``--apply`` is required
   to write anything to the canonical database or touch conflict files.
-* No task is ever deleted by title similarity. Near-duplicates and
-  auto-generated noise are reported only, unless ``--drop-similar`` is passed.
+* No task is ever deleted by title similarity. Near-duplicates are reported
+  only, unless ``--drop-similar`` is passed.
 * Status repair never overwrites a newer canonical row and never un-archives.
   A reopen after done survives a merge. Every repair writes a provenance
   activity row naming the conflict file it came from.
@@ -261,21 +261,6 @@ def _get_tombstoned_uuids(conn: sqlite3.Connection) -> set[str]:
         return {row["task_uuid"] for row in cursor.fetchall()}
     except sqlite3.Error:
         return set()
-
-
-def _is_claude_patch_noise(task: dict, canonical_conn: sqlite3.Connection) -> bool:
-    """Whether a task looks like auto-generated claude-patch noise.
-
-    Reporting only: a match no longer deletes anything.
-    """
-    title = task.get("title", "") or ""
-    if "claude-patch" not in title.lower():
-        return False
-    cursor = canonical_conn.execute(
-        "SELECT id FROM tasks WHERE title = ? AND status = 'done'",
-        (title,),
-    )
-    return cursor.fetchone() is not None
 
 
 def _is_suspected_duplicate(task: dict, canonical_by_project: dict[str, list[dict]]) -> bool:
@@ -1011,18 +996,14 @@ def _run_merge(
     resolution = _resolve_conflict_identity(conflict_conns, canonical, tombstoned)
     orphans = resolution["orphans"]
 
-    # Flag (never silently drop) suspected duplicates and noise.
-    suspected_noise: list[str] = []
+    # Flag (never silently drop) suspected duplicates.
     suspected_duplicates: list[str] = []
     orphan_entries: list[tuple[dict, Path]] = []
     for task, source in orphans.values():
-        is_noise = _is_claude_patch_noise(task, canonical_conn)
         is_dupe = _is_suspected_duplicate(task, canonical["by_project"])
-        if is_noise:
-            suspected_noise.append(task.get("id"))
         if is_dupe:
             suspected_duplicates.append(task.get("id"))
-        if (is_noise or is_dupe) and drop_similar:
+        if is_dupe and drop_similar:
             continue  # explicit opt-in to skip these
         orphan_entries.append((task, source))
 
@@ -1084,9 +1065,6 @@ def _run_merge(
         console.print(f"  Orphaned tasks found: {len(orphans)}")
         console.print(f"  Tombstoned (skipped): {resolution['tombstoned_count']}")
         console.print(f"  Clean tasks to merge: {len(orphan_entries)}")
-        if suspected_noise:
-            verb = "skipped" if drop_similar else "flagged, still merged"
-            console.print(f"  Suspected noise: {len(suspected_noise)} ({verb})")
         if suspected_duplicates:
             verb = "skipped" if drop_similar else "flagged, still merged"
             console.print(f"  Suspected duplicates: {len(suspected_duplicates)} ({verb})")
@@ -1232,7 +1210,6 @@ def _run_merge(
         "conflict_logs": len(conflict_logs),
         "orphans_found": len(orphans),
         "tombstoned_skipped": resolution["tombstoned_count"],
-        "suspected_noise": suspected_noise,
         "suspected_duplicates": suspected_duplicates,
         "reminted_ids": remint_notes,
         "unresolved_project_skipped": unresolved_project,

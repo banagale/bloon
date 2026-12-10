@@ -821,7 +821,7 @@ def test_inline_asset_budget_is_under_20kb():
     # The message matters as much as the assertion. This number is not a
     # preference about page weight: it is what made "self-contained" mean
     # something, and it is why search is server-rendered rather than a palette
-    # filtering 7,601 tasks in the page. Someone who hits this ceiling should
+    # filtering thousands of tasks in the page. Someone who hits this ceiling should
     # end up arguing with that reason, not quietly raising a constant until the
     # test passes again.
     assert asset_bytes() < 20 * 1024, (

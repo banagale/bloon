@@ -31,6 +31,29 @@ def test_start_gather_command_prints_json(tmp_path):
     assert {"queue", "focus", "suggestions", "continuation_docs"} <= set(data)
 
 
+@pytest.mark.skipif(shutil.which("jq") is None, reason="start-gather.sh needs jq")
+def test_worktree_helpers_come_from_environment(tmp_path):
+    runner = CliRunner()
+    args = ["start-gather", str(tmp_path / "example-repo"), "--worktree"]
+    runner.env = {
+        "BLOON_DB_PATH": str(tmp_path / "test.db"),
+        "BLOON_WORKTREE_CONTEXT_CMD": 'printf \'{"name": "example-wt"}\'',
+        "BLOON_WORKTREE_STATUS_CMD": "echo all clean",
+    }
+    data = json.loads(runner.invoke(main, args).output)
+    assert data["worktree_context"] == {"name": "example-wt"}
+    assert data["worktree_status"].strip() == "all clean"
+
+    runner.env = {
+        "BLOON_DB_PATH": str(tmp_path / "test.db"),
+        "BLOON_WORKTREE_CONTEXT_CMD": None,
+        "BLOON_WORKTREE_STATUS_CMD": None,
+    }
+    data = json.loads(runner.invoke(main, args).output)
+    assert data["worktree_context"] is None
+    assert data["worktree_status"] is None
+
+
 def test_start_gather_requires_repo_root():
     result = CliRunner().invoke(main, ["start-gather"])
     assert result.exit_code != 0

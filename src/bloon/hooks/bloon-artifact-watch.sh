@@ -5,7 +5,7 @@
 # This script runs periodically via launchd (every 5 minutes).
 # It finds files and attaches them to tasks using these methods (in order):
 #   1. Task ID from filename (e.g., bl-75-report.md → bl-75)
-#   2. Session ID from filename (e.g., report-00000000-0000-4000-8000-000000000001-...md → lookup task)
+#   2. Session ID from filename (e.g., report-00000000-...md → lookup task)
 #   3. Session ID from frontmatter → lookup linked task
 #
 # Session IDs in filenames ensure traceability even if file is copied/moved.
