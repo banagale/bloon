@@ -12,6 +12,8 @@ uv run --frozen ruff check src/ tests/
 uv run --frozen ruff format --check src/ tests/
 uv build
 uv run --frozen pytest
+uv run pytest -x                    # Stop at the first failure
+uv run pytest -k test_add           # Run a targeted subset
 ```
 
 CI installs the built wheel into a throwaway virtual environment and runs
@@ -37,8 +39,31 @@ Every test must use an isolated temporary database. In a Click test, create
 a directory with `tempfile.TemporaryDirectory()` and set `BLOON_DB_PATH` in
 `runner.env` to a file inside it. Set `BLOON_CONFIG_PATH` to a temporary
 config path and disable auto-sync for fixtures that exercise the CLI. Use
-`-p` for an explicit project, `--prefix` for a new project, and `--global`
-when testing cross-project queries from a project checkout.
+`-p` for an explicit project and `--prefix` for a new project. Pass
+`--global` to `list`, `ready`, `blocked` and `search` when testing across
+projects from a project checkout.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from click.testing import CliRunner
+
+from bloon.cli import main
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    runner = CliRunner(env={
+        "BLOON_DB_PATH": str(root / "test.db"),
+        "BLOON_CONFIG_PATH": str(root / "config.yaml"),
+        "BLOON_AUTO_SYNC": "0",
+    })
+    result = runner.invoke(main, ["add", "Test task", "-p", "product", "--prefix", "pd"])
+    assert result.exit_code == 0
+```
+
+Use the test module's `_extract_task_id(result.output)` helper to extract the
+ID when registration messages also appear in the output.
 
 Add a regression test for each bug fix and a test for every new behavior.
 When user-visible behavior changes, update command help and the relevant
@@ -47,8 +72,8 @@ documentation, including the [command reference](commands.md) for CLI changes.
 ## Code conventions
 
 Use type hints, Click for the CLI, and Python's `sqlite3` directly for
-database access. Do not add an ORM. Use Ruff for lint and format. Accept common CLI spellings and require an
-explicit choice when intent is ambiguous.
+database access. Do not add an ORM. Use Ruff for lint and format. Accept
+common CLI spellings and require an explicit choice when intent is ambiguous.
 
 ## Changing the schema
 

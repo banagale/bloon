@@ -2,6 +2,9 @@
 
 ## Drive substantial work end to end
 
+For complex multi-phase work with three or more completion criteria, use
+Execute after the criteria are approved. Implement simple tasks directly.
+
 Use bare `/ready` to prepare work discussed in the current conversation,
 `/ready TEAM-123` for an external issue, or `/ready pd-12` to prepare an
 existing Bloon task in place. Preparation reads the input, writes or reuses

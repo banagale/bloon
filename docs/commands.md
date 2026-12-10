@@ -128,6 +128,7 @@ bloon attachment add TASK ./img.png --label "Screenshot"
 bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
                                         # Same as --label primary; --primary with any other --label is an error
 bloon attachment list TASK              # List attachments
+bloon attachment list --all         # List attachments across tasks
 bloon attachment remove TASK a1b2c3     # Remove by hash prefix
 bloon attachment export HASH ~/out      # Export to file (refuses to overwrite an existing file unless --force)
 bloon attachment show HASH              # Output content to stdout (binary refused on a terminal; --force)
@@ -165,6 +166,7 @@ bloon read TASK_ID --markdown       # Whole task as one markdown document
 bloon read TASK_ID --markdown --include-claim  # Also emit claiming machine/session/agent (omitted by default)
 bloon view TASK_ID                  # Self-contained HTML page, opened in your browser
 bloon view TASK_ID --link           # Print a clickable file: link to the page
+bloon view TASK_ID --no-open        # Write the page without launching the browser
 bloon serve                         # Live local server (127.0.0.1) until Ctrl-C
 ```
 
@@ -221,6 +223,7 @@ bloon project rename OLD NEW --prefix XX --reserve-alias   # Change name and/or 
 bloon project reserve-alias NAME    # Apply a past --no-reserve-alias rename after the fact
 bloon project set-path NAME PATH    # Set filesystem path (cwd detection needs project-config.yaml: run bloon init there)
 bloon project detect-path NAME      # Auto-detect project path
+bloon project detect-path NAME --set  # Record the detected path
 ```
 
 ## Work Alignment
@@ -234,7 +237,8 @@ bloon init --no-focus           # Don't auto-set focus
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus
-bloon session start TASK_ID --session-id ID   # Begin tracking (the hooks do this automatically)
+bloon session start [TASK_ID] --session-id ID # Begin tracking, optionally with a task
+bloon session update ID --task TASK_ID        # Link an existing session to a task
 bloon session end ID                          # End it
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
@@ -357,6 +361,7 @@ The job uses the fixed launchd label `com.bloon.artifact-watcher` and scans `/tm
 Single-shot health check for a bloon install. Read-only; never modifies anything.
 
 ```bash
+bloon audit -p PROJECT --json       # Check task quality and stale work
 bloon doctor                    # Human-readable report grouped by section
 bloon doctor --json             # Machine-readable; AI agents key off checks[].name
 bloon doctor --quiet            # Errors only; suppress ok/warning lines
