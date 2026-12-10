@@ -7,7 +7,7 @@ are authorized. Otherwise, or if context fails, use
 `BLOON_AUTO_SYNC=0 bloon show "$TASK_ID" --json` or the validated show data from preflight.
 With `context`, read the fields under `task`, and `comments` and `external` at the top
 level. With `show`, read flat task metadata including top-level comments and refs.
-Use show or preflight data for subtasks, which context omits. If metadata cannot be
+Use show or preflight data for subtasks and typed blocker links, which context omits. If metadata cannot be
 loaded, report the error and stop before setting focus. Report degraded context when
 an attempted lookup fails.
 
