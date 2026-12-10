@@ -46,8 +46,8 @@ documentation, including the [command reference](commands.md) for CLI changes.
 
 ## Code conventions
 
-Use type hints, Click for the CLI, and Python's `sqlite3` for database access.
-Use Ruff for lint and format. Accept common CLI spellings and require an
+Use type hints, Click for the CLI, and Python's `sqlite3` directly for
+database access. Do not add an ORM. Use Ruff for lint and format. Accept common CLI spellings and require an
 explicit choice when intent is ambiguous.
 
 ## Changing the schema

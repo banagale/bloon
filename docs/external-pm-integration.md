@@ -24,6 +24,19 @@ task:
 The assignee is optional. Supply your Linear user ID to scope the query to
 your issues. Use `linearis users list` to find the ID.
 
+In the [global configuration](configuration.md#global-config), add the
+checkout path so the assigned-issue adapter can find the project settings.
+
+```yaml
+projects:
+  product:
+    path: /path/to/project
+```
+
+Sync needs a project registered in the local task database before it can
+create shadows. For an unregistered project, run `bloon project add product
+--prefix pd` after the user authorizes registration.
+
 ### Preview assigned issues and look up shadows
 
 ```bash

@@ -11,6 +11,10 @@ defaults:
 
 database:
   path: ~/.local/share/bloon/bloon.db
+
+projects:
+  product:
+    path: /path/to/project
 ```
 
 Use `BLOON_CONFIG_PATH` to override the configuration file path and
@@ -25,7 +29,11 @@ keep agent instructions in `AGENTS.md`. Bloon finds the nearest project
 config by walking up from the current directory. `bloon init` can
 create this file. The `repo` key names the project. For commands that
 infer project scope, `task.project` can direct that lookup to another
-project. See [Project selection](commands.md#project-selection).
+project. See [Project selection](commands.md#project-selection). When a
+command such as `bloon sync` loads settings for a named project, it uses
+the checkout path in the global config's `projects` section. Settings in
+that checkout's `project-config.yaml` take precedence for supported fields.
+The CLI's `project set-path` command records a path in the local database.
 
 ```yaml
 repo: myproject
