@@ -86,13 +86,34 @@ Also updates session metrics in bloon database.
 
 ### bloon-session-start.sh
 
-Runs at session start (startup and resume events).
+Runs on Claude Code's `startup` and `resume` events. It reads `session_id` and `cwd`
+from JSON on stdin, with optional `transcript_path` and `model`. The hook calls
+`bloon hook session-start --startup-context --json` once. The local database's
+validated worktree focus determines the new session's task and work activity.
+Interruptions are advisory and scoped to the same worktree.
 
-- Reads `session_id` and `transcript_path` from JSON stdin
-- Checks the local database for the worktree's focused task
-- Creates session record via `bloon hook session-start`, linked only to that focus
-- Reports interrupted sessions from the same worktree, without linking to them
-- Returns additional context for Claude
+Claude receives pointers in `additionalContext`, with a limit of 700 decoded
+UTF-8 bytes. Use the commands in the message to retrieve details on demand.
+
+| Pointer | Retrieval |
+| --- | --- |
+| Current session | `bloon session list --all --json` |
+| Focus | `bloon read ID --markdown` for criteria, comments and eligible primary attachment text. If the ID is omitted, use `bloon read focus --markdown`. |
+| Interruption | `bloon session check --task ID --json` or `bloon session check --json` when the task ID is absent. Match the full prior `session_id` when shown. Use session metadata and never open a transcript. |
+| P0 or fresh-start P1 | `bloon list --global --status open --priority 0 --include-parents` or the priority `1` form. |
+| Queue | `bloon queue list --global`. The next ready task may be a descendant outside the listed queue rows. |
+
+Omission counts cover eligible rows whose IDs are absent. Identifiers longer than
+48 bytes or unsuitable as shell arguments are kept in storage and omitted from
+the message. Task excerpts and artifact discovery stay out of startup context.
+The artifact watcher is a separate opt-in integration.
+
+For a validated response, the hook appends shell-quoted `BLOON_SESSION_ID` and,
+when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It also
+updates alignment on a best-effort basis. An unconfirmed registration can mean
+a repeated resume. Missing dependencies and invalid input or producer output
+yield an unavailable-context message in a valid `SessionStart` envelope and
+exit zero. If an installed hook is stale, use `bloon hooks check`.
 
 There is no UserPromptSubmit hook. Mentioning a task ID in a prompt does not set focus;
 `bloon hooks install` removes the retired `bloon-prompt-detect.sh` handler if present.
