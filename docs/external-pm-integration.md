@@ -27,19 +27,23 @@ your issues. Use `linearis users list` to find the ID.
 ### Preview assigned issues and look up shadows
 
 ```bash
-bloon sync -p product
-bloon shadow TEAM-123
+BLOON_AUTO_SYNC=0 bloon sync -p product
+BLOON_AUTO_SYNC=0 bloon shadow TEAM-123
 ```
 
 Sync reports unshadowed issues and stale shadows. Ordinary shadow lookup
 returns an existing task or reports a miss with a nonzero exit status.
-It leaves tasks and focus unchanged on a miss. Resolve ambiguous partial
-matches with the full issue ID.
+The lookup handler creates no shadow and leaves focus alone on a miss.
+The examples disable Valt auto-sync to avoid a database pull before dispatch.
+The preview still reads Linear. Resolve ambiguous partial matches with the
+full issue ID.
 
 ### Create shadows with authorization
 
 Once the user authorizes local shadow creation, run the command for the
-approved scope.
+approved scope. Review the preview and verify the assignee and status before
+creating shadows. Without an assignee, the adapter queries the team across
+assignees. Each query requests up to 50 issues.
 
 ```bash
 bloon sync -p product --create

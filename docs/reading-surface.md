@@ -4,8 +4,9 @@
 
 `bloon read` renders in the terminal and exits. `bloon view` writes a
 self-contained HTML snapshot, opens it by default and exits. `bloon serve`
-runs a live loopback server in the foreground until Ctrl-C. Start it
-explicitly. The viewer never starts a background server.
+runs a live loopback server in the foreground until Ctrl-C. The user starts
+it explicitly in their terminal. Do not start it in the background or wrap
+it in a detached process.
 
 All three commands open SQLite in read-only mode with `PRAGMA query_only=ON`.
 They never initiate sync. Task content is treated as untrusted input.

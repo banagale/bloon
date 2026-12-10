@@ -11,6 +11,8 @@ BLOON_AUTO_SYNC=0 bloon status -p product --json
 BLOON_AUTO_SYNC=0 bloon stats -p product --json
 ```
 
+`bloon stats --json` prints `No tasks found` as plain text for an empty project.
+
 Use `/work-alignment` for a roadmap that summarizes the current state,
 focus and concrete next steps. For a session handoff or a task switch,
 use `/start` or `/bloon-resume`. For a requested
@@ -33,10 +35,11 @@ shadows in a configured external PM project.
 - **Bloon-only project.** Initialization reports open task counts and
   can fill empty focus with a task suggestion.
 
-With an existing configuration, `init --dry-run` still takes the
-configured-project path. It can set focus or create external-issue shadows,
-and `--json` bypasses the external PM consent prompt. Check the config
-before running initialization. `--no-focus` suppresses autofocus.
+Use the dry-run preview only when the configuration file is absent. With a
+valid existing configuration, initialization can set focus or create external
+issue shadows despite `--dry-run`. A configuration without a `repo` value can
+enter setup. Check the file before running initialization. `--json` bypasses the
+external PM consent prompt. `--no-focus` suppresses autofocus.
 
 ## Focus selection logic
 

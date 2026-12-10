@@ -22,5 +22,11 @@ It also uses the current worktree scope when the detected project matches
 the task's project. If the queue supplies no candidate and the completed task
 is a leaf, Bloon checks for an eligible sibling under the same parent.
 
+When Bloon returns a next-task candidate after closing a direct child, show
+the candidate and ask before focusing it. If the user wants alternatives,
+run `bloon suggest`. After completing a top-level task, run `bloon suggest --json`
+and present the top suggestion with its reason and up to three alternatives.
+Wait for the user's choice before setting focus.
+
 For initialization and optional autofocus, see the
 [work alignment guide](work-alignment-guide.md#focus-selection-logic).
