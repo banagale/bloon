@@ -1,239 +1,86 @@
-# External PM Integration Guide
+# External PM integration
 
-This guide explains how to configure bloon to work with external project management systems like Linear or GitHub Issues.
-
-## Overview
-
-Bloon's external PM integration provides:
-
-- **Shadow tasks**: Private bloon tasks linked to external issues
-- **Auto-sync detection**: Alerts when assigned issues don't have shadows
-- **Stale detection**: Alerts when external issues are done but shadows are open
-- **Duplicate prevention**: Warns if creating shadow for already-shadowed issue
+Bloon shadows are tasks linked to external issues. Keep working notes on the
+shadow so they stay out of the external tracker. If Valt is configured,
+Bloon syncs eligible shadow content between your machines.
 
 ## Quick Start
 
-### 1. Configure your project
+### Configure the project
 
-Add external PM settings to your project's `project-config.yaml`:
+For assigned-issue sync with Linear, configure the team and assignee in
+the project's `project-config.yaml` and install the `linearis` CLI with
+read access to that team.
 
 ```yaml
-# project-config.yaml
-repo: my-project
-description: My project description
-
+repo: product
 task:
-  type: bloon
   external:
     linear:
-      team: PROJ                              # Your Linear team prefix
-      skill: linear-integration                # Skill for Linear operations
-      user_id: "00000000-0000-0000-0000-000000000000"       # Your Linear user ID
+      team: TEAM
+      user_id: "00000000-0000-0000-0000-000000000000"
 ```
 
-For GitHub Issues:
+The assignee is optional. Supply your Linear user ID to scope the query to
+your issues. Use `linearis users list` to find the ID.
 
-```yaml
-task:
-  external:
-    github:
-      repo: owner/repo                         # GitHub repository
-      skill: github-issues                     # Skill for GitHub operations
-      user_id: "your-github-username"         # Your GitHub username
-```
-
-### 2. Create shadows for your assigned issues
-
-Check what needs shadows:
+### Preview assigned issues and look up shadows
 
 ```bash
-bloon sync -p my-project
+bloon sync -p product
+bloon shadow TEAM-123
 ```
 
-Create shadows automatically:
+Sync reports unshadowed issues and stale shadows. Ordinary shadow lookup
+returns an existing task or reports a miss with a nonzero exit status.
+It leaves tasks and focus unchanged on a miss. Resolve ambiguous partial
+matches with the full issue ID.
+
+### Create shadows with authorization
+
+Once the user authorizes local shadow creation, run the command for the
+approved scope.
 
 ```bash
-bloon sync -p my-project --create
+bloon sync -p product --create
+bloon shadow TEAM-123 --create -p product --title "Review batch validation"
 ```
 
-Or create individually:
+Use the first command for the selected project's unshadowed issues and the
+second for a single Linear issue. A project used by bulk sync should
+already be registered. Single-issue creation can infer the project from
+the Linear team if you omit `-p`, and can fetch the title through `linearis`
+if you omit `--title`. An existing shadow is returned before the CLI
+considers creation.
 
-```bash
-bloon shadow PROJ-1234
-```
+Use `bloon comment pd-1 "Investigation notes"` for a Bloon note and
+`bloon done pd-1` to close the shadow. Both act on Bloon. Creating issues,
+changing statuses or posting comments in the external tracker requires
+separate approval and the tracker tool.
 
-### 3. Work with shadows
-
-Add private notes:
-
-```bash
-bloon comment pd-1 "Investigation notes..."
-```
-
-Set focus:
-
-```bash
-bloon focus pd-1
-```
-
-When done, close the shadow:
-
-```bash
-bloon done pd-1
-```
-
-## Session Start Integration
-
-When you start a Claude Code session, the SessionStart hook automatically checks:
-
-1. **Unshadowed issues**: Shows assigned issues without shadows
-2. **Stale shadows**: Shows shadows where external issue is done
-
-Example output:
-
-```
-🔄 External PM (linear) - 2 new assigned issues without shadows:
-  - PROJ-9008: Implement endpoint
-  - PROJ-9009: Fix validation
-  Run 'bloon sync --create' to create shadows
-
-⚠️ Stale shadows (1) - external issues done but shadows open:
-  - pd-5 → PROJ-9007 (external: done)
-  Consider closing with 'bloon done pd-5'
-```
-
-## Commands Reference
+## Command reference
 
 ### bloon sync
 
-Check sync status between bloon and external PM:
-
-```bash
-bloon sync -p PROJECT              # Check sync status
-bloon sync -p PROJECT --create     # Auto-create missing shadows
-bloon sync -p PROJECT --status all # Include todo items
-bloon sync -p PROJECT --json       # Output as JSON
-```
+Use [Quick Start](#quick-start) for preview and creation. `--status` accepts
+`in_progress` (default), `todo` or `all`. `--json` reports the preview in
+machine-readable form, even if `--create` is supplied. Run the authorized
+creation command without `--json`. Assigned-issue sync is implemented for
+Linear.
 
 ### bloon shadow
 
-Create a shadow task for an external issue:
+`--quiet` prints just the task ID and `--json` reports structured results.
+`--focus` explicitly sets focus on a found or created shadow. Lookup
+recognizes existing Linear and GitHub references. CLI shadow creation
+uses a Linear reference. For a GitHub issue, attach a typed reference to
+an existing Bloon task with `bloon ref pd-1 --add github:example/repo#123`.
 
-```bash
-bloon shadow PROJ-1234            # Auto-detect project from team
-bloon shadow PROJ-1234 -p proj    # Specify project
-bloon shadow PROJ-1234 --force    # Create even if duplicate
-bloon shadow PROJ-1234 --note "..." # Add initial notes
-```
+## Preparing an enriched shadow
 
-## The `/ready` skill (enriched shadows)
-
-The `bloon shadow` CLI command above is the low-level primitive: it creates a bare shadow task with a `linear:PROJ-XXXX` reference and, optionally, an initial note. It does not author a brief or derive success criteria.
-
-Run `/ready PROJ-123` to read the issue, prepare its shadow, attach the primary brief, set tagged success criteria, and apply a work-unit plan. An existing shadow can be prepared directly with its bloon id, such as `/ready pd-12`. For uppercase IDs that resolve in both systems, the skill asks which task you meant. Use `/ready --ref linear:PROJ-123` to select the tracker explicitly.
-
-Append `and /execute` to continue with the verified shadow in the same turn. Use the `bloon shadow` CLI command for a bare notes-layer shadow. Tracker access during `/ready` is read-only.
-
-## Configuration Reference
-
-### Linear Configuration
-
-```yaml
-task:
-  external:
-    linear:
-      team: PROJ                  # Required: Linear team prefix
-      skill: linear-integration    # Optional: Skill to use (default: linearis CLI)
-      user_id: "uuid"              # Optional: Your Linear user ID for assignee filtering
-```
-
-To find your Linear user ID:
-
-```bash
-linearis users list | jq -r '.[] | "\(.id): \(.name)"'
-```
-
-### GitHub Configuration
-
-```yaml
-task:
-  external:
-    github:
-      repo: owner/repo             # Required: Repository
-      skill: github-issues         # Optional: Skill to use
-      user_id: "username"          # Optional: Your GitHub username
-```
-
-## Creating External PM Skills
-
-If you need custom behavior, create a skill that implements these operations:
-
-### Required Operations
-
-| Operation | Description |
-|-----------|-------------|
-| List assigned | `linearis issues search "" --assignee USER_ID --status "In Progress"` |
-| Read issue | `linearis issues read PROJ-XXX` |
-
-### Optional Operations (require user approval)
-
-| Operation | Description |
-|-----------|-------------|
-| Create issue | `linearis issues create "Title" --team TEAM ...` |
-| Update status | `linearis issues update PROJ-XXX --status "Done"` |
-| Add comment | `linearis comments create PROJ-XXX --body "..."` |
-
-## AGENTS.md Template
-
-Add this to your project's AGENTS.md for AI guidance:
-
-```markdown
-## External PM Integration
-
-This project uses Linear for task tracking. Bloon shadows provide private notes.
-
-**Workflow:**
-1. At session start, check for unshadowed issues: `bloon sync`
-2. Create shadows for issues you're working on: `bloon shadow PROJ-XXX`
-3. Add private notes to shadows: `bloon comment gh-N "..."`
-4. When external issue is done, close shadow: `bloon done gh-N`
-
-**Important:**
-- Create bloon tasks for discovered work (bugs, follow-ups)
-- Only create Linear tickets when explicitly requested
-- Shadow-first: always have a bloon shadow before modifying Linear
-```
-
-## Troubleshooting
-
-### "No project found with Linear team 'XXX'"
-
-Add the team mapping to your project-config.yaml:
-
-```yaml
-task:
-  external:
-    linear:
-      team: XXX
-```
-
-### Shadow already exists
-
-Use `--force` to create anyway, or check existing shadow:
-
-```bash
-bloon search --ref linear:PROJ-1234
-```
-
-### Sync shows no issues
-
-Check that:
-1. `user_id` is set correctly in config
-2. You have issues assigned to you in the external PM
-3. The status filter matches (default: "in_progress")
-
-Try with all statuses:
-
-```bash
-bloon sync --status all
-```
+Run `/ready TEAM-123` to read the tracker issue, prepare its shadow, attach
+the primary brief, set tagged success criteria and apply a work-unit plan.
+Run `/ready pd-1` to prepare an existing Bloon task or
+`/ready --ref linear:TEAM-123` to select the tracker explicitly when an
+ID is ambiguous. Append `and /execute` when you want execution to follow
+verified preparation in the same turn.

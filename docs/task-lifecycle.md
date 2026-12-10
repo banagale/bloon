@@ -1,5 +1,8 @@
 # Bloon Task Lifecycle
 
+Each task can have one responsible owner. Use tags, links and subtasks
+to coordinate work across people or agents.
+
 ## Core Principle
 
 **Bloon stores intent, AI generates execution.** A task's `done_when` is the stable artifact that captures what success looks like. The subtasks to get there change based on what tools exist, what's already configured, and what the project looks like today.
@@ -31,7 +34,7 @@ bloon add "Look into why search is slow"
 
 ### 2. Research
 
-Someone (human or AI) is exploring the problem. The task has context, notes, or a description, but nobody has defined what "done" looks like yet.
+Someone (human or AI) is exploring the problem. The task has a description and has no approved success criteria yet. Add the research context to its description so the CLI infers the Research phase.
 
 ```bash
 bloon edit bl-42 --desc "Search latency spikes to 3s on queries with >100 results. \
@@ -96,14 +99,16 @@ INTERACTIVE (human approval required)          AUTONOMOUS (AI drives to completi
 └─────────────────────────────────────┘
                  ▲
            DEFINITION GATE
-      (the only required human input)
+      (approval of success criteria)
 ```
 
 ### The Definition Gate
 
 The single most important moment in the lifecycle is when done_when criteria are approved. Everything before it is exploration. Everything after it is execution. The human's job is to say "yes, that's what done looks like" or "no, also need X" or "drop Y."
 
-This is the only point where human input is required. Everything else the AI handles autonomously.
+Definition approval sets the criteria for the task. A work-unit plan can
+also contain [operator gates](decompose.md#gate-units) for decisions or
+manual acceptance during execution. Only the operator closes those units.
 
 ### Phase-by-phase roles
 
@@ -215,7 +220,9 @@ This enables workflows like:
 
 **Phase is computed, not stored.** Bloon infers phase from task state (status, done_when, subtasks, description) rather than adding a "phase" column. This means phase is always consistent with reality and can't drift from actual state.
 
-**The definition gate is the only required human decision.** Everything before it (research, exploration, context-building) is AI work. Everything after it (decomposition, implementation, completion) is AI work. The human's sole job is to approve or adjust the success criteria. This means the AI should drive toward that gate as fast as possible, present clear criteria, and get out of the way.
+**The definition gate approves the success criteria.** The AI drives
+research, decomposition and implementation, with any operator-owned
+execution decisions represented by gate units.
 
 **Humans never run bloon commands.** The AI operates bloon. When designing features, the question isn't "what CLI flags does the user need" but "what does the AI need to understand about the lifecycle to escort the user's idea to completion."
 

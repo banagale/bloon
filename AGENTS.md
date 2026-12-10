@@ -296,7 +296,7 @@ The repo uses `.githooks/` (configured via `core.hooksPath`):
 └── config.yaml               # Project registry and settings
 ```
 
-**Design spec:** See `docs/design-spec.md` for full specification.
+See the [Bloon documentation index](docs/README.md) for command, workflow and design guidance.
 
 ## Multi-Machine Sync
 

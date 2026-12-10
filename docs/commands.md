@@ -2,6 +2,21 @@
 
 Every Bloon command group, with examples. Run `bloon --help` or `bloon <command> --help` for the authoritative option list.
 
+## Project selection
+
+Run a command inside its project directory or a subdirectory to use the
+nearest `project-config.yaml`. For commands with project detection, `task.project`
+overrides the config's `repo` value. Pass `-p PROJECT` or `--project PROJECT`
+to select an explicit project. Read queries such as `list`, `ready`, `blocked`
+and `search` accept `--global` to query all projects. Check the command's
+`--help` for the flags it supports.
+
+Bloon accepts common spellings such as `tasks` for `list`, and priority
+inputs such as `1`, `p1`, `P1`, `high` and `urgent`. It normalizes these at
+the CLI boundary. If the intent is ambiguous, give a specific project or
+task ID. Bloon requires an explicit prefix or an interactive choice when
+registering a new project through task creation.
+
 ## Task Management
 
 ```bash
@@ -221,7 +236,13 @@ bloon worktrees                 # Worktrees and the task each one is focused on
 bloon start-gather REPO_ROOT [--bloon] [--worktree]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
 
-For deeper analysis, use the `/work-alignment` skill (trigger: "where are we at", "workflow roadmap"). It synthesizes bloon state, git history, and Contextify into an AI-powered workflow roadmap with recommended next steps.
+`bloon pulse` reports `on_track`, `uncertain` or `drifting` from focus,
+recent activity and available history signals. When the optional history
+tool is unavailable, the other signals still contribute.
+
+See [work alignment](work-alignment-guide.md#quick-start) for scoped roadmap
+queries and authorized initialization. For assigned issues, follow the
+[external PM Quick Start](external-pm-integration.md#quick-start).
 
 ## Skills
 
@@ -301,7 +322,9 @@ removes an installed handler for it, and `bloon hooks status` / `check` report o
 
 ## Artifact Watcher
 
-A launchd job (macOS) that attaches files written to `/tmp` to the matching task, by task ID in the filename or `task_id`/`session_id` front matter.
+A launchd job (macOS) that scans `/tmp` and attaches recent `.md` and `.txt`
+files. It resolves the task from a validated `task_id` in front matter or
+in the filename, then tries a session ID in the filename or front matter.
 
 It is off by default: `bloon hooks install` does not install it. Opt in with:
 

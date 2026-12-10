@@ -99,7 +99,7 @@ The packet repeats these; the bloon, execute and ready skills tell agents to fol
       "title": "Record store: schema and ordered replay",
       "kind": "implementation",
       "items": ["i-91b0aa", "i-a442bc"],
-      "extra_done_when": ["[manual/visual] The store runs on a fresh host"],
+      "extra_done_when": ["[manual] The store runs on a fresh host"],
       "blocked_by": ["recon", "pd-40"],
       "blocks": ["pd-77"],
       "files": ["src/example/store.py"],

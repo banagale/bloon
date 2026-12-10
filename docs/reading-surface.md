@@ -1,39 +1,42 @@
 # Reading surface: `bloon read`, `bloon view` and `bloon serve`
 
-Design notes for the read-only reading commands. The commands and targets are in `AGENTS.md` and
-[commands.md](commands.md).
+## Process lifetime
 
-**Alias policy for the reading surfaces** (recorded deliberately, not left implicit): `open`,
-`web`, `browse`, and `preview` all resolve to `view`; `cat` resolves to `read`. These are the
-verbs an agent reaches for when a user says "open it" or "show me that issue", and per the
-CLI design principle in `AGENTS.md` ("be flexible on syntax") the tool should match what AIs naturally expect rather than making
-them guess the one true spelling. `serve` gets no alias: starting a server is an explicit act
-and should be typed explicitly.
+`bloon read` renders in the terminal and exits. `bloon view` writes a
+self-contained HTML snapshot, opens it by default and exits. `bloon serve`
+runs a live loopback server in the foreground until Ctrl-C. Start it
+explicitly. The viewer never starts a background server.
 
-`--link` always writes the artifact and emits a `file:` URI, and that choice is the point of
-it. `bloon serve` is foreground, so it stops when its terminal does, while a `--link` URL is
-written into a reply for someone to click later: a served link is live but outlives nothing.
-The file still opens tomorrow, and the page says how old it is. `--link --served` asks for
-the live URL explicitly, and probes that server for *this task* before emitting it, because a
-server running against a different database answers `/` and 404s the task. Terminals linkify a
-`file:` URI; they do not linkify a bare path, which is why `--print-url` (still a path, for
-shell composition) is the wrong thing to paste into prose.
+All three commands open SQLite in read-only mode with `PRAGMA query_only=ON`.
+They never initiate sync. Task content is treated as untrusted input.
+Markdown escapes raw HTML, links are restricted by scheme and HTML or SVG
+attachments are forced downloads.
 
-A `file:` link is a snapshot. Clicked hours later out of a scrolled-back transcript it
-shows the task as it was, not as it is, so past 15 minutes old the page opens with a
-banner giving its age and the refresh command. It cannot regenerate itself: a `file:`
-page has no way to run a command, and the page does not pretend otherwise. Clicking the
-command copies it, which is the honest version of a refresh button. Links that stay
-current are what `bloon serve` is for.
+## Targets
 
-These commands are **read-only by construction**: every database connection is opened with
-SQLite `mode=ro` plus `PRAGMA query_only=ON`. This is a correctness requirement, not a
-scoping preference. The reading surface never mutates the database, so it never enqueues a
-sync push and never races a write from another machine (see `docs/cloud-sync.md`).
+Use a task ID, `focus`, the immediate `parent` (also `umbrella`), or the
+topmost ancestor `root`. `latest` selects the newest task in the detected
+project. Pass `-p PROJECT` to select its project or `--global` to widen the
+lookup. See [Project selection](commands.md#project-selection) and
+[Reading a task](commands.md#reading-a-task) for syntax and examples.
 
-`bloon view` writes its artifact to `~/.local/state/bloon/view/<task-id>.html` (mode `0600`
-in a `0700` directory, `XDG_STATE_HOME` honored), not `/tmp`, because a page carries a whole
-task brief. The filename is deterministic per task, so a path printed earlier still opens
-that task. Artifacts are regenerable and carry no state of their own, so retention is blunt:
-`bloon view --cleanup` drops anything older than 14 days and `--older-than 0` drops all of
-them.
+The aliases `open`, `web`, `browse` and `preview` run `view`. The alias
+`cat` runs `read`. Start the server with the explicit `serve` command.
+
+## Linking task pages
+
+`bloon view pd-1 --link` writes the snapshot and prints a Markdown link with a
+`file:` URI. Paste that link in a reply. `--print-url` prints a bare path for
+shell composition. A snapshot still opens after the command exits. Once it is
+15 minutes old, the page displays its age and a command you can click to copy
+and then run to refresh it.
+
+`bloon view pd-1 --link --served` requests a live link and checks that the
+running server can serve that task before printing it. The link works while
+that foreground server is running.
+
+Snapshots live at `~/.local/state/bloon/view/<task-id>.html` (file mode
+`0600`, directory mode `0700`, respecting `XDG_STATE_HOME`). The path for a
+task is stable, and regenerating the page replaces the snapshot there.
+`bloon view --cleanup` clears snapshots older than 14 days by default.
+Add `--older-than 0` to clear all snapshots.

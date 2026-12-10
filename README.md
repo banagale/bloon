@@ -88,7 +88,9 @@ bloon skills install
 cd ~/code/your-project && bloon init
 ```
 
-`bloon init` shows the settings it detected and asks for confirmation. With no terminal on stdin (scripts, CI, AI agents) it stops with "Re-run with --yes" instead of guessing, so pass `bloon init --yes` there, or preview first with `bloon init --dry-run --json`.
+Before initializing, check the [project setup workflow](docs/work-alignment-guide.md#project-types).
+For a new project, `bloon init --dry-run --json` previews setup. An existing
+external PM configuration can cause initialization to create local shadows.
 
 Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
 
@@ -139,13 +141,7 @@ Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree
 
 ## Documentation
 
-- [Command reference](docs/commands.md) - every command group, with examples
-- [Workflows](docs/workflows.md) - how Bloon is used day to day, including `/execute` and `/ready`
-- [Configuration](docs/configuration.md) - global and per-project config
-- [AI integration](docs/ai-integration.md) - sessions, Claude Code / Codex, external trackers, setup instructions for agents
-- [Decompose](docs/decompose.md) - coach-then-apply work-unit plans, refresh, gates and nudges
-- [Task lifecycle](docs/task-lifecycle.md), [Valt cloud sync](docs/cloud-sync.md), [External PM integration](docs/external-pm-integration.md)
-- [Development](docs/development.md) - running from source, tests, linting
+Find command examples, task workflows, configuration, recovery and development in the [documentation index](docs/README.md).
 
 ## About
 
