@@ -5,9 +5,17 @@ Tests session start/end hooks and interrupted session detection.
 """
 
 import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
@@ -27,6 +35,14 @@ def _startup_data(workspace, session_id, *flags):
     )
     assert result.exit_code == 0, result.output
     return json.loads(result.output)
+
+
+def _session_start_context(stdout):
+    output = json.loads(stdout)["hookSpecificOutput"]
+    assert output["hookEventName"] == "SessionStart"
+    context = output["additionalContext"]
+    assert 0 < len(context.encode("utf-8")) <= 700, context
+    return context
 
 
 def test_compact_projection_preserves_legacy_state_and_skips_enrichment(
@@ -178,6 +194,239 @@ def test_compact_projection_drops_optional_queue_sample_at_byte_limit():
     assert queued not in context
 
 
+@pytest.fixture
+def installed_startup(integration_env):
+    if shutil.which("jq") is None:
+        pytest.skip("jq is required by the installed SessionStart hook")
+
+    env = integration_env
+    workspace = env.tmp_path
+    # The integration fixture creates an empty copied-hook directory. The
+    # current installer points directly to packaged files and needs no copy.
+    (workspace / ".claude/hooks").rmdir()
+    env.env.update(
+        BLOON_CONFIG_PATH=str(workspace / "config.yaml"),
+        CLAUDE_ENV_FILE=str(workspace / "claude env"),
+        PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+    )
+
+    def cli(*args):
+        return subprocess.run(
+            ["bloon", *args],
+            cwd=workspace,
+            env={**os.environ, **env.env},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        ).stdout
+
+    cli("hooks", "install", "--project")
+    settings = json.loads((workspace / ".claude/settings.json").read_text())
+    (session_start,) = settings["hooks"]["SessionStart"]
+    (handler,) = session_start["hooks"]
+    command = shlex.split(handler["command"])
+    assert Path(command[-1]).name == "bloon-session-start.sh"
+
+    def run(source, session_id, *, scenario, **fields):
+        assert re.fullmatch(session_start["matcher"], source)
+        event = {"session_id": session_id, "cwd": str(workspace), "source": source, **fields}
+        completed = subprocess.run(
+            command,
+            cwd=workspace,
+            env={**os.environ, **env.env},
+            input=json.dumps(event),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert completed.stderr == ""
+        context = _session_start_context(completed.stdout)
+        print(f"{scenario} ({source}): {len(context.encode('utf-8'))} decoded bytes")
+        return context
+
+    return run, cli
+
+
+def test_installed_session_start_resumes_with_global_signals(integration_env, installed_startup):
+    from bloon import db
+
+    env = integration_env
+    conn = env.conn
+    run, cli = installed_startup
+    workspace = env.tmp_path
+    copied_hooks = workspace / ".claude/hooks"
+    copied_hooks.mkdir()
+    version = "X" * 900
+    (copied_hooks / "bloon-session-start.sh").write_text(f'BLOON_HOOKS_VERSION="{version}"\n')
+
+    organizer = env.create_task("Organizer task detail", "other", "ot")
+    focus = env.create_task("Focused task detail " + "試" * 1000, "other", "ot")
+    db.update_task(conn, organizer, priority=0, due="2099-01-01")
+    criteria = "- Complete the synthetic criteria"
+    db.update_task(conn, focus, parent_id=organizer, done_when=criteria)
+    db.add_comment(conn, focus, "Synthetic checkpoint detail")
+    attachment = workspace / "primary.md"
+    attachment.write_text("Primary attachment detail.\n")
+    cli("attachment", "add", focus, str(attachment), "--primary")
+    env.focus_task(focus)
+
+    db.queue_add(conn, organizer)
+    for _ in range(6):
+        db.update_task(conn, env.create_task("Global priority detail"), priority=0)
+        db.queue_add(conn, env.create_task("Queue task detail"))
+    prior = "session-shared-prefix-" + "a" * 26
+    other_prior = "session-shared-prefix-" + "b" * 26
+    _add_interruption(conn, prior, focus, env.worktree_root, 3)
+    _add_interruption(conn, other_prior, focus, env.worktree_root, 4)
+    _add_interruption(conn, "unrelated-worktree", focus, "/tmp/example/other", 2)
+    conn.commit()
+
+    session_id = "startup-" + "a" * 40
+    transcript = str(workspace / "synthetic transcript.jsonl")
+    start = run(
+        "startup", session_id, scenario="combined stale-version signals", transcript_path=transcript
+    )
+    assert "Stale hooks: bloon hooks check." in start
+    assert "Registration unconfirmed." not in start
+    assert f"Session {session_id}; bloon session list --all --json" in start
+    assert f"bloon read {focus} --markdown" in start
+    assert f"P0 {organizer} (6 omitted)" in start
+    assert f"Interrupted {prior} (1 omitted)" in start
+    assert f"Queue (6 omitted): next {focus}, queued {organizer}" in start
+    for excluded in (version, other_prior, "unrelated-worktree", "detail", criteria, "/tmp"):
+        assert excluded not in start
+
+    details = cli("read", focus, "--markdown")
+    assert criteria in details
+    assert "Synthetic checkpoint detail" in details
+    assert "Primary attachment detail." in details
+    sessions = json.loads(cli("session", "check", "--task", focus, "--json"))["sessions"]
+    session_ids = {row["session_id"] for row in sessions}
+    assert {prior, other_prior} <= session_ids
+    assert next(row for row in sessions if row["session_id"] == prior)["task_id"] == focus
+    p0 = json.loads(
+        cli(
+            "list", "--global", "--status", "open", "--priority", "0", "--include-parents", "--json"
+        )
+    )
+    assert organizer in {row["id"] for row in p0}
+    assert len(p0) == 7
+    queue = json.loads(cli("queue", "list", "--global", "--json"))
+    assert [item["task_id"] for item in queue[:1]] == [organizer]
+    assert len(queue) == 7
+    assert focus not in {item["task_id"] for item in queue}
+    assert session_id in {
+        row["id"] for row in json.loads(cli("session", "list", "--all", "--json"))
+    }
+
+    # An old resume ID can qualify as an interruption by age. Keep suggestions
+    # about prior sessions and preserve exactly one record and activity event.
+    conn.execute(
+        "UPDATE sessions SET started_at = datetime('now', '-2 hours') WHERE id = ?", (session_id,)
+    )
+    conn.commit()
+    recorded = db.get_session(conn, session_id)
+    assert recorded["transcript_path"] == transcript
+    for _ in range(2):
+        resume = run("resume", session_id, scenario="combined repeated resume")
+        assert resume.replace("Registration unconfirmed.\n", "") == start
+        assert "Registration unconfirmed." in resume
+    assert db.get_session(conn, session_id) == recorded
+    assert recorded["task_id"] == focus
+    assert recorded["worktree_root"] == env.worktree_root
+    assert [row["event_type"] for row in db.get_activity(conn, focus, session_id=session_id)] == [
+        "started"
+    ]
+    assert env.read_current_task() == focus
+
+
+def test_installed_startup_clears_stale_focus_and_reports_blocked_queue(
+    integration_env, installed_startup
+):
+    from bloon import db
+    from bloon.cli.common import focus_cache_path
+
+    env = integration_env
+    conn = env.conn
+    run, cli = installed_startup
+    empty = run("startup", "empty-session", scenario="empty startup")
+    assert "Session empty-session;" in empty
+    assert "No focused task." in empty
+    assert "unavailable" not in empty
+    db.end_session(conn, "empty-session")
+
+    done = env.create_task("Completed task")
+    env.focus_task(done)
+    cache = focus_cache_path(env.worktree_root)
+    assert cache.is_file()
+    db.update_task(conn, done, status="done")
+    _add_interruption(conn, "completed-session", done, env.worktree_root, 2)
+    _add_interruption(conn, "taskless-session", None, env.worktree_root, 4)
+    queued = env.create_task("Blocked queue task")
+    blocker = env.create_task("Blocker task")
+    db.add_link(conn, blocker, "blocks", queued)
+    db.queue_add(conn, queued)
+    conn.commit()
+
+    session_id = "session-" + "試" * 100 + "\n"
+    context = run(
+        "resume", session_id, scenario="stale focus, taskless interruption and blocked queue"
+    )
+    assert "Session (ID omitted);" in context
+    assert "No focused task." in context
+    assert "Interrupted taskless-session (0 omitted)" in context
+    assert "bloon session check --json" in context
+    assert f"Queue (0 omitted): no ready action, queued {queued}" in context
+    assert "completed-session" not in context
+    assert "試" not in context
+    assert db.get_session(conn, session_id)["task_id"] is None
+    assert env.read_current_task() is None
+    assert not cache.exists()
+    assert "taskless-session" in {
+        row["session_id"] for row in json.loads(cli("session", "check", "--json"))["sessions"]
+    }
+
+
+def test_installed_startup_uses_focus_lookup_for_unsuitable_identifiers(
+    integration_env, installed_startup
+):
+    from bloon import db
+
+    env = integration_env
+    run, cli = installed_startup
+    db.create_project(env.conn, "example", "ex")
+    task_id = "ex-" + "試" * 50
+    prior = "prior-" + "x" * 43
+    title = "Task with an unsuitable display identifier"
+    db.create_task(env.conn, task_id, title, "example", priority=0)
+    env.focus_task(task_id)
+    db.queue_add(env.conn, task_id)
+    _add_interruption(env.conn, prior, task_id, env.worktree_root, 2)
+    env.conn.commit()
+
+    context = run("startup", "example-session", scenario="unsuitable task and prior identifiers")
+    assert "bloon read focus --markdown" in context
+    assert "P0 (1 omitted); bloon list" in context
+    assert "Interrupted session ID omitted (1 omitted); bloon session check --json" in context
+    assert "Queue (1 omitted): next ID omitted; bloon queue next --global" in context
+    assert task_id not in context and prior[:48] not in context
+    assert title in cli("read", "focus", "--markdown")
+    assert db.get_session(env.conn, "example-session")["task_id"] == task_id
+
+
+def test_installed_startup_fails_open_if_database_is_unavailable(
+    integration_env, installed_startup
+):
+    env = integration_env
+    run, _ = installed_startup
+    env.env["BLOON_DB_PATH"] = str(env.tmp_path)
+    context = run("startup", "example-session", scenario="database unavailable")
+    assert context == "Bloon startup context unavailable."
+    assert not Path(env.env["CLAUDE_ENV_FILE"]).exists()
+
+
 class TestSessionLifecycle:
     """Test complete session lifecycle via hooks."""
 
@@ -204,6 +453,7 @@ class TestSessionLifecycle:
 
         # Hook should succeed
         assert exit_code == 0, f"Hook failed: {stderr}"
+        assert "No focused task." in _session_start_context(stdout)
 
         # Session should exist in DB
         session = get_session(integration_env.conn, session_id)
@@ -283,8 +533,6 @@ class TestInterruptedSessionDetection:
         exit_code, stdout, stderr = integration_env.run_bloon("session", "check", "--json")
 
         assert exit_code == 0
-        import json
-
         data = json.loads(stdout)
         assert data["interrupted"] is True
         assert len(data["sessions"]) >= 1
@@ -318,10 +566,8 @@ class TestInterruptedSessionDetection:
             hook_input,
         )
 
-        # Output should mention interrupted session
-        assert "INTERRUPTED" in stdout or "interrupted" in stdout.lower(), (
-            f"Should warn about interrupted session. Got: {stdout}"
-        )
+        assert exit_code == 0, stderr
+        assert f"Interrupted {old_session_id}" in _session_start_context(stdout)
 
     def test_no_interrupted_warning_when_task_done(self, integration_env):
         """
@@ -365,10 +611,7 @@ class TestInterruptedSessionDetection:
 
         assert exit_code == 0, f"Hook failed: {stderr}"
 
-        # Should NOT contain interrupted session warning
-        assert "INTERRUPTED" not in stdout, (
-            f"Should not warn about interrupted session for done task. Got: {stdout}"
-        )
+        assert "Interrupted " not in _session_start_context(stdout)
 
         # The .claude/current-task file should have been cleared
         assert integration_env.read_current_task() is None, (
@@ -410,10 +653,7 @@ class TestInterruptedSessionDetection:
 
         assert exit_code == 0, f"Hook failed: {stderr}"
 
-        # SHOULD still contain interrupted session warning
-        assert "INTERRUPTED" in stdout, (
-            f"Should warn about interrupted session for open task. Got: {stdout}"
-        )
+        assert f"Interrupted {old_session_id}" in _session_start_context(stdout)
 
         # current-task should still exist
         assert integration_env.read_current_task() == task_id, (
@@ -477,7 +717,7 @@ class TestInterruptedSessionScope:
         assert exit_code == 0, f"Hook failed: {stderr}"
         session = get_session(env.conn, new_session_id)
         assert session is not None
-        return stdout, session
+        return _session_start_context(stdout), session
 
     def test_other_project_interrupted_session_is_not_surfaced_or_linked(self, integration_env):
         from bloon.db import get_activity
@@ -487,10 +727,10 @@ class TestInterruptedSessionScope:
             integration_env, "other-crashed-session", other_task, "/tmp/example/other-project"
         )
 
-        stdout, session = self._start(integration_env)
+        context, session = self._start(integration_env)
 
-        assert "INTERRUPTED" not in stdout, stdout
-        assert other_task not in stdout, stdout
+        assert "Interrupted " not in context, context
+        assert other_task not in context, context
         assert session["task_id"] is None
         assert session["worktree_root"] == integration_env.worktree_root
         assert get_activity(integration_env.conn, other_task, event_types=["started"]) == []
@@ -505,9 +745,9 @@ class TestInterruptedSessionScope:
         )
         integration_env.conn.commit()
 
-        stdout, session = self._start(integration_env)
+        context, session = self._start(integration_env)
 
-        assert "INTERRUPTED" not in stdout, stdout
+        assert "Interrupted " not in context, context
         assert session["task_id"] is None
 
     def test_same_worktree_interrupted_session_is_surfaced_but_not_linked(self, integration_env):
@@ -518,13 +758,11 @@ class TestInterruptedSessionScope:
             integration_env, "here-crashed-session", task_id, integration_env.worktree_root
         )
 
-        stdout, session = self._start(integration_env)
+        context, session = self._start(integration_env)
 
-        assert "INTERRUPTED SESSION DETECTED" in stdout, stdout
-        assert task_id in stdout
-        assert f"This session is not linked to {task_id}." in stdout
-        assert "Current focus" not in stdout
-        assert "I will track work" not in stdout
+        assert "Interrupted here-crashed-session" in context, context
+        assert f"bloon session check --task {task_id} --json" in context
+        assert "No focused task." in context
         assert session["task_id"] is None
         assert get_activity(integration_env.conn, task_id, event_types=["started"]) == []
         assert integration_env.read_current_task() is None

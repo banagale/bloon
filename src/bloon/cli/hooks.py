@@ -2142,7 +2142,7 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                 ]
 
         if not startup_context:
-            # External PM sync check (bl-152)
+            # External PM enrichment for the legacy response.
             result["external_pm"] = None
             try:
                 from bloon.config import get_project_from_cwd, get_project_settings
