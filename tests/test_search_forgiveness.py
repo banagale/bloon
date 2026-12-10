@@ -133,7 +133,7 @@ def test_search_normal_query_unchanged() -> None:
 def test_search_known_options_still_parsed() -> None:
     """`--json` and `--limit 5` must still be parsed as options, not query text.
 
-    This is the load-bearing assertion that we didn't break valid option parsing.
+    This assertion proves we didn't break valid option parsing.
     """
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:

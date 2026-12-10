@@ -54,8 +54,7 @@ EXT=$(echo "$EXT" | tr '[:upper:]' '[:lower:]')
 #
 # BLOON_FRONTMATTER_EXCLUDE takes a colon- or newline-separated list of
 # shell globs. Defaults cover the common done_when staging filenames so
-# bloon's own hook can't contaminate ``bloon edit --done-when`` input
-# (see docs/specs/done-when-normalization.md).
+# bloon's own hook can't contaminate ``bloon edit --done-when`` input.
 BASENAME="${FILE_PATH##*/}"
 DEFAULT_EXCLUDE='*-done-when.md:*-done_when.md'
 EXCLUDE_PATTERNS="${BLOON_FRONTMATTER_EXCLUDE:-$DEFAULT_EXCLUDE}"

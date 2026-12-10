@@ -5,7 +5,7 @@ font, no external stylesheet, and no remote image, which is what makes a page
 work offline, survive as a static artifact, and satisfy the restrictive CSP in
 :data:`bloon.view.safety.CONTENT_SECURITY_POLICY`.
 
-Three properties of this file are load-bearing:
+Tests and page behavior depend on three properties of this file:
 
 **The stylesheet is authored mobile-first.** Its base rules -- everything
 outside a media query -- produce the phone layout. Wider layouts exist only
@@ -168,7 +168,7 @@ margin:0;font-size:13px;line-height:1.45}
    space under it. Symmetric padding reaches the same 44px tap target with the
    content actually centered in it. */
 .refs li{display:flex;gap:6px;align-items:baseline;padding:15px 0}
-/* flex:none is load-bearing. body sets overflow-wrap:anywhere, so a flex item
+/* flex:none is required. body sets overflow-wrap:anywhere, so a flex item
    allowed to shrink has a min-content width of one character: beside a long URL
    the type column collapsed and "url" rendered as three stacked letters. */
 .refs .r-type{flex:none;color:var(--text-faint);font:12px var(--mono)}

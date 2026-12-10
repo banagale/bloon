@@ -1,7 +1,7 @@
 """Serialize a whole task to one markdown document.
 
 This backs ``bloon read --markdown`` and the ``/<id>.md`` route. Its purpose is
-narrow and load-bearing: the primary consumer of task context is an agent
+narrow: the primary consumer of task context is an agent
 session, so pasting an entire task (identity, contract, brief, activity) into a
 conversation has to be one action rather than four commands and a content hash.
 

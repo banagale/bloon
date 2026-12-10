@@ -309,10 +309,10 @@ def project_detect_path(name, do_set):
     """Detect the filesystem path for a project.
 
     Searches common locations for a directory matching the project name:
-    - ~/code/projects/
-    - ~/code/
     - ~/projects/
     - ~/src/
+    - ~/code/
+    - ~/code/projects/
     """
     conn = get_db()
 
@@ -322,10 +322,10 @@ def project_detect_path(name, do_set):
 
     # Search locations
     search_paths = [
-        Path.home() / "code" / "projects",
-        Path.home() / "code",
         Path.home() / "projects",
         Path.home() / "src",
+        Path.home() / "code",
+        Path.home() / "code" / "projects",
     ]
 
     found_path = None

@@ -826,7 +826,7 @@ def test_inline_asset_budget_is_under_20kb():
     # test passes again.
     assert asset_bytes() < 20 * 1024, (
         f"Inline CSS+JS is {asset_bytes()} bytes, over the 20,480-byte budget.\n"
-        "That budget is load-bearing: it is what forced server-rendered search "
+        "That budget is what forced server-rendered search "
         "instead of an in-page palette over the whole corpus, and it is the "
         "reason a page is self-contained rather than merely small.\n"
         "Buy the space by removing something, or raise the number deliberately "
