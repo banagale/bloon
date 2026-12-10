@@ -174,6 +174,39 @@ def test_compact_fresh_start_counts_all_p1_rows(integration_env, monkeypatch):
     assert "Fresh start detail" not in context
 
 
+def test_compact_resume_links_the_full_task_and_finds_an_older_current_session(
+    integration_env, monkeypatch
+):
+    env = integration_env
+    monkeypatch.setenv("BLOON_DB_PATH", env.env["BLOON_DB_PATH"])
+    task_id = env.create_task("Interrupted task")
+    _add_interruption(env.conn, "resumed-session", None, env.worktree_root, 30)
+    _add_interruption(env.conn, "prior-linked-session", task_id, env.worktree_root, 3)
+    for index in range(21):
+        _add_interruption(env.conn, f"newer-session-{index}", None, env.worktree_root, 1)
+        env.conn.execute(
+            "UPDATE sessions SET ended_at = datetime('now') WHERE id = ?",
+            (f"newer-session-{index}",),
+        )
+    env.conn.commit()
+
+    data = _startup_data(env.tmp_path, "resumed-session", "--startup-context")
+    context = data["startup_context"]
+    assert data["task_id"] is None
+    assert "Interrupted prior-linked-session" in context
+    assert f"bloon read {task_id} --markdown" in context
+    assert "bloon session list --all --limit -1 --json" in context
+    assert len(context.encode("utf-8")) <= 640
+
+    runner = CliRunner()
+    regular = runner.invoke(main, ["session", "list", "--all", "--json"])
+    assert regular.exit_code == 0, regular.output
+    assert all(row["id"] != "resumed-session" for row in json.loads(regular.output))
+    lookup = runner.invoke(main, ["session", "list", "--all", "--limit", "-1", "--json"])
+    assert lookup.exit_code == 0, lookup.output
+    assert any(row["id"] == "resumed-session" for row in json.loads(lookup.output))
+
+
 def test_compact_projection_drops_optional_queue_sample_at_byte_limit():
     from bloon.cli.hooks import _render_startup_context
 
@@ -290,7 +323,7 @@ def test_installed_session_start_resumes_with_global_signals(integration_env, in
     )
     assert "Stale hooks: bloon hooks check." in start
     assert "Registration unconfirmed." not in start
-    assert f"Session {session_id}; bloon session list --all --json" in start
+    assert f"Session {session_id}; bloon session list --all --limit -1 --json" in start
     assert f"bloon read {focus} --markdown" in start
     assert f"P0 {organizer} (6 omitted)" in start
     assert f"Interrupted {prior} (1 omitted)" in start

@@ -475,7 +475,10 @@ def test_malicious_repository_focus_file_is_ignored_by_hooks_and_cli(
     )
     hook_output = json.loads(result.stdout)["hookSpecificOutput"]
     assert hook_output["hookEventName"] == "SessionStart"
-    assert "Session synthetic; bloon session list --all --json" in hook_output["additionalContext"]
+    assert (
+        "Session synthetic; bloon session list --all --limit -1 --json"
+        in hook_output["additionalContext"]
+    )
     assert "No focused task." in hook_output["additionalContext"]
     assert not marker.exists()
     assert old_file.read_text() == payload
