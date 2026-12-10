@@ -132,14 +132,14 @@ def test_read_inlines_the_primary_attachment(tmp_path):
     with workspace() as (runner, _):
         task_id = _add(runner, "Task with a brief")
         brief = tmp_path / "brief.md"
-        brief.write_text("# Technical Briefing\n\nThe load-bearing paragraph.\n")
+        brief.write_text("# Technical Briefing\n\nThe key paragraph.\n")
         _run(runner, "attachment", "add", task_id, str(brief), "--primary")
 
         result = _read(runner, task_id, "--markdown")
 
         assert result.exit_code == 0, result.output
         assert "## Primary attachment: brief.md" in result.output
-        assert "The load-bearing paragraph." in result.output
+        assert "The key paragraph." in result.output
 
 
 # ---------------------------------------------------------------------------

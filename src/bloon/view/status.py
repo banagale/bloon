@@ -7,7 +7,7 @@ same state (``wontfix``/``wont_fix``, ``in_progress``/``in-progress``,
 variants unstyled, and having no fallback would render an unrecognized value
 blank.
 
-Two rules follow, and both are load-bearing:
+Two rules follow, and the rendering depends on both:
 
 1. :attr:`StatusBucket.UNKNOWN` is a required member, not an error case. A
    status value introduced later by any other command must render sanely

@@ -3,8 +3,7 @@
 
 The normalization function defends every done_when intake path against
 YAML frontmatter contamination from ``bloon-frontmatter-inject.sh``.
-See docs/specs/done-when-normalization.md (and the example briefing at
-/tmp/example-briefing.md) for the behavior contract.
+The behavior contract is in the ``normalize_done_when`` docstring.
 
 Evidence cases E1/E2/E3 model prior failures where the hook's frontmatter
 flowed through ``bloon edit --done-when`` into ``bloon decompose`` and

@@ -3213,8 +3213,7 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
     via ``@path`` references, the ``---`` and ``session_id:`` lines become
     garbage subtasks at decompose time.
 
-    Behavior contract (see docs/specs/done-when-normalization.md for the
-    source of truth):
+    Behavior contract:
 
     1. LF-normalize first (``\\r\\n`` and ``\\r`` become ``\\n``) so the
        leading-block regex is deterministic.
