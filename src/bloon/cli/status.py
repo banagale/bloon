@@ -638,8 +638,8 @@ def worktrees(json_output):
     \b
     Example output:
         Worktrees:
-          wb1      bl-107  9h stale
-          wb2      bl-99   active
+          feature  pd-17   9h stale
+          review   pd-12   active
           primary  -       no focus
     """
     config, config_error = _get_project_config()
