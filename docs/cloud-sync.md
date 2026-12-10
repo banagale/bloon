@@ -1,5 +1,23 @@
 # Valt cloud sync
 
+<!-- contents:start -->
+**Contents**
+
+- [Setup and initial reconciliation](#setup-and-initial-reconciliation)
+- [Joining another machine](#joining-another-machine)
+- [Normal behavior](#normal-behavior)
+- [Content sync](#content-sync)
+  - [Catching up on a large backlog](#catching-up-on-a-large-backlog)
+  - [Project renames](#project-renames)
+  - [Attachments](#attachments)
+  - [Edit history stays local](#edit-history-stays-local)
+  - [Rolling out to an existing fleet](#rolling-out-to-an-existing-fleet)
+- [Machine claims and local focus](#machine-claims-and-local-focus)
+- [Friendly-ID allocation and display-id collisions](#friendly-id-allocation-and-display-id-collisions)
+- [Offline behavior and retry](#offline-behavior-and-retry)
+- [Manual recovery controls](#manual-recovery-controls)
+<!-- contents:end -->
+
 Bloon clients configured with Valt synchronize automatically during ordinary
 CLI use. This is command-boundary synchronization, not a daemon: Bloon does no
 work while no `bloon` command is running.
