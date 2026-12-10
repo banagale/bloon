@@ -30,6 +30,16 @@ Bloon fixes these by providing a lightweight SQLite database with CLI access, de
 
 Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026 and may drift.
 
+## The name and the crew
+
+<p align="center">
+  <img src="assets/hero.png" width="360" alt="First Mate Tally holding up the ledger, Captain Dunn cheering, and Rally the parrot beside a checkmark flag">
+</p>
+
+A bloon is a doubloon: the gold coin with a checkmark on the logo. Every finished task earns one for the chest.
+
+The crew sails the Backlog Seas. **Captain Dunn** is weathered and impulsive, and cares about one question: is it done? **First Mate Tally** keeps the ledger, knows the ship's business better than the captain, and is the one who actually keeps it running. **Rally**, the scarlet macaw, lost an eye to a nasty merge conflict and squawks whenever something is blocked.
+
 ## Features
 
 The basics you'd expect:
@@ -144,10 +154,6 @@ Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree
 Find command examples, task workflows, configuration, recovery and development in the [documentation index](docs/README.md).
 
 ## About
-
-<p align="center">
-  <img src="assets/hero.png" width="320" alt="The Bloon crew">
-</p>
 
 Built by the team behind [Contextify](https://contextify.sh), which remembers what your AI sessions did; bloon tracks what they still need to do.
 
