@@ -270,6 +270,12 @@ bloon skills status             # Show installed state, dangling links, umbrella
 bloon skills list               # List available skills with descriptions
 ```
 
+Edit a bundled skill's `skills/<name>/SKILL.md` and its references in the
+source checkout. The installed links point to the editable checkout or to
+the wheel's packaged copy. Rebuild and reinstall the wheel to ship source
+changes to a wheel installation. Use `bloon skills status` to check the
+active links.
+
 The bundled skills and their roles:
 
 | Skill | Role |
