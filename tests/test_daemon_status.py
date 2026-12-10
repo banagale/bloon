@@ -1,4 +1,4 @@
-"""Tests for `bloon daemon status` (bl-616).
+"""Tests for `bloon daemon status`.
 
 launchctl is never run for real: subprocess.run is replaced with a fake that
 returns captured `launchctl print` output shapes.

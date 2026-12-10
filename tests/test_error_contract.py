@@ -1,4 +1,4 @@
-"""Error and --json contract across commands (bl-636).
+"""Error and --json contract across commands.
 
 * Every failure writes to stderr, leaves stdout empty and exits nonzero.
 * Under ``--json`` the failure is a single JSON document with an ``error`` key.

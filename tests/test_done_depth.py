@@ -1,4 +1,4 @@
-"""Tests for hierarchy-aware focus transitions in bloon done command (bl-331)."""
+"""Tests for hierarchy-aware focus transitions in bloon done command."""
 
 import json
 import tempfile

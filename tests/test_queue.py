@@ -764,7 +764,7 @@ class TestQueueCLI:
 
 
 class TestQueueWorktreeScoping:
-    """Tests for per-worktree queue scoping (bl-333)."""
+    """Tests for per-worktree queue scoping."""
 
     def test_queue_add_with_worktree_id(self):
         """Test that worktree_id is stored when adding to queue."""

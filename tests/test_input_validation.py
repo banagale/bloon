@@ -1,4 +1,4 @@
-"""Input validation at the boundary: status, tags, project names, refs (bl-635)."""
+"""Input validation at the boundary: status, tags, project names, refs."""
 
 import json
 import tempfile

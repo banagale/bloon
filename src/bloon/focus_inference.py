@@ -8,7 +8,7 @@ This module provides infrastructure for:
 3. Extended unfocused detection
 4. Weak signal collection for future LLM classification
 
-The actual LLM-based classification is deferred to bl-140 (async pulse analysis).
+The actual LLM-based classification is deferred to async pulse analysis.
 This module provides the foundation and heuristic signals.
 """
 
@@ -181,7 +181,7 @@ def get_weak_focus_signals(
 ) -> list[dict]:
     """Collect weak signals for focus inference.
 
-    These signals are used by async pulse analysis (bl-140) for
+    These signals are used by async pulse analysis for
     LLM-based focus classification when explicit task IDs aren't mentioned.
 
     Args:

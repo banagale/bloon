@@ -1,4 +1,4 @@
-"""Project rename keeps task numbers and, on request, old ids (bl-663)."""
+"""Project rename keeps task numbers and, on request, old ids."""
 
 import json
 import sqlite3

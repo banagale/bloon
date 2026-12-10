@@ -132,7 +132,7 @@ def check_drift(
             pass
 
     # Signal 3: Check for activity on different tasks (requires db_conn)
-    # Note: Cross-task activity is downgraded to info level (bl-143) since a
+    # Note: Cross-task activity is downgraded to info level since a
     # single event isn't necessarily drift - it only triggers drift when
     # combined with idle signals.
     if db_conn:
@@ -157,7 +157,7 @@ def check_drift(
             logger.debug(f"Error checking recent activity: {e}")
 
     # Determine alignment based on signals
-    # Require compound signals to avoid false positives (bl-143):
+    # Require compound signals to avoid false positives:
     # - Single warning is not enough (could be normal workflow)
     # - Need 2+ warnings, OR idle + another non-idle signal
     # - Exception: very long idle (>120 min) can drift on its own

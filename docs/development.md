@@ -22,11 +22,8 @@ installation with disposable database and configuration paths. This checks
 that hooks and skills resolve from an installed wheel.
 
 To enable the checkout's Git hooks, run `git config core.hooksPath .githooks`.
-The pre-push hook rejects pushes of local landing branch names to `origin`
-and runs Python syntax, Ruff lint and Ruff format checks from `main` or a
-`main-*` branch when pushing to `origin`. The post-merge hook reinstalls the
-editable Bloon tool on `main` only. If cloud sync is configured, it requires
-a usable local Valt source to preserve that support during reinstallation.
+The pre-push hook runs the Python syntax, Ruff lint and Ruff format checks
+when you push `main` to `origin`.
 
 ## Isolated test databases
 

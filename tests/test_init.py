@@ -289,7 +289,7 @@ def test_init_dry_run_json(runner):
         assert "settings" in data
         assert data["settings"]["schema_version"] == 1
         assert "canonical_branch" in data["settings"]
-        assert "sync" in data["settings"]
+        assert "sync" not in data["settings"]
         assert "worktrees" in data["settings"]
         assert "suggested_prefix" in data
 
@@ -310,11 +310,9 @@ def test_init_comprehensive_config_yes(runner):
         # Comprehensive config should have all sections
         assert "schema_version: 1" in content
         assert "canonical_branch:" in content
-        assert "sync:" in content
-        assert "strategy: merge" in content
-        assert "hooks:" in content
         assert "task:" in content
-        assert "color_palette:" in content
+        for unused in ("sync:", "hooks:", "color_palette:", "landing_branch:"):
+            assert unused not in content
         assert "worktrees:" in content
         assert "name: primary" in content
 

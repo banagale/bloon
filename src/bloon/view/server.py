@@ -570,7 +570,7 @@ def _search_row(conn, row: dict, term: str) -> IndexRow:
     """An index row that says why it matched, when the title does not.
 
     Search reaches into descriptions and comment bodies, so a result can be
-    correct and still look arbitrary: bl-255 "Fix --note semantics" is a real
+    correct and still look arbitrary: a task titled "Fix flag parsing" is a real
     hit for "viewer" because a comment says so. Without the excerpt the reader
     has no way to tell a good match from a broken search.
     """

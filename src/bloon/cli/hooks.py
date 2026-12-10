@@ -44,7 +44,7 @@ HOOK_FILES = [
 #
 # bloon-prompt-detect.sh (UserPromptSubmit) set focus whenever a task ID
 # appeared in a prompt, including machine-written ones such as background-agent
-# notifications, and misattributed work across sessions and projects (bl-662).
+# notifications, and misattributed work across sessions and projects.
 RETIRED_HOOK_FILES = frozenset({"bloon-prompt-detect.sh"})
 
 LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
@@ -59,7 +59,7 @@ def get_hooks_source_dir() -> Path:
     """Get the source directory for bundled hook files.
 
     Returns the absolute path to the hooks directory, which can be used
-    directly in settings.json (BL-208: no more copying hooks).
+    directly in settings.json.
     """
     # Use importlib.resources to find bundled hooks
     try:
@@ -82,7 +82,7 @@ def get_hooks_source_dir() -> Path:
 def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     """Generate settings.json content with paths pointing to source hooks.
 
-    BL-208: Instead of copying hooks, settings.json points directly to
+    Instead of copying hooks, settings.json points directly to
     the bloon package's hook scripts using absolute paths.
 
     Commands use 'bash <scriptpath>' format to ensure hooks work even if
@@ -382,7 +382,7 @@ def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True)
         target: Existing settings dict
         source: New settings to merge in
         replace_bloon_hooks: If True, replace existing bloon hooks instead of
-            appending (BL-208 behavior for idempotent updates). Bloon handlers
+            appending (idempotent updates). Bloon handlers
             under hook types the source no longer generates are removed too,
             so dropping a hook from the generator also uninstalls it.
             Handlers that are not bloon's are always kept.
@@ -913,7 +913,7 @@ def hooks_install(
     # Ensure target directory exists
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Generate settings with source paths (BL-208: no more copying)
+    # Generate settings with source paths
     new_settings = generate_settings_for_source_hooks(source_dir)
 
     settings_merged = False
@@ -967,7 +967,7 @@ def hooks_install(
     # The artifact watcher is opt-in (global install only, macOS only)
     daemon_result = None
     if with_watcher and not use_project and sys.platform == "darwin":
-        # BL-208: Daemon runs from source hooks directory, not copied hooks
+        # Daemon runs from source hooks directory, not copied hooks
         daemon_result = install_artifact_daemon(source_dir, source_dir, force)
         if daemon_result.get("error"):
             errors.append(f"Artifact daemon: {daemon_result['error']}")
@@ -981,7 +981,7 @@ def hooks_install(
 
     # Clean up project-local hook references when installing globally
     # This prevents conflicts where projects have settings.json pointing to
-    # non-existent local hooks (bl-172)
+    # non-existent local hooks
     cleanup_results = []
     if not use_project:
         cleanup_results = cleanup_project_local_hooks()
@@ -1083,7 +1083,7 @@ def hooks_install(
 def hooks_version(bundled, json_output):
     """Show hook version information.
 
-    BL-208: With source-path hooks, there's only one version - the bloon
+    With source-path hooks, there's only one version - the bloon
     package version. Hooks always run from source, so they're always current.
 
     \\b
@@ -1119,7 +1119,7 @@ def hooks_version(bundled, json_output):
     if source_dir:
         console.print(f"[dim]Source hooks: {source_dir}[/dim]")
     console.print()
-    console.print("[dim]BL-208: Hooks run directly from source, so they're always current.[/dim]")
+    console.print("[dim]Hooks run directly from source, so they're always current.[/dim]")
 
 
 def _print_retired_hooks(retired: list[dict]) -> None:
@@ -1136,7 +1136,7 @@ def _print_retired_hooks(retired: list[dict]) -> None:
 def hooks_check(json_output):
     """Check hook configuration in settings.json.
 
-    BL-208: With source-path hooks, staleness is not a concern since hooks
+    With source-path hooks, staleness is not a concern since hooks
     always run from source. This command verifies that settings.json is
     configured correctly and that the script each hook command runs exists.
     Commands are parsed as command lines: for '/bin/bash <script>' (or sh,
@@ -1340,7 +1340,7 @@ def hooks_list(json_output):
 def hooks_status(json_output):
     """Check hook installation status.
 
-    BL-208: Shows whether hooks are configured in settings.json and
+    Shows whether hooks are configured in settings.json and
     the source path they point to. With source-path hooks, there are
     no copied files to check.
     """
@@ -2063,7 +2063,7 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
 
         # Check for interrupted sessions, from this worktree only. A global
         # lookup surfaced other projects' sessions here, and adopting their
-        # task chained one task across hundreds of unrelated sessions (bl-662).
+        # task chained one task across hundreds of unrelated sessions.
         interrupted = get_interrupted_sessions(conn, worktree_root=str(root))
 
         # Filter out interrupted sessions whose tasks are already done.
@@ -2261,7 +2261,7 @@ def hook_alignment_update(task_id, json_output):
     ALWAYS outputs valid JSON, even on errors (fail-open for hook reliability).
 
     NOTE: The shell hooks should pass --task-id explicitly since Python's cwd
-    may differ from the hook's CWD (bl-185).
+    may differ from the hook's CWD.
     """
     result = {
         "ok": True,

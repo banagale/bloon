@@ -38,8 +38,8 @@ bloon cloud status
 Valt is not published on PyPI, so Bloon's package metadata does not declare
 it; install it alongside with `--with`. For an editable setup from local
 checkouts, use `uv tool install -e . --with-editable /path/to/valt --python 3.13`.
-The repository's post-merge hook preserves that local Valt source on reinstall;
-set `BLOON_VALT_PATH` when Valt is not a sibling checkout.
+Repeat the `--with-editable` option whenever you reinstall Bloon, or the
+reinstalled tool loses cloud sync.
 
 The explicit initial pull is a safety gate. It adopts any existing remote task
 rows and content before the client is allowed to push its local database. Once
@@ -322,8 +322,7 @@ kind, so they never see content entries, and new clients never depend on an
 old client's cursor. The one thing an old client cannot do is upload its
 content, so finish the rollout on every machine:
 
-1. Land the change on main so each machine's post-merge hook reinstalls Bloon.
-   Opening the database migrates it (schema v22); this assigns comment sync ids
+1. Upgrade Bloon on every machine. Opening the database migrates it (schema v22); this assigns comment sync ids
    and queues nothing.
 2. On each machine, one at a time: `bloon cloud pull`, then `bloon cloud
    backfill --dry-run`, then `bloon cloud backfill`, then `bloon cloud status`.

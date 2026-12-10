@@ -130,7 +130,7 @@ def _init_impl(
     json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: bool = False
 ) -> dict:
     """Core implementation logic."""
-    # Check if bloon hooks are configured (informational only, BL-208)
+    # Check if bloon hooks are configured (informational only)
     if not json_output and not _check_hooks_configured():
         console.print("[yellow]Hooks not configured.[/yellow] Run: bloon hooks install")
         console.print()
@@ -249,10 +249,6 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
             settings["canonical_branch"] = click.prompt(
                 "  Canonical branch", default=settings["canonical_branch"]
             )
-            # Update worktree landing branch to match
-            if settings.get("worktrees"):
-                settings["worktrees"][0]["landing_branch"] = settings["canonical_branch"]
-
             while True:
                 suggested_prefix = _suggest_registration_prefix(settings["repo"], existing_prefixes)
                 prefix_input = click.prompt(

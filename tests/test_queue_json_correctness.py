@@ -1,4 +1,4 @@
-"""Regression tests for bl-606: queue and JSON-output correctness.
+"""Regression tests for queue and JSON-output correctness.
 
 Covers findings M4 (json errors to stderr via a shared failure helper,
 aggregated multi-ID documents), M5 (queue next reuses the ready predicate and

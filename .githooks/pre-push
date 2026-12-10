@@ -1,49 +1,23 @@
 #!/bin/bash
-# Pre-push hook: Block landing branch pushes + run checks before pushing
-#
-# Use wt-sync.sh instead of git push - it merges first so push never fails.
+# Pre-push hook: run the syntax, lint and format checks before pushing main to origin.
+# Enable with: git config core.hooksPath .githooks
 
-# Args: $1 = remote name, $2 = remote URL
 REMOTE="$1"
-
-# Only check pushes to origin
 [[ "$REMOTE" != "origin" ]] && exit 0
 
-# Block landing branch pushes (landing branches are local-only)
-# Allow deletes (local_sha is all zeros when deleting a remote branch)
-BLOCKED=false
+PUSHES_MAIN=false
 ZERO_SHA="0000000000000000000000000000000000000000"
 while read -r local_ref local_sha remote_ref remote_sha; do
-    ref_branch="${remote_ref#refs/heads/}"
-    # Skip deletes - we want to allow removing landing branches from remote
     [[ "$local_sha" == "$ZERO_SHA" ]] && continue
-    if [[ "$ref_branch" =~ ^main-wb[0-9]+$ ]]; then
-        echo "" >&2
-        echo "========================================" >&2
-        echo "PUSH BLOCKED: $ref_branch is a landing branch" >&2
-        echo "========================================" >&2
-        echo "" >&2
-        echo "Landing branches are local-only. To share your work:" >&2
-        echo "  1. wt-sync.sh merges to main and pushes origin/main" >&2
-        echo "  2. Other worktrees pull from origin/main on their next sync" >&2
-        echo "" >&2
-        echo "Set push_landing: false in project-config.yaml (already done)" >&2
-        echo "========================================" >&2
-        BLOCKED=true
-    fi
+    [[ "$remote_ref" == "refs/heads/main" ]] && PUSHES_MAIN=true
 done
-[[ "$BLOCKED" == "true" ]] && exit 1
+[[ "$PUSHES_MAIN" != "true" ]] && exit 0
 
-# Check current branch
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
-[[ "$BRANCH" != "main" && ! "$BRANCH" =~ ^main- ]] && exit 0
+echo "Pushing to main - running checks..."
 
-echo "Pushing to $BRANCH - running checks..."
-
-# Syntax check
 syntax_errors=0
 while IFS= read -r pyfile; do
-    if ! python -m py_compile "$pyfile" 2>&1; then
+    if ! python3 -m py_compile "$pyfile" 2>&1; then
         syntax_errors=$((syntax_errors + 1))
     fi
 done < <(find src -name "*.py" -type f)
@@ -54,14 +28,12 @@ if [ "$syntax_errors" -gt 0 ]; then
 fi
 echo "Syntax OK"
 
-# Lint check (src and tests)
 if ! uv run ruff check src/ tests/ --quiet; then
     echo "Lint errors found"
     exit 1
 fi
 echo "Lint OK"
 
-# Format check (src and tests)
 if ! uv run ruff format --check src/ tests/ --quiet; then
     echo "Format drift found (run: uv run ruff format src/ tests/)"
     exit 1

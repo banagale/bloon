@@ -207,7 +207,7 @@ echo -e "$STATUS"
 # ============================================================================
 # Background: Update bloon session with context metrics and alignment
 # This runs async so it doesn't block the status line
-# Pass task-id explicitly to avoid cwd mismatch (bl-185)
+# Pass task-id explicitly to avoid cwd mismatch
 # ============================================================================
 
 if [ -n "$SESSION_ID" ]; then
@@ -220,7 +220,7 @@ if [ -n "$SESSION_ID" ]; then
     # Update session metrics and alignment silently in background
     (
         bloon session update "$SESSION_ID" --context-pct "$CONTEXT_PCT" --json >/dev/null 2>&1
-        # Update alignment state for next status line refresh (bl-179)
+        # Update alignment state for next status line refresh
         if [ -n "$TASK_ID" ]; then
             bloon hook alignment-update --task-id "$TASK_ID" --json >/dev/null 2>&1
         else

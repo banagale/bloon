@@ -4,7 +4,7 @@ Detects Dropbox conflict copies of the bloon SQLite database, deduplicates
 tasks, merges orphaned tasks into the canonical database, archives conflict
 files into a dated zip, and removes the originals.
 
-Data-safety contract (see bl-599):
+Data-safety contract:
 
 * Conflict identity is resolved by ``tasks.uuid``, never the friendly id.
   Friendly ids are minted per file (per machine), so the same id names
