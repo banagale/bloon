@@ -1,7 +1,7 @@
 # Model and subagent policy (ready skill family)
 
 Canonical model-routing policy for delegated seats in the `/ready`, `/tech-briefing`, `/tdd`,
-and `/execute` skills. Dated 2026-08-08.
+and `/execute` skills. Dated 2026-12-11.
 
 ## Policy
 
@@ -19,14 +19,28 @@ work).
 | Reads / verifies / classifies / recon (codebase search, test-run verification, review, risk scan, inventory formatting) | sonnet (haiku for the most mechanical) |
 | History sweep | a dedicated conversation-history research agent (its own model, plugin-managed) |
 
+## Configured design seat
+
+Resolve design with `bloon execute-settings --json`. A `design` setting with source `project` or
+`user` takes precedence over the writer guidance above, the main-author default and the split caveat
+below. Use the selected `model` alias, even when it matches the default, or the selected `workflow`,
+even when it runs as a native subagent on a costly model. If the runtime cannot provide the
+selection, pause that design route and report the setting and its source. Never substitute another
+model or inline design.
+
+A design seat or workflow only designs. It must not implement, mutate the tracker, approve its
+own design, or invoke `/ready`, `/tech-briefing` or `/execute`. The main author or orchestrator
+verifies its output and persists anything a read-only workflow returns. With source `default`,
+`/tech-briefing` designs inline and `/execute` uses its bundled design agent with `opus`.
+
 ## Per-skill assignment (skills 1-4)
 
 | Skill | opus seats (writers) | cheaper seats (readers/verifiers) |
 |---|---|---|
-| `/tech-briefing` | none required; the main author writes the brief | optional codebase recon; optional history research when prior decisions can materially affect the result |
+| `/tech-briefing` | none by default; the main author designs and writes the brief. A configured design setting adds one design seat or workflow, and the main author still writes the brief | optional codebase recon; optional history research when prior decisions can materially affect the result |
 | `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
-| `/ready` | orchestrator (main thread); delegates writing to `/tech-briefing` | recon reads; no separate writer seat of its own |
-| `/execute` | impl-agent, design-agent (opus, pre-existing); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
+| `/ready` | orchestrator (main thread); delegates brief writing and design routing to `/tech-briefing` | recon reads; no separate writer or design seat of its own |
+| `/execute` | impl-agent per the `implementation` setting and design-agent per the `design` setting (both default `opus`); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
 
 Skills that delegate use this file as their shared routing rationale. A skill may impose stronger
 write-isolation requirements for correctness, but it must not turn this table into fixed ceremony.
@@ -39,4 +53,5 @@ all MCP tool schemas on every turn, which routinely multiplies token cost roughl
 spawn a subagent merely to "organize" work that the main agent could do inline. The wins in this
 family come from (a) parallel read fan-out on cheaper models and (b) `/tdd`'s write-scope
 isolation (a correctness need, not a cost one). Simulated subagents (slash-command skills run in
-the main agent) are unaffected by this caveat.
+the main agent) are unaffected by this caveat. A [configured design seat](#configured-design-seat)
+is exempt.

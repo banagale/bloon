@@ -13,7 +13,16 @@ Use this skill for an implementation or diagnostic brief, either standalone or w
 
 Verify the subject and codebase are available and derive a short kebab-case slug. Read the decisive code, contracts, callers, configuration and verification seams before making a claim. Record the inspected revision and material differences in the dirty tree or deployed state. Cite repo-relative paths and line numbers. Explain which claims are observed, inferred or still unknown.
 
-Choose implementation steps only when the evidence supports a direction. If cause or approach is unresolved, bound the diagnostic work and stop the plan at the decision those observations enable. Read [scope and evidence](references/scope-and-evidence.md) for traceability, stateful scenarios, parent work, evidence gaps, or a focused code or history investigation. The main author writes the brief. For materially useful delegation use the [shared model policy](../ready/references/model-policy.md).
+Choose implementation steps only when the evidence supports a direction. If cause or approach is unresolved, bound the diagnostic work and stop the plan at the decision those observations enable. Read [scope and evidence](references/scope-and-evidence.md) for traceability, stateful scenarios, parent work, evidence gaps, or a focused code or history investigation. For materially useful delegation use the [shared model policy](../ready/references/model-policy.md).
+
+## Route the design
+
+A new brief needs design work, as does a revision that changes the direction, slice or plan. Editorial fixes and in-scope review fold-ins that keep the direction do not. Before drafting that design, run `bloon execute-settings --json` from the owning checkout, surface any warnings and read `design` and its `source`. This is the single design resolution point for standalone and Ready-driven briefs, whether or not review follows. If the settings cannot be read, report the failure and stop rather than assuming the default.
+
+- With `source: default`, the main author designs inline.
+- With `source: project` or `user`, follow the [design seat procedure](references/design-seat.md) for the selected `model` or `workflow`, even when the alias matches the default. If the selection is unavailable or refused, pause and report the setting and its source. Never fall back to inline design.
+
+A design seat or workflow only designs. The main author verifies its consequential claims against the owning checkout, resolves discrepancies, writes the single canonical brief and owns the final behavior list.
 
 ## Write the brief
 
@@ -32,4 +41,4 @@ Use the [canonical verification modes](../ready/references/verification-modes.md
 
 ## Return the handoff
 
-Check that the brief covers the requested scope, includes the literal plan and final behavior headings, and has one tag per outcome. Recheck affected evidence before reusing a brief after material source or assumption changes. Return the file path and the exact behavior-list bullets verbatim, followed by a concise summary of readiness, scope, file count, material choices or unknowns, blocking dependencies and any history finding that changed the result. Do not paste the full brief or duplicate the bullet block.
+Check that the brief covers the requested scope, includes the literal plan and final behavior headings, and has one tag per outcome. Recheck affected evidence before reusing a brief after material source or assumption changes. Return the file path and the exact behavior-list bullets verbatim, followed by a concise summary of readiness, scope, file count, the design route and its source, material choices or unknowns, blocking dependencies and any history finding that changed the result. Do not paste the full brief or duplicate the bullet block.
