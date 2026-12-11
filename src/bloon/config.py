@@ -444,8 +444,10 @@ def _large_changeset_threshold(data: object) -> int | None:
     return data if type(data) is int and data >= 0 else None
 
 
-# Defaults for the three independent workflow settings under task.execute.
+# Defaults for the four independent workflow settings under task.execute.
+# Design and implementation each select exactly one model alias or workflow.
 DEFAULT_EXECUTE_SETTINGS = {
+    "design": {"model": "opus"},
     "implementation": {"model": "opus"},
     "review": {"workflow": "built-in"},
     "landing": {"workflow": "merge"},
@@ -489,6 +491,10 @@ def _execute_fields(data: dict | None, path: Path | None) -> dict | None:
     return data
 
 
+# Settings that accept a model alias in place of a workflow.
+_MODEL_EXECUTE_SETTINGS = frozenset({"design", "implementation"})
+
+
 def _normalize_execute_setting(field: str, value: object) -> dict[str, str | list[str]] | None:
     if not isinstance(value, dict) or len(value) != 1:
         return None
@@ -498,7 +504,11 @@ def _normalize_execute_setting(field: str, value: object) -> dict[str, str | lis
         if setting and setting.isprintable():
             if key == "workflow":
                 return {"workflow": setting}
-            if field == "implementation" and key == "model" and not any(map(str.isspace, setting)):
+            if (
+                field in _MODEL_EXECUTE_SETTINGS
+                and key == "model"
+                and not any(map(str.isspace, setting))
+            ):
                 return {"model": setting}
     if field == "review" and key == "workflow" and isinstance(setting, list) and setting:
         if all(

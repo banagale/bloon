@@ -13,7 +13,7 @@ from bloon.config import get_execute_settings
 @main.command("execute-settings")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def execute_settings(json_output: bool) -> None:
-    """Show implementation, review, and landing settings for this directory."""
+    """Show design, implementation, review, and landing settings for this directory."""
     settings = get_execute_settings()
     review = settings["review"]
     if review["source"] == "default":
