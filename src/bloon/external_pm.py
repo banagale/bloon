@@ -197,7 +197,7 @@ def fetch_assigned_issues_linear(
 
     except FileNotFoundError:
         return FetchResult(
-            error="linearis CLI not found. Install with: pip install linearis",
+            error="linearis CLI not found. Install with: npm install -g linearis",
             error_type="cli_not_found",
         )
     except subprocess.TimeoutExpired:

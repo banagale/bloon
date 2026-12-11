@@ -5256,7 +5256,10 @@ def shadow(
         except subprocess.TimeoutExpired:
             fail(f"Error: Timeout fetching Linear issue {linear_id}")
         except FileNotFoundError:
-            fail("Error: linearis CLI not found. Install it or provide --title")
+            fail(
+                "Error: linearis CLI not found. "
+                "Install it (npm install -g linearis) or provide --title"
+            )
         except json.JSONDecodeError:
             fail(f"Error: Could not parse Linear response for {linear_id}")
 

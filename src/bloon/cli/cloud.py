@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import os
 import sqlite3
@@ -13,6 +14,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
+from urllib.parse import urlsplit
 
 import click
 from rich.table import Table
@@ -1432,12 +1434,31 @@ def cloud():
 # ---------------------------------------------------------------------------
 
 
+def _is_plaintext_remote(server_url: str) -> bool:
+    """True when the URL is plain http to a host other than this machine."""
+    parts = urlsplit(server_url)
+    if parts.scheme.lower() != "http":
+        return False
+    host = (parts.hostname or "").lower()
+    if host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
 @cloud.command()
 @click.option("--server-url", prompt="Valt server URL", help="Valt server URL")
 @click.option("--api-key", prompt="API key", hide_input=True, help="Valt API key")
 def setup(server_url: str, api_key: str) -> None:
     """Configure cloud sync (server URL + API key)."""
     server_url = server_url.rstrip("/")
+    if _is_plaintext_remote(server_url):
+        error_console.print(
+            "[yellow]Warning: this server URL uses plain http, so the API key and task "
+            "data travel unencrypted. Use https for any server not on this machine.[/yellow]"
+        )
 
     Valt = _require_valt("Valt")
     ValtError = _require_valt("ValtError")
