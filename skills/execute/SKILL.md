@@ -15,7 +15,7 @@ that benefits from specialized roles. A simple task can use one implementation d
 
 1. [Resolve the task and run preflight](references/entry-and-preflight.md) for every run, including
    resume. Return if the task is done. Check blockers, the owning repo, the pre-execute hook and the
-   resolved implementation, review and landing settings.
+   resolved design, implementation, review and landing settings.
 2. **Step 2b-5b.** [Load and verify the current primary](references/load-context.md#step-2b-5b).
    Before escort, planning or dispatch, read one complete current primary or confirm its absence.
    Optional project rules and skills can be absent. That never bypasses primary validation.
@@ -52,8 +52,12 @@ Read the corresponding task contract before dispatching
 [research](agents/research-agent.md), [design](agents/design-agent.md),
 [implementation](agents/impl-agent.md) or [blind audit](agents/audit-agent.md).
 A bundled template and a registered runtime role are separate. Check availability and the model
-before spawning. If a role is missing, use an authorized equivalent only if it can honor the same
-ownership and input restrictions. Otherwise report the missing capability and pause that route.
+before spawning. A configured design or implementation workflow replaces that role's seat, so
+confirm the runtime can resolve the skill or document and hold it to the role's contract. If a
+bundled role is missing, use an authorized equivalent only if it can honor the same ownership and
+input restrictions. Otherwise report the missing capability and pause that route. An unavailable
+configured model or workflow has no equivalent. Report the setting and its source and pause the
+affected route.
 
 Follow the owning project's checkout and delivery rules. Read the code before changing it, check
 assumptions and actual failure modes, and keep the diff surgical. Record consequential discoveries

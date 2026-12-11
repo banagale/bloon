@@ -32,11 +32,14 @@ briefing or planning only if the underlying state changed and its checks no long
 2. Find the owning checkout and read its project instructions. Set `bloon focus <task-id>`.
    Mark the parent `in_progress` only if it is the active work item and there are no active
    children. Read its ancestor's context if it is itself a subtask.
-3. Run `bloon execute-settings --json` from the owning worktree every time, including a landing
-   resume. Read the `implementation`, `review` and `landing` settings with their sources and
-   surface warnings. Resolve configured skill names in the active runtime and relative documents
-   from the project root. Read the selected instructions before invoking them. Report the setting
-   and source and pause an affected route if the selected workflow or model is unavailable.
+3. Run `bloon execute-settings --json` from the owning worktree every time, including any resume.
+   Read the four independent `design`, `implementation`, `review` and `landing` settings with
+   their sources. Surface warnings, including a malformed setting that resolved to its built-in
+   default, before dispatch. Resolve configured skill names in the active runtime and relative
+   documents from the project root. A user-sourced design workflow must name a runtime skill or an
+   absolute or `~/` document path. Refuse a user-sourced relative design document and report it.
+   Read the selected instructions before invoking them. Report the setting and source and pause an
+   affected route if the selected workflow or model is unavailable. Never fall back silently.
    Use the landing ref specified by the owning repo or workflow for review and audit.
    When neither names one, use `origin/main` or local `main`.
 4. Run Step 2b-5b from the Execute entry before escort, plan or starting work. Use the selected

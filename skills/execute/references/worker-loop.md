@@ -29,11 +29,24 @@ selected active unit `in_progress` before starting it.
 Apply the resolved `implementation` setting to every implementation dispatch including
 batches, pre-review, review or audit fixes and retries. With a `model` setting spawn the
 implementation seat with that model (default `opus`). With a `workflow` setting use the
-selected skill or document with the same brief and output obligations. Research uses the research
-seat (`sonnet`), design the design seat (`opus`), and blind audit the audit seat (`sonnet`)
-through its restricted route. Use the role files and model policy linked from the Execute entry.
-Confirm the runtime can provide the required role, model and ownership. Use fresh seats for
-each dispatch or agent retry, without prior conversations.
+selected skill or document with the same brief and output obligations.
+
+Apply the resolved `design` setting to every classified design unit and every fresh design retry,
+including a rerun that replaces a specification missing on resume. With a `model` setting,
+including the default `opus`, spawn the [design seat](../agents/design-agent.md) with that alias.
+With a `workflow` setting, invoke the selected skill or document instead of the design seat with
+the same inputs, scope and [specification contract](../agents/design-agent.md#specification-contract).
+The workflow only designs. It must not implement, mutate the tracker, approve its own design or
+invoke Ready, Tech Briefing or Execute. If it returns the specification as output, write it to
+`/tmp/<child-id>-design-spec.md` yourself. An explicit design setting takes precedence over the
+model policy's writer guidance. If the selected model or workflow is unavailable, pause the design
+unit and anything that depends on it, report the setting and its source, and continue other
+eligible work. Never substitute the bundled seat or another model.
+
+Research uses the research seat (`sonnet`) and blind audit the audit seat (`sonnet`) through its
+restricted route. Use the role files and model policy linked from the Execute entry. Confirm the
+runtime can provide the required role, model and ownership. Use fresh seats or workflow
+invocations for each dispatch or retry, without prior conversations.
 
 Give the worker or workflow, in order:
 
@@ -54,7 +67,10 @@ carrying implementation conversations across seats.
 
 ## Verify and record the result
 
-Read the outcome and its artifacts. Before closing a successful unit, inspect `git status --short`
+Read the outcome and its artifacts. For a design unit from either seat or workflow, check that
+`/tmp/<child-id>-design-spec.md` meets the specification contract and
+[attach it](artifacts-and-recovery.md#artifacts) before closing. Treat a missing or incomplete
+specification as a failed return. Before closing a successful unit, inspect `git status --short`
 in the affected repo. Commit tracked edits before closure, separating distinct logical slices.
 Follow the owning repo's branching rules. Tooling work uses the current worktree branch where
 permitted. Nested product work uses its proper feature branch from the landing base.
