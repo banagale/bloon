@@ -295,7 +295,7 @@ The bundled skills and their roles:
 | `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 
 ```bash
-bloon execute-settings          # Show resolved implementation, review and landing workflows
+bloon execute-settings          # Show resolved design, implementation, review and landing settings
 bloon execute-settings --json   # Show settings with project, user or default sources
 ```
 

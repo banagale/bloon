@@ -69,15 +69,18 @@ task:
 ## Execution workflows
 
 `/execute` reads `task.execute` from the nearest `project-config.yaml`. Each of
-`implementation`, `review` and `landing` falls back independently to the same
-key in the user config (`BLOON_CONFIG_PATH` or `~/.config/bloon/config.yaml`).
-Omitted settings use the built-in defaults. An invalid setting warns on stderr
-and uses its built-in default. Ask the project operator before enabling a
+`design`, `implementation`, `review` and `landing` falls back independently to
+the same key in the user config (`BLOON_CONFIG_PATH` or
+`~/.config/bloon/config.yaml`). Omitted settings use the built-in defaults. An
+invalid setting warns on stderr and uses its built-in default, even when the
+user config sets a valid value. Ask the project operator before enabling a
 workflow in a project config.
 
 ```yaml
 task:
   execute:
+    design:
+      workflow: docs/example-design.md
     implementation:
       model: example-model
     review:
@@ -88,12 +91,14 @@ task:
 
 | Setting | Accepted values | Default |
 |---|---|---|
+| `design` | Either `model: <alias>` for the bundled design agent or `workflow: <skill name or document path>` | Bundled design agent with `opus` |
 | `implementation` | Either `model: <alias>` for the bundled implementation agent or `workflow: <skill name or document path>` | Bundled implementation agent with `opus` |
 | `review.workflow` | `built-in`, a skill name or document path, or an ordered list of skills or documents | Built-in review |
 | `landing.workflow` | `merge`, a skill name or a document path | Existing merge gate, subject to the project's landing rules |
 
-Relative document paths start at the project root. Skill names and model aliases
-must resolve in the runtime running the skill. `/ready` uses the same
+Relative document paths start at the project root, except in a user-sourced
+`design` setting (see [design setting](#design-setting)). Skill names and model
+aliases must resolve in the runtime running the skill. `/ready` uses the same
 `review.workflow` when a brief needs review. The built-in branch review runs a
 second fresh pass above `task.review.large_changeset_threshold_lines` in project
 config. The threshold defaults to 1500 added plus deleted lines. Set it to 0 to
@@ -103,6 +108,37 @@ If no valid `review.workflow` is configured, a review title in the effective
 `task.decompose.closing_subtasks` list can still name slash skills. That
 selection applies to the matching closing subtask in `/execute`. An explicit
 `review.workflow: built-in` selects the built-in review for all review units.
+
+### Design setting
+
+One `design` setting covers both design routes. `/ready` applies it through
+`/tech-briefing` when a new or materially revised brief needs design work,
+including a brief that skips review. `/execute` applies it to every design unit
+and every fresh design retry.
+
+| Effective setting | `/tech-briefing` | `/execute` |
+|---|---|---|
+| Default (`source: default`) | The main author designs inline | Bundled design agent with `opus` |
+| `model: <alias>` from project or user config | A design seat with that alias drafts the design | Bundled design agent with that alias |
+| `workflow: <skill name or document path>` from project or user config | The workflow drafts the design | The workflow writes the design specification |
+
+An explicit `model` requests a design seat even when it names the default alias.
+A design seat or workflow only designs. It does not implement, change tracker
+state, approve its own design or invoke `/ready`, `/tech-briefing` or
+`/execute`. The main author verifies its claims and writes the single brief.
+`/execute` checks the returned specification before attaching it.
+
+Design workflow paths depend on the config that set them:
+
+| Source | Accepted workflow | Example |
+|---|---|---|
+| Project config | A skill name, or a document path. A relative path starts at the project root. | `docs/example-design.md` |
+| User config | A skill name, or an absolute or `~/` document path. A relative path is refused. | `~/example/design.md` |
+
+A user config applies to every project, so a relative path there has no single
+root. The design route refuses it and reports the setting. If the selected model
+or workflow is unavailable in the runtime, the design route pauses and reports
+the setting and its source. Neither consumer falls back to the default.
 
 Run `bloon execute-settings --json` from the worktree to inspect the resolved
 settings and their sources.
