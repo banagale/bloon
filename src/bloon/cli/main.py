@@ -35,8 +35,7 @@ def _warn_if_cloud_degraded() -> None:
             f"{cloud_config} but the 'valt' package is not installed. "
             "Writes are going to the local DB only and are NOT syncing "
             "to your server. Reinstall with:\n"
-            "  uv tool install -e /path/to/bloon --with-editable "
-            "/path/to/valt --python 3.13 --force\n"
+            "  uv tool install bloon --with valt --force\n"
             "Suppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
             fg="red",
             err=True,

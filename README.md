@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" width="100" alt="Bloon logo">
+  <img src="https://raw.githubusercontent.com/banagale/bloon/main/assets/logo.png" width="100" alt="Bloon logo">
 </p>
 
 # Bloon
@@ -33,7 +33,7 @@ Other tools in this space include [Task Master](https://github.com/eyaltoledano/
 ## The name and the crew
 
 <p align="center">
-  <img src="assets/hero.png" width="360" alt="First Mate Tally holding up the ledger, Captain Dunn cheering, and Rally the parrot beside a checkmark flag">
+  <img src="https://raw.githubusercontent.com/banagale/bloon/main/assets/hero.png" width="360" alt="First Mate Tally holding up the ledger, Captain Dunn cheering, and Rally the parrot beside a checkmark flag">
 </p>
 
 A bloon is a doubloon: the gold coin with a checkmark on the logo. Every finished task earns one for the chest.
@@ -59,7 +59,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Commands that report data accept `--json`; failures are one `{"error": ...}` document on stderr with a nonzero exit. The few commands without `--json` are listed in the [command reference](docs/commands.md#commands-without---json).
+- **JSON output** - Commands that report data accept `--json`; failures are one `{"error": ...}` document on stderr with a nonzero exit. The few commands without `--json` are listed in the [command reference](https://github.com/banagale/bloon/blob/main/docs/commands.md#commands-without---json).
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
@@ -78,15 +78,15 @@ bloon decompose bl-1 --units @plan.json --execute     # Decomposed
 bloon list --phase defined                            # Query by phase
 ```
 
-See [docs/task-lifecycle.md](docs/task-lifecycle.md) for the full philosophy.
+See [docs/task-lifecycle.md](https://github.com/banagale/bloon/blob/main/docs/task-lifecycle.md) for the full philosophy.
 
 ## Setup
 
 Requires **Python 3.13+** and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
-# 1. Install the CLI
-uv tool install --python 3.13 git+https://github.com/banagale/bloon
+# 1. Install the CLI (or: pipx install bloon)
+uv tool install bloon
 #    or, from a clone (editable, so `git pull` updates the CLI):
 #    git clone https://github.com/banagale/bloon && cd bloon && uv tool install -e . --python 3.13
 
@@ -98,7 +98,7 @@ bloon skills install
 cd ~/code/your-project && bloon init
 ```
 
-Before initializing, check the [project setup workflow](docs/work-alignment-guide.md#project-types).
+Before initializing, check the [project setup workflow](https://github.com/banagale/bloon/blob/main/docs/work-alignment-guide.md#project-types).
 For a new project, `bloon init --dry-run --json` previews setup. An existing
 external PM configuration can cause initialization to create local shadows.
 
@@ -114,14 +114,16 @@ Optional multi-machine task sync runs through [Valt](https://github.com/banagale
 a sync server you host yourself. Install bloon with the Valt client alongside it:
 
 ```bash
-uv tool install --python 3.13 git+https://github.com/banagale/bloon --with git+https://github.com/banagale/valt
+uv tool install bloon --with valt
 ```
 
 After `bloon cloud setup` (your server URL and API key) and the safety-gated
 initial `bloon cloud pull`, configured
 clients pull periodically at command boundaries and push local task changes
-after successful commands. See [Valt cloud sync](docs/cloud-sync.md) for offline
+after successful commands. See [Valt cloud sync](https://github.com/banagale/bloon/blob/main/docs/cloud-sync.md) for offline
 semantics, status, recovery commands, and the one-time `bloon cloud backfill`.
+
+To upgrade later, run `uv tool upgrade bloon`; a cloud-sync install keeps its Valt client.
 
 > **Editable installs:** run `uv tool install -e .` from your canonical checkout, not a disposable worktree. The install remembers the path it was run from.
 
@@ -151,7 +153,7 @@ Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree
 
 ## Documentation
 
-Find command examples, task workflows, configuration, recovery and development in the [documentation index](docs/README.md).
+Find command examples, task workflows, configuration, recovery and development in the [documentation index](https://github.com/banagale/bloon/blob/main/docs/README.md).
 
 ## About
 
