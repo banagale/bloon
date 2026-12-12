@@ -70,4 +70,5 @@ project-config.yaml
 
 # Maintainer-local agent instructions (see AGENTS.md)
 CLAUDE.local.md
+.claude/skills/release/
 .claude/settings.json
