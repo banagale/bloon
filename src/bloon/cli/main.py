@@ -161,6 +161,9 @@ class AliasedGroup(UniqueGroup):
     _AUTO_SYNC_EXCLUDED = {
         "cloud",
         "execute-settings",
+        # Internal lifecycle handlers stay local: neither sync nor a missing
+        # optional cloud client may stop a session from being registered.
+        "hook",
         "read",
         "view",
         "serve",

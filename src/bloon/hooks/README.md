@@ -83,13 +83,20 @@ Use `bloon checkpoint` for progress notes and `bloon attachment add` for files.
 
 Runs at session end (best effort).
 
-- Marks session as ended via `bloon session end`
+- Marks session as ended via `bloon session end`, passing the whole
+  `session_id` (trailing newlines included) after `--`
+- Exits zero without a call on a malformed event
 - **Warning**: May not fire on context exhaustion
 
 ### bloon-precompact.sh
 
 Records a checkpoint on the task linked to the event's session, even if the
 worktree focus has moved. Sessions without a linked task are skipped.
+
+The session start, session end and PreCompact handlers write only to the local
+database. They skip automatic cloud sync and the check for a missing optional
+cloud client, so a configured cloud cannot stop a session from being
+registered, checkpointed or ended.
 
 ### bloon-git-post-commit.sh
 
