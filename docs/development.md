@@ -80,3 +80,7 @@ Classify every new table in `src/bloon/sync_registry.py` as synced or
 machine-local. The test suite checks that each schema table is classified.
 Exercise schema changes against existing state as well as fresh databases
 when the change affects upgrades.
+
+Database initialization refuses a schema version newer than the installed
+Bloon supports, before running migrations or repairs. Upgrade Bloon to a
+version that supports the database.

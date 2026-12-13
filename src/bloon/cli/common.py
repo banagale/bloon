@@ -20,6 +20,7 @@ from rich.markup import escape
 
 from bloon.config import get_db_path
 from bloon.db import (
+    UnsupportedSchemaVersionError,
     alias_reason,
     clear_focus,
     create_project,
@@ -298,7 +299,11 @@ def get_db():
     """Get database connection, initializing if needed."""
     db_path = get_db_path()
     conn = get_connection(db_path)
-    init_db(conn)
+    try:
+        init_db(conn)
+    except UnsupportedSchemaVersionError as exc:
+        conn.close()
+        raise click.ClickException(str(exc)) from exc
     return conn
 
 
