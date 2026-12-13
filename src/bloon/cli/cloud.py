@@ -498,13 +498,50 @@ def _outgoing_parent(conn: sqlite3.Connection, task: dict) -> tuple[str | None, 
 
 
 def _entry_to_task_dict(entry) -> dict | None:
-    """Deserialize a Valt SyncEntry to a task dict for local DB insertion."""
+    """Leniently deserialize a Valt SyncEntry for read-only previews and scans.
+
+    Pull paths that change local state use _decode_remote_tasks instead.
+    """
     if entry.is_deleted:
         return None
     try:
         return json.loads(entry.content)
     except (json.JSONDecodeError, TypeError):
         return None
+
+
+class InvalidRemoteTaskError(ValueError):
+    """A fetched non-tombstone task entry does not meet the task contract."""
+
+
+def _decode_remote_tasks(entries: list) -> list[dict | None]:
+    """Strictly decode every non-tombstone entry before any of them is applied.
+
+    Both pull paths call this before mutating anything, so one malformed entry
+    stops the pull with the cursor, bootstrap state and push guard untouched
+    and no orphan reconciliation driven by an invalid fetched set. A corrected
+    entry then applies on retry. Returns one payload per entry, None for a
+    tombstone.
+    """
+    decoded: list[dict | None] = []
+    for entry in entries:
+        if entry.is_deleted:
+            decoded.append(None)
+            continue
+        try:
+            task_dict = json.loads(entry.content)
+        except (json.JSONDecodeError, TypeError) as e:
+            raise InvalidRemoteTaskError(
+                f"remote task {entry.source_id} has invalid task content: not valid JSON"
+            ) from e
+        try:
+            _validate_remote_task_payload(task_dict)
+        except ValueError as e:
+            raise InvalidRemoteTaskError(
+                f"remote task {entry.source_id} has invalid task content: {e}"
+            ) from e
+        decoded.append(task_dict)
+    return decoded
 
 
 class ParentLink(TypedDict):
@@ -1172,10 +1209,11 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     entries = page.entries
     final_cursor = page.next_cursor
 
+    decoded = _decode_remote_tasks(entries)
     conn.execute("PRAGMA foreign_keys = ON")
     routes = _active_project_rename_routes(conn, get_project_renames(conn))
     applied = 0
-    for entry in entries:
+    for entry, task_dict in zip(entries, decoded, strict=True):
         task_uuid = entry.source_id
         local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
         if entry.is_deleted:
@@ -1201,9 +1239,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
                     refresh_focus_cache(conn, root)
                 applied += 1
             continue
-        task_dict = _entry_to_task_dict(entry)
-        if not task_dict:
-            raise RuntimeError(f"remote task {task_uuid} has invalid task content")
+        assert task_dict is not None  # decoded above; only tombstones are None
         original_id = task_dict.get("id")
         task_dict = _normalize_renamed_task(conn, task_dict, routes)
         if local:
@@ -1904,6 +1940,14 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
 
     cursor = 0 if full else int(_get_cloud_state(conn, "sync_cursor") or "0")
     entries, final_cursor = _fetch_remote_tasks(cursor)
+    try:
+        decoded = _decode_remote_tasks(entries)
+    except InvalidRemoteTaskError as e:
+        error_console.print(
+            f"[red]Pull stopped: {e}. Nothing was applied and the sync cursor "
+            "did not move; pull again once the remote entry is corrected.[/red]"
+        )
+        raise SystemExit(1)
     if not entries:
         console.print("[dim]No new changes.[/dim]")
         _set_cloud_state(conn, "sync_cursor", str(final_cursor))
@@ -1924,7 +1968,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
     remote_uuids: set[str] = set()
     routes = _active_project_rename_routes(conn, get_project_renames(conn))
 
-    for entry in entries:
+    for entry, task_dict in zip(entries, decoded, strict=True):
         # source_id is a UUID. Resolve identity by UUID only: the friendly id
         # carried in the payload belongs to the machine that wrote it and may
         # already name a different task here.
@@ -1956,10 +2000,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                 deleted += 1
             continue
 
-        task_dict = _entry_to_task_dict(entry)
-        if not task_dict:
-            skipped += 1
-            continue
+        assert task_dict is not None  # decoded above; only tombstones are None
         original_id = task_dict.get("id")
         task_dict = _normalize_renamed_task(conn, task_dict, routes)
 
