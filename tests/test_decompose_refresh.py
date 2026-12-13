@@ -63,37 +63,93 @@ def test_refresh_creates_only_new_items_when_all_children_done():
         preview = _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--json")
         data = json.loads(preview.output)
         assert [i["new"] for i in data["items"]] == [False, False, False, True]
-        assert data["will_delete"] == []
+        assert data["preserved"] == ["dm-2", "dm-3", "dm-4"]
+        assert data["will_create"] == ["dm-5"]
 
         result = _run(
             runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--execute", "--json"
         )
         assert result.exit_code == 0, result.output
-        assert len(json.loads(result.output)["created"]) == 1
+        applied = json.loads(result.output)
+        assert applied["created"] == data["will_create"]
+        assert applied["preserved"] == data["preserved"]
 
         titles = [c["title"] for c in _children(runner, work, "dm-1")]
         assert sorted(titles) == ["Alpha step", "Beta step", "Delta step", "Gamma step"]
 
 
-def test_refresh_keeps_matching_pending_and_deletes_stale_pending():
+def test_refresh_preserves_existing_subtrees_and_reports_same_ids():
     with tempfile.TemporaryDirectory() as tmpdir:
         runner, work = _setup(tmpdir)
         _make_parent(runner, work)
-        assert _run(runner, work, "done", "dm-2").exit_code == 0
-        # Replace Gamma with Omega; Beta stays pending and matches.
-        _run(runner, work, "edit", "dm-1", "--done-when", "- Alpha step\n- Beta step\n- Omega step")
-
-        preview = json.loads(
-            _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--json").output
-        )
-        assert preview["will_delete"] == ["dm-4"]
-
-        result = _run(runner, work, "decompose", "dm-1", "--per-item", "--refresh", "--execute")
+        for title in ("Manual step", "  BETA   STEP  ", "Archived step", "Closed step"):
+            result = _run(runner, work, "add", title, "-p", "demo", "--parent", "dm-1")
+            assert result.exit_code == 0, result.output
+        for task_id, status in (
+            ("dm-2", "done"),
+            ("dm-4", "in_progress"),
+            ("dm-7", "archived"),
+            ("dm-8", "closed"),
+        ):
+            result = _run(runner, work, "edit", task_id, "--status", status)
+            assert result.exit_code == 0, result.output
+        result = _run(runner, work, "add", "Nested step", "-p", "demo", "--parent", "dm-4")
         assert result.exit_code == 0, result.output
-        titles = sorted(c["title"] for c in _children(runner, work, "dm-1"))
-        assert titles == ["Alpha step", "Beta step", "Omega step"]
-        # dm-3 (Beta) survived untouched
-        assert any(c["id"] == "dm-3" for c in _children(runner, work, "dm-1"))
+        result = _run(runner, work, "edit", "dm-1", "--done-when", "- beta   step\n- Omega step")
+        assert result.exit_code == 0, result.output
+
+        before = {child["id"]: child for child in _children(runner, work, "dm-1")}
+        descendants = _children(runner, work, "dm-4")
+        args = ("decompose", "dm-1", "--per-item", "--refresh")
+        result = _run(runner, work, *args, "--json")
+        assert result.exit_code == 0, result.output
+        preview = json.loads(result.output)
+        assert preview["items"][0]["existing"] == "dm-3"
+        assert set(preview["preserved"]) == set(before)
+        assert preview["will_create"] == ["dm-10"]
+        assert "will_delete" not in preview
+        assert before == {child["id"]: child for child in _children(runner, work, "dm-1")}
+
+        human = _run(runner, work, *args)
+        assert human.exit_code == 0, human.output
+        assert "Preserved 7 subtask(s)" in human.output
+        assert "(dm-10 planned)" in human.output
+
+        result = _run(runner, work, *args, "--execute", "--json")
+        assert result.exit_code == 0, result.output
+        applied = json.loads(result.output)
+        assert applied["preserved"] == preview["preserved"]
+        assert applied["created"] == preview["will_create"]
+        after = {child["id"]: child for child in _children(runner, work, "dm-1")}
+        assert after.pop("dm-10")["title"] == "Omega step"
+        assert after == before
+        assert _children(runner, work, "dm-4") == descendants
+
+        result = _run(runner, work, *args, "--execute", "--json")
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["created"] == []
+
+
+def test_refresh_previews_ids_for_missing_closing_subtasks():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner, work = _setup(tmpdir)
+        _make_parent(runner, work)
+        (work / "project-config.yaml").write_text("repo: example\n")
+        args = ("decompose", "dm-1", "--per-item", "--refresh", "--json")
+
+        result = _run(runner, work, *args)
+        assert result.exit_code == 0, result.output
+        preview = json.loads(result.output)
+        assert preview["preserved"] == ["dm-2", "dm-3", "dm-4"]
+        assert preview["will_create"] == ["dm-5", "dm-6"]
+
+        result = _run(runner, work, *args, "--execute")
+        assert result.exit_code == 0, result.output
+        applied = json.loads(result.output)
+        assert applied["preserved"] == preview["preserved"]
+        assert applied["created"] == preview["will_create"]
+        children = {child["id"]: child["title"] for child in _children(runner, work, "dm-1")}
+        assert [children[task_id] for task_id in applied["created"]] == preview["closing_subtasks"]
 
 
 def test_done_hints_when_last_child_completes():

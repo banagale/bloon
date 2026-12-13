@@ -2726,6 +2726,21 @@ def update_project_path(
     return cursor.rowcount > 0
 
 
+def _next_task_sequence(conn: sqlite3.Connection, project_name: str) -> tuple[str, int]:
+    project = get_project(conn, project_name)
+    if not project:
+        raise ValueError(f"Project {project_name} not registered")
+
+    prefix = normalize_prefix(project["prefix"])
+    return prefix, max(project["next_seq"], _max_task_sequence(conn, prefix) + 1)
+
+
+def preview_next_task_ids(conn: sqlite3.Connection, project_name: str, count: int) -> list[str]:
+    """Predict task IDs from the current database state without reserving them."""
+    prefix, seq = _next_task_sequence(conn, project_name)
+    return [f"{prefix}-{number}" for number in range(seq, seq + count)]
+
+
 def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     """Allocate the next friendly task ID without committing.
 
@@ -2736,20 +2751,7 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     collision does occur it is now non-fatal (cloud.py skips-and-records) and
     healed by ``bloon cloud reconcile``.
     """
-    project = get_project(conn, project_name)
-    if not project:
-        raise ValueError(f"Project {project_name} not registered")
-
-    prefix = normalize_prefix(project["prefix"])
-    seq = project["next_seq"]
-
-    max_existing = _max_task_sequence(conn, prefix)
-
-    # Use whichever is higher: the counter or max_existing + 1
-    if max_existing >= seq:
-        seq = max_existing + 1
-
-    task_id = f"{prefix}-{seq}"
+    prefix, seq = _next_task_sequence(conn, project_name)
 
     # Set counter to seq + 1
     conn.execute(
@@ -2757,7 +2759,7 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
         (seq + 1, project_name),
     )
 
-    return task_id
+    return f"{prefix}-{seq}"
 
 
 def get_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
