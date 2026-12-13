@@ -149,3 +149,64 @@ def test_lifecycle_hooks_run_with_a_missing_cloud_client(integration_env, missin
     assert code == 0
     assert get_session(env.conn, session_id)["ended_at"] is not None
     assert get_session(env.conn, "prior") is None
+
+
+def test_local_hook_diagnostics_run_with_a_missing_cloud_client(
+    integration_env, missing_cloud_client
+):
+    """SessionStart's settings check and the git checkpoint stay local."""
+    from bloon.cli.common import focus_root, refresh_focus_cache
+    from bloon.db import create_project, create_task, set_focus
+
+    if shutil.which("jq") is None:
+        pytest.skip("jq is required by the lifecycle hooks")
+    env = integration_env
+    env.env.update(missing_cloud_client)
+    root = env.tmp_path
+
+    # A project settings file naming a missing SessionStart script is stale.
+    settings = root / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    missing = root / "missing" / "bloon-session-start.sh"
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [{"hooks": [{"type": "command", "command": f"bash {missing}"}]}]
+                }
+            }
+        )
+    )
+    code, stdout, _ = env.run_hook(
+        "bloon-session-start.sh", {"session_id": "first", "cwd": str(root)}
+    )
+    assert code == 0
+    context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("Stale hooks: bloon hooks check.")
+
+    create_project(env.conn, "example", "ex")
+    create_task(env.conn, "ex-1", "Example task", "example")
+    set_focus(env.conn, focus_root(root), "ex-1")
+    env.conn.commit()
+    refresh_focus_cache(env.conn, focus_root(root))
+    for command in (
+        ["git", "init", "-q"],
+        [
+            "git",
+            "-c",
+            "user.name=example",
+            "-c",
+            "user.email=user@example.test",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-verify",
+            "-m",
+            "Example change",
+        ],
+    ):
+        env.run_command(command, check=True)
+    result = env.run_command(["/bin/bash", str(env.hooks_dir / "bloon-git-post-commit.sh")])
+    assert result.returncode == 0
+    notes = [row["note"] for row in env.get_activity("ex-1") if row["event_type"] == "checkpoint"]
+    assert len(notes) == 1 and "Example change" in notes[0], notes

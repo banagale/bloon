@@ -31,6 +31,9 @@ fi
 # Use checkpoint event type with commit details in the note
 NOTE="Commit $COMMIT_SHORT: $COMMIT_MSG"
 
+# Record locally: neither sync nor a missing optional cloud client may drop it.
+export BLOON_AUTO_SYNC=0 BLOON_SUPPRESS_CLOUD_WARN=1
+
 # Check if bloon is available
 if ! command -v bloon &> /dev/null; then
     # Try uv run bloon

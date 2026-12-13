@@ -507,7 +507,9 @@ result on stdout when checks fail or `--strict` finds warnings.
 If cloud is configured and the Valt package is missing, ordinary commands
 using `--json` fail before running. Human-readable
 commands warn and continue locally. Set `BLOON_SUPPRESS_CLOUD_WARN=1` to bypass
-this check. Automatic sync failures during a command remain available in
+this check. The hook scripts' local calls (the SessionStart settings check,
+PreCompact and SessionEnd, and the git post-commit checkpoint) set it together
+with `BLOON_AUTO_SYNC=0`, so a missing client cannot drop them. Automatic sync failures during a command remain available in
 `bloon cloud status`.
 
 ## Commands without --json
