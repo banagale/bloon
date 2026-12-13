@@ -283,17 +283,23 @@ class AliasedGroup(UniqueGroup):
         ctx.meta["bloon.argv"] = invoked_args
         ctx.meta["bloon.json_output"] = json_output
         command = args[0] if args else "unknown"
+        help_args = args[1:]
+        # A group can consume its own separator before handing off to a subcommand.
+        if help_args[:1] == ["--"] and isinstance(self.commands.get(command), click.Group):
+            help_args = help_args[1:]
+        if "--" in help_args:
+            help_args = help_args[: help_args.index("--")]
         # Rename reconciles and drains explicitly because it stamps many task rows.
         # An init preview must not pull or push, so it is excluded before dispatch.
         auto_sync = (
             command not in self._AUTO_SYNC_EXCLUDED
+            and "--help" not in help_args
             and args[:2] != ["project", "rename"]
             and not (command == "init" and "--dry-run" in args[1:])
         )
         try:
             if auto_sync:
-                if "--help" not in options:
-                    _check_cloud_available(json_output=json_output)
+                _check_cloud_available(json_output=json_output)
                 # Import lazily: cloud registers this root group and importing
                 # it at module load time would create a circular import.
                 try:

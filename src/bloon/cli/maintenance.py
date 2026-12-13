@@ -72,11 +72,14 @@ def verify(verify_attachments_flag, json_output):
     """Verify data integrity.
 
     Use --attachments to check that all external attachment files exist on disk.
+    Without --attachments, JSON output reports the status "no_action".
     """
     if not verify_attachments_flag:
-        console.print(
-            "[yellow]No action specified. Use --attachments to verify attachment files.[/yellow]"
-        )
+        hint = "Use --attachments to verify attachment files."
+        if json_output:
+            click.echo(json.dumps({"status": "no_action", "hint": hint}, indent=2))
+        else:
+            console.print(f"[yellow]No action specified. {hint}[/yellow]")
         return
 
     conn = get_db()
