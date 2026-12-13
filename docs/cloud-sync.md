@@ -475,9 +475,11 @@ A valid batch is applied in one transaction, together with the cursor and
 bootstrap state it advances. If applying any row fails, none of the batch
 remains, and the failure is recorded only after the rollback.
 
-Pull compares the remote and local `updated_at` as instants, so `T` and space
-separators and UTC offsets order correctly. A timestamp without an offset is
-read as this machine's local time, which is what Bloon writes.
+Pull ordering and push selection compare `updated_at` values as instants. A
+value with `Z` or a UTC offset names that instant. A value without one is read
+the way Bloon wrote it: with a `T` separator it is this machine's local time
+(the `updated_at` trigger), and with a space separator it is UTC (SQLite's
+`CURRENT_TIMESTAMP` column default).
 
 A remote tombstone deletes the task and its descendants that have their own
 tombstone in the same batch. A descendant without one (created or moved here,

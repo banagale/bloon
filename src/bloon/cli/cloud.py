@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext, redirect_stdout
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
@@ -308,7 +308,12 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
 
 
 def _ensure_remote_applied(conn: sqlite3.Connection) -> None:
-    """Create the per-row records that push selection consults besides the watermark."""
+    """Prepare what push selection consults besides the watermark itself.
+
+    That is the per-row pull and scoped-push records, and the SQL function
+    that compares row timestamps with the watermark as instants.
+    """
+    conn.create_function("bloon_at_or_after", 2, _at_or_after)
     conn.execute(
         """CREATE TABLE IF NOT EXISTS cloud_remote_applied (
             task_uuid TEXT PRIMARY KEY,
@@ -351,7 +356,7 @@ def _record_remote_applied(
 # Rows changed here since the last successful push: touched after the
 # watermark, not exactly as a pull left them, and not exactly as a
 # project-scoped push already sent them.
-_LOCALLY_CHANGED = """updated_at >= ? AND NOT EXISTS (
+_LOCALLY_CHANGED = """bloon_at_or_after(updated_at, ?) AND NOT EXISTS (
     SELECT 1 FROM cloud_remote_applied a
      WHERE a.task_uuid = tasks.uuid AND a.updated_at = tasks.updated_at)
     AND NOT EXISTS (
@@ -368,7 +373,10 @@ def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
     scoped push recorded below the new watermark no longer matter.
     """
     _ensure_remote_applied(conn)
-    conn.execute("DELETE FROM cloud_pushed_versions WHERE updated_at < ?", (watermark,))
+    conn.execute(
+        "DELETE FROM cloud_pushed_versions WHERE NOT bloon_at_or_after(updated_at, ?)",
+        (watermark,),
+    )
     _set_cloud_state(conn, "push_watermark", watermark)
 
 
@@ -409,17 +417,38 @@ def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
 def _sync_instant(value: object) -> datetime | None:
     """Read a stored or remote timestamp as an aware instant.
 
-    Accepts 'T' or space separators, a trailing Z and UTC offsets. A naive
-    value, which is what the updated_at trigger and older clients write, is
-    read as this machine's local time.
+    A Z or UTC offset names its instant. Naive values follow how they were
+    written: the updated_at trigger and Python's isoformat write local time
+    with a 'T' separator, while the column default CURRENT_TIMESTAMP writes
+    UTC with a space separator. Returns None for anything unreadable.
     """
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         return None
+    text = value.strip()
     try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.astimezone()
+    if parsed.tzinfo:
+        return parsed
+    if len(text) > 10 and text[10] == " ":
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone()
+
+
+def _at_or_after(value: object, boundary: object) -> int | None:
+    """SQL helper: whether a row timestamp is at or after a push watermark.
+
+    Compares normalized instants, so stored rows in any accepted format order
+    correctly against the watermark. Unreadable values fall back to the text
+    comparison push selection used before; a NULL stays NULL.
+    """
+    instant, limit = _sync_instant(value), _sync_instant(boundary)
+    if instant is not None and limit is not None:
+        return int(instant >= limit)
+    if not isinstance(value, str) or not isinstance(boundary, str):
+        return None
+    return int(value >= boundary)
 
 
 def _remote_is_newer(local_row, remote: dict) -> bool:

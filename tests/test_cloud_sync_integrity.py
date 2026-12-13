@@ -7,7 +7,10 @@ Every client here is an in-process fake; no Valt server is contacted.
 """
 
 import json
-from datetime import datetime, timedelta
+import os
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -527,25 +530,160 @@ def test_list_fields_round_trip_through_storage(peer: Peer) -> None:
 # ---------------------------------------------------------------------------
 
 
+ZONES = ["America/Los_Angeles", "Asia/Tokyo"]
+
+
+@pytest.fixture(params=ZONES)
+def zone(request: pytest.FixtureRequest) -> Iterator[str]:
+    """Run under a fixed local timezone; naive 'T' values depend on it."""
+    previous = os.environ.get("TZ")
+    os.environ["TZ"] = request.param
+    time.tzset()
+    try:
+        yield request.param
+    finally:
+        if previous is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()
+
+
+def _utc(value: str) -> str:
+    instant = cloud._sync_instant(value)
+    assert instant is not None
+    return instant.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # Trigger and isoformat output: naive with 'T' is local time.
+        (
+            "2026-01-10T09:00:00",
+            {
+                "America/Los_Angeles": "2026-01-10 17:00:00.000000",
+                "Asia/Tokyo": "2026-01-10 00:00:00.000000",
+            },
+        ),
+        (
+            "2026-01-10T09:00:00.125",
+            {
+                "America/Los_Angeles": "2026-01-10 17:00:00.125000",
+                "Asia/Tokyo": "2026-01-10 00:00:00.125000",
+            },
+        ),
+        # CURRENT_TIMESTAMP output: naive with a space is UTC.
+        ("2026-01-10 09:00:00", "2026-01-10 09:00:00.000000"),
+        ("2026-01-10T09:00:00Z", "2026-01-10 09:00:00.000000"),
+        ("2026-01-10T09:00:00+02:00", "2026-01-10 07:00:00.000000"),
+        ("2026-01-10 09:00:00-05:00", "2026-01-10 14:00:00.000000"),
+    ],
+)
+def test_sync_instant_reads_each_format(zone: str, value: str, expected: dict | str) -> None:
+    assert _utc(value) == (expected[zone] if isinstance(expected, dict) else expected)
+
+
+def test_sync_instant_rejects_unreadable_values() -> None:
+    assert cloud._sync_instant("not a time") is None
+    assert cloud._sync_instant("") is None
+    assert cloud._sync_instant(None) is None
+
+
 @pytest.mark.parametrize(
     ("local", "remote", "newer"),
     [
-        ("2026-01-10T09:00:00", "2026-01-10 23:00:00", True),
-        ("2026-01-10 23:00:00", "2026-01-10T09:00:00", False),
+        # The review's case: 09:00 local is before 23:00 UTC in both zones.
+        (
+            "2026-01-10T09:00:00",
+            "2026-01-10 23:00:00",
+            {"America/Los_Angeles": True, "Asia/Tokyo": True},
+        ),
+        (
+            "2026-01-10 23:00:00",
+            "2026-01-10T09:00:00",
+            {"America/Los_Angeles": False, "Asia/Tokyo": False},
+        ),
+        # 12:00 UTC against 09:00 local: the zone decides.
+        (
+            "2026-01-10 12:00:00",
+            "2026-01-10T09:00:00",
+            {"America/Los_Angeles": True, "Asia/Tokyo": False},
+        ),
         ("2026-01-10T10:00:00+02:00", "2026-01-10T09:00:00+00:00", True),
         ("2026-01-10T09:00:00+00:00", "2026-01-10T10:00:00+02:00", False),
         ("2026-01-10T09:00:00.500", "2026-01-10T09:00:00.250", False),
-        ("2026-01-10T09:00:00Z", "2026-01-10T09:00:00.001+00:00", True),
+        ("2026-01-10T09:00:00Z", "2026-01-10 09:00:00.001", True),
     ],
 )
-def test_remote_is_newer_compares_instants(local: str, remote: str, newer: bool) -> None:
-    assert cloud._remote_is_newer({"updated_at": local}, {"updated_at": remote}) is newer
+def test_remote_is_newer_compares_instants(
+    zone: str, local: str, remote: str, newer: dict | bool
+) -> None:
+    expected = newer[zone] if isinstance(newer, dict) else newer
+    assert cloud._remote_is_newer({"updated_at": local}, {"updated_at": remote}) is expected
 
 
-def test_remote_is_newer_reads_naive_values_as_local_time() -> None:
-    aware = datetime(2026, 1, 10, 9, 0).astimezone()
-    later_naive = "2026-01-10T09:00:01"
-    assert cloud._remote_is_newer({"updated_at": aware.isoformat()}, {"updated_at": later_naive})
+WATERMARK = "2026-01-10T09:00:00.000"  # local: 17:00Z in Los Angeles, 00:00Z in Tokyo
+
+
+@pytest.mark.parametrize(
+    ("updated_at", "pending"),
+    [
+        ("2026-01-10T09:00:00.000", {"America/Los_Angeles": True, "Asia/Tokyo": True}),
+        ("2026-01-10T08:59:59.999", {"America/Los_Angeles": False, "Asia/Tokyo": False}),
+        ("2026-01-10 05:00:00", {"America/Los_Angeles": False, "Asia/Tokyo": True}),
+        ("2026-01-10 20:00:00", {"America/Los_Angeles": True, "Asia/Tokyo": True}),
+        ("2026-01-10T10:00:00+09:00", {"America/Los_Angeles": False, "Asia/Tokyo": True}),
+        ("2026-01-10T18:00:00Z", {"America/Los_Angeles": True, "Asia/Tokyo": True}),
+    ],
+)
+def test_push_watermark_compares_instants(
+    peer: Peer, zone: str, updated_at: str, pending: dict
+) -> None:
+    db_path, _sync = peer
+    conn = get_connection(db_path)
+    task = create_task_with_next_id(conn, "Stored", "project")
+    conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (updated_at, task["id"]))
+    conn.commit()
+    cloud._mark_pushed(conn, WATERMARK)
+    assert (task["id"] in _pending_ids(conn)) is pending[zone]
+    assert cloud._has_local_changes(conn, task["id"]) is pending[zone]
+    assert cloud._has_pending_auto_push(conn) is pending[zone]
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("version", "kept"),
+    [
+        ("2026-01-10 05:00:00", {"America/Los_Angeles": False, "Asia/Tokyo": True}),
+        ("2026-01-10T09:00:00.000", {"America/Los_Angeles": True, "Asia/Tokyo": True}),
+        ("2026-01-10T10:00:00+09:00", {"America/Los_Angeles": False, "Asia/Tokyo": True}),
+    ],
+)
+def test_pushed_versions_are_pruned_by_instant(
+    peer: Peer, zone: str, version: str, kept: dict
+) -> None:
+    db_path, _sync = peer
+    conn = get_connection(db_path)
+    cloud._mark_rows_pushed(conn, [{"uuid": FIRST_UUID, "updated_at": version}])
+    cloud._mark_pushed(conn, WATERMARK)
+    rows = conn.execute("SELECT updated_at FROM cloud_pushed_versions").fetchall()
+    assert ([row["updated_at"] for row in rows] == [version]) is kept[zone]
+    conn.close()
+
+
+def test_scoped_push_version_matches_exact_stored_text(peer: Peer, zone: str) -> None:
+    """A sent version is matched by the stored text itself, whatever its format."""
+    db_path, _sync = peer
+    conn = get_connection(db_path)
+    task = create_task_with_next_id(conn, "Stored", "project")
+    conn.execute("UPDATE tasks SET updated_at = '2026-01-10 20:00:00' WHERE id = ?", (task["id"],))
+    conn.commit()
+    cloud._mark_pushed(conn, WATERMARK)
+    assert task["id"] in _pending_ids(conn)
+    cloud._mark_rows_pushed(conn, [get_task(conn, task["id"])])
+    assert task["id"] not in _pending_ids(conn)
+    conn.close()
 
 
 @pytest.mark.parametrize("mode", ["manual", "automatic"])
