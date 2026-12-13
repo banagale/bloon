@@ -20,6 +20,11 @@ SCHEMA_VERSION = 26
 
 logger = logging.getLogger(__name__)
 
+
+class UnsupportedSchemaVersionError(RuntimeError):
+    """The database was written by a newer version of Bloon."""
+
+
 # Attachment storage threshold (512KB)
 ATTACHMENT_THRESHOLD = 524288
 
@@ -863,16 +868,19 @@ def _refresh_focus_roots(conn: sqlite3.Connection, roots: list[str]) -> None:
 
 def init_db(conn: sqlite3.Connection) -> None:
     """Initialize database schema."""
-    # First, create base tables (without indexes that depend on optional columns)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS schema_version (
-            version INTEGER PRIMARY KEY
-        )
-    """)
+    version_table = conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'"
+    ).fetchone()
+    row = None
+    if version_table is not None:
+        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        if row is not None and row[0] > SCHEMA_VERSION:
+            raise UnsupportedSchemaVersionError(
+                f"Database schema version {row[0]} exceeds this Bloon version's "
+                f"supported schema version {SCHEMA_VERSION}. Upgrade Bloon to a "
+                "version that supports this database."
+            )
 
-    # Check current schema version
-    cursor = conn.execute("SELECT version FROM schema_version LIMIT 1")
-    row = cursor.fetchone()
     if row is None:
         # Fresh database - run full schema
         conn.executescript(SCHEMA)
