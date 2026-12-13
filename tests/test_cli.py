@@ -13,9 +13,9 @@ from bloon.cli.projects import check_hooks_installed
 from bloon.config import get_project_for_linear_team
 from bloon.db import (
     SCHEMA_VERSION,
+    add_activity,
     add_attachment_from_bytes,
     add_comment,
-    add_event,
     add_link,
     add_ref,
     create_project,
@@ -23,7 +23,6 @@ from bloon.db import (
     get_activity,
     get_comments,
     get_connection,
-    get_events,
     get_files_dir,
     get_links,
     get_task,
@@ -927,8 +926,8 @@ def test_search_ref_cli_is_global_by_default():
         assert [task["id"] for task in data] == ["pd-1"]
 
 
-def test_add_and_get_events():
-    """Test adding and retrieving events."""
+def test_add_and_get_activity():
+    """Test adding and retrieving activity events."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
         conn = get_connection(db_path)
@@ -939,12 +938,12 @@ def test_add_and_get_events():
         create_task(conn, "te-1", "Test task", "test")
 
         # Add events
-        add_event(conn, "te-1", "status_changed", {"from": "open", "to": "done"})
-        add_event(conn, "te-1", "priority_changed", {"from": 2, "to": 0})
+        add_activity(conn, "te-1", "status_changed", metadata={"from": "open", "to": "done"})
+        add_activity(conn, "te-1", "priority_changed", metadata={"from": 2, "to": 0})
         conn.commit()
 
         # Get events (most recent first by ID since timestamps may be same)
-        events = get_events(conn, "te-1")
+        events = get_activity(conn, "te-1")
         assert len(events) == 2
 
         # Check both event types are present (order may vary due to same-timestamp)
@@ -1221,7 +1220,7 @@ def test_comment_adds_event():
         add_comment(conn, "te-1", "A comment")
 
         # Should have a comment_added event
-        events = get_events(conn, "te-1")
+        events = get_activity(conn, "te-1")
         assert len(events) == 1
         assert events[0]["event_type"] == "comment_added"
         assert events[0]["metadata"]["comment_id"] == 1
@@ -1264,7 +1263,7 @@ def test_update_task_id_updates_new_tables():
 
         # Add comment, event, and links
         add_comment(conn, "te-1", "A comment")
-        add_event(conn, "te-1", "custom_event", {"data": "value"})
+        add_activity(conn, "te-1", "field_changed", metadata={"field": "title"})
         conn.commit()
         add_link(conn, "te-1", "blocks", "te-2")
 
@@ -1277,8 +1276,8 @@ def test_update_task_id_updates_new_tables():
         assert comments[0]["body"] == "A comment"
 
         # Verify events were updated
-        events = get_events(conn, "te-100")
-        assert len(events) >= 1  # At least the custom_event
+        events = get_activity(conn, "te-100")
+        assert len(events) >= 1  # At least the field_changed event
 
         # Verify links were updated
         links = get_links(conn, "te-100")
@@ -1872,7 +1871,7 @@ def test_done_creates_closed_event():
         assert result.exit_code == 0
 
         # Check for closed event
-        events = get_events(conn, "te-1")
+        events = get_activity(conn, "te-1")
         closed_events = [e for e in events if e["event_type"] == "closed"]
         assert len(closed_events) == 1
         assert closed_events[0]["metadata"]["reason"] == "completed"

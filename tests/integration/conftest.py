@@ -180,11 +180,11 @@ class IntegrationEnv:
 
         return get_task_attachments(self.conn, task_id)
 
-    def get_work_log(self, task_id: str) -> list:
-        """Get work log entries for a task."""
-        from bloon.db import get_work_log
+    def get_activity(self, task_id: str) -> list:
+        """Get activity entries for a task."""
+        from bloon.db import get_activity
 
-        return get_work_log(self.conn, task_id)
+        return get_activity(self.conn, task_id)
 
     def get_comments(self, task_id: str) -> list:
         """Get comments for a task."""

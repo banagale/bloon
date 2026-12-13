@@ -97,8 +97,8 @@ class TestCheckpointCommand:
 
         assert exit_code == 0, f"Command should exist: {stderr}"
 
-        # Verify work_log entry
-        logs = integration_env.get_work_log(task_id)
+        # Verify activity entry
+        logs = integration_env.get_activity(task_id)
         checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
         assert len(checkpoint_logs) >= 1, "Should create checkpoint entry"
         assert "phase 1" in checkpoint_logs[0]["note"].lower()
@@ -250,6 +250,6 @@ class TestPreCompactCheckpointing:
         assert exit_code == 0, "Hook should exist"
 
         # Should create checkpoint entry
-        logs = integration_env.get_work_log(task_id)
+        logs = integration_env.get_activity(task_id)
         checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
         assert len(checkpoint_logs) >= 1, "Should checkpoint before compaction"
