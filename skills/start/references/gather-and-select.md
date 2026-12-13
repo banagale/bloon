@@ -4,17 +4,20 @@
 
 The JSON structure has these top-level keys (reference only - do NOT run these as shell commands):
 - `project` (object): `requested` and `used` project names and the `resolution` (`registered`, `focus`, `unregistered` or `unverified`)
-- `queue` (array): Queue items for decision tree
+- `queue` (array|null): Raw queue rows for selection
 - `focus.task_id` (string|null): Currently focused task ID
 - `focus.task_json` (object|null): Full task data for focused task
-- `suggestions` (array): Ranked task candidates from `bloon suggest`
-- `recent_done` (array): Recently completed tasks
-- `recent_created` (array): Recently created tasks
+- `suggestions` (array|null): Ranked eligible candidates from `bloon suggest`
+- `recent_done` (array|null): Recently completed tasks
+- `recent_created` (array|null): Recently created tasks
 - `worktree_context` (object|null): Worktree name, path, branches, siblings
 - `worktree_status` (string|null): Multi-line sync status table
-- `p0_alerts` (array): P0 priority tasks across all projects, deliberately unscoped
+- `p0_alerts` (array|null): P0 priority tasks across all projects
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
-- `errors` (array): `{field, message}` for each failed or malformed query; that field is `null`
+- `errors` (array): Entries with `field` and `message`. A failed list query
+  has a null result. A failed project lookup retains the requested name and
+  uses `resolution: "unverified"`. A failed detail lookup uses
+  `field: "focus_task"` and leaves `focus.task_json` null.
 
 Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. The packaged script needs `jq`. An empty array is a successful empty result. A field named in `errors` is unknown, not empty: report it and use the scoped fallback read for that field before concluding there is no work. A registered project stays selected even when it is empty. Only an unregistered name uses the focused task's project (`resolution: "focus"`); check that task rows used for selection belong to the verified project.
 
@@ -28,7 +31,7 @@ bloon status -p "$PROJECT" --json
 bloon suggest -p "$PROJECT" --json --limit 5
 bloon list -p "$PROJECT" --status done --sort recent --limit 3 --json
 bloon list -p "$PROJECT" --sort newest --limit 5 --json
-bloon list -p "$PROJECT" --priority 0 --json
+bloon list --global --priority 0 --json
 ```
 
 Read the focused task with `bloon show ID --json` when status has `current_focus`. Check that its project matches before selecting it. If task data is unavailable, report that and continue checkout orientation. For missing worktree or continuation fields, return to the checkout-summary branch in [Start](../SKILL.md).

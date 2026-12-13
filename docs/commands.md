@@ -39,6 +39,12 @@ bloon delete TASK_ID --recursive    # Also delete all subtasks (--force only ski
 bloon move TASK_ID PROJECT          # Move to different project (or -p PROJECT)
 ```
 
+If `done --duplicate-of` cannot record the requested relationship, that task
+retains its previous status, comments, activity and focus. An identical
+existing link can be reused. In a multi-task
+completion, successful items are committed and failures identify the affected
+tasks. See [JSON results and errors](#json-results-and-errors).
+
 ## Querying
 
 ```bash
@@ -49,7 +55,7 @@ bloon list                          # All open tasks
 bloon list --status done            # Completed tasks (open, in_progress, done, archived, closed)
 bloon list --sort priority          # Sort by priority, due, newest, title
 bloon list --include-parents      # Also show parents (hidden by default when their children are listed)
-bloon tree bl-1 --all              # Whole hierarchy including done children
+bloon tree pd-1 --all              # Whole hierarchy including done children
 bloon list --format csv             # Output as CSV (also: markdown, json)
 bloon context TASK_ID               # Task handoff as JSON
 bloon context TASK_ID --markdown    # Task handoff with the primary brief before comments
@@ -62,6 +68,7 @@ bloon tree -p PROJECT               # Hierarchical view
 bloon subtasks TASK_ID              # Direct subtasks
 bloon phases TASK_ID                # Only Phase-prefixed subtasks
 bloon status                        # Bird's-eye view: in progress, recent activity
+bloon label pd-1 pd-2               # Canonical IDs and titles for citations
 bloon stats -p PROJECT              # Project health metrics
 ```
 
@@ -117,10 +124,10 @@ bloon unlink A blocks B             # Remove link
 ## References
 
 ```bash
-bloon ref TASK --add "url:https://...|Description"  # Add with description
-bloon ref TASK --add linear:PROJ-123               # Add without description (types: linear, github, gh, url, pr, branch, commit, file, doc, markdown, md)
-bloon ref TASK --add github:org/repo#42             # GitHub issue
-bloon ref TASK --rm url:https://old-link.com        # Remove reference
+bloon ref TASK --add "url:https://example.test/brief|Description"  # Add with description
+bloon ref TASK --add linear:TEAM-123               # Add without description (types: linear, github, gh, url, pr, branch, commit, file, doc, markdown, md)
+bloon ref TASK --add github:example/repo#42             # GitHub issue
+bloon ref TASK --rm url:https://example.test/old        # Remove reference
 bloon ref TASK                                      # List references
 ```
 
@@ -160,6 +167,11 @@ bloon gc --attachments                  # Clean orphaned attachments
 bloon verify --attachments              # Report missing external files
 bloon attachment migrate-compress      # Compress eligible legacy inline blobs
 ```
+
+To restore a missing or corrupt external blob, attach the original bytes
+again. Bloon verifies the stored bytes before reusing them. With `--move`,
+Bloon keeps the source if storing or linking fails or if it detects a source
+change. A failed primary link preserves the preceding primary.
 
 A hash prefix must select a single attachment. For directory export, Bloon
 uses the linked filename if it is unambiguous. Pass `--task TASK` to choose
@@ -217,7 +229,11 @@ has no open or in-progress child and is not focused in another worktree. A
 queued task that is not itself eligible contributes the first eligible task in
 its subtree, at any depth. `suggest` lists those queue candidates in queue
 order, then fills from the ready set by priority. `status` and `queue list`
-still show the raw queue rows.
+show raw queue rows. In JSON, `status.queue.items` contains up to five
+rows and `status.queue.next` is the eligible candidate or `null`.
+`queue next --json` returns the candidate task directly, or
+`{"next": null}` when the queue supplies none. Use `ready --all-worktrees`
+to include otherwise eligible tasks focused elsewhere.
 
 ## Blocking
 
@@ -259,8 +275,8 @@ bloon unfocus                   # Clear focus
 bloon session start [TASK_ID] --session-id ID # Begin tracking, optionally with a non-terminal task
 bloon session update ID --task TASK_ID        # Link an existing session to a task
 bloon session end ID                          # End it
-bloon session list              # List all sessions
-bloon session list TASK_ID      # Sessions for a task
+bloon session list              # List active sessions (--all also includes ended sessions)
+bloon session list TASK_ID      # Active sessions for a task
 bloon session check             # Interrupted sessions from this worktree (--global: every worktree)
 bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
 bloon worktrees                 # Worktrees and the task each one is focused on
@@ -269,22 +285,32 @@ bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]  # One JSON
 
 `start-gather` keeps an explicit `--project` that is registered, even when it
 has no tasks and focus is in another project. Only a name that is not a
-registered project falls back to the focused task's project. Its `project`
+registered project can fall back to the focused task's project. Its `project`
 object reports `requested`, `used` and `resolution` (`registered`, `focus`,
 `unregistered`, or `unverified` when the project list could not be read). A
-query that fails or prints malformed JSON leaves its field `null` and adds
-`{"field", "message"}` to `errors`; a successful empty result stays `[]`.
-`p0_alerts` is global by design and ignores the project scope.
+failed list query or a list result of the wrong shape leaves that field
+`null` and adds an entry with `field` and `message` to `errors`. A successful
+empty list stays `[]`. The scoped lists are `queue` (raw rows), `suggestions`
+(up to five eligible candidates), `recent_done` and `recent_created`.
+`p0_alerts` is global. `focus` contains the worktree's `task_id` and
+`task_json`, which can describe a different project. A failed task detail
+lookup leaves `focus.task_json` null and reports `focus_task` in `errors`.
+`worktree_context` and `worktree_status` come from configured helpers when
+`--worktree` is supplied. `continuation_docs` is a newline-separated string
+of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).
 
-Session times are stored as UTC with an offset. Older records without an offset are
-read as this machine's local time and are not rewritten. A session is interrupted when it
-has not ended an hour after it started. Starting the same session again in the same
-worktree keeps its original start, task link and single `started` activity; another
-worktree is refused. A task that is done, archived or closed is never linked to a new
-session, and its sessions are not offered for recovery. `bloon status` and
-`bloon session check` report interrupted sessions from the current worktree unless given
-`--global`, and like session startup they never change focus. The summary's linked
-session time sums ended sessions linked to the task; it is not time spent focused.
+Session times are stored as UTC with an offset. Older records without an
+offset are read as this machine's local time. A session is eligible for
+interruption recovery once it has been open for more than an hour. Repeating
+registration in the same worktree keeps the original start, task link and
+single `started` activity. Registration from another worktree is refused.
+Tasks that are done, archived or closed are excluded from new session links
+and recovery suggestions. `bloon status` and `bloon session check` report
+interruptions from the current worktree unless given `--global`. By default,
+`session check` filters to the current focus when set. Use `--task TASK_ID`
+to choose a task explicitly. `--global` widens the worktree scope and keeps
+the task filter. Recovery suggestions never change focus. The
+summary adds up the durations of ended sessions linked to the task.
 
 See [work alignment](work-alignment-guide.md#quick-start) for scoped roadmap
 queries and authorized initialization. For assigned issues, follow the
@@ -352,28 +378,30 @@ Install Claude Code hooks for automatic session tracking:
 bloon hooks install             # Install globally (~/.claude/settings.json)
 bloon hooks install --project   # Install to current project only
 bloon hooks install --git       # Also install the Git post-commit checkpoint
+bloon hooks list                # List Claude Code lifecycle and status-line scripts
 bloon hooks status              # Check installation status
 bloon hooks check               # Diagnose configured hook paths and compatibility
 bloon hooks version --bundled   # Print the bundled hook compatibility version
 ```
 
 **Notes:**
-- Hooks run from source (no files are copied)
+- Settings point to the scripts in the installed package or editable checkout.
 - Installation is idempotent and safe to run multiple times
 - Settings are backed up automatically before modification
 - Use `--replace-statusline` to replace existing non-bloon statusLine configs
 - Global installation updates the global settings file. Use `--project` to update a project's settings.
 
 Hooks provide:
-- **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
+- **SessionStart** - Start tracking and return up to 700 UTF-8 bytes of startup pointers, including eligible interrupted sessions from the same worktree
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
 - **PreCompact** - Record one checkpoint on the session's linked task before context compaction, even if worktree focus has moved. A session without a linked task is skipped.
 - **Status line** - Display `[task-id] Title | 45%` from the worktree's focus cache and the supplied context percentage, without running any Bloon command
+- **Git post-commit** - With `--git`, record a checkpoint on the focused task using the commit hash and subject
 
-Re-run `bloon hooks install` to remove retired Bloon handlers from the selected settings file.
-This removes the old automatic checkpoints after Bash commands, subagent hooks, frontmatter
-injection and end-of-turn artifact scanning. `bloon hooks status` and `bloon hooks check` report
-retired handlers that are still configured.
+Re-run `bloon hooks install` to reconcile Bloon handlers in the selected
+settings file while preserving unrelated handlers. `bloon hooks check --json`
+lists findings under `issues` and returns a `recommendation` when one is
+available.
 
 `bloon hooks check` and `bloon hooks status` inspect the commands in the project and
 global `settings.json` files. They report script paths that are missing and SessionStart
@@ -386,13 +414,14 @@ Run `bloon checkpoint` to record progress and `bloon attachment add` to store a 
 
 ## Diagnostics
 
-Single-shot health check for a bloon install. Read-only; never modifies anything.
+Use `bloon doctor` for a single health report. Run with `BLOON_AUTO_SYNC=0`
+when you want the check to skip command-boundary sync.
 
 ```bash
 bloon audit -p PROJECT --json       # Check task quality and stale work
 bloon doctor                    # Human-readable report grouped by section
 bloon doctor --json             # Machine-readable; AI agents key off checks[].name
-bloon doctor --quiet            # Errors only; suppress ok/warning lines
+bloon doctor --quiet            # Show warnings and failed checks
 bloon doctor --strict           # Treat warnings as failures (exit 1 if any warning)
 bloon audit -p PROJECT          # Task quality issues (missing done_when, stale, ...)
 bloon logs --tail 20            # Recent bloon error log entries
@@ -414,6 +443,13 @@ bloon bootstrap --file candidates.json --yes
 
 `bootstrap --file` takes a JSON array too, for example `[{"title": "Add login", "priority": 1, "tags": ["auth"], "source": "notes.md"}]`. Only `title` is required (priority defaults to 2) and `source` is recorded in the description. A bare object or `{"candidates": [...]}` is rejected. Candidates that match an existing task title in the project are skipped and listed.
 
+## External PM and Cloud Sync
+
+Use [External PM integration](external-pm-integration.md#command-reference)
+for `bloon sync` and `bloon shadow`. Use [Valt cloud sync](cloud-sync.md)
+for the `bloon cloud` group and [collision recovery](conflict-reconciliation.md#healing-collisions-bloon-cloud-reconcile)
+for `bloon cloud reconcile`.
+
 ## Legacy Dropbox Recovery
 
 `bloon merge-conflicts` reconciles Dropbox conflict copies of the database from the deprecated shared-file sync method. It previews by default; `--apply` writes. Follow [Recover legacy conflict copies](conflict-reconciliation.md#recover-legacy-conflict-copies) for preflight and backups.
@@ -433,14 +469,24 @@ An empty scope under `stats --json` returns the regular stats object with zero
 counts and completion rate. With `-p PROJECT`, the object includes the project
 even if it has no tasks.
 
-Failures from `sync --json`, `hooks install --json` and `init --json` produce a
-single error object on stderr with a nonzero exit. The object may include
-details about partial results. If cloud is configured and the Valt package is
-missing, ordinary commands using `--json` fail before running. Human-readable
+Ordinary command failures under `--json` produce a single object with an
+`error` key on stderr, empty stdout and a nonzero exit. Usage errors exit 2.
+Errors from `sync`, `hooks install` and `init` can include context such as a
+partial installation or query failure.
+
+Batch item failures from `done A B --json` and `queue add A B --json` are
+reported on stdout in one result with a `failed` list of task IDs and
+errors. `done` includes `completed`, and `queue add` includes `added`.
+Both exit nonzero if an item fails. `doctor --json` also emits its diagnostic
+result on stdout when checks fail or `--strict` finds warnings.
+
+If cloud is configured and the Valt package is missing, ordinary commands
+using `--json` fail before running. Human-readable
 commands warn and continue locally. Set `BLOON_SUPPRESS_CLOUD_WARN=1` to bypass
 this check. Automatic sync failures during a command remain available in
 `bloon cloud status`.
 
 ## Commands without --json
 
-Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
+Use the command's help to check for `--json`. `start-gather` always produces
+JSON on success. The following commands have no `--json` option. <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.

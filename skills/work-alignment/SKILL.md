@@ -25,8 +25,8 @@ evidence gaps. Status can show focus from the worktree even when
 filtered to a different project. Only include focus analysis if `focus_task.project`
 matches the requested project. If it matches, use
 `BLOON_AUTO_SYNC=0 bloon show ID --full --json` for description, criteria, comments
-and blockers as needed. Status `queue.next` is the first eligible queued task under
-the same rule as `bloon queue next` and `bloon suggest`; `queue.items` are raw rows
+and blockers as needed. Status `queue.next` is the first eligible task from the queue or a queued
+task's subtree, under the same rule as `bloon queue next` and `bloon suggest`; `queue.items` are raw rows
 that may be blocked, deferred or focused in another worktree.
 
 The ordinary database initializer can still write locally. If strict read-only

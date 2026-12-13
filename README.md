@@ -28,7 +28,7 @@ Bloon fixes these by providing a lightweight SQLite database with CLI access, de
 - **Not in Git.** Bloon's state is never committed to the repositories it tracks, so there are no task-file merge conflicts and no task churn in your history. Beads stores its data with the repository and syncs it between machines through a Git remote.
 - **Minimal in comparison.** Bloon is a Python CLI over one SQLite file: no Dolt, no database server, no workflow engine of gates and formulas.
 
-Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026 and may drift.
+Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026.
 
 ## The name and the crew
 
@@ -59,7 +59,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Commands that report data accept `--json`; failures are one `{"error": ...}` document on stderr with a nonzero exit. The few commands without `--json` are listed in the [command reference](https://github.com/banagale/bloon/blob/main/docs/commands.md#commands-without---json).
+- **JSON output** - Script against structured results, ordinary errors and batch outcomes. See the [JSON contract](https://github.com/banagale/bloon/blob/main/docs/commands.md#json-results-and-errors).
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 
@@ -71,10 +71,10 @@ The core principle: bloon stores intent (`done_when`), AI generates execution (s
 
 ```bash
 bloon add "Implement search"                          # Captured
-bloon edit bl-1 --desc "FTS5 latency issues..."       # Research
-bloon edit bl-1 --done-when "- Index covers tags..."  # Defined
-bloon decompose bl-1                                  # Coaching packet for a unit plan
-bloon decompose bl-1 --units @plan.json --execute     # Decomposed
+bloon edit pd-1 --desc "FTS5 latency issues..."       # Research
+bloon edit pd-1 --done-when "- Index covers tags..."  # Defined
+bloon decompose pd-1                                  # Coaching packet for a unit plan
+bloon decompose pd-1 --units @plan.json --execute     # Decomposed
 bloon list --phase defined                            # Query by phase
 ```
 
@@ -109,7 +109,9 @@ Then open the project in Claude Code, Codex, or Cursor and run **`/start`**. Tha
 
 If slash commands don't appear, run `bloon skills status` to verify the symlinks.
 
-Optional: `bloon hooks install` adds session tracking, status line, and crash-recovery hooks for Claude Code.
+Optional. Run `bloon hooks install` for Claude Code session tracking,
+recovery pointers, compaction checkpoints and a cached-focus status line.
+Run `bloon hooks check` to verify the configured paths and compatibility.
 
 Optional multi-machine task sync runs through [Valt](https://github.com/banagale/valt),
 a sync server you host yourself. Install bloon with the Valt client alongside it:
@@ -138,7 +140,7 @@ bloon done <task-id> --note "Shipped in PR #42" # Captures git commit + branch
 
 ### Project detection
 
-Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree`, `status`, `sync`, `read latest`) look for `project-config.yaml` in the current directory and then in each parent directory, and use its `repo:` as the project. `bloon init` creates that file and registers the project, deriving the task prefix from the directory name; register with `bloon project add NAME --prefix XX` first if you want a specific prefix. Outside any project directory:
+Commands that need a project (`add`, `list`, `ready`, `blocked`, `search`, `tree`, `status`, `sync`, `read latest`) look for `project-config.yaml` in the current directory and then in each parent directory, and use `task.project` if set, otherwise `repo`. `bloon init` creates that file and registers the project, deriving the task prefix from the directory name; register with `bloon project add NAME --prefix XX` first if you want a specific prefix. Outside any project directory:
 
 - `add` fails and asks for `-p/--project`.
 - `read latest` fails; add `--global` or `-p NAME`.

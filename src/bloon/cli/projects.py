@@ -83,7 +83,7 @@ def project():
 def project_add(name, prefix, force):
     """Register a new project with a prefix for task IDs.
 
-    The prefix is used to generate memorable task IDs like pd-1, bl-2.
+    The prefix is used to generate memorable task IDs like pd-1, ex-2.
     Each project must have a unique prefix.
     """
     conn = get_db()

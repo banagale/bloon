@@ -143,11 +143,11 @@ def view(
     \b
     Examples:
       bloon view                     # the focused task
-      bloon view bl-152
+      bloon view pd-152
       bloon view latest --global
-      bloon view bl-152 --no-open    # write it, print the path
-      bloon view bl-152 --served     # use a running `bloon serve`
-      bloon view bl-152 --link       # print [bl-152](...) to paste into a reply
+      bloon view pd-152 --no-open    # write it, print the path
+      bloon view pd-152 --served     # use a running `bloon serve`
+      bloon view pd-152 --link       # print [pd-152](...) to paste into a reply
     """
     from bloon.view.server import open_in_browser
     from bloon.view.static_out import StaticViewError, cleanup_static, state_dir, write_static_page
@@ -247,7 +247,7 @@ def serve(port: int, open_target: str | None, scope_global: bool, project: str |
     Examples:
       bloon serve
       bloon serve --port 9000
-      bloon serve --open bl-152
+      bloon serve --open pd-152
     """
     from bloon.view.server import DEFAULT_HOST, create_server, open_in_browser, run_forever
 

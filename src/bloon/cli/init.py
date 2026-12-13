@@ -126,8 +126,8 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: boo
 
     Auto-detects project type and performs appropriate initialization:
     - New project: Guide through project-config.yaml creation
-    - External PM: Sync with Linear/GitHub to create shadows
-    - Bloon-only: Analyze tasks and suggest focus
+    - External PM: Query assigned Linear issues and create local shadows
+    - Bloon-only: Report task counts and optionally fill empty focus
 
     Use --dry-run to preview what initialization would do. A preview writes
     no file, database row, focus or cache, runs no automatic sync and sends no

@@ -943,7 +943,8 @@ def hooks_check(json_output):
 def hooks_list(json_output):
     """List available hooks.
 
-    Shows all hook scripts that can be installed.
+    Shows the Claude Code lifecycle and status-line scripts. Use
+    'bloon hooks install --git' to add the Git post-commit hook.
     """
     source_dir = get_hooks_source_dir()
 

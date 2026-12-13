@@ -56,7 +56,7 @@ def session():
 @click.argument("task_id", type=TASK_ID, required=False)
 @click.option("--session-id", required=True, help="Claude Code session UUID")
 @click.option("--transcript", help="Path to transcript file")
-@click.option("--model", help="Model name (e.g., claude-sonnet-4)")
+@click.option("--model", help="Model name")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def session_start(task_id, session_id, transcript, model, json_output):
     """Start tracking a session.
@@ -309,10 +309,10 @@ def session_list(task_id, show_all, limit, json_output):
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def session_check(task_id, all_roots, json_output):
-    """Check for interrupted (crashed) sessions.
+    """Suggest sessions for interruption recovery.
 
     Detects sessions where ended_at is NULL and started_at is over 1 hour ago.
-    This indicates a session that crashed (likely due to context exhaustion).
+    These sessions may have ended without running the session-end hook.
     Sessions linked to a task in a terminal status are not reported.
 
     Only sessions that started in the current worktree are checked unless

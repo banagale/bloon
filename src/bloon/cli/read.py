@@ -196,9 +196,9 @@ def read(
     \b
     Examples:
       bloon read                      # the focused task
-      bloon read bl-152
+      bloon read pd-152
       bloon read latest --global
-      bloon read bl-152 --markdown    # paste the whole task into a session
+      bloon read pd-152 --markdown    # paste the whole task into a session
     """
     from bloon.config import get_db_path
     from bloon.view.markdown_out import build_sections, render_task_markdown
