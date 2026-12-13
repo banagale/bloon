@@ -208,6 +208,54 @@ def test_cli_move_refuses_symlink_into_managed_storage(tmp_path):
 # =============================================================================
 
 
+def test_attachment_callback_joins_callers_transaction(tmp_path):
+    conn, db_path = _db(tmp_path)
+    conn.execute("BEGIN")
+    conn.execute("UPDATE tasks SET title = 'Changed' WHERE id = 'ex-2'")
+
+    file_hash, _, _ = add_attachment_from_bytes(
+        conn, b"notes", db_path, link=lambda h: link_attachment(conn, "ex-1", h)
+    )
+    still_in_transaction = conn.in_transaction
+    conn.rollback()
+
+    assert still_in_transaction
+    assert conn.execute("SELECT title FROM tasks WHERE id = 'ex-2'").fetchone()[0] == "Second"
+    assert get_task_attachments(conn, "ex-1") == []
+    assert get_attachment(conn, file_hash) is None
+
+
+@pytest.mark.parametrize("options", [[], ["--json"]])
+def test_cli_gc_reports_partial_failure(tmp_path, options):
+    runner, db_path = _cli(tmp_path)
+    with get_connection(db_path) as conn:
+        kept_hash, _, _ = add_attachment_from_bytes(conn, b"keep", db_path)
+        deleted_hash, _, _ = add_attachment_from_bytes(conn, b"delete", db_path)
+        conn.execute(
+            "CREATE TRIGGER refuse_attachment_delete BEFORE DELETE ON attachments "
+            f"WHEN OLD.hash = '{kept_hash}' "
+            "BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"
+        )
+
+    result = runner.invoke(main, ["gc", "--attachments", *options])
+
+    assert result.exit_code == 1, result.output
+    if options:
+        assert result.stdout == ""
+        report = json.loads(result.stderr)
+        assert report["deleted_count"] == report["failed_count"] == 1
+        assert [item["hash"] for item in report["deleted"]] == [deleted_hash]
+        assert [item["hash"] for item in report["failed"]] == [kept_hash]
+        assert "injected delete failure" in report["failed"][0]["error"]
+    else:
+        assert "Deleted 1 orphaned attachment(s)" in result.stdout
+        assert deleted_hash[:8] in result.stdout
+        assert kept_hash[:8] in result.stderr
+        assert "injected delete failure" in result.stderr
+    assert get_attachment(conn, kept_hash) is not None
+    assert get_attachment(conn, deleted_hash) is None
+
+
 def test_gc_rechecks_orphanhood_inside_the_deletion_transaction(tmp_path, monkeypatch):
     """Content linked after GC's snapshot survives with its bytes intact."""
     conn, db_path = _db(tmp_path)
@@ -225,9 +273,10 @@ def test_gc_rechecks_orphanhood_inside_the_deletion_transaction(tmp_path, monkey
 
     monkeypatch.setattr(db_module, "get_orphaned_attachments", snapshot_then_link)
 
-    deleted = gc_attachments(conn, db_path)
+    deleted, failed = gc_attachments(conn, db_path)
 
     assert deleted == []
+    assert failed == []
     assert get_attachment_content(conn, file_hash, db_path) == content
     assert [a["hash"] for a in get_task_attachments(conn, "ex-1")] == [file_hash]
 
@@ -260,27 +309,38 @@ def test_gc_holds_the_write_lock_and_unlinks_bytes_after_commit(tmp_path, monkey
     monkeypatch.setattr(db_module.os, "rename", watched_rename)
     monkeypatch.setattr(db_module.os, "unlink", watched_unlink)
 
-    deleted = gc_attachments(conn, db_path)
+    deleted, failed = gc_attachments(conn, db_path)
 
     assert [a["hash"] for a in deleted] == [file_hash]
+    assert failed == []
     assert events == ["quarantine", "unlink"]
     assert list(get_files_dir(db_path).iterdir()) == []
 
 
-def test_gc_restores_quarantined_bytes_when_row_deletion_fails(tmp_path):
+@pytest.mark.parametrize(
+    ("trigger_result", "error"),
+    [
+        ("ABORT, 'injected delete failure'", "injected delete failure"),
+        ("IGNORE", "Attachment row deletion was rejected"),
+    ],
+)
+def test_gc_restores_quarantined_bytes_when_row_deletion_fails(tmp_path, trigger_result, error):
     """A failed deletion puts the external bytes back and keeps the row."""
     conn, db_path = _db(tmp_path)
     content = b"k" * (ATTACHMENT_THRESHOLD + 10)
     file_hash, _, _ = add_attachment_from_bytes(conn, content, db_path)
     conn.execute(
         "CREATE TRIGGER refuse_attachment_delete BEFORE DELETE ON attachments "
-        "BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"
+        f"BEGIN SELECT RAISE({trigger_result}); END"
     )
     conn.commit()
 
-    [result] = gc_attachments(conn, db_path)
+    deleted, failed = gc_attachments(conn, db_path)
 
-    assert "injected delete failure" in result["error"]
+    assert deleted == []
+    [result] = failed
+    assert result["hash"] == file_hash
+    assert error in result["error"]
     assert get_attachment_content(conn, file_hash, db_path) == content
     assert sorted(p.name for p in get_files_dir(db_path).iterdir()) == [file_hash]
 
@@ -290,10 +350,30 @@ def test_gc_dry_run_changes_nothing(tmp_path):
     content = b"d" * (ATTACHMENT_THRESHOLD + 10)
     file_hash, _, _ = add_attachment_from_bytes(conn, content, db_path)
 
-    [orphan] = gc_attachments(conn, db_path, dry_run=True)
+    preview, failed = gc_attachments(conn, db_path, dry_run=True)
 
+    assert failed == []
+    [orphan] = preview
     assert orphan["hash"] == file_hash
     assert get_attachment_content(conn, file_hash, db_path) == content
+
+
+def test_cli_gc_json_distinguishes_preview_from_deletion(tmp_path):
+    runner, db_path = _cli(tmp_path)
+    conn = get_connection(db_path)
+    file_hash, _, _ = add_attachment_from_bytes(conn, b"notes", db_path)
+
+    for options, action in [(["--dry-run"], "would_delete"), ([], "deleted")]:
+        result = runner.invoke(main, ["gc", "--attachments", "--json", *options])
+        assert result.exit_code == 0, result.output
+        assert result.stderr == ""
+        assert json.loads(result.stdout) == {
+            f"{action}_count": 1,
+            action: [{"hash": file_hash, "size": 5, "storage": "database"}],
+            "failed_count": 0,
+            "failed": [],
+        }
+        assert (get_attachment(conn, file_hash) is not None) == bool(options)
 
 
 def test_cli_add_holds_the_write_lock_from_storage_through_linking(tmp_path, monkeypatch):
@@ -338,6 +418,91 @@ def test_cli_link_failure_rolls_back_new_attachment_row(tmp_path, monkeypatch):
 # =============================================================================
 # --move disposal when the source path is replaced
 # =============================================================================
+
+
+@pytest.mark.parametrize("primary_option", [["--primary"], ["--label", "primary"]])
+def test_cli_failed_primary_move_preserves_previous_primary(tmp_path, monkeypatch, primary_option):
+    runner, db_path = _cli(tmp_path)
+    first_task, _ = _task_ids(db_path)
+    previous = tmp_path / "previous.md"
+    previous.write_bytes(b"primary content")
+    result = runner.invoke(main, ["attachment", "add", first_task, str(previous), "--primary"])
+    assert result.exit_code == 0, result.output
+    source = tmp_path / "draft.md"
+    source.write_bytes(b"captured draft")
+    original_link = attachments_module.link_primary_attachment
+
+    def link_then_change_source(*args, **kwargs):
+        count = original_link(*args, **kwargs)
+        source.write_bytes(b"edited draft")
+        return count
+
+    monkeypatch.setattr(attachments_module, "link_primary_attachment", link_then_change_source)
+    result = runner.invoke(
+        main, ["attachment", "add", first_task, str(source), "--move", "--json", *primary_option]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stderr)["source_kept"] is True
+    assert source.read_bytes() == b"edited draft"
+    conn = get_connection(db_path)
+    primaries = [a for a in get_task_attachments(conn, first_task) if a["label"] == "primary"]
+    assert [a["filename"] for a in primaries] == ["previous.md"]
+    assert get_attachment_content(conn, primaries[0]["hash"], db_path) == b"primary content"
+
+
+@pytest.mark.parametrize("commit_fails", [False, True])
+def test_cli_primary_move_keeps_source_until_commit(tmp_path, monkeypatch, commit_fails):
+    runner, db_path = _cli(tmp_path)
+    first_task, _ = _task_ids(db_path)
+    previous = tmp_path / "previous.md"
+    previous.write_bytes(b"primary content")
+    result = runner.invoke(main, ["attachment", "add", first_task, str(previous), "--primary"])
+    assert result.exit_code == 0, result.output
+    source = tmp_path / "draft.md"
+    content = b"replacement content"
+    file_hash = compute_bytes_hash(content)
+    source.write_bytes(content)
+    conn = get_connection(db_path)
+    if commit_fails:
+        # The trigger lets linking and verification finish, then commit fails.
+        conn.executescript(
+            "CREATE TABLE deferred_parent (id TEXT PRIMARY KEY);"
+            "CREATE TABLE deferred_child (parent_id TEXT REFERENCES deferred_parent(id) "
+            "DEFERRABLE INITIALLY DEFERRED);"
+            "CREATE TRIGGER refuse_attachment_commit AFTER INSERT ON task_attachments "
+            "BEGIN INSERT INTO deferred_child VALUES ('missing'); END;"
+        )
+
+    real_unlink = Path.unlink
+    disposed = []
+
+    def unlink_after_commit(path, *args, **kwargs):
+        if path.name.startswith(".draft.md.bloon-move-") and not commit_fails:
+            assert get_attachment_content(conn, file_hash, db_path) == content
+            disposed.append(path.name)
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink_after_commit)
+    result = runner.invoke(
+        main, ["attachment", "add", first_task, str(source), "--move", "--primary"]
+    )
+
+    primaries = [
+        a["filename"] for a in get_task_attachments(conn, first_task) if a["label"] == "primary"
+    ]
+    assert list(tmp_path.glob(".draft.md.bloon-move-*")) == []
+    if commit_fails:
+        assert result.exit_code == 1, result.output
+        assert "FOREIGN KEY constraint failed" in result.stderr
+        assert source.read_bytes() == content
+        assert primaries == ["previous.md"]
+        assert get_attachment(conn, file_hash) is None
+    else:
+        assert result.exit_code == 0, result.output
+        assert not source.exists()
+        assert len(disposed) == 1
+        assert primaries == ["draft.md"]
 
 
 def test_cli_move_keeps_replacement_made_during_final_hash(tmp_path, monkeypatch):

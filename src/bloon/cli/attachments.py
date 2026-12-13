@@ -5,6 +5,8 @@ import os
 import secrets
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TypedDict
 
@@ -143,9 +145,20 @@ def _inside_managed_storage(path: Path, db_path: Path) -> bool:
     return True
 
 
-def _dispose_moved_source(
+def _restore_moved_source(aside: Path, path: Path) -> Path:
+    """Restore a quarantined source without replacing a recreated path."""
+    try:
+        os.link(aside, path)
+    except OSError:
+        return aside
+    aside.unlink()
+    return path
+
+
+@contextmanager
+def _stage_moved_source(
     path: Path, before: tuple[int, int, int, int] | None, file_hash: str
-) -> Path | None:
+) -> Iterator[Path | None]:
     """Remove a moved source only if it is still the file whose bytes were stored.
 
     The source is first renamed aside so that whatever is checked is exactly
@@ -154,15 +167,18 @@ def _dispose_moved_source(
     When the check fails the file is returned to ``path``; if ``path`` has
     been recreated meanwhile, the file stays aside rather than overwrite it.
 
-    Returns None once the source is removed, else the path now holding it.
+    Yields the retained path on verification failure. A verified file stays
+    aside until the body succeeds, so a database failure can restore it.
     """
     if before is None:
-        return path
+        yield path
+        return
     aside = path.with_name(f".{path.name}.bloon-move-{secrets.token_hex(6)}")
     try:
         os.rename(path, aside)
     except OSError:
-        return path
+        yield path
+        return
     try:
         verified = (
             _source_identity(aside) == before
@@ -171,16 +187,19 @@ def _dispose_moved_source(
         )
     except OSError:
         verified = False
-    if verified:
-        aside.unlink()
-        return None
-    # Put the file back without replacing anything created at ``path``.
+    if not verified:
+        yield _restore_moved_source(aside, path)
+        return
+
     try:
-        os.link(aside, path)
-    except OSError:
-        return aside
-    aside.unlink()
-    return path
+        yield None
+    except BaseException as exc:
+        kept_at = _restore_moved_source(aside, path)
+        if kept_at != path and isinstance(exc, Exception):
+            raise OSError(f"{exc}; the source was kept at {kept_at}") from exc
+        raise
+    else:
+        aside.unlink()
 
 
 @main.group()
@@ -275,42 +294,71 @@ def attachment_add(
 
     demoted = 0
     previous_primaries: list[str] = []
-    if primary_requested:
-        previous_primaries = [
-            a["hash"]
-            for a in get_task_attachments(conn, task["id"])
-            if (a.get("label") or "") == "primary"
-        ]
+    move_path = Path(file) if move and file else None
+    kept_at = None
 
     def link(file_hash: str) -> None:
-        # Runs inside the storage transaction, so the content is stored and
-        # linked under one write lock. Primary path: route both --primary and
-        # --label primary through one atomic helper that demotes the old
-        # primary and links the new one, so a failure cannot leave the task
-        # with zero primaries.
-        nonlocal demoted
-        if primary_requested:
-            demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
-        else:
+        nonlocal demoted, previous_primaries, kept_at
+        if not primary_requested:
             link_attachment(conn, task_id, file_hash, label, filename, mime_type)
+            return
+
+        previous_primaries = [
+            a["hash"] for a in get_task_attachments(conn, task_id) if a["label"] == "primary"
+        ]
+        if move_path is not None:
+            conn.execute("SAVEPOINT move_primary")
+        demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
+        if move_path is not None:
+            kept_at = source_disposal.enter_context(
+                _stage_moved_source(move_path, source_before, file_hash)
+            )
+            if kept_at is not None:
+                # Keep the captured content but undo the link changes while
+                # the storage transaction still holds the write lock.
+                conn.execute("ROLLBACK TO move_primary")
+            conn.execute("RELEASE move_primary")
 
     try:
-        if from_stdin:
-            filename = name
-            if not mime_type:
-                # Try to detect from name
-                mime_type = detect_mime_type(Path(name))
-            data = sys.stdin.buffer.read()
-            file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path, link=link)
-        else:
-            # Read from file. Record the source's identity before capture so
-            # --move can refuse to delete a source that changed meanwhile.
-            file_path = Path(file)
-            filename = name or file_path.name
-            if not mime_type:
-                mime_type = detect_mime_type(file_path)
-            source_before = _source_identity(file_path) if move else None
-            file_hash, file_size, is_new = add_attachment(conn, file_path, db_path, link=link)
+        with ExitStack() as source_disposal:
+            if from_stdin:
+                filename = name
+                if not mime_type:
+                    mime_type = detect_mime_type(Path(name))
+                data = sys.stdin.buffer.read()
+                file_hash, file_size, is_new = add_attachment_from_bytes(
+                    conn, data, db_path, link=link
+                )
+            else:
+                file_path = Path(file)
+                filename = name or file_path.name
+                if not mime_type:
+                    mime_type = detect_mime_type(file_path)
+                source_before = _source_identity(file_path) if move else None
+                file_hash, file_size, is_new = add_attachment(conn, file_path, db_path, link=link)
+
+                if move_path is not None and not primary_requested:
+                    kept_at = source_disposal.enter_context(
+                        _stage_moved_source(move_path, source_before, file_hash)
+                    )
+
+        if kept_at is not None:
+            summary = (
+                f"Could not set {file_hash[:12]} as primary on {task_id}"
+                if primary_requested
+                else f"Attached {file_hash[:12]} to {task_id}"
+            )
+            fail(
+                f"{summary}: {file} changed while it was being attached; "
+                f"the source was kept at {kept_at}",
+                json_output=json_output,
+                extra={
+                    "task_id": task_id,
+                    "hash": file_hash,
+                    "source_kept": True,
+                    "source_path": str(kept_at),
+                },
+            )
 
         nudge = None
         if primary_requested:
@@ -328,25 +376,6 @@ def attachment_add(
                     before=definition,
                     after=definition,
                     primary_change="replaced" if previous_primaries else "added",
-                )
-
-        # --move removes the source only now, after the content is stored,
-        # verified and linked, and only if the source is still the file
-        # whose bytes were stored. Any earlier failure raised above and left
-        # the source in place.
-        if move and file:
-            kept_at = _dispose_moved_source(Path(file), source_before, file_hash)
-            if kept_at is not None:
-                fail(
-                    f"Attached {file_hash[:12]} to {task_id}, but {file} changed while it "
-                    f"was being attached; the source was kept at {kept_at}",
-                    json_output=json_output,
-                    extra={
-                        "task_id": task_id,
-                        "hash": file_hash,
-                        "source_kept": True,
-                        "source_path": str(kept_at),
-                    },
                 )
 
         # Determine storage location
