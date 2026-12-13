@@ -22,6 +22,7 @@ from bloon.cli.main import main
 from bloon.db import (
     TERMINAL_STATUSES,
     SessionRootConflictError,
+    TerminalTaskLinkError,
     add_activity,
     end_session,
     get_activity,
@@ -120,7 +121,7 @@ def session_start(task_id, session_id, transcript, model, json_output):
             model=model,
             worktree_root=str(focus_root()),
         )
-    except SessionRootConflictError as e:
+    except (SessionRootConflictError, TerminalTaskLinkError) as e:
         fail(str(e), json_output=json_output)
     task_id = sess["task_id"]
 
@@ -225,7 +226,10 @@ def session_update(session_id, task_id, context_pct, cost, json_output):
             console.print("[yellow]No updates specified[/yellow]")
         return
 
-    sess = update_session(conn, session_id, **fields)
+    try:
+        sess = update_session(conn, session_id, **fields)
+    except TerminalTaskLinkError as e:
+        fail(str(e), json_output=json_output)
 
     if json_output:
         click.echo(json.dumps(sess, indent=2))
