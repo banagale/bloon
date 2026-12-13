@@ -4299,6 +4299,201 @@ def _decompress_attachment_content(
     raise ValueError(f"Unsupported attachment compression: {compression}")
 
 
+@dataclass
+class _CapturedContent:
+    """Attachment bytes captured once, with the hash of exactly those bytes.
+
+    Content below the storage threshold stays in memory (``data``). Larger
+    content is spilled to a staged temp file inside the files directory
+    (``staged_path``) so it can be renamed into place without a second read
+    of the source.
+    """
+
+    file_hash: str
+    size: int
+    data: bytes | None = None
+    staged_path: Path | None = None
+
+    def discard(self) -> None:
+        """Remove the staged temp file, if any."""
+        if self.staged_path is not None:
+            try:
+                self.staged_path.unlink()
+            except FileNotFoundError:
+                pass
+            self.staged_path = None
+
+
+def _write_staged_file(files_dir: Path, file_hash: str, chunks: Iterator[bytes]) -> Path:
+    """Write ``chunks`` to a durable temp file in ``files_dir`` and return its path."""
+    import tempfile
+
+    temp_fd, temp_name = tempfile.mkstemp(dir=files_dir, prefix=f"{file_hash}.tmp.")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(temp_fd, "wb") as temp_file:
+            for chunk in chunks:
+                temp_file.write(chunk)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    return temp_path
+
+
+def _capture_file(file_path: Path, db_path: Path, threshold: int) -> _CapturedContent:
+    """Read ``file_path`` once, hashing the bytes as they are captured.
+
+    The hash describes the captured bytes, not a separate read of the source,
+    so a source that changes mid-attach can never be stored under a hash of
+    different content.
+    """
+    import hashlib
+    import tempfile
+
+    sha256 = hashlib.sha256()
+    size = 0
+    buffer = bytearray()
+    temp_file = None
+    temp_path: Path | None = None
+    try:
+        with open(file_path, "rb") as src:
+            while chunk := src.read(65536):
+                sha256.update(chunk)
+                size += len(chunk)
+                if temp_file is None:
+                    buffer.extend(chunk)
+                    if len(buffer) >= threshold:
+                        temp_fd, temp_name = tempfile.mkstemp(
+                            dir=get_files_dir(db_path), prefix="capture.tmp."
+                        )
+                        temp_path = Path(temp_name)
+                        temp_file = os.fdopen(temp_fd, "wb")
+                        temp_file.write(buffer)
+                        buffer = bytearray()
+                else:
+                    temp_file.write(chunk)
+        if temp_file is not None:
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+            temp_file.close()
+            temp_file = None
+    except BaseException:
+        if temp_file is not None:
+            temp_file.close()
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise
+
+    file_hash = sha256.hexdigest()
+    if temp_path is not None:
+        return _CapturedContent(file_hash, size, staged_path=temp_path)
+    return _CapturedContent(file_hash, size, data=bytes(buffer))
+
+
+def _external_blob_is_valid(blob_path: Path, file_hash: str) -> bool:
+    """Return True if ``blob_path`` exists and its bytes hash to ``file_hash``."""
+    try:
+        return compute_file_hash(blob_path) == file_hash
+    except FileNotFoundError:
+        return False
+
+
+def _sync_directory(directory: Path) -> None:
+    """Flush a directory entry change to disk where the platform allows it."""
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _place_external_blob(captured: _CapturedContent, files_dir: Path) -> None:
+    """Put the captured bytes at ``files_dir/<hash>`` and verify them.
+
+    An existing blob that already verifies is kept. A missing or corrupt blob
+    is replaced. Any filesystem failure propagates: the caller must not treat
+    the content as stored.
+    """
+    dest_path = files_dir / captured.file_hash
+    if _external_blob_is_valid(dest_path, captured.file_hash):
+        captured.discard()
+        return
+
+    if captured.staged_path is None:
+        assert captured.data is not None
+        captured.staged_path = _write_staged_file(
+            files_dir, captured.file_hash, iter((captured.data,))
+        )
+
+    os.replace(captured.staged_path, dest_path)
+    captured.staged_path = None
+    _sync_directory(files_dir)
+
+    if not _external_blob_is_valid(dest_path, captured.file_hash):
+        raise OSError(f"Stored attachment {captured.file_hash} failed verification after writing")
+
+
+def _read_captured(captured: _CapturedContent) -> bytes:
+    """Return the captured bytes, reading the staged file if they were spilled."""
+    if captured.data is not None:
+        return captured.data
+    assert captured.staged_path is not None
+    return captured.staged_path.read_bytes()
+
+
+def _store_captured_attachment(
+    conn: sqlite3.Connection,
+    captured: _CapturedContent,
+    db_path: Path,
+    threshold: int,
+) -> tuple[str, int, bool]:
+    """Store captured content, verifying or restoring any existing copy.
+
+    Shared by file and byte inputs so both resolve identical content to the
+    same hash and the same storage. An existing metadata row is not proof of
+    storage: an external blob is checked against its hash and restored from
+    the captured bytes when it is missing or corrupt. A failure to restore is
+    raised, never treated as success.
+    """
+    try:
+        existing = get_attachment(conn, captured.file_hash)
+        if existing is not None:
+            if existing["external_path"] is not None:
+                files_dir = get_files_dir(db_path)
+                blob_path = files_dir / existing["external_path"]
+                if not _external_blob_is_valid(blob_path, captured.file_hash):
+                    logger.warning(
+                        "Restoring missing or corrupt attachment blob %s from supplied content",
+                        captured.file_hash,
+                    )
+                    _place_external_blob(captured, files_dir)
+            return captured.file_hash, captured.size, False
+
+        if captured.size < threshold:
+            stored_content, compression = _compress_attachment_content(_read_captured(captured))
+            conn.execute(
+                "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
+                (captured.file_hash, stored_content, captured.size, compression),
+            )
+        else:
+            _place_external_blob(captured, get_files_dir(db_path))
+            conn.execute(
+                "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
+                (captured.file_hash, captured.file_hash, captured.size),
+            )
+        conn.commit()
+        return captured.file_hash, captured.size, True
+    finally:
+        captured.discard()
+
+
 def add_attachment(
     conn: sqlite3.Connection,
     file_path: Path,
@@ -4306,6 +4501,8 @@ def add_attachment(
     threshold: int = ATTACHMENT_THRESHOLD,
 ) -> tuple[str, int, bool]:
     """Store a file as an attachment.
+
+    The file is read once; the stored bytes are exactly the hashed bytes.
 
     Args:
         conn: Database connection
@@ -4316,66 +4513,12 @@ def add_attachment(
     Returns:
         Tuple of (hash, size, is_new) where is_new is True if the attachment
         was newly created (not deduplicated).
+
+    Raises:
+        OSError: The content could not be durably stored or restored.
     """
-    import os
-    import shutil
-    import tempfile
-
-    # Get file size
-    file_size = file_path.stat().st_size
-
-    # Compute hash (streaming)
-    file_hash = compute_file_hash(file_path)
-
-    # Check if already exists (deduplication)
-    if attachment_exists(conn, file_hash):
-        return file_hash, file_size, False
-
-    # Store based on size
-    if file_size < threshold:
-        # Store in database BLOB
-        with open(file_path, "rb") as f:
-            content = f.read()
-        stored_content, compression = _compress_attachment_content(content)
-        conn.execute(
-            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
-            (file_hash, stored_content, file_size, compression),
-        )
-    else:
-        # Store in external files directory
-        files_dir = get_files_dir(db_path)
-
-        # Atomic write: temp file + rename
-        temp_fd, temp_path = tempfile.mkstemp(dir=files_dir, prefix=f"{file_hash}.tmp.")
-        try:
-            # Copy file content
-            with os.fdopen(temp_fd, "wb") as temp_file:
-                with open(file_path, "rb") as src_file:
-                    shutil.copyfileobj(src_file, temp_file)
-
-            # Atomic rename
-            dest_path = files_dir / file_hash
-            try:
-                os.rename(temp_path, dest_path)
-            except OSError:
-                # Destination exists (race condition) - content is identical
-                os.unlink(temp_path)
-
-        except Exception:
-            # Clean up temp file on error
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-            raise
-
-        conn.execute(
-            "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
-            (file_hash, file_hash, file_size),
-        )
-
-    conn.commit()
-    return file_hash, file_size, True
+    captured = _capture_file(file_path, db_path, threshold)
+    return _store_captured_attachment(conn, captured, db_path, threshold)
 
 
 def add_attachment_from_bytes(
@@ -4395,58 +4538,12 @@ def add_attachment_from_bytes(
     Returns:
         Tuple of (hash, size, is_new) where is_new is True if the attachment
         was newly created (not deduplicated).
+
+    Raises:
+        OSError: The content could not be durably stored or restored.
     """
-    import os
-    import tempfile
-
-    file_size = len(data)
-    file_hash = compute_bytes_hash(data)
-
-    # Check if already exists (deduplication)
-    if attachment_exists(conn, file_hash):
-        return file_hash, file_size, False
-
-    # Store based on size
-    if file_size < threshold:
-        # Store in database BLOB
-        stored_content, compression = _compress_attachment_content(data)
-        conn.execute(
-            "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
-            (file_hash, stored_content, file_size, compression),
-        )
-    else:
-        # Store in external files directory
-        files_dir = get_files_dir(db_path)
-
-        # Atomic write: temp file + rename
-        temp_fd, temp_path = tempfile.mkstemp(dir=files_dir, prefix=f"{file_hash}.tmp.")
-        try:
-            with os.fdopen(temp_fd, "wb") as temp_file:
-                temp_file.write(data)
-
-            # Atomic rename
-            dest_path = files_dir / file_hash
-            try:
-                os.rename(temp_path, dest_path)
-            except OSError:
-                # Destination exists (race condition) - content is identical
-                os.unlink(temp_path)
-
-        except Exception:
-            # Clean up temp file on error
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                pass
-            raise
-
-        conn.execute(
-            "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
-            (file_hash, file_hash, file_size),
-        )
-
-    conn.commit()
-    return file_hash, file_size, True
+    captured = _CapturedContent(compute_bytes_hash(data), len(data), data=data)
+    return _store_captured_attachment(conn, captured, db_path, threshold)
 
 
 def get_attachment(conn: sqlite3.Connection, file_hash: str) -> dict | None:

@@ -24,6 +24,7 @@ from bloon.db import (
     ATTACHMENT_THRESHOLD,
     add_attachment,
     add_attachment_from_bytes,
+    compute_file_hash,
     detect_mime_type,
     get_all_attachments,
     get_attachment,
@@ -125,6 +126,22 @@ DUMP_TEXT_EXTENSIONS: frozenset[str] = frozenset(
 )
 
 
+def _source_identity(path: Path) -> tuple[int, int, int, int]:
+    """Return the stat fields that change when a file is rewritten or replaced."""
+    st = path.stat()
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _source_unchanged(path: Path, before: tuple[int, int, int, int] | None, file_hash: str) -> bool:
+    """Return True if ``path`` is the same file, holding the stored bytes."""
+    try:
+        if before is None or _source_identity(path) != before:
+            return False
+        return compute_file_hash(path) == file_hash
+    except OSError:
+        return False
+
+
 @main.group()
 def attachment():
     """Manage task attachments."""
@@ -141,7 +158,11 @@ def attachment():
     is_flag=True,
     help="Set as the canonical primary attachment, demoting any existing primary on this task.",
 )
-@click.option("--move", is_flag=True, help="Delete source file after attaching")
+@click.option(
+    "--move",
+    is_flag=True,
+    help="Delete the source file once it is stored, verified and linked; kept on any failure",
+)
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
@@ -215,8 +236,10 @@ def attachment_add(
                 # Try to detect from name
                 mime_type = detect_mime_type(Path(name))
         else:
-            # Read from file
+            # Read from file. Record the source's identity before capture so
+            # --move can refuse to delete a source that changed meanwhile.
             file_path = Path(file)
+            source_before = _source_identity(file_path) if move else None
             file_hash, file_size, is_new = add_attachment(conn, file_path, db_path)
             filename = name or file_path.name
             if not mime_type:
@@ -255,8 +278,18 @@ def attachment_add(
             # Non-primary path: plain upsert.
             link_attachment(conn, task_id, file_hash, label, filename, mime_type)
 
-        # Delete source if --move was used
+        # --move removes the source only now, after the content is stored,
+        # verified and linked, and only if the source still holds exactly
+        # the bytes that were stored. Any earlier failure raised above and
+        # left the source in place.
         if move and file:
+            if not _source_unchanged(Path(file), source_before, file_hash):
+                fail(
+                    f"Attached {file_hash[:12]} to {task_id}, but {file} changed while it "
+                    "was being attached; the source was kept",
+                    json_output=json_output,
+                    extra={"task_id": task_id, "hash": file_hash, "source_kept": True},
+                )
             Path(file).unlink()
 
         # Determine storage location
@@ -1120,7 +1153,11 @@ def attachment_dump(task_id: str, budget: int) -> None:
     is_flag=True,
     help="Set as the canonical primary attachment, demoting any existing primary on this task.",
 )
-@click.option("--move", is_flag=True, help="Delete source file after attaching")
+@click.option(
+    "--move",
+    is_flag=True,
+    help="Delete the source file once it is stored, verified and linked; kept on any failure",
+)
 @click.option("--stdin", "from_stdin", is_flag=True, help="Read content from stdin")
 @click.option("--name", help="Filename (required with --stdin)")
 @click.option("--type", "mime_type", help="Override MIME type detection")
