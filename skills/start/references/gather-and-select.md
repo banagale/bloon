@@ -26,8 +26,8 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 
 With `--worktree`, configured helpers run in the requested repository root.
 `BLOON_WORKTREE_CONTEXT_CMD` must emit exactly one JSON object.
-`BLOON_WORKTREE_STATUS_CMD` must emit exactly one JSON string containing the
-status summary. A helper that fails or returns invalid output leaves its
+`BLOON_WORKTREE_STATUS_CMD` prints a plain-text status summary, which
+becomes a JSON string. A helper that fails or returns invalid output leaves its
 field null and adds a matching entry to `errors`. An unset helper leaves
 its field null without an error.
 

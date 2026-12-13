@@ -43,7 +43,7 @@ def test_worktree_helpers_run_in_the_target_root(tmp_path, monkeypatch):
     args = ["start-gather", str(target), "--worktree"]
     runner.env = {
         "BLOON_WORKTREE_CONTEXT_CMD": """jq -n --arg path "$PWD" '{path: $path}'""",
-        "BLOON_WORKTREE_STATUS_CMD": """jq -n --arg path "$PWD" '$path + "\\nall clean"'""",
+        "BLOON_WORKTREE_STATUS_CMD": "printf '%s\\nall clean' \"$PWD\"",
     }
     result = runner.invoke(main, args)
     assert result.exit_code == 0, result.output
@@ -76,11 +76,9 @@ def test_worktree_helpers_report_plain_text_and_command_failure(tmp_path, monkey
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["worktree_context"] is None
-    assert data["worktree_status"] is None
-    context_error, status_error = data["errors"]
-    assert context_error == {"field": "worktree_context", "message": "exited with status 3"}
-    assert status_error["field"] == "worktree_status"
-    assert "expected one JSON string" in status_error["message"]
+    # The status helper prints plain text and runs in the target root.
+    assert data["worktree_status"].strip() == str(target.resolve())
+    assert data["errors"] == [{"field": "worktree_context", "message": "exited with status 3"}]
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="start-gather.sh needs jq")
@@ -91,13 +89,10 @@ def test_worktree_helpers_report_plain_text_and_command_failure(tmp_path, monkey
         ("context", "printf '%s' '[]'"),
         ("context", "printf '%s' 'null'"),
         ("context", "echo invalid"),
-        ("status", """printf '%s' '"first" "second"'"""),
-        ("status", "printf '%s' '{}'"),
-        ("status", "printf '%s' 'null'"),
         ("status", """printf '%s' '"partial"'; echo 'status failed' >&2; exit 4"""),
     ],
 )
-def test_worktree_helper_rejects_invalid_output(tmp_path, field, command):
+def test_worktree_helper_rejects_invalid_output_or_failure(tmp_path, field, command):
     runner = CliRunner(env={f"BLOON_WORKTREE_{field.upper()}_CMD": command})
     result = runner.invoke(main, ["start-gather", str(tmp_path), "--worktree"])
     assert result.exit_code == 0, result.output

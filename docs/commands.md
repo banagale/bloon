@@ -316,7 +316,7 @@ A failed or malformed focus lookup leaves both null and reports `focus` in
 reports `focus_task`.
 `--worktree` enables `BLOON_WORKTREE_CONTEXT_CMD` and
 `BLOON_WORKTREE_STATUS_CMD`. The context helper must print one JSON object.
-The status helper must print its summary as one JSON string. Each unset
+The status helper prints a plain-text summary. Each unset
 helper leaves its field null. A command failure or invalid output leaves the
 field null and adds it to `errors`. `continuation_docs` is a newline-separated
 string of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).

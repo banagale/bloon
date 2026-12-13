@@ -30,7 +30,7 @@
 #   - bloon (optional, returns nulls/empty if missing)
 #   - optional worktree helpers, named by two environment variables:
 #       BLOON_WORKTREE_CONTEXT_CMD  prints a JSON object  -> worktree_context
-#       BLOON_WORKTREE_STATUS_CMD   prints a JSON string  -> worktree_status
+#       BLOON_WORKTREE_STATUS_CMD   prints a text summary -> worktree_status
 #     Each is run with bash -c; unset leaves the field null.
 #
 
@@ -303,7 +303,11 @@ if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_CONTEXT_CMD:-}" ]; then
     validate_json worktree_context "$TMPDIR_GATHER/worktree_context.json" object
 fi
 if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_STATUS_CMD:-}" ]; then
-    validate_json worktree_status "$TMPDIR_GATHER/worktree_status.json" string
+    # The status helper prints plain text; a successful run becomes a JSON string.
+    if [ ! -e "$TMPDIR_GATHER/errors/worktree_status" ]; then
+        jq -Rs . < "$TMPDIR_GATHER/worktree_status.json" > "$TMPDIR_GATHER/worktree_status.tmp" \
+            && mv "$TMPDIR_GATHER/worktree_status.tmp" "$TMPDIR_GATHER/worktree_status.json"
+    fi
 fi
 
 # --- Compose final JSON output ---
