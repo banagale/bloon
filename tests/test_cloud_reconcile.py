@@ -201,6 +201,8 @@ def test_reconcile_apply_json_requires_yes() -> None:
         result = CliRunner().invoke(main, ["cloud", "reconcile", "--apply", "--json"], env=env)
 
         assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "requires --yes" in json.loads(result.stderr)["error"]
         with closing(get_connection(db_path)) as conn:
             assert conn.execute("SELECT 1 FROM tasks WHERE id='te-5'").fetchone() is not None
 
@@ -247,6 +249,21 @@ class _FakeClient:
 
     def __exit__(self, *args):
         return False
+
+
+def test_reconcile_rescan_json_reports_single_fetch_error(monkeypatch) -> None:
+    client = _FakeClient([])
+
+    def fail_fetch(**kwargs):
+        raise RuntimeError("example read failure")
+
+    monkeypatch.setattr(client.sync, "pull_all", fail_fetch)
+    monkeypatch.setattr(cloud, "_get_valt_client", lambda: client)
+    result = CliRunner().invoke(main, ["cloud", "reconcile", "--rescan", "--json"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "example read failure" in json.loads(result.stderr)["error"]
 
 
 def test_reconcile_rescan_finds_unrecorded_collision(monkeypatch) -> None:

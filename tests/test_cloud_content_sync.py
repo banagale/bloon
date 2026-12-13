@@ -1682,7 +1682,7 @@ def test_failed_rename_preflight_leaves_task_snapshot_unchanged(
     )
     assert result.exit_code == 1
     assert not result.stdout
-    assert "example read failure" in result.stderr
+    assert "example read failure" in json.loads(result.stderr)["error"]
     assert valt.push_requests == push_requests
     with get_connection(origin) as conn:
         assert get_task(conn, "al-1") == before
@@ -1743,9 +1743,14 @@ def _late_rename_collision(valt: FakeValtServer, tmp_path: Path) -> tuple[Path, 
     with get_connection(peer) as conn:
         conn.execute("UPDATE projects SET next_seq = 7 WHERE name = 'beta'")
         holder = create_task_with_next_id(conn, "Local holder", "beta")
-    incoming_uuid = "example-late-task"
+    incoming_uuid = "00000000-0000-4000-8000-000000000001"
     entry = next(row for row in valt.live("task") if row["source_id"] == task["uuid"])
-    incoming = {**json.loads(entry["content"]), "id": "al-7", "project": "alpha"}
+    incoming = {
+        **json.loads(entry["content"]),
+        "id": "al-7",
+        "project": "alpha",
+        "uuid": incoming_uuid,
+    }
     valt.push([{**entry, "source_id": incoming_uuid, "content": json.dumps(incoming)}])
     _cli(peer, "pull")
     return peer, incoming_uuid, holder["uuid"]

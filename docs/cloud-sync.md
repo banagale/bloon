@@ -285,10 +285,12 @@ A live task ID takes precedence over a redirect. Bloon records an incoming
 redirect that would shadow a different live task in `bloon cloud conflicts`.
 
 With automatic sync enabled, `bloon project rename` pulls through the end of
-each stream before changing task rows. If the pull fails, retry the rename
-after sync recovers. Once the rename commits, Bloon prints the result and
-starts a paced cloud push. If that push fails, is interrupted, or leaves
-content pending, the command prints the recovery commands.
+each stream before changing the project name or prefix. If the pull fails,
+retry the rename after sync recovers. With `--json`, a pre-rename pull failure
+returns one JSON error on stderr and no stdout. Once the rename commits,
+Bloon prints the result and starts a paced cloud push. If that push fails,
+is interrupted, or leaves content pending, the command prints the recovery
+commands.
 
 ### Attachments
 
@@ -436,21 +438,22 @@ old backlog; drain it once with `bloon cloud pull` then `bloon cloud push`.
 The records are kept after a push (one per task) because `bloon cloud
 reconcile` uses them to tell pulled references from local ones.
 
-When a pull has another page remaining or fails, Bloon durably blocks automatic
-pushes until a later invocation completes remote reconciliation. This keeps a
-stale local row from overtaking a newer remote row that has not been read yet.
+Automatic sync holds pushes while a pull has more pages to fetch or awaits a
+retry. This keeps a stale local row from overtaking a newer remote row that has
+not been read yet.
 Content applies the same rule per stream; see
 [Catching up](#catching-up-on-a-large-backlog).
 
-Both pull paths check every fetched task row before applying any of them. A row
-whose content is not a valid task (unparseable JSON, a missing id, title or
-project, or a field of the wrong shape) stops the pull: nothing from that
-batch is applied, the cursor and bootstrap state stay where they were, push
-stays blocked, and `--full` removes no local tasks. `bloon cloud pull` exits 1
-and identifies the invalid remote row by its source ID. An automatic failure
-appears in `bloon cloud status` and the local command can continue. Once the
-remote row is corrected, retry with `bloon cloud pull` or wait for automatic
-retry.
+Both pull paths check every fetched task row before applying the batch or
+replaying stored changes. The checks cover task IDs, project and title,
+status, priority, dates, and the other recognized task fields. A task may omit
+optional fields. If a batch contains an invalid row, local tasks, the cursor,
+bootstrap state and the push guard stay as they were before the batch.
+This applies to `--full` as well. `bloon cloud pull` exits 1 and identifies
+the invalid row by its source ID. Automatic sync records the failure in
+`bloon cloud status` and lets the local command continue. In JSON mode,
+automatic sync leaves stdout and stderr to the local command. After the remote
+row is corrected, run `bloon cloud pull` or wait for the automatic retry.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and

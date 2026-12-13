@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import click
 from rich.table import Table
@@ -24,6 +25,7 @@ from bloon.cli.common import (
     confirm_or_fail,
     console,
     error_console,
+    fail,
     get_db,
     task_to_dict,
 )
@@ -43,7 +45,7 @@ from bloon.db import (
     task_id_token_pattern,
 )
 from bloon.identity import CLAIM_FIELDS
-from bloon.ids import parse_friendly_id
+from bloon.ids import is_valid_id, parse_friendly_id
 
 if TYPE_CHECKING:
     from valt.client import Valt
@@ -141,18 +143,17 @@ def _get_valt_client():
     """Create a Valt client from cloud config. Exits on failure."""
     config = _load_cloud_config()
     if not config:
-        error_console.print("[red]Cloud not configured. Run 'bloon cloud setup' first.[/red]")
-        raise SystemExit(1)
+        raise click.ClickException("Cloud not configured. Run 'bloon cloud setup' first.")
 
     api_key = config.get("api_key")
     server_url = config.get("server_url")
     if not api_key or not server_url:
-        error_console.print(
-            "[red]Invalid cloud config. Run 'bloon cloud setup' to reconfigure.[/red]"
-        )
-        raise SystemExit(1)
+        raise click.ClickException("Invalid cloud config. Run 'bloon cloud setup' to reconfigure.")
 
-    Valt = _require_valt("Valt")
+    try:
+        Valt = _require_valt("Valt")
+    except SystemExit as e:
+        raise click.ClickException(str(e)) from e
     return Valt(api_key=api_key, base_url=server_url)
 
 
@@ -525,17 +526,23 @@ def _decode_remote_tasks(entries: list) -> list[dict | None]:
     """
     decoded: list[dict | None] = []
     for entry in entries:
+        if not _is_remote_uuid(entry.source_id):
+            raise InvalidRemoteTaskError(
+                f"remote task source_id {entry.source_id!r} must be a UUID"
+            )
         if entry.is_deleted:
             decoded.append(None)
             continue
         try:
             task_dict = json.loads(entry.content)
-        except (json.JSONDecodeError, TypeError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, RecursionError) as e:
             raise InvalidRemoteTaskError(
                 f"remote task {entry.source_id} has invalid task content: not valid JSON"
             ) from e
         try:
             _validate_remote_task_payload(task_dict)
+            if task_dict.get("uuid") not in (None, entry.source_id):
+                raise ValueError("field 'uuid' must match the source ID")
         except ValueError as e:
             raise InvalidRemoteTaskError(
                 f"remote task {entry.source_id} has invalid task content: {e}"
@@ -1193,10 +1200,6 @@ def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
 
 def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     """Pull one page; return (applied rows, reconciliation complete)."""
-    # Recover any previously-skipped collision rows whose id is now free before
-    # advancing the cursor further past them.
-    _replay_resolved_id_collisions(conn)
-    _replay_stored_project_renames(conn)
     cursor = int(_get_cloud_state(conn, "sync_cursor") or "0")
     client = _get_automatic_valt_client()
     with client:
@@ -1210,7 +1213,11 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     final_cursor = page.next_cursor
 
     decoded = _decode_remote_tasks(entries)
+    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
     conn.execute("PRAGMA foreign_keys = ON")
+    # Replay stored changes only after the incoming page has passed validation.
+    _replay_resolved_id_collisions(conn)
+    _replay_stored_project_renames(conn)
     routes = _active_project_rename_routes(conn, get_project_renames(conn))
     applied = 0
     for entry, task_dict in zip(entries, decoded, strict=True):
@@ -1255,17 +1262,9 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
             _remember_late_rename_alias(conn, original_id, task_dict, task_dict["id"])
             applied += 1
         else:
-            # A display-id collision: the incoming friendly id already names a
-            # different task here (a different uuid). _insert_remote_task has
-            # already printed the loud refusal. This branch used to raise, which
-            # meant the pull never reached the completion code that clears
-            # auto_sync_push_blocked, so one un-appliable row wedged AUTOMATIC
-            # push indefinitely (observed: 4 days stalled, 221 unpushed) while a
-            # manual pull skipped it and unblocked. Match the manual path:
-            # skip-and-record and keep going so the pull completes, advances the
-            # cursor, and unblocks push. Genuine failures (network errors,
-            # invalid content) still raise above and correctly keep push
-            # blocked; only this specific, recoverable collision is skipped.
+            # Save the snapshot for reconciliation and let the pull finish.
+            # A recoverable display-id collision should not hold up the cursor
+            # or uploads of other tasks.
             _record_id_collision(conn, task_dict, task_uuid, original_id)
 
     _resolve_pending_parent_links(conn)
@@ -1373,11 +1372,12 @@ def _run_automatic_sync(phase: str) -> None:
                     if cloud_content.catching_up(conn):
                         _automatic_content_phase(conn, "content_pull")
                     return
-                # Until this pull reaches a terminal page, pushing could
-                # overwrite a newer version that is still in the remote tail.
-                _set_cloud_state(conn, "auto_sync_push_blocked", "true")
             else:
-                if _get_cloud_state(conn, "auto_sync_push_blocked") == "true":
+                # A malformed page leaves the push guard intact, but a pull awaiting
+                # retry still takes precedence over an automatic push.
+                if _get_cloud_state(conn, "auto_sync_push_blocked") == "true" or _get_cloud_state(
+                    conn, "auto_sync_pull_next_retry_at"
+                ):
                     return
                 if not _has_pending_auto_push(conn):
                     _automatic_content_phase(conn, "content_push")
@@ -1397,6 +1397,8 @@ def _run_automatic_sync(phase: str) -> None:
                     _record_auto_success(conn, phase)
                 task_phase_ok = True
             except (Exception, SystemExit) as exc:
+                if phase == "pull" and not isinstance(exc, InvalidRemoteTaskError):
+                    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
                 _record_auto_failure(conn, phase, exc)
                 _warn_auto_failure(exc)
             if phase == "push" or task_phase_ok:
@@ -1405,9 +1407,13 @@ def _run_automatic_sync(phase: str) -> None:
         _AUTO_SYNC_ACTIVE = False
 
 
-def _warn_auto_failure(exc: BaseException) -> None:
+def _sync_json_output() -> bool:
     ctx = click.get_current_context(silent=True)
-    if ctx is not None and ctx.meta.get("bloon.json_output"):
+    return bool(ctx and ctx.meta.get("bloon.json_output"))
+
+
+def _warn_auto_failure(exc: BaseException) -> None:
+    if _sync_json_output():
         return  # Recovery details are recorded in cloud status.
     click.secho(
         "Warning: automatic Valt sync failed; local Bloon work "
@@ -1542,8 +1548,12 @@ def project_rename_pull_guard(conn: sqlite3.Connection, *, json_output: bool) ->
     with _automatic_sync_lock() as acquired:
         if not acquired:
             raise click.ClickException("Cloud sync is in progress. Retry the rename shortly.")
-        with redirect_stdout(sys.stderr) if json_output else nullcontext():
+        try:
             _pull(conn, full=False)
+        except click.ClickException:
+            raise
+        except Exception as e:
+            fail(f"Cloud reconciliation failed: {e}", json_output=json_output)
         yield
 
 
@@ -1907,20 +1917,21 @@ def _fetch_remote_tasks(cursor: int) -> tuple[list, int]:
                 kinds=[KIND],
             )
     except Exception as e:
-        ValtStaleCursorError = _require_valt("ValtStaleCursorError")
-        if isinstance(e, ValtStaleCursorError):
-            error_console.print(
-                "[yellow]Cursor is stale. "
-                "Re-sync with 'bloon cloud pull --full' (destructive; "
-                "see its warning).[/yellow]"
-            )
-            raise SystemExit(1)
-        error_console.print(f"[red]Pull failed: {e}[/red]")
-        raise SystemExit(1)
+        try:
+            stale_cursor = isinstance(e, _require_valt("ValtStaleCursorError"))
+        except SystemExit:
+            stale_cursor = False
+        if stale_cursor:
+            raise click.ClickException(
+                "Cursor is stale. Re-sync with 'bloon cloud pull --full' "
+                "(destructive; see its warning)."
+            ) from e
+        raise click.ClickException(f"Pull failed: {e}") from e
 
 
 def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
     _ensure_cloud_tables(conn)
+    quiet = _sync_json_output()
     # Python's sqlite3 leaves foreign keys OFF, so the ON DELETE CASCADE on
     # child rows does not fire unless it is turned on for this connection.
     conn.execute("PRAGMA foreign_keys = ON")
@@ -1928,39 +1939,41 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
     # An empty new peer has no local task edits to upload. Establish its
     # boundary before network I/O so imported history is not all pending,
     # while edits made during the pull remain eligible. Keep this boundary
-    # across failed pulls; never advance it for an existing database.
+    # across network failures; leave state intact when a batch is invalid.
+    watermark = None
     if (
         _get_cloud_state(conn, "push_watermark") is None
         and _get_cloud_state(conn, "sync_cursor") in (None, "0")
         and conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is None
         and not _get_pending_deletes(conn)
     ):
-        _set_cloud_state(conn, "push_watermark", _push_watermark_boundary(_auto_now()))
+        watermark = _push_watermark_boundary(_auto_now())
+
+    cursor = 0 if full else int(_get_cloud_state(conn, "sync_cursor") or "0")
+    try:
+        entries, final_cursor = _fetch_remote_tasks(cursor)
+    except (Exception, SystemExit):
+        if watermark is not None:
+            _set_cloud_state(conn, "push_watermark", watermark)
+        _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+        raise
+    try:
+        decoded = _decode_remote_tasks(entries)
+    except InvalidRemoteTaskError as e:
+        raise click.ClickException(
+            f"Pull stopped: {e}. No task rows were applied. "
+            "Pull again once the remote entry is corrected."
+        ) from e
+    if watermark is not None:
+        _set_cloud_state(conn, "push_watermark", watermark)
     # Replayed snapshots must wait for any newer remote version before push.
     _set_cloud_state(conn, "auto_sync_push_blocked", "true")
     _replay_resolved_id_collisions(conn)
     _replay_stored_project_renames(conn)
-
-    cursor = 0 if full else int(_get_cloud_state(conn, "sync_cursor") or "0")
-    entries, final_cursor = _fetch_remote_tasks(cursor)
-    try:
-        decoded = _decode_remote_tasks(entries)
-    except InvalidRemoteTaskError as e:
-        error_console.print(
-            f"[red]Pull stopped: {e}. Nothing was applied and the sync cursor "
-            "did not move; pull again once the remote entry is corrected.[/red]"
-        )
-        raise SystemExit(1)
     if not entries:
-        console.print("[dim]No new changes.[/dim]")
-        _set_cloud_state(conn, "sync_cursor", str(final_cursor))
-        _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
-        # Also on the nothing-to-do path: a machine already level with the
-        # remote is just as bootstrapped as one that applied entries, and
-        # skipping this leaves the push guard shut for exactly the machines
-        # that are already in sync.
-        _set_cloud_state(conn, "bootstrapped", "true")
-        _set_cloud_state(conn, "auto_sync_push_blocked", "false")
+        if not quiet:
+            console.print("[dim]No new changes.[/dim]")
+        _complete_manual_task_pull(conn, final_cursor)
         _manual_content_pull(conn, full, cursor)
         return
 
@@ -2021,11 +2034,12 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
             if _has_local_changes(conn, task_id):
                 conflicts += 1
                 _log_conflict(conn, task_id, dict(local), task_dict)
-                error_console.print(
-                    f"[yellow]Conflict on {task_id}: "
-                    f"server version wins (local saved to conflicts, "
-                    f"see 'bloon cloud conflicts')[/yellow]"
-                )
+                if not quiet:
+                    error_console.print(
+                        f"[yellow]Conflict on {task_id}: "
+                        f"server version wins (local saved to conflicts, "
+                        f"see 'bloon cloud conflicts')[/yellow]"
+                    )
             _apply_remote_task(conn, task_id, task_dict)
             applied += 1
         elif _insert_remote_task(conn, task_dict, task_uuid):
@@ -2078,14 +2092,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                 f"[dim]Removed {len(orphans)} local-only tasks: {', '.join(msg_parts)}[/dim]"
             )
 
-    _set_cloud_state(conn, "sync_cursor", str(final_cursor))
-    _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
-    # Adopting the remote state IS being bootstrapped. Without this the push
-    # guard deadlocks: it refuses to push while remote data exists and tells you
-    # to pull first, but only a successful push cleared the flag, so pulling
-    # changed nothing and the machine could never push again.
-    _set_cloud_state(conn, "bootstrapped", "true")
-    _set_cloud_state(conn, "auto_sync_push_blocked", "false")
+    _complete_manual_task_pull(conn, final_cursor)
 
     parts = [f"{applied} applied"]
     if deleted:
@@ -2095,8 +2102,18 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
     if conflicts:
         parts.append(f"{conflicts} conflicts (server wins)")
 
-    console.print(f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]")
+    if not quiet:
+        console.print(f"[green]Pulled {len(entries)} entries: {', '.join(parts)}[/green]")
     _manual_content_pull(conn, full, cursor)
+
+
+def _complete_manual_task_pull(conn: sqlite3.Connection, cursor: int) -> None:
+    _set_cloud_state(conn, "sync_cursor", str(cursor))
+    _set_cloud_state(conn, "last_pull_at", datetime.now().isoformat())
+    _set_cloud_state(conn, "bootstrapped", "true")
+    _set_cloud_state(conn, "auto_sync_push_blocked", "false")
+    if _get_cloud_state(conn, "auto_sync_pull_next_retry_at"):
+        _record_auto_success(conn, "pull")
 
 
 def _manual_content_pull(conn: sqlite3.Connection, full: bool, task_start_cursor: int) -> None:
@@ -2114,11 +2131,12 @@ def _manual_content_pull(conn: sqlite3.Connection, full: bool, task_start_cursor
                 full=full,
                 task_start_cursor=task_start_cursor,
             )
-    except SystemExit:
+    except click.ClickException:
         raise
     except Exception as e:
-        error_console.print(f"[red]Content pull failed: {e}[/red]")
-        raise SystemExit(1)
+        raise click.ClickException(f"Content pull failed: {e}") from e
+    if _sync_json_output():
+        return
     applied = stats.get(cloud_content.APPLIED, 0) + stats.get("pending_applied", 0)
     parts = [f"{applied} applied"]
     for label, key in (
@@ -2233,7 +2251,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     for key in _TASK_ROW_SYNC_EXTRAS:
         if key in task_dict:
             value = task_dict[key]
-            if key == "expectations" and isinstance(value, (dict, list)):
+            if key == "expectations" and isinstance(value, dict):
                 value = json.dumps(value)
             fields[key] = value
     set_clause = ", ".join(f"{k} = ?" for k in fields)
@@ -2246,68 +2264,104 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
 
 _REQUIRED_REMOTE_FIELDS = ("id", "title", "project")
 
-# Fields _insert_remote_task binds directly to a scalar SQLite column (so a
-# list/dict value would raise at bind time). Excludes the required string fields,
-# the CSV-joined list fields (tags/blocked_by), and expectations (json-encoded).
-_SCALAR_REMOTE_FIELDS = (
-    *CLAIM_FIELDS,
-    "status",
-    "priority",
-    "due",
-    "defer",
+_REMOTE_TEXT_FIELDS = (
+    *_REQUIRED_REMOTE_FIELDS,
     "owner",
-    "parent_id",
-    "parent_uuid",
     "description",
     "done_when",
     "session_id",
     "session_source",
     "state_reason",
     "created_in_session",
-    "created_at",
-    "updated_at",
-    "completed_at",
-    "started_at",
+    "claimed_machine",
+    "claimed_session",
+    "claimed_agent",
 )
+_REMOTE_TIMESTAMP_FIELDS = ("created_at", "updated_at", "completed_at", "started_at", "claimed_at")
+_REMOTE_TASK_STATUSES = ("open", "in_progress", "done", "archived", "closed")
+
+
+def _is_remote_text(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _is_remote_uuid(value: object) -> bool:
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def _validate_remote_task_payload(task_dict: object) -> None:
-    """Raise ValueError unless a decoded remote task meets the FULL insertion
-    contract of _insert_remote_task.
-
-    Called BEFORE the display-id collision short-circuit so malformed content is
-    a genuine pull failure, never mistaken for a recoverable collision. It is not
-    enough to check the required fields: _insert_remote_task also CSV-joins
-    ``tags``/``blocked_by`` and binds every other column directly to SQLite, so a
-    payload like {"id","title","project","tags":123} would pass a required-only
-    check, be classified as a collision, then raise ``",".join(123)`` AFTER
-    reconcile has already committed the local rename (a partial reconcile), or
-    wedge every automatic pull via replay. Validating the whole shape up front
-    keeps such payloads genuine pull failures.
-    """
+    """Validate the fields consumed by sync before inserting or updating rows."""
     if not isinstance(task_dict, dict):
         raise ValueError("remote task payload is not an object")
     for field in _REQUIRED_REMOTE_FIELDS:
-        val = task_dict.get(field)
-        if not isinstance(val, str) or not val:
+        if not task_dict.get(field):
             raise ValueError(f"remote task payload missing required field {field!r}")
-    # tags / blocked_by are CSV-joined on insert: must be lists of strings.
+    for field in _REMOTE_TEXT_FIELDS:
+        value = task_dict.get(field)
+        if value is not None and not _is_remote_text(value):
+            raise ValueError(f"field {field!r} must be a string")
+    for field in ("id", "parent_id"):
+        value = task_dict.get(field)
+        if value is not None:
+            if not isinstance(value, str) or value != value.strip() or not is_valid_id(value):
+                raise ValueError(f"field {field!r} must be a Bloon task ID")
+            # Reject sequences that cannot be parsed when applying a project rename.
+            try:
+                parse_friendly_id(value)
+            except ValueError as e:
+                raise ValueError(f"field {field!r} has an invalid task sequence") from e
+    for field in ("uuid", "parent_uuid"):
+        value = task_dict.get(field)
+        if value is not None and not _is_remote_uuid(value):
+            raise ValueError(f"field {field!r} must be a UUID")
+
+    if task_dict.get("status", "open") not in _REMOTE_TASK_STATUSES:
+        raise ValueError("field 'status' must be a valid task status")
+    priority = task_dict.get("priority", 2)
+    if type(priority) is not int or not 0 <= priority <= 3:
+        raise ValueError("field 'priority' must be an integer from 0 to 3")
+
     for field in ("tags", "blocked_by"):
-        val = task_dict.get(field)
-        if val is not None and not (isinstance(val, list) and all(isinstance(x, str) for x in val)):
-            raise ValueError(f"remote task payload field {field!r} must be a list of strings")
-    # The remaining fields _insert_remote_task consumes bind directly to a SQLite
-    # column, which rejects list/dict values. Validate exactly that fixed set
-    # (not every key): _insert_remote_task ignores unknown fields, so rejecting a
-    # future unknown list/dict field here would be a needless forward-compat
-    # break. `expectations` is intentionally absent (json-encoded on insert).
-    for field in _SCALAR_REMOTE_FIELDS:
-        val = task_dict.get(field)
-        if isinstance(val, (list, dict)):
-            raise ValueError(
-                f"remote task payload field {field!r} must be a scalar value, "
-                f"got {type(val).__name__}"
-            )
+        value = task_dict.get(field)
+        if value is not None and not (
+            isinstance(value, list) and all(_is_remote_text(item) for item in value)
+        ):
+            raise ValueError(f"field {field!r} must be a list of strings")
+
+    for field in ("due", "defer", *_REMOTE_TIMESTAMP_FIELDS):
+        value = task_dict.get(field)
+        if value is None:
+            continue
+        try:
+            if not _is_remote_text(value):
+                raise ValueError("expected a string")
+            if field in ("due", "defer"):
+                datetime.strptime(value, "%Y-%m-%d")
+            else:
+                datetime.fromisoformat(value)
+        except (TypeError, ValueError) as e:
+            kind = "date" if field in ("due", "defer") else "timestamp"
+            raise ValueError(f"field {field!r} must be an ISO {kind}") from e
+
+    expectations = task_dict.get("expectations")
+    if isinstance(expectations, str):
+        try:
+            if not _is_remote_text(expectations):
+                raise ValueError("expected valid UTF-8 text")
+            expectations = json.loads(expectations)
+        except (ValueError, RecursionError) as e:
+            raise ValueError("field 'expectations' must contain a JSON object") from e
+    if task_dict.get("expectations") is not None and not isinstance(expectations, dict):
+        raise ValueError("field 'expectations' must contain a JSON object")
 
 
 def _insert_remote_task(
@@ -2333,12 +2387,13 @@ def _insert_remote_task(
     incoming_id = task_dict["id"]
     taken = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (incoming_id,)).fetchone()
     if taken and taken["uuid"] != task_uuid:
-        error_console.print(
-            f"[red]Refusing {incoming_id}: that id already names a different "
-            f"task here (local uuid {taken['uuid']}, incoming {task_uuid}). "
-            f"The machines' id ranges have overlapped; reconcile before "
-            f"syncing further.[/red]"
-        )
+        if not _sync_json_output():
+            error_console.print(
+                f"[red]Refusing {incoming_id}: that id already names a different "
+                f"task here (local uuid {taken['uuid']}, incoming {task_uuid}). "
+                f"The machines' id ranges have overlapped; reconcile before "
+                f"syncing further.[/red]"
+            )
         return False
 
     link = _parent_link_for_remote_task(conn, task_dict)
@@ -2372,7 +2427,7 @@ def _insert_remote_task(
             task_dict.get("state_reason"),
             (
                 json.dumps(task_dict["expectations"])
-                if isinstance(task_dict.get("expectations"), (dict, list))
+                if isinstance(task_dict.get("expectations"), dict)
                 else task_dict.get("expectations")
             ),
             task_dict.get("created_in_session"),
@@ -2472,9 +2527,7 @@ def _rescan_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
     incoming friendly id that a different local uuid already holds. Both sides'
     uuid and title are returned.
     """
-    client = _get_valt_client()
-    with client:
-        entries, _cursor = client.sync.pull_all(cursor=0, producers=[PRODUCER], kinds=[KIND])
+    entries, _cursor = _fetch_remote_tasks(0)
 
     found: list[dict] = []
     seen: set[tuple] = set()
@@ -2926,8 +2979,7 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
 
     if not yes:
         if as_json:
-            error_console.print("[red]--apply with --json requires --yes (cannot prompt).[/red]")
-            raise SystemExit(1)
+            fail("--apply with --json requires --yes (cannot prompt).", json_output=True)
         if not confirm_or_fail(
             f"Renumber {len(plan)} local task(s) in the shared fleet DB?", "--yes"
         ):

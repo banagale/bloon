@@ -283,3 +283,147 @@ def test_automatic_pull_applies_corrected_retry(peer: Path) -> None:
         "true",
         "false",
     )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", "not an id"),
+        ("project", 7),
+        ("title", 1),
+        ("status", 7),
+        ("status", "unknown"),
+        ("status", None),
+        ("priority", "urgent"),
+        ("priority", True),
+        ("priority", 4),
+        ("priority", None),
+        ("due", "2025-02-29"),
+        ("defer", 7),
+        ("owner", True),
+        ("description", 3),
+        ("done_when", False),
+        ("parent_id", "not an id"),
+        ("parent_uuid", 7),
+        ("uuid", []),
+        ("tags", [1]),
+        ("blocked_by", ["pd-9", 3]),
+        ("session_id", 1),
+        ("session_source", False),
+        ("created_in_session", 1),
+        ("state_reason", 1),
+        ("expectations", "not JSON"),
+        ("expectations", '{"example": "\ud800"}'),
+        ("created_at", 1),
+        ("updated_at", "invalid"),
+        ("completed_at", False),
+        ("started_at", "invalid"),
+        ("claimed_machine", 1),
+        ("claimed_session", 1),
+        ("claimed_agent", 1),
+        ("claimed_at", "invalid"),
+    ],
+)
+def test_decoder_rejects_invalid_task_fields(field: str, value: object) -> None:
+    payload = {"id": "pd-30", "title": "Remote", "project": "project", field: value}
+    with pytest.raises(cloud.InvalidRemoteTaskError, match=field):
+        cloud._decode_remote_tasks([_entry(BAD_UUID, payload)])
+
+
+@pytest.mark.parametrize("mode", ["manual", "full", "automatic"])
+def test_invalid_batch_preserves_tasks_and_state(
+    peer: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv("BLOON_ALLOW_FULL_PULL", "1")
+    conn = get_connection(peer)
+    local = create_task_with_next_id(conn, "Local task", "project")
+    doomed = create_task_with_next_id(conn, "Local only", "project")
+    cloud._set_cloud_state(conn, "auto_sync_push_blocked", "false")
+    # This snapshot is now replayable. Validation must precede even recovery
+    # of rows behind the cursor, which can independently mutate local tasks.
+    recovered = {"id": "pd-50", "title": "Recovered", "project": "project"}
+    cloud._record_id_collision(conn, recovered, COLLIDING_UUID)
+    before = _state(peer)
+    entries = [
+        _entry(doomed["uuid"]),
+        _entry(GOOD_UUID, {"id": "pd-20", "title": "Valid", "project": "project"}),
+        _entry(
+            local["uuid"],
+            {
+                "id": local["id"],
+                "title": "Invalid update",
+                "project": "project",
+                "updated_at": LATER,
+                "priority": "urgent",
+            },
+        ),
+    ]
+    if mode == "automatic":
+        AutoClient.page = SimpleNamespace(entries=entries, next_cursor=9, has_more=False)
+        with pytest.raises(cloud.InvalidRemoteTaskError, match="priority"):
+            cloud._automatic_pull_once(conn)
+    else:
+        ManualClient.entries = entries
+        ManualClient.next_cursor = 9
+        result = _manual_pull(*(["--full"] if mode == "full" else []))
+        assert result.exit_code == 1, result.output
+        assert "priority" in result.stderr
+        assert ManualClient.content_pulls == 0
+
+    assert _state(peer) == before
+    assert _titles(peer) == ["Local only", "Local task"]
+    assert len(cloud._load_id_collision_records(conn)) == 1
+    conn.close()
+
+
+def test_project_rename_json_reports_single_pull_error(
+    peer: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cloud, "automatic_sync_status", lambda: (True, ""))
+    ManualClient.entries = [_entry(BAD_UUID, MALFORMED["not-json"])]
+    ManualClient.next_cursor = 9
+
+    result = CliRunner().invoke(main, ["project", "rename", "project", "product", "--json"])
+
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    assert BAD_UUID in json.loads(result.stderr)["error"]
+    with get_connection(peer) as conn:
+        assert conn.execute("SELECT name FROM projects").fetchone()["name"] == "project"
+
+
+def test_decoder_accepts_local_wire_shapes_and_unknown_fields() -> None:
+    payload = {
+        "id": "bl-abcd",
+        "title": "Remote task",
+        "project": "Example project",
+        "uuid": GOOD_UUID,
+        "parent_id": "pd-10",
+        "parent_uuid": PARENT_UUID,
+        "status": "closed",
+        "priority": 0,
+        "due": "2024-02-29",
+        "defer": None,
+        "created_at": "2025-01-01 09:00:00",
+        "updated_at": "2025-01-01T09:01:00+00:00",
+        "tags": ["first", "second"],
+        "blocked_by": ["an external dependency"],
+        "expectations": '{"needs_linear": true}',
+        "future_field": {"shape": []},
+    }
+
+    assert cloud._decode_remote_tasks([_entry(GOOD_UUID, payload)]) == [payload]
+
+
+@pytest.mark.parametrize(
+    "payload", [None, {"id": "pd-30", "title": "Remote", "project": "project"}]
+)
+def test_decoder_rejects_invalid_source_id(payload: dict | None) -> None:
+    with pytest.raises(cloud.InvalidRemoteTaskError, match="source_id"):
+        cloud._decode_remote_tasks([_entry("invalid", payload)])
+
+
+def test_decoder_rejects_mismatched_payload_uuid() -> None:
+    payload = {"id": "pd-30", "title": "Remote", "project": "project", "uuid": GOOD_UUID}
+    with pytest.raises(cloud.InvalidRemoteTaskError, match="uuid.*source ID"):
+        cloud._decode_remote_tasks([_entry(BAD_UUID, payload)])
