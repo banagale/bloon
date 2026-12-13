@@ -17,7 +17,7 @@
 #   --project NAME  Scope bloon data to this project (optional; uses cwd auto-detection if absent)
 #
 # Output:
-#   JSON object to stdout with all gathered data. Every bloon query runs in
+#   JSON object to stdout with all gathered data. Every query and helper runs in
 #   REPO_ROOT, so worktree focus and exclusions belong to that worktree. A
 #   query that fails or does not print exactly one JSON document of the
 #   expected type leaves its field null (a successful empty result is
@@ -30,7 +30,7 @@
 #   - bloon (optional, returns nulls/empty if missing)
 #   - optional worktree helpers, named by two environment variables:
 #       BLOON_WORKTREE_CONTEXT_CMD  prints a JSON object  -> worktree_context
-#       BLOON_WORKTREE_STATUS_CMD   prints a text summary -> worktree_status
+#       BLOON_WORKTREE_STATUS_CMD   prints a JSON string  -> worktree_status
 #     Each is run with bash -c; unset leaves the field null.
 #
 
@@ -88,7 +88,7 @@ record_error() {
     printf '%s' "$message" > "$TMPDIR_GATHER/errors/$field"
 }
 
-# --- Helper: run a bloon query in REPO_ROOT, keep its stdout or record its failure ---
+# --- Helper: run a command in REPO_ROOT, keep its stdout or record its failure ---
 # Usage: run_query FIELD OUTFILE COMMAND...
 # On a nonzero exit the field's stderr (or exit status) becomes its error.
 run_query() {
@@ -111,6 +111,17 @@ is_single_json() {
     jq -se --arg t "$2" 'length == 1 and (.[0] | type == $t)' "$1" &>/dev/null
 }
 
+# Validate the status fields used for focus and project resolution.
+is_focus_status() {
+    is_single_json "$1" object &&
+        jq -e '
+            def nonempty_string: type == "string" and length > 0;
+            has("current_focus") and (.current_focus | . == null or nonempty_string)
+            and has("focus_task")
+            and (.focus_task | . == null or (type == "object" and (.project | nonempty_string)))
+        ' "$1" &>/dev/null
+}
+
 # Resolve the bloon project for --project. The caller may pass a repo name
 # (e.g., "orchestrator-repo") that differs from the bloon project name (e.g.,
 # "orchestrator"). Resolution:
@@ -123,27 +134,30 @@ PROJECT_RESOLUTION="null"
 if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
     projects_file="$TMPDIR_GATHER/projects.json"
     if run_query project "$projects_file" bloon project list --json; then
-        if ! is_single_json "$projects_file" array; then
-            record_error project "bloon project list printed malformed JSON"
+        if ! is_single_json "$projects_file" array ||
+            ! jq -e 'all(.[]; type == "object" and (.name | type == "string" and length > 0))' \
+                "$projects_file" &>/dev/null; then
+            record_error project "malformed output (expected a project list with non-empty names)"
             PROJECT_RESOLUTION="unverified"
         elif jq -e --arg p "$PROJECT" 'any(.[]; .name == $p)' "$projects_file" &>/dev/null; then
             PROJECT_RESOLUTION="registered"
         else
             focus_file="$TMPDIR_GATHER/project_focus.json"
-            resolved=""
             if run_query project "$focus_file" bloon status --json; then
-                if is_single_json "$focus_file" object; then
-                    resolved=$(jq -r '.focus_task.project // empty | strings' "$focus_file" 2>/dev/null) ||
-                        resolved=""
+                if is_focus_status "$focus_file"; then
+                    resolved=$(jq -r '.focus_task.project // empty' "$focus_file")
+                    if [ -n "$resolved" ]; then
+                        PROJECT="$resolved"
+                        PROJECT_RESOLUTION="focus"
+                    else
+                        PROJECT_RESOLUTION="unregistered"
+                    fi
                 else
-                    record_error project "bloon status printed malformed JSON"
+                    record_error project "malformed output (expected one JSON status object with focus fields)"
+                    PROJECT_RESOLUTION="unverified"
                 fi
-            fi
-            if [ -n "$resolved" ]; then
-                PROJECT="$resolved"
-                PROJECT_RESOLUTION="focus"
             else
-                PROJECT_RESOLUTION="unregistered"
+                PROJECT_RESOLUTION="unverified"
             fi
         fi
     else
@@ -167,7 +181,7 @@ echo '[]'   > "$TMPDIR_GATHER/suggestions.json"
 echo '[]'   > "$TMPDIR_GATHER/recent_done.json"
 echo '[]'   > "$TMPDIR_GATHER/recent_created.json"
 echo 'null' > "$TMPDIR_GATHER/worktree_context.json"
-echo 'null' > "$TMPDIR_GATHER/worktree_status.txt"
+echo 'null' > "$TMPDIR_GATHER/worktree_status.json"
 echo '[]'   > "$TMPDIR_GATHER/p0_alerts.json"
 echo 'null' > "$TMPDIR_GATHER/continuation_docs.txt"
 
@@ -193,19 +207,16 @@ if [ "$IS_BLOON" = true ]; then
         bloon queue list --json "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
-# 2. Focus check (bloon only). The status result must be one JSON object whose
-#    current_focus is null or a task ID; anything else is a recorded failure.
+# 2. Focus check (bloon only)
 if [ "$IS_BLOON" = true ]; then
     (
         status_file="$TMPDIR_GATHER/focus_status.json"
         if run_query focus "$status_file" bloon status --json; then
             task_id=""
-            if is_single_json "$status_file" object &&
-                jq -e '.current_focus | . == null or (type == "string" and length > 0)' \
-                    "$status_file" &>/dev/null; then
+            if is_focus_status "$status_file"; then
                 task_id=$(jq -r '.current_focus // empty' "$status_file")
             else
-                record_error focus "malformed output (expected one JSON status object)"
+                record_error focus "malformed output (expected one JSON status object with focus fields)"
             fi
             if [ -n "$task_id" ]; then
                 jq -Rn --arg id "$task_id" '$id' > "$TMPDIR_GATHER/focus_task_id.txt"
@@ -236,26 +247,15 @@ if [ "$IS_BLOON" = true ]; then
 fi
 
 # 6. Worktree context (worktree-managed only)
-if [ "$IS_WORKTREE" = true ]; then
-    (
-        if [ -n "${BLOON_WORKTREE_CONTEXT_CMD:-}" ]; then
-            result=$(bash -c "$BLOON_WORKTREE_CONTEXT_CMD" 2>/dev/null) || result="null"
-            echo "$result" > "$TMPDIR_GATHER/worktree_context.json"
-        fi
-    ) &
+if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_CONTEXT_CMD:-}" ]; then
+    run_query worktree_context "$TMPDIR_GATHER/worktree_context.json" \
+        bash -c "$BLOON_WORKTREE_CONTEXT_CMD" &
 fi
 
 # 7. Worktree status (worktree-managed only)
-if [ "$IS_WORKTREE" = true ]; then
-    (
-        if [ -n "${BLOON_WORKTREE_STATUS_CMD:-}" ]; then
-            result=$(bash -c "$BLOON_WORKTREE_STATUS_CMD" 2>/dev/null) || result=""
-            if [ -n "$result" ]; then
-                # Store as JSON string
-                echo "$result" > "$TMPDIR_GATHER/worktree_status.txt"
-            fi
-        fi
-    ) &
+if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_STATUS_CMD:-}" ]; then
+    run_query worktree_status "$TMPDIR_GATHER/worktree_status.json" \
+        bash -c "$BLOON_WORKTREE_STATUS_CMD" &
 fi
 
 # 9. P0 alerts (bloon only). Global by design: an alert from any project is
@@ -299,15 +299,11 @@ if [ "$IS_BLOON" = true ]; then
     fi
 fi
 
-# Validate worktree_context (object or null)
-wt_ctx_file="$TMPDIR_GATHER/worktree_context.json"
-if [ -s "$wt_ctx_file" ]; then
-    content=$(cat "$wt_ctx_file")
-    if [ "$content" != "null" ]; then
-        if ! jq -e 'type == "object"' "$wt_ctx_file" &>/dev/null; then
-            echo "null" > "$wt_ctx_file"
-        fi
-    fi
+if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_CONTEXT_CMD:-}" ]; then
+    validate_json worktree_context "$TMPDIR_GATHER/worktree_context.json" object
+fi
+if [ "$IS_WORKTREE" = true ] && [ -n "${BLOON_WORKTREE_STATUS_CMD:-}" ]; then
+    validate_json worktree_status "$TMPDIR_GATHER/worktree_status.json" string
 fi
 
 # --- Compose final JSON output ---
@@ -347,7 +343,6 @@ PROJECT_SCOPE=$(jq -n \
         used: (if $used == "" then null else $used end),
         resolution: (if $resolution == "null" then null else $resolution end)
     }')
-WORKTREE_STATUS=$(read_as_json_string "$TMPDIR_GATHER/worktree_status.txt")
 CONTINUATION_DOCS=$(read_as_json_string "$TMPDIR_GATHER/continuation_docs.txt")
 
 jq -n \
@@ -358,7 +353,7 @@ jq -n \
     --slurpfile recent_done "$TMPDIR_GATHER/recent_done.json" \
     --slurpfile recent_created "$TMPDIR_GATHER/recent_created.json" \
     --slurpfile worktree_context "$TMPDIR_GATHER/worktree_context.json" \
-    --argjson worktree_status "$WORKTREE_STATUS" \
+    --slurpfile worktree_status "$TMPDIR_GATHER/worktree_status.json" \
     --slurpfile p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
     --argjson continuation_docs "$CONTINUATION_DOCS" \
     --argjson project "$PROJECT_SCOPE" \
@@ -374,7 +369,7 @@ jq -n \
         recent_done: $recent_done[0],
         recent_created: $recent_created[0],
         worktree_context: $worktree_context[0],
-        worktree_status: $worktree_status,
+        worktree_status: $worktree_status[0],
         p0_alerts: $p0_alerts[0],
         continuation_docs: $continuation_docs,
         errors: $errors

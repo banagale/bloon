@@ -298,20 +298,28 @@ bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]  # One JSON
 has no tasks and focus is in another project. Only a name that is not a
 registered project can fall back to the focused task's project. Its `project`
 object reports `requested`, `used` and `resolution` (`registered`, `focus`,
-`unregistered`, or `unverified` when the project list could not be read).
-Every query runs in `REPO_ROOT`, so focus and work focused in other worktrees
-are judged from that worktree. A failed query, or one that does not print
-exactly one JSON document of the expected shape, leaves that field `null` and
-adds an entry with `field` and `message` to `errors`. A successful
+`unregistered`, or `unverified` when the project lookup fails). Every entry
+in the project list must have a non-empty string name before gather can use
+the focused task's project as a fallback.
+Every query and helper runs in `REPO_ROOT`, so focus and work focused in
+other worktrees are judged from that worktree. A failed query or an invalid
+JSON response leaves that field `null` and adds an entry with `field` and
+`message` to `errors`. Each response must be one JSON document of the
+expected shape. A successful
 empty list stays `[]`. The scoped lists are `queue` (raw rows), `suggestions`
 (up to five eligible candidates), `recent_done` and `recent_created`.
 `p0_alerts` is global. `focus` contains the worktree's `task_id` and
-`task_json`, which can describe a different project. A failed or malformed
-focus lookup leaves both null and reports `focus` in `errors`. A failed task
-detail lookup leaves `focus.task_json` null and reports `focus_task`.
-`worktree_context` and `worktree_status` come from configured helpers when
-`--worktree` is supplied. `continuation_docs` is a newline-separated string
-of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).
+`task_json`, which can describe a different project. The status response
+must include `current_focus` and `focus_task`, with explicit nulls allowed.
+A failed or malformed focus lookup leaves both null and reports `focus` in
+`errors`. A failed task detail lookup leaves `focus.task_json` null and
+reports `focus_task`.
+`--worktree` enables `BLOON_WORKTREE_CONTEXT_CMD` and
+`BLOON_WORKTREE_STATUS_CMD`. The context helper must print one JSON object.
+The status helper must print its summary as one JSON string. Each unset
+helper leaves its field null. A command failure or invalid output leaves the
+field null and adds it to `errors`. `continuation_docs` is a newline-separated
+string of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).
 
 Session times are stored as UTC with an offset. Older records without an
 offset are read as this machine's local time, and session lists order both
