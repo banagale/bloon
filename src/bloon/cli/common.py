@@ -21,9 +21,11 @@ from rich.markup import escape
 from bloon.config import get_db_path
 from bloon.db import (
     UnsupportedSchemaVersionError,
+    add_ref,
     alias_reason,
     clear_focus,
     create_project,
+    create_task_with_next_id,
     get_connection,
     get_focus,
     get_project,
@@ -70,6 +72,12 @@ console = Console()
 error_console = Console(stderr=True)
 
 
+def json_requested() -> bool:
+    """Whether the running command was given its ``--json`` option."""
+    ctx = click.get_current_context(silent=True)
+    return bool(ctx and (ctx.params.get("json_output") or ctx.params.get("as_json")))
+
+
 def fail(
     message: str,
     *,
@@ -99,11 +107,9 @@ def fail(
         extra: Additional keys merged into the JSON error document.
         log_failure: Allow the root command to write an error log entry.
     """
-    if not json_output:
-        # Commands that take --json get the JSON error shape without having
-        # to thread the flag through every failure site.
-        ctx = click.get_current_context(silent=True)
-        json_output = bool(ctx and (ctx.params.get("json_output") or ctx.params.get("as_json")))
+    # Commands that take --json get the JSON error shape without having
+    # to thread the flag through every failure site.
+    json_output = json_output or json_requested()
     if json_output:
         doc: dict = {"error": message}
         if extra:
@@ -909,7 +915,11 @@ def ensure_project_exists(
     *,
     allow_prompt: bool = True,
 ) -> None:
-    """Register locally, recovering synced IDs before considering a prompt."""
+    """Register locally, recovering synced IDs before considering a prompt.
+
+    Validate every other input first: a registration is not undone when the
+    command fails afterwards. Under ``--json`` the success notice is omitted.
+    """
     use_prefix = resolve_project_prefix(conn, project_name, prefix, allow_prompt=allow_prompt)
     if get_project(conn, project_name):
         return
@@ -917,13 +927,57 @@ def ensure_project_exists(
     # Validate prefix not in use
     if prefix_exists(conn, use_prefix):
         reason = prefix_unavailable_reason(conn, use_prefix)
-        console.print(f"[red]Error: {escape(reason or f'Prefix {use_prefix!r} is in use')}[/red]")
-        console.print("Specify --prefix with an unused value.")
-        sys.exit(1)
+        hint = "Specify --prefix with an unused value."
+        fail(
+            f"Error: {reason or f'Prefix {use_prefix!r} is in use'}",
+            hint=hint,
+            extra={"hint": hint},
+        )
 
     # Create project
     create_project(conn, project_name, use_prefix)
-    console.print(f"[dim]Registered project '{project_name}' with prefix '{use_prefix}-'[/dim]")
+    if not json_requested():
+        console.print(
+            f"[dim]Registered project '{escape(project_name)}' with prefix '{use_prefix}-'[/dim]"
+        )
+
+
+def create_shadow_if_missing(
+    conn: sqlite3.Connection,
+    project: str,
+    issue,
+    pm_type: str,
+    *,
+    priority: int,
+    owner: str | None,
+) -> str | None:
+    """Create a shadow task for an external issue unless one already exists.
+
+    The tracker query that found the issue ran before this call, so the lookup,
+    the task and its reference share one write-locked transaction: a replayed
+    or concurrent snapshot cannot create a second shadow. Returns the new task
+    ID, or None when a shadow already references the issue.
+
+    Raises:
+        ValueError: The project is not registered.
+    """
+    from bloon.external_pm import find_shadow_for_external_id
+
+    if conn.in_transaction:
+        conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if find_shadow_for_external_id(conn, issue.id, pm_type):
+            return None
+        task = create_task_with_next_id(
+            conn,
+            title=f"Shadow: {issue.title}",
+            project=project,
+            priority=priority,
+            owner=owner,
+        )
+        add_ref(conn, task["id"], pm_type, issue.id)
+    return task["id"]
 
 
 # =============================================================================
@@ -1310,7 +1364,9 @@ __all__ = [
     # Git utilities
     "get_git_context",
     # Project utilities
+    "create_shadow_if_missing",
     "ensure_project_exists",
+    "json_requested",
     "resolve_project_prefix",
     # Session utilities
     "detect_session_info",

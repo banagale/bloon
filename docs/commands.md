@@ -497,7 +497,11 @@ even if it has no tasks.
 Ordinary command failures under `--json` produce a single object with an
 `error` key on stderr, empty stdout and a nonzero exit. Usage errors exit 2.
 Errors from `sync`, `hooks install` and `init` can include context such as a
-partial installation or query failure.
+partial installation or query failure. Project registration follows the same
+contract: `add` validates its parent, dates, references and done-when text
+before registering a new project, refuses a prefix already in use, and omits
+the registration notice under `--json`. `sync --create` never registers a
+project and refuses an unregistered one with `project_not_registered`.
 
 Batch item failures from `done A B --json` and `queue add A B --json` are
 reported on stdout in one result with a `failed` list of task IDs and
@@ -510,8 +514,8 @@ using `--json` fail before running. Human-readable
 commands warn and continue locally. Set `BLOON_SUPPRESS_CLOUD_WARN=1` to bypass
 this check. The hook scripts' local calls (the SessionStart settings check,
 PreCompact and SessionEnd, and the git post-commit checkpoint) set it together
-with `BLOON_AUTO_SYNC=0`, so a missing client cannot drop them. Automatic sync failures during a command remain available in
-`bloon cloud status`.
+with `BLOON_AUTO_SYNC=0`, so a missing client cannot drop them. Automatic
+sync failures during a command remain available in `bloon cloud status`.
 
 ## Commands without --json
 
