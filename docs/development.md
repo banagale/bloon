@@ -50,11 +50,13 @@ from bloon.cli import main
 
 with TemporaryDirectory() as directory:
     root = Path(directory)
-    runner = CliRunner(env={
-        "BLOON_DB_PATH": str(root / "test.db"),
-        "BLOON_CONFIG_PATH": str(root / "config.yaml"),
-        "BLOON_AUTO_SYNC": "0",
-    })
+    runner = CliRunner(
+        env={
+            "BLOON_DB_PATH": str(root / "test.db"),
+            "BLOON_CONFIG_PATH": str(root / "config.yaml"),
+            "BLOON_AUTO_SYNC": "0",
+        }
+    )
     result = runner.invoke(main, ["add", "Test task", "-p", "product", "--prefix", "pd"])
     assert result.exit_code == 0
 ```

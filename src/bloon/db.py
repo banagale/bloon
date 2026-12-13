@@ -5,7 +5,6 @@ import os
 import re
 import sqlite3
 import uuid as uuid_module
-import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -3749,7 +3748,7 @@ def add_comment(conn: sqlite3.Connection, task_id: str, body: str, *, commit: bo
     comment_id = cursor.lastrowid
 
     # Emit event for audit trail
-    add_event(conn, task_id, "comment_added", {"comment_id": comment_id})
+    add_activity(conn, task_id, "comment_added", metadata={"comment_id": comment_id})
 
     if commit:
         conn.commit()
@@ -3840,43 +3839,6 @@ def delete_comment(conn: sqlite3.Connection, comment_id: int) -> bool:
     )
     conn.commit()
     return True
-
-
-# Event CRUD operations (DEPRECATED - use add_activity/get_activity)
-
-
-def add_event(
-    conn: sqlite3.Connection,
-    task_id: str,
-    event_type: str,
-    metadata: dict | None = None,
-) -> int:
-    """DEPRECATED: Use add_activity() instead.
-
-    Note: Uses allow_unknown=True for backward compatibility with legacy
-    databases that may contain unknown event types.
-
-    Returns the activity ID.
-    """
-    warnings.warn("add_event() is deprecated, use add_activity()", DeprecationWarning, stacklevel=2)
-    return add_activity(conn, task_id, event_type, metadata=metadata, allow_unknown=True)
-
-
-def get_events(
-    conn: sqlite3.Connection,
-    task_id: str,
-    limit: int = 50,
-) -> list[dict]:
-    """DEPRECATED: Use get_activity() instead.
-
-    Get events for a task, most recent first.
-    """
-    warnings.warn(
-        "get_events() is deprecated, use get_activity()",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return get_activity(conn, task_id, limit=limit)
 
 
 # Link CRUD operations
@@ -3979,11 +3941,11 @@ def add_link(
     link_id = cursor.lastrowid
 
     # Emit event for audit trail
-    add_event(
+    add_activity(
         conn,
         source_id,
         "link_added",
-        {
+        metadata={
             "link_type": link_type,
             "target_id": target_id,
         },
@@ -4017,11 +3979,11 @@ def remove_link(
 
     if cursor.rowcount > 0:
         # Emit event for audit trail
-        add_event(
+        add_activity(
             conn,
             source_id,
             "link_removed",
-            {
+            metadata={
                 "link_type": link_type,
                 "target_id": target_id,
             },
@@ -5206,143 +5168,6 @@ def get_total_session_time(
     )
     row = cursor.fetchone()
     return row["total_seconds"] or 0
-
-
-# =============================================================================
-# Task work log operations (DEPRECATED - use add_activity/get_activity)
-# =============================================================================
-
-# Valid work log event types (DEPRECATED - use WORK_EVENT_TYPES from unified activity)
-WORK_LOG_EVENT_TYPES = {
-    "started",  # Started working on task
-    "paused",  # Paused work (switching focus)
-    "resumed",  # Resumed after pause
-    "completed",  # Task marked done (maps to 'closed' in unified schema)
-    "checkpoint",  # Progress checkpoint (context getting high)
-    "note",  # General progress note
-}
-
-
-def add_work_log(
-    conn: sqlite3.Connection,
-    task_id: str,
-    event_type: str,
-    session_id: str | None = None,
-    note: str | None = None,
-) -> int:
-    """DEPRECATED: Use add_activity() instead.
-
-    Note: Uses allow_unknown=True for backward compatibility with legacy
-    databases that may contain unknown event types.
-
-    Args:
-        conn: Database connection
-        task_id: The task this log entry is for
-        event_type: One of WORK_LOG_EVENT_TYPES
-        session_id: Optional session this occurred in
-        note: Optional note/description
-
-    Returns:
-        The ID of the created activity entry.
-    """
-    warnings.warn(
-        "add_work_log() is deprecated, use add_activity()",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    # Map 'completed' to 'closed' for consistency
-    if event_type == "completed":
-        event_type = "closed"
-
-    result = add_activity(
-        conn, task_id, event_type, session_id=session_id, note=note, allow_unknown=True
-    )
-    # Original add_work_log committed, maintain backward compatibility
-    conn.commit()
-    return result
-
-
-def get_work_log(
-    conn: sqlite3.Connection,
-    task_id: str,
-    limit: int = 50,
-) -> list[dict]:
-    """DEPRECATED: Use get_activity() instead.
-
-    Get work log entries for a task.
-
-    Args:
-        conn: Database connection
-        task_id: The task to get log entries for
-        limit: Maximum entries to return
-
-    Returns:
-        List of activity entries, most recent first.
-    """
-    warnings.warn(
-        "get_work_log() is deprecated, use get_activity()",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    # Query from unified table but map field names for compatibility
-    activities = get_activity(conn, task_id, limit=limit)
-
-    # Map field names for backward compatibility
-    results = []
-    for a in activities:
-        result = {
-            "id": a["id"],
-            "task_id": a["task_id"],
-            "session_id": a.get("session_id"),
-            "timestamp": a["created_at"],  # Map created_at -> timestamp
-            "event_type": a["event_type"],
-            "note": a.get("note"),
-        }
-        results.append(result)
-    return results
-
-
-def get_recent_work_log(
-    conn: sqlite3.Connection,
-    session_id: str | None = None,
-    limit: int = 20,
-) -> list[dict]:
-    """DEPRECATED: Use get_recent_activity() instead.
-
-    Get recent work log entries across all tasks.
-
-    Args:
-        conn: Database connection
-        session_id: Filter to a specific session
-        limit: Maximum entries to return
-
-    Returns:
-        List of activity entries with task info, most recent first.
-    """
-    warnings.warn(
-        "get_recent_work_log() is deprecated, use get_recent_activity()",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-
-    activities = get_recent_activity(conn, session_id=session_id, limit=limit)
-
-    # Map field names for backward compatibility
-    results = []
-    for a in activities:
-        result = {
-            "id": a["id"],
-            "task_id": a["task_id"],
-            "session_id": a.get("session_id"),
-            "timestamp": a["created_at"],  # Map created_at -> timestamp
-            "event_type": a["event_type"],
-            "note": a.get("note"),
-            "task_title": a.get("task_title"),
-        }
-        results.append(result)
-    return results
 
 
 # =============================================================================

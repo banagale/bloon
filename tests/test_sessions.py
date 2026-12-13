@@ -12,9 +12,7 @@ from bloon.db import (
     SCHEMA_VERSION,
     STATE_EVENT_TYPES,
     WORK_EVENT_TYPES,
-    WORK_LOG_EVENT_TYPES,
     add_activity,
-    add_work_log,
     create_project,
     create_session,
     create_task,
@@ -25,10 +23,8 @@ from bloon.db import (
     get_focus,
     get_next_task_id,
     get_recent_activity,
-    get_recent_work_log,
     get_session,
     get_total_session_time,
-    get_work_log,
     init_db,
     list_sessions,
     update_session,
@@ -262,110 +258,6 @@ def test_get_total_session_time():
         # Allow some tolerance for timing
         total = get_total_session_time(conn, task_id)
         assert 5300 < total < 5500  # Within 100 seconds of expected
-
-
-def test_add_work_log():
-    """Test adding work log entries."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        conn = get_connection(db_path)
-        init_db(conn)
-
-        create_project(conn, "test", "te")
-        task_id = get_next_task_id(conn, "test")
-        create_task(conn, task_id, "Test task", "test")
-
-        # Create session first (foreign key constraint)
-        create_session(conn, session_id="abc-123")
-
-        # Add log entry
-        log_id = add_work_log(
-            conn,
-            task_id=task_id,
-            event_type="started",
-            session_id="abc-123",
-            note="Starting work on feature",
-        )
-
-        assert log_id > 0
-
-        # Get log
-        logs = get_work_log(conn, task_id)
-        assert len(logs) == 1
-        assert logs[0]["event_type"] == "started"
-        assert logs[0]["note"] == "Starting work on feature"
-        assert logs[0]["session_id"] == "abc-123"
-
-
-def test_add_work_log_invalid_event_type():
-    """Test that deprecated add_work_log accepts unknown event types (allow_unknown=True).
-
-    The deprecated wrapper uses allow_unknown=True for backward compatibility,
-    so it warns but doesn't raise.
-    """
-    import warnings
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        conn = get_connection(db_path)
-        init_db(conn)
-
-        create_project(conn, "test", "te")
-        task_id = get_next_task_id(conn, "test")
-        create_task(conn, task_id, "Test task", "test")
-
-        # Deprecated wrapper should warn about unknown type but not raise
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            log_id = add_work_log(conn, task_id=task_id, event_type="invalid")
-            assert log_id > 0
-            # Should have issued deprecation warning
-            assert any("deprecated" in str(warning.message).lower() for warning in w)
-
-
-def test_work_log_event_types():
-    """Test all valid work log event types."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        conn = get_connection(db_path)
-        init_db(conn)
-
-        create_project(conn, "test", "te")
-        task_id = get_next_task_id(conn, "test")
-        create_task(conn, task_id, "Test task", "test")
-
-        for event_type in WORK_LOG_EVENT_TYPES:
-            log_id = add_work_log(conn, task_id=task_id, event_type=event_type)
-            assert log_id > 0
-
-
-def test_get_recent_work_log():
-    """Test getting recent work log entries across tasks."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        conn = get_connection(db_path)
-        init_db(conn)
-
-        create_project(conn, "test", "te")
-        task1 = get_next_task_id(conn, "test")
-        task2 = get_next_task_id(conn, "test")
-        create_task(conn, task1, "Task 1", "test")
-        create_task(conn, task2, "Task 2", "test")
-
-        create_session(conn, session_id="session-1")
-
-        add_work_log(conn, task1, "started", "session-1", "Working on task 1")
-        add_work_log(conn, task2, "started", "session-1", "Working on task 2")
-        add_work_log(conn, task1, "checkpoint", "session-1", "Checkpoint 1")
-
-        # Get all recent
-        logs = get_recent_work_log(conn)
-        assert len(logs) == 3
-        assert all("task_title" in log for log in logs)
-
-        # Filter by session
-        logs = get_recent_work_log(conn, session_id="session-1")
-        assert len(logs) == 3
 
 
 def test_schema_migration_v9():
@@ -634,140 +526,140 @@ def test_cli_session_list():
         assert len(data) == 2
 
 
-def test_cli_focus_unfocus():
+def test_cli_focus_unfocus(tmp_path, monkeypatch):
     """Test bloon focus and unfocus commands."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        # Create task
-        runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
+    # Create task
+    runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
 
-        # Focus on task
-        result = runner.invoke(main, ["focus", "te-1"])
-        assert result.exit_code == 0
-        assert "Focus set to" in result.output
+    # Focus on task
+    result = runner.invoke(main, ["focus", "te-1"])
+    assert result.exit_code == 0
+    assert "Focus set to" in result.output
 
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
-        assert not (Path(tmpdir) / ".claude" / "current-task").exists()
+    assert _focus_id(db_path, tmp_path) == "te-1"
+    assert not (tmp_path / ".claude" / "current-task").exists()
 
-        # Unfocus
-        result = runner.invoke(main, ["unfocus"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
+    # Unfocus
+    result = runner.invoke(main, ["unfocus"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
 
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_json():
+def test_cli_focus_json(tmp_path, monkeypatch):
     """Test bloon focus with JSON output."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["focus", "te-1", "--json"])
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["task_id"] == "te-1"
-        assert data["worktree_root"] == str(Path(tmpdir).resolve())
+    result = runner.invoke(main, ["focus", "te-1", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["task_id"] == "te-1"
+    assert data["worktree_root"] == str(tmp_path.resolve())
 
 
-def test_cli_focus_clear():
+def test_cli_focus_clear(tmp_path, monkeypatch):
     """Test bloon focus --clear clears focus."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "Clear test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "Clear test task", "-p", "test", "--prefix", "te"])
 
-        # Set focus first
-        runner.invoke(main, ["focus", "te-1"])
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
+    # Set focus first
+    runner.invoke(main, ["focus", "te-1"])
+    assert _focus_id(db_path, tmp_path) == "te-1"
 
-        # Clear with --clear
-        result = runner.invoke(main, ["focus", "--clear"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    # Clear with --clear
+    result = runner.invoke(main, ["focus", "--clear"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_none():
+def test_cli_focus_none(tmp_path, monkeypatch):
     """Test bloon focus --none clears focus (alias for --clear)."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "None test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "None test task", "-p", "test", "--prefix", "te"])
 
-        # Set focus first
-        runner.invoke(main, ["focus", "te-1"])
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
+    # Set focus first
+    runner.invoke(main, ["focus", "te-1"])
+    assert _focus_id(db_path, tmp_path) == "te-1"
 
-        # Clear with --none
-        result = runner.invoke(main, ["focus", "--none"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    # Clear with --none
+    result = runner.invoke(main, ["focus", "--none"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_clear_json():
+def test_cli_focus_clear_json(tmp_path, monkeypatch):
     """Test bloon focus --clear with --json output."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "JSON clear task", "-p", "test", "--prefix", "te"])
-        runner.invoke(main, ["focus", "te-1"])
+    runner.invoke(main, ["add", "JSON clear task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["focus", "te-1"])
 
-        result = runner.invoke(main, ["focus", "--clear", "--json"])
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["cleared"] == "te-1"
+    result = runner.invoke(main, ["focus", "--clear", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["cleared"] == "te-1"
 
 
-def test_cli_focus_clear_no_focus():
+def test_cli_focus_clear_no_focus(tmp_path, monkeypatch):
     """Test bloon focus --clear when no focus is set."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["focus", "--clear"])
-        assert result.exit_code == 0
-        assert "No focus was set" in result.output
+    result = runner.invoke(main, ["focus", "--clear"])
+    assert result.exit_code == 0
+    assert "No focus was set" in result.output
 
 
-def test_cli_focus_clear_with_task_id_errors():
+def test_cli_focus_clear_with_task_id_errors(tmp_path, monkeypatch):
     """Test bloon focus --clear with task ID gives error."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "Error test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "Error test task", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["focus", "--clear", "te-1"])
-        assert result.exit_code == 1
-        assert "Cannot specify both" in result.output
+    result = runner.invoke(main, ["focus", "--clear", "te-1"])
+    assert result.exit_code == 1
+    assert "Cannot specify both" in result.output
 
 
-def test_cli_focus_no_args_errors():
+def test_cli_focus_no_args_errors(tmp_path, monkeypatch):
     """Test bloon focus with no args gives helpful error."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["focus"])
-        assert result.exit_code == 1
-        assert "Missing task ID" in result.output
+    result = runner.invoke(main, ["focus"])
+    assert result.exit_code == 1
+    assert "Missing task ID" in result.output
 
 
 def test_cli_session_update():
@@ -1327,28 +1219,6 @@ def test_get_recent_activity():
         # Filter by session
         session_recent = get_recent_activity(conn, session_id="sess-123")
         assert len(session_recent) == 3
-
-
-def test_deprecated_wrapper_allows_unknown():
-    """Test that deprecated add_event and add_work_log allow unknown types."""
-    import warnings
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        conn = get_connection(db_path)
-        init_db(conn)
-
-        create_project(conn, "test", "te")
-        task_id = get_next_task_id(conn, "test")
-        create_task(conn, task_id, "Test task", "test")
-
-        # add_event should allow unknown and not raise
-        from bloon.db import add_event
-
-        with warnings.catch_warnings(record=True):
-            warnings.simplefilter("always")
-            event_id = add_event(conn, task_id, "custom_unknown_event", {"foo": "bar"})
-            assert event_id > 0
 
 
 def test_event_type_constants():

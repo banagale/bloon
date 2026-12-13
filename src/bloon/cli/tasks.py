@@ -2214,7 +2214,7 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
             updated = update_task(conn, task_id, commit=False, **updates)
 
-            # Emit single closed activity with metadata (replaces dual add_event + add_work_log)
+            # Emit a single closed activity with metadata
             event_metadata = {"reason": updates["state_reason"]}
             if git_context:
                 event_metadata["commit"] = git_context["commit"]

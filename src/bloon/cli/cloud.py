@@ -3140,10 +3140,6 @@ def status():
             backlog_label, f"[yellow]{backlog_value}[/yellow]" if suggest_pull else backlog_value
         )
 
-        if remote_status.devices:
-            devices = ", ".join(d.name for d in remote_status.devices)
-            remote_table.add_row("Devices", devices)
-
         console.print()
         console.print(remote_table)
 

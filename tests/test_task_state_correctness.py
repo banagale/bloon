@@ -277,31 +277,31 @@ def test_done_parent_force_silences_warning():
 # ---------------------------------------------------------------------------
 
 
-def test_init_autofocus_preserves_explicit_focus():
+def test_init_autofocus_preserves_explicit_focus(tmp_path, monkeypatch):
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         runner.env = {
             "BLOON_DB_PATH": str(Path(tmpdir) / "test.db"),
             "BLOON_CONFIG_PATH": str(Path(tmpdir) / "config.yaml"),
         }
-        with runner.isolated_filesystem():
-            Path("project-config.yaml").write_text(
-                "schema_version: 1\nrepo: product\ntask:\n  autofocus: true\n"
-            )
-            high = _mk_task(runner, "High priority", priority="1")
-            other = _mk_task(runner, "Other task", priority="2")
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "project-config.yaml").write_text(
+            "schema_version: 1\nrepo: product\ntask:\n  autofocus: true\n"
+        )
+        high = _mk_task(runner, "High priority", priority="1")
+        other = _mk_task(runner, "Other task", priority="2")
 
-            # Explicitly focus the lower-priority task.
-            assert runner.invoke(main, ["focus", other]).exit_code == 0
+        # Explicitly focus the lower-priority task.
+        assert runner.invoke(main, ["focus", other]).exit_code == 0
 
-            result = runner.invoke(main, ["init", "--json"])
-            assert result.exit_code == 0
-            data = json.loads(result.output)
-            # Autofocus must not clobber the explicit focus with the P1 task.
-            assert data["focus"] is None or data["focus"]["task_id"] != high
-            status = runner.invoke(main, ["status", "--json"])
-            assert status.exit_code == 0
-            assert json.loads(status.output)["current_focus"] == other
+        result = runner.invoke(main, ["init", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        # Autofocus must not clobber the explicit focus with the P1 task.
+        assert data["focus"] is None or data["focus"]["task_id"] != high
+        status = runner.invoke(main, ["status", "--json"])
+        assert status.exit_code == 0
+        assert json.loads(status.output)["current_focus"] == other
 
 
 def _link_env(tmpdir):

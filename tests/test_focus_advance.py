@@ -297,285 +297,285 @@ class TestDoneAutoAdvanceFocus:
         finally:
             conn.close()
 
-    def test_done_depth1_presents_candidate(self):
+    def test_done_depth1_presents_candidate(self, tmp_path, monkeypatch):
         """Completing a depth-1 task with siblings presents a candidate but leaves focus unset."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and tasks via CLI
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and tasks via CLI
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            # Create parent with children (children are depth 1)
-            result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
-            assert result.exit_code == 0
-            parent_id = "te-1"
+        # Create parent with children (children are depth 1)
+        result = runner.invoke(main, ["add", "Parent task", "-p", "test"])
+        assert result.exit_code == 0
+        parent_id = "te-1"
 
-            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
-            assert result.exit_code == 0
-            child1_id = "te-2"
+        result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
+        child1_id = "te-2"
 
-            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
-            assert result.exit_code == 0
-            child2_id = "te-3"
+        result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
+        child2_id = "te-3"
 
-            # Focus on child1
-            self._set_focus(runner, child1_id)
-            assert self._get_focus(tmpdir) == child1_id
+        # Focus on child1
+        self._set_focus(runner, child1_id)
+        assert self._get_focus(tmp_path) == child1_id
 
-            # Complete child1 - depth 1 should present candidate, NOT auto-advance
-            result = runner.invoke(main, ["done", child1_id])
-            assert result.exit_code == 0
-            assert "Next candidate" in result.output
-            assert child2_id in result.output
-            assert "Confirm with" in result.output
+        # Complete child1 - depth 1 should present candidate, NOT auto-advance
+        result = runner.invoke(main, ["done", child1_id])
+        assert result.exit_code == 0
+        assert "Next candidate" in result.output
+        assert child2_id in result.output
+        assert "Confirm with" in result.output
 
-            # Focus should NOT be set (candidate presented, not auto-advanced)
-            assert self._get_focus(tmpdir) is None
+        # Focus should NOT be set (candidate presented, not auto-advanced)
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_clears_focus_when_no_next(self):
+    def test_done_clears_focus_when_no_next(self, tmp_path, monkeypatch):
         """When completing a focused depth-0 task, focus should clear."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and single task
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and single task
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
-            assert result.exit_code == 0
-            task_id = "te-1"
+        result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+        assert result.exit_code == 0
+        task_id = "te-1"
 
-            # Focus on task
-            self._set_focus(runner, task_id)
-            assert self._get_focus(tmpdir) == task_id
+        # Focus on task
+        self._set_focus(runner, task_id)
+        assert self._get_focus(tmp_path) == task_id
 
-            # Complete task (depth 0)
-            result = runner.invoke(main, ["done", task_id])
-            assert result.exit_code == 0
-            assert "Top-level task completed" in result.output
-            assert "suggest" in result.output
+        # Complete task (depth 0)
+        result = runner.invoke(main, ["done", task_id])
+        assert result.exit_code == 0
+        assert "Top-level task completed" in result.output
+        assert "suggest" in result.output
 
-            # Verify focus is cleared
-            assert self._get_focus(tmpdir) is None
+        # Verify focus is cleared
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_no_change_when_not_focused(self):
+    def test_done_no_change_when_not_focused(self, tmp_path, monkeypatch):
         """When completing an unfocused task, no focus messages should appear."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and task
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and task
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
-            assert result.exit_code == 0
-            task_id = "te-1"
+        result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+        assert result.exit_code == 0
+        task_id = "te-1"
 
-            # Complete task without focus
-            result = runner.invoke(main, ["done", task_id])
-            assert result.exit_code == 0
-            assert "Focus advanced" not in result.output
-            assert "Focus cleared" not in result.output
+        # Complete task without focus
+        result = runner.invoke(main, ["done", task_id])
+        assert result.exit_code == 0
+        assert "Focus advanced" not in result.output
+        assert "Focus cleared" not in result.output
 
-    def test_done_json_output_depth1_candidate(self):
+    def test_done_json_output_depth1_candidate(self, tmp_path, monkeypatch):
         """JSON output should include candidate info for depth-1 tasks."""
         import json as json_module
 
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and tasks
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and tasks
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
-            assert result.exit_code == 0
-            parent_id = "te-1"
+        result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+        assert result.exit_code == 0
+        parent_id = "te-1"
 
-            result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
-            assert result.exit_code == 0
-            child1_id = "te-2"
+        result = runner.invoke(main, ["add", "Child 1", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
+        child1_id = "te-2"
 
-            result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
-            assert result.exit_code == 0
-            child2_id = "te-3"
+        result = runner.invoke(main, ["add", "Child 2", "-p", "test", "--parent", parent_id])
+        assert result.exit_code == 0
+        child2_id = "te-3"
 
-            # Focus and complete with JSON output
-            self._set_focus(runner, child1_id)
-            result = runner.invoke(main, ["done", child1_id, "--json"])
-            assert result.exit_code == 0
+        # Focus and complete with JSON output
+        self._set_focus(runner, child1_id)
+        result = runner.invoke(main, ["done", child1_id, "--json"])
+        assert result.exit_code == 0
 
-            output = json_module.loads(result.output)
-            assert output.get("focus_action") == "confirm_before_advance"
-            assert output.get("depth_class") == "subissue"
-            assert output.get("candidate") == {
-                "id": child2_id,
-                "title": "Child 2",
-                "source": "sibling",
-            }
+        output = json_module.loads(result.output)
+        assert output.get("focus_action") == "confirm_before_advance"
+        assert output.get("depth_class") == "subissue"
+        assert output.get("candidate") == {
+            "id": child2_id,
+            "title": "Child 2",
+            "source": "sibling",
+        }
 
-    def test_done_json_output_includes_focus_cleared(self):
+    def test_done_json_output_includes_focus_cleared(self, tmp_path, monkeypatch):
         """JSON output should include focus_cleared and depth_class when focus clears."""
         import json as json_module
 
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and single task (depth 0)
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and single task (depth 0)
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Only task", "-p", "test"])
-            assert result.exit_code == 0
-            task_id = "te-1"
+        result = runner.invoke(main, ["add", "Only task", "-p", "test"])
+        assert result.exit_code == 0
+        task_id = "te-1"
 
-            # Focus and complete with JSON output
-            self._set_focus(runner, task_id)
-            result = runner.invoke(main, ["done", task_id, "--json"])
-            assert result.exit_code == 0
+        # Focus and complete with JSON output
+        self._set_focus(runner, task_id)
+        result = runner.invoke(main, ["done", task_id, "--json"])
+        assert result.exit_code == 0
 
-            output = json_module.loads(result.output)
-            assert output.get("focus_cleared") is True
-            assert output.get("depth_class") == "top_level"
+        output = json_module.loads(result.output)
+        assert output.get("focus_cleared") is True
+        assert output.get("depth_class") == "top_level"
 
-    def test_done_json_output_no_focus_change_when_not_focused(self):
+    def test_done_json_output_no_focus_change_when_not_focused(self, tmp_path, monkeypatch):
         """JSON output should not include focus fields when task was not focused."""
         import json as json_module
 
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            # Create project and task
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        # Create project and task
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Test task", "-p", "test"])
-            assert result.exit_code == 0
-            task_id = "te-1"
+        result = runner.invoke(main, ["add", "Test task", "-p", "test"])
+        assert result.exit_code == 0
+        task_id = "te-1"
 
-            # Complete without focus
-            result = runner.invoke(main, ["done", task_id, "--json"])
-            assert result.exit_code == 0
+        # Complete without focus
+        result = runner.invoke(main, ["done", task_id, "--json"])
+        assert result.exit_code == 0
 
-            output = json_module.loads(result.output)
-            assert "focus_advanced_to" not in output
-            assert "focus_cleared" not in output
+        output = json_module.loads(result.output)
+        assert "focus_advanced_to" not in output
+        assert "focus_cleared" not in output
 
-    def test_done_top_level_clears_focus_no_advance(self):
+    def test_done_top_level_clears_focus_no_advance(self, tmp_path, monkeypatch):
         """Completing a top-level task (no parent) should clear focus, not advance."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            # Two top-level sibling tasks
-            result = runner.invoke(main, ["add", "Task A", "-p", "test"])
-            assert result.exit_code == 0
+        # Two top-level sibling tasks
+        result = runner.invoke(main, ["add", "Task A", "-p", "test"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Task B", "-p", "test"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Task B", "-p", "test"])
+        assert result.exit_code == 0
 
-            # Focus on task A
-            self._set_focus(runner, "te-1")
-            assert self._get_focus(tmpdir) == "te-1"
+        # Focus on task A
+        self._set_focus(runner, "te-1")
+        assert self._get_focus(tmp_path) == "te-1"
 
-            # Complete task A - should NOT advance to task B (depth 0 always clears)
-            result = runner.invoke(main, ["done", "te-1"])
-            assert result.exit_code == 0
-            assert "Top-level task completed" in result.output
-            assert "Focus advanced" not in result.output
-            assert self._get_focus(tmpdir) is None
+        # Complete task A - should NOT advance to task B (depth 0 always clears)
+        result = runner.invoke(main, ["done", "te-1"])
+        assert result.exit_code == 0
+        assert "Top-level task completed" in result.output
+        assert "Focus advanced" not in result.output
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_non_leaf_depth1_clears_focus(self):
+    def test_done_non_leaf_depth1_clears_focus(self, tmp_path, monkeypatch):
         """Completing a non-leaf depth-1 task should clear focus (no candidate found)."""
         import json as json_module
 
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            # Create parent A with children, and sibling parent B
-            result = runner.invoke(main, ["add", "Epic", "-p", "test"])
-            assert result.exit_code == 0
+        # Create parent A with children, and sibling parent B
+        result = runner.invoke(main, ["add", "Epic", "-p", "test"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
 
-            # Give Meaty A a subtask (making it non-leaf)
-            result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
-            assert result.exit_code == 0
+        # Give Meaty A a subtask (making it non-leaf)
+        result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
+        assert result.exit_code == 0
 
-            # Focus on Meaty A (non-leaf depth-1, has subtask)
-            self._set_focus(runner, "te-2")
-            assert self._get_focus(tmpdir) == "te-2"
+        # Focus on Meaty A (non-leaf depth-1, has subtask)
+        self._set_focus(runner, "te-2")
+        assert self._get_focus(tmp_path) == "te-2"
 
-            # Complete Meaty A - depth 1, non-leaf: no sibling candidate found
-            result = runner.invoke(main, ["done", "te-2", "--json"])
-            assert result.exit_code == 0
+        # Complete Meaty A - depth 1, non-leaf: no sibling candidate found
+        result = runner.invoke(main, ["done", "te-2", "--json"])
+        assert result.exit_code == 0
 
-            output = json_module.loads(result.output)
-            assert output.get("focus_cleared") is True
-            assert output.get("suggest_next") is True
-            assert output.get("depth_class") == "subissue"
-            assert "focus_advanced_to" not in output
-            assert self._get_focus(tmpdir) is None
+        output = json_module.loads(result.output)
+        assert output.get("focus_cleared") is True
+        assert output.get("suggest_next") is True
+        assert output.get("depth_class") == "subissue"
+        assert "focus_advanced_to" not in output
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_leaf_no_traverse_up(self):
+    def test_done_leaf_no_traverse_up(self, tmp_path, monkeypatch):
         """Completing last leaf under a parent should NOT traverse up to uncle tasks."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            # Epic -> Meaty A (with step), Meaty B
-            result = runner.invoke(main, ["add", "Epic", "-p", "test"])
-            assert result.exit_code == 0
+        # Epic -> Meaty A (with step), Meaty B
+        result = runner.invoke(main, ["add", "Epic", "-p", "test"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Meaty A", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Meaty B", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Step A1", "-p", "test", "--parent", "te-2"])
+        assert result.exit_code == 0
 
-            # Focus on Step A1 (leaf, only child of Meaty A)
-            self._set_focus(runner, "te-4")
-            assert self._get_focus(tmpdir) == "te-4"
+        # Focus on Step A1 (leaf, only child of Meaty A)
+        self._set_focus(runner, "te-4")
+        assert self._get_focus(tmp_path) == "te-4"
 
-            # Complete Step A1 - no sibling leaves, should NOT traverse up to Meaty B
-            result = runner.invoke(main, ["done", "te-4"])
-            assert result.exit_code == 0
-            assert "Focus cleared" in result.output
-            assert "Focus advanced" not in result.output
-            assert self._get_focus(tmpdir) is None
+        # Complete Step A1 - no sibling leaves, should NOT traverse up to Meaty B
+        result = runner.invoke(main, ["done", "te-4"])
+        assert result.exit_code == 0
+        assert "Focus cleared" in result.output
+        assert "Focus advanced" not in result.output
+        assert self._get_focus(tmp_path) is None
 
 
 class TestQueueAuthoritativeFocusAdvance:
@@ -602,208 +602,208 @@ class TestQueueAuthoritativeFocusAdvance:
         finally:
             conn.close()
 
-    def test_done_queued_depth0_clears_focus(self):
+    def test_done_queued_depth0_clears_focus(self, tmp_path, monkeypatch):
         """When completing a depth-0 queued task, focus clears (depth 0 always clears)."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        # Create 3 independent tasks (no parent, depth 0)
+        for title in ["Task A", "Task B", "Task C"]:
+            result = runner.invoke(main, ["add", title, "-p", "test"])
             assert result.exit_code == 0
 
-            # Create 3 independent tasks (no parent, depth 0)
-            for title in ["Task A", "Task B", "Task C"]:
-                result = runner.invoke(main, ["add", title, "-p", "test"])
-                assert result.exit_code == 0
-
-            # Add all to queue: te-1, te-2, te-3
-            for tid in ["te-1", "te-2", "te-3"]:
-                result = runner.invoke(main, ["queue", "add", tid])
-                assert result.exit_code == 0
-
-            # Focus on te-1
-            self._set_focus(runner, "te-1")
-            assert self._get_focus(tmpdir) == "te-1"
-
-            # Complete te-1 - depth 0 always clears, even with queue items
-            result = runner.invoke(main, ["done", "te-1"])
+        # Add all to queue: te-1, te-2, te-3
+        for tid in ["te-1", "te-2", "te-3"]:
+            result = runner.invoke(main, ["queue", "add", tid])
             assert result.exit_code == 0
-            assert "Top-level task completed" in result.output
-            assert "Focus advanced" not in result.output
-            assert self._get_focus(tmpdir) is None
 
-    def test_done_queued_depth0_json_clears(self):
+        # Focus on te-1
+        self._set_focus(runner, "te-1")
+        assert self._get_focus(tmp_path) == "te-1"
+
+        # Complete te-1 - depth 0 always clears, even with queue items
+        result = runner.invoke(main, ["done", "te-1"])
+        assert result.exit_code == 0
+        assert "Top-level task completed" in result.output
+        assert "Focus advanced" not in result.output
+        assert self._get_focus(tmp_path) is None
+
+    def test_done_queued_depth0_json_clears(self, tmp_path, monkeypatch):
         """JSON output should show focus_cleared for depth-0 queued task completion."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        for title in ["Task A", "Task B"]:
+            result = runner.invoke(main, ["add", title, "-p", "test"])
             assert result.exit_code == 0
 
-            for title in ["Task A", "Task B"]:
-                result = runner.invoke(main, ["add", title, "-p", "test"])
-                assert result.exit_code == 0
+        runner.invoke(main, ["queue", "add", "te-1"])
+        runner.invoke(main, ["queue", "add", "te-2"])
 
-            runner.invoke(main, ["queue", "add", "te-1"])
-            runner.invoke(main, ["queue", "add", "te-2"])
+        self._set_focus(runner, "te-1")
 
-            self._set_focus(runner, "te-1")
+        result = runner.invoke(main, ["done", "te-1", "--json"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["done", "te-1", "--json"])
-            assert result.exit_code == 0
+        output = json_module.loads(result.output)
+        assert output.get("focus_cleared") is True
+        assert output.get("suggest_next") is True
+        assert output.get("depth_class") == "top_level"
 
-            output = json_module.loads(result.output)
-            assert output.get("focus_cleared") is True
-            assert output.get("suggest_next") is True
-            assert output.get("depth_class") == "top_level"
-
-    def test_done_queued_task_removes_from_queue(self):
+    def test_done_queued_task_removes_from_queue(self, tmp_path, monkeypatch):
         """Completing a queued task should remove it from the queue."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        for title in ["Task A", "Task B"]:
+            result = runner.invoke(main, ["add", title, "-p", "test"])
             assert result.exit_code == 0
 
-            for title in ["Task A", "Task B"]:
-                result = runner.invoke(main, ["add", title, "-p", "test"])
-                assert result.exit_code == 0
+        runner.invoke(main, ["queue", "add", "te-1"])
+        runner.invoke(main, ["queue", "add", "te-2"])
 
-            runner.invoke(main, ["queue", "add", "te-1"])
-            runner.invoke(main, ["queue", "add", "te-2"])
+        self._set_focus(runner, "te-1")
 
-            self._set_focus(runner, "te-1")
+        # Complete te-1
+        result = runner.invoke(main, ["done", "te-1"])
+        assert result.exit_code == 0
 
-            # Complete te-1
-            result = runner.invoke(main, ["done", "te-1"])
-            assert result.exit_code == 0
+        # Verify te-1 is no longer in the queue
+        result = runner.invoke(main, ["queue", "list", "--json"])
+        import json
 
-            # Verify te-1 is no longer in the queue
-            result = runner.invoke(main, ["queue", "list", "--json"])
-            import json
+        items = json.loads(result.output)
+        task_ids = [i["task_id"] for i in items]
+        assert "te-1" not in task_ids
+        assert "te-2" in task_ids
 
-            items = json.loads(result.output)
-            task_ids = [i["task_id"] for i in items]
-            assert "te-1" not in task_ids
-            assert "te-2" in task_ids
-
-    def test_done_queued_depth1_presents_queue_candidate(self):
+    def test_done_queued_depth1_presents_queue_candidate(self, tmp_path, monkeypatch):
         """Depth-1 task with queue items should present queue candidate, not auto-advance.
 
         When a depth-1 subtask is completed and has queue items, the queue
         candidate should be presented but NOT auto-set.
         """
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            # Create parent with siblings (depth 1 children)
-            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
-            assert result.exit_code == 0
-            result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
-            result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
-            # Create an unrelated task
-            result = runner.invoke(main, ["add", "Unrelated task", "-p", "test"])
-            assert result.exit_code == 0
+        # Create parent with siblings (depth 1 children)
+        result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
+        # Create an unrelated task
+        result = runner.invoke(main, ["add", "Unrelated task", "-p", "test"])
+        assert result.exit_code == 0
 
-            # Queue: te-2 (Child A), then te-4 (Unrelated)
-            runner.invoke(main, ["queue", "add", "te-2"])
-            runner.invoke(main, ["queue", "add", "te-4"])
+        # Queue: te-2 (Child A), then te-4 (Unrelated)
+        runner.invoke(main, ["queue", "add", "te-2"])
+        runner.invoke(main, ["queue", "add", "te-4"])
 
-            self._set_focus(runner, "te-2")
+        self._set_focus(runner, "te-2")
 
-            # Complete te-2 - depth 1, should present candidate not auto-advance
-            result = runner.invoke(main, ["done", "te-2"])
-            assert result.exit_code == 0
-            assert "Next candidate" in result.output
-            assert "te-4" in result.output
-            assert "(queue)" in result.output
-            # Focus should NOT be auto-set
-            assert self._get_focus(tmpdir) is None
+        # Complete te-2 - depth 1, should present candidate not auto-advance
+        result = runner.invoke(main, ["done", "te-2"])
+        assert result.exit_code == 0
+        assert "Next candidate" in result.output
+        assert "te-4" in result.output
+        assert "(queue)" in result.output
+        # Focus should NOT be auto-set
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_depth1_non_queued_presents_sibling_candidate(self):
+    def test_done_depth1_non_queued_presents_sibling_candidate(self, tmp_path, monkeypatch):
         """Depth-1 task with sibling should present candidate, not auto-advance."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Parent", "-p", "test"])
-            assert result.exit_code == 0
-            result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
-            result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Parent", "-p", "test"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Child A", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Child B", "-p", "test", "--parent", "te-1"])
+        assert result.exit_code == 0
 
-            # No queue involved
-            self._set_focus(runner, "te-2")
+        # No queue involved
+        self._set_focus(runner, "te-2")
 
-            result = runner.invoke(main, ["done", "te-2"])
-            assert result.exit_code == 0
-            # Should present candidate, NOT auto-advance
-            assert "Next candidate" in result.output
-            assert "te-3" in result.output
-            assert "Confirm with" in result.output
-            assert self._get_focus(tmpdir) is None
+        result = runner.invoke(main, ["done", "te-2"])
+        assert result.exit_code == 0
+        # Should present candidate, NOT auto-advance
+        assert "Next candidate" in result.output
+        assert "te-3" in result.output
+        assert "Confirm with" in result.output
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_last_queued_depth0_clears_focus(self):
+    def test_done_last_queued_depth0_clears_focus(self, tmp_path, monkeypatch):
         """When completing the last depth-0 task in the queue, focus should clear."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
 
-            result = runner.invoke(main, ["add", "Only queued task", "-p", "test"])
-            assert result.exit_code == 0
+        result = runner.invoke(main, ["add", "Only queued task", "-p", "test"])
+        assert result.exit_code == 0
 
-            runner.invoke(main, ["queue", "add", "te-1"])
-            self._set_focus(runner, "te-1")
+        runner.invoke(main, ["queue", "add", "te-1"])
+        self._set_focus(runner, "te-1")
 
-            result = runner.invoke(main, ["done", "te-1"])
-            assert result.exit_code == 0
-            assert "Top-level task completed" in result.output
-            assert self._get_focus(tmpdir) is None
+        result = runner.invoke(main, ["done", "te-1"])
+        assert result.exit_code == 0
+        assert "Top-level task completed" in result.output
+        assert self._get_focus(tmp_path) is None
 
-    def test_done_depth0_queued_clears_even_with_remaining_items(self):
+    def test_done_depth0_queued_clears_even_with_remaining_items(self, tmp_path, monkeypatch):
         """Completing depth-0 queued task clears focus even when queue has remaining items."""
         runner = CliRunner()
-        with runner.isolated_filesystem() as tmpdir:
-            db_path = Path(tmpdir) / "bloon.db"
-            runner.env = {"BLOON_DB_PATH": str(db_path)}
+        monkeypatch.chdir(tmp_path)
+        db_path = tmp_path / "bloon.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-            result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        result = runner.invoke(main, ["project", "add", "test", "--prefix", "te"])
+        assert result.exit_code == 0
+
+        for title in ["Task A", "Task B", "Task C"]:
+            result = runner.invoke(main, ["add", title, "-p", "test"])
             assert result.exit_code == 0
 
-            for title in ["Task A", "Task B", "Task C"]:
-                result = runner.invoke(main, ["add", title, "-p", "test"])
-                assert result.exit_code == 0
+        runner.invoke(main, ["queue", "add", "te-1"])
+        runner.invoke(main, ["queue", "add", "te-2"])
+        runner.invoke(main, ["queue", "add", "te-3"])
 
-            runner.invoke(main, ["queue", "add", "te-1"])
-            runner.invoke(main, ["queue", "add", "te-2"])
-            runner.invoke(main, ["queue", "add", "te-3"])
+        # Focus and complete te-1 (depth 0)
+        self._set_focus(runner, "te-1")
+        result = runner.invoke(main, ["done", "te-1"])
+        assert result.exit_code == 0
 
-            # Focus and complete te-1 (depth 0)
-            self._set_focus(runner, "te-1")
-            result = runner.invoke(main, ["done", "te-1"])
-            assert result.exit_code == 0
-
-            # Depth 0 always clears, even with queue items
-            assert "Top-level task completed" in result.output
-            assert self._get_focus(tmpdir) is None
+        # Depth 0 always clears, even with queue items
+        assert "Top-level task completed" in result.output
+        assert self._get_focus(tmp_path) is None
