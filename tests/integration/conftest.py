@@ -26,8 +26,11 @@ class IntegrationEnv:
 
     @property
     def process_env(self) -> dict:
-        env = {**os.environ, **self.env}
-        env["PATH"] = f"{self.bloon.parent}{os.pathsep}{env['PATH']}"
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env.update(self.env)
+        stub_dir = str(self.tmp_path / "launchctl-stub-bin")
+        path = env["PATH"].removeprefix(stub_dir + os.pathsep)
+        env["PATH"] = os.pathsep.join((stub_dir, str(self.bloon.parent), path))
         return env
 
     def run_command(self, command, *, input_data=None, check=False):
@@ -162,6 +165,7 @@ def integration_env(tmp_path):
         "BLOON_DB_PATH": str(tmp_path / "test.db"),
         "CLAUDE_SESSION_ID": session_id,
         "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "CLAUDE_ENV_FILE": str(tmp_path / "claude-env"),
     }
 
     # Initialize bloon DB

@@ -1,6 +1,7 @@
 """Shared pytest fixtures for the bloon test suite."""
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -14,6 +15,10 @@ def _isolate_environment(monkeypatch, root):
     monkeypatch.setenv("BLOON_DB_PATH", str(root / "default.db"))
     monkeypatch.setenv("BLOON_CONFIG_PATH", str(root / "config.yaml"))
     monkeypatch.setenv("BLOON_LOG_PATH", str(root / "errors.log"))
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(root / "claude-env"))
+    for name in os.environ.copy():
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
     for directory in ("CONFIG", "STATE", "DATA", "CACHE"):
         monkeypatch.setenv(f"XDG_{directory}_HOME", str(root / directory.lower()))
     monkeypatch.setenv("BLOON_AUTO_SYNC", "0")
@@ -40,6 +45,8 @@ def pytest_configure(config):
     monkeypatch = pytest.MonkeyPatch()
     config.add_cleanup(monkeypatch.undo)
     _isolate_environment(monkeypatch, Path(directory.name))
+    if os.environ.get("CI") and shutil.which("bloon") is None:
+        raise pytest.UsageError("CI requires the project bloon executable on PATH")
 
 
 @pytest.fixture(autouse=True)
