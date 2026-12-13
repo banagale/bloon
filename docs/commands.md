@@ -168,10 +168,14 @@ bloon verify --attachments              # Report missing external files
 bloon attachment migrate-compress      # Compress eligible legacy inline blobs
 ```
 
-To restore a missing or corrupt external blob, attach the original bytes
-again. Bloon verifies the stored bytes before reusing them. With `--move`,
+To restore missing or corrupt stored content, attach the original bytes
+again. Bloon verifies the stored bytes, inline or external, before reusing
+them, and fails without linking if it cannot restore them. With `--move`,
 Bloon keeps the source if storing or linking fails or if it detects a source
-change. A failed primary link preserves the preceding primary.
+change, and refuses a source inside its managed `files/` storage. A source
+path replaced during the move keeps the replacement. A failed primary link
+preserves the preceding primary. `bloon gc --attachments` keeps content that
+is linked while it runs.
 
 A hash prefix must select a single attachment. For directory export, Bloon
 uses the linked filename if it is unambiguous. Pass `--task TASK` to choose
