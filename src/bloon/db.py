@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class UnsupportedSchemaVersionError(RuntimeError):
-    """The database was written by a newer version of Bloon."""
+    """The database's schema version is newer than supported or ambiguous."""
 
 
 # Attachment storage threshold (512KB)
@@ -871,17 +871,27 @@ def init_db(conn: sqlite3.Connection) -> None:
     version_table = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'"
     ).fetchone()
-    row = None
+    versions = []
     if version_table is not None:
-        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        if row is not None and row[0] > SCHEMA_VERSION:
+        # Read every row before any mutation: a second row must not hide a newer version.
+        versions = [
+            row[0] for row in conn.execute("SELECT version FROM schema_version ORDER BY version")
+        ]
+        if versions and versions[-1] > SCHEMA_VERSION:
             raise UnsupportedSchemaVersionError(
-                f"Database schema version {row[0]} exceeds this Bloon version's "
+                f"Database schema version {versions[-1]} exceeds this Bloon version's "
                 f"supported schema version {SCHEMA_VERSION}. Upgrade Bloon to a "
                 "version that supports this database."
             )
+        if len(versions) > 1:
+            listed = ", ".join(str(version) for version in versions)
+            raise UnsupportedSchemaVersionError(
+                f"Database schema_version table holds {len(versions)} versions ({listed}); "
+                "expected exactly one. Back up the database, then keep only the row for "
+                "the version its schema matches."
+            )
 
-    if row is None:
+    if not versions:
         # Fresh database - run full schema
         conn.executescript(SCHEMA)
         conn.executescript(UPDATED_AT_TRIGGER)
@@ -5228,6 +5238,24 @@ class SessionRootConflictError(ValueError):
     """Raised when a session ID is registered again from a different worktree."""
 
 
+class TerminalTaskLinkError(ValueError):
+    """Raised when a new or changed session link would name a terminal task."""
+
+
+def _refuse_terminal_link(conn: sqlite3.Connection, task_id: str) -> None:
+    """Refuse a new session link to a terminal task; call under the write lock."""
+    row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is not None and row[0] in TERMINAL_STATUSES:
+        raise TerminalTaskLinkError(f"Task {task_id} is {row[0]} and cannot be linked to a session")
+
+
+def _begin_write(conn: sqlite3.Connection) -> None:
+    """Take the database write lock, committing any work the caller left open."""
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def create_session(
     conn: sqlite3.Connection,
     session_id: str,
@@ -5273,18 +5301,23 @@ def register_session(
     """Register a starting session and its ``started`` activity in one transaction.
 
     A repeated registration of the same session in the same worktree returns the
-    existing record unchanged, keeping its original start and task link, and logs
-    no further activity.
+    existing record unchanged, keeping its original start and task link (even to
+    a task completed since), and logs no further activity. A new registration
+    never links a terminal task.
 
     Returns:
         The session record and whether this call created it.
 
     Raises:
         SessionRootConflictError: The session is already registered in another root.
+        TerminalTaskLinkError: A new session would be linked to a terminal task.
     """
-    existing = get_session(conn, session_id)
-    if existing is None:
-        try:
+    _begin_write(conn)
+    try:
+        existing = get_session(conn, session_id)
+        if existing is None:
+            if task_id:
+                _refuse_terminal_link(conn, task_id)
             conn.execute(
                 """
                 INSERT INTO sessions
@@ -5299,14 +5332,10 @@ def register_session(
                 )
             conn.commit()
             return get_session(conn, session_id), True
-        except sqlite3.IntegrityError:
-            conn.rollback()
-            existing = get_session(conn, session_id)
-            if existing is None:
-                raise
-        except BaseException:
-            conn.rollback()
-            raise
+        conn.rollback()
+    except BaseException:
+        conn.rollback()
+        raise
     if existing["worktree_root"] != worktree_root:
         raise SessionRootConflictError(
             f"Session {session_id} is already registered in another worktree"
@@ -5336,8 +5365,14 @@ def update_session(
     - context_used_pct: Periodic updates from status line
     - total_cost_usd: Periodic updates from status line
 
+    Changing ``task_id`` to a terminal task is refused; keeping an existing
+    link to a task completed since is not a change.
+
     Returns:
         The updated session, or None if not found.
+
+    Raises:
+        TerminalTaskLinkError: ``task_id`` would newly name a terminal task.
     """
     if not fields:
         return get_session(conn, session_id)
@@ -5345,8 +5380,20 @@ def update_session(
     set_clause = ", ".join(f"{k} = ?" for k in fields.keys())
     values = list(fields.values()) + [session_id]
 
-    conn.execute(f"UPDATE sessions SET {set_clause} WHERE id = ?", values)
-    conn.commit()
+    _begin_write(conn)
+    try:
+        task_id = fields.get("task_id")
+        if task_id is not None:
+            current = conn.execute(
+                "SELECT task_id FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if current is not None and current[0] != task_id:
+                _refuse_terminal_link(conn, task_id)
+        conn.execute(f"UPDATE sessions SET {set_clause} WHERE id = ?", values)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     return get_session(conn, session_id)
 
 

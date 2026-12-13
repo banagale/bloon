@@ -66,7 +66,7 @@ PROJECTION=$(
 STALE_NOTICE=""
 if (
     cd -- "$CWD" &&
-        BLOON_AUTO_SYNC=0 bloon hooks check --json |
+        BLOON_AUTO_SYNC=0 BLOON_SUPPRESS_CLOUD_WARN=1 bloon hooks check --json |
         jq -e --arg running "$BLOON_HOOKS_VERSION" '
             (.hook_version | type == "string" and length > 0) and (
                 .hook_version != $running or

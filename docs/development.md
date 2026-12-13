@@ -101,6 +101,8 @@ machine-local. The test suite checks that each schema table is classified.
 Exercise schema changes against existing state as well as fresh databases
 when the change affects upgrades.
 
-Database initialization refuses a schema version newer than the installed
-Bloon supports, before running migrations or repairs. Upgrade Bloon to a
-version that supports the database.
+Database initialization reads every `schema_version` row before running
+migrations or repairs. It refuses a maximum newer than the installed Bloon
+supports, and a table holding more than one version, leaving the database
+unchanged. Upgrade Bloon to a version that supports the database, or keep only
+the row for the version its schema matches.

@@ -23,6 +23,7 @@ from bloon.cli.common import (
     clear_focus_for_cwd,
     confirm_or_fail,
     console,
+    create_shadow_if_missing,
     detect_session_info,
     ensure_project_exists,
     error_console,
@@ -451,6 +452,38 @@ def add(
                 "directory with project-config.yaml.",
             )
 
+    # Validate every input before registering a new project, so a failed add
+    # leaves no registration behind.
+    due = parse_date(due) if due else None
+    defer = parse_date(defer) if defer else None
+    parsed_refs = [parse_ref(ref_str) for ref_str in refs]
+
+    # Reject whitespace-only done_when so the phase is not falsely advanced to
+    # "defined" on empty completion criteria.
+    if done_when is not None:
+        done_when = normalize_done_when(done_when)
+        if not done_when.strip():
+            raise click.UsageError("--done-when cannot be empty/whitespace")
+
+    # Validate parent exists (resolve aliases from moved tasks)
+    if parent:
+        parent_task = get_task(conn, parent)
+        if not parent_task:
+            fail(f"Error: Parent task {parent} not found", json_output=json_output)
+        if parent_task["id"] != parent:
+            if not json_output:
+                console.print(f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}")
+            parent = parent_task["id"]
+        # Auto-correct project to match parent
+        if project != parent_task["project"]:
+            if not json_output:
+                console.print(
+                    f"[yellow]Note:[/yellow] Parent {parent_task['id']} is in "
+                    f"[green]{escape(parent_task['project'])}[/green], "
+                    f"creating task there instead of {escape(project)}"
+                )
+            project = parent_task["project"]
+
     # Ensure project is registered (prompts for prefix if new)
     ensure_project_exists(conn, project, prefix)
 
@@ -459,35 +492,6 @@ def add(
         priority = get_default_priority()
     if owner is None:
         owner = get_default_owner()
-
-    # Parse dates
-    due = parse_date(due) if due else None
-    defer = parse_date(defer) if defer else None
-
-    # Validate parent exists (resolve aliases from moved tasks)
-    if parent:
-        parent_task = get_task(conn, parent)
-        if not parent_task:
-            fail(f"Error: Parent task {parent} not found", json_output=json_output)
-        if parent_task["id"] != parent:
-            console.print(f"[yellow]Note:[/yellow] {parent} was moved to {parent_task['id']}")
-            parent = parent_task["id"]
-        # Auto-correct project to match parent
-        if project != parent_task["project"]:
-            console.print(
-                f"[yellow]Note:[/yellow] Parent {parent_task['id']} is in "
-                f"[green]{parent_task['project']}[/green], "
-                f"creating task there instead of {project}"
-            )
-            project = parent_task["project"]
-            ensure_project_exists(conn, project, prefix)
-
-    # Reject whitespace-only done_when so the phase is not falsely advanced to
-    # "defined" on empty completion criteria.
-    if done_when is not None:
-        done_when = normalize_done_when(done_when)
-        if not done_when.strip():
-            raise click.UsageError("--done-when cannot be empty/whitespace")
 
     # Auto-capture session info from environment
     session_id, session_source = detect_session_info()
@@ -524,8 +528,7 @@ def add(
     task_id = task["id"]
 
     # Add refs
-    for ref_str in refs:
-        ref_type, ref_value = parse_ref(ref_str)
+    for ref_type, ref_value in parsed_refs:
         add_ref(conn, task_id, ref_type, ref_value)
 
     # Add note as a comment if provided
@@ -1793,7 +1796,7 @@ def edit(
     if done_when:
         normalized_done_when = normalize_done_when(done_when)
         if not normalized_done_when.strip():
-            # Input normalized to empty (e.g. was pure hook frontmatter).
+            # Input normalized to empty (e.g. was pure metadata frontmatter).
             # Preserve the existing ``if done_when:`` skip behavior by
             # not updating the field rather than silently clearing it.
             pass
@@ -3200,7 +3203,7 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
         broad: Opt-in wider stripping (see rule 5 above).
 
     Returns:
-        The input text with any leading hook-shaped YAML block removed.
+        The input text with any leading metadata YAML block removed.
         Body trailing content is preserved verbatim except for leading
         blank lines which are trimmed once the block is stripped.
     """
@@ -5290,7 +5293,6 @@ def sync(project, status_opt, create, json_output):
     """
     from bloon.config import get_project_from_cwd, get_project_settings
     from bloon.external_pm import (
-        find_shadow_for_external_id,
         find_stale_shadows,
         get_external_pm_config,
         get_unshadowed_issues,
@@ -5320,6 +5322,18 @@ def sync(project, status_opt, create, json_output):
         console.print(escape(message), style="yellow")
         return
 
+    # Shadows are created only in a registered project; never register one here.
+    if create and not get_project(conn, project):
+        message = (
+            f"Project '{project}' is not registered. "
+            f"Register it with: bloon project add {project} --prefix XX"
+        )
+        fail(
+            "project_not_registered" if json_output else message,
+            json_output=json_output,
+            extra={"project": project, "message": message},
+        )
+
     # Determine status filter
     status_filter = None if status_opt == "all" else status_opt
 
@@ -5332,21 +5346,19 @@ def sync(project, status_opt, create, json_output):
     created = []
     if create and unshadowed_result.success:
         for issue in unshadowed_result.issues:
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                # The external query ran before acquiring the writer lock.
-                if find_shadow_for_external_id(conn, issue.id, pm_config.pm_type):
-                    continue
-                task = create_task_with_next_id(
+            try:
+                task_id = create_shadow_if_missing(
                     conn,
-                    title=f"Shadow: {issue.title}",
-                    project=project,
+                    project,
+                    issue,
+                    pm_config.pm_type,
                     priority=get_default_priority(),
                     owner=get_default_owner(),
                 )
-                task_id = task["id"]
-                add_ref(conn, task_id, pm_config.pm_type, issue.id)
-            created.append((task_id, issue.id))
+            except ValueError as exc:
+                fail(str(exc), json_output=json_output, extra={"project": project})
+            if task_id is not None:
+                created.append((task_id, issue.id))
 
     if json_output:
         result = {

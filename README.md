@@ -59,7 +59,7 @@ Features for AI-assisted workflows:
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
-- **JSON output** - Script against structured results, ordinary errors and batch outcomes. See the [JSON contract](https://github.com/banagale/bloon/blob/main/docs/commands.md#json-results-and-errors).
+- **JSON output** - Script against structured results, ordinary errors and batch outcomes. See the [JSON contract](docs/commands.md#json-results-and-errors).
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
 

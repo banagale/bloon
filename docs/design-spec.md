@@ -10,8 +10,8 @@ for the database path and [Valt cloud sync](cloud-sync.md) for synchronization
 between machines.
 
 The database initializer refuses a schema version newer than the installed
-Bloon supports before running migrations or repairs. Upgrade the CLI to a
-version that supports the database.
+Bloon supports, or more than one version row, before running migrations or
+repairs. Upgrade the CLI to a version that supports the database.
 
 ## Attachments
 

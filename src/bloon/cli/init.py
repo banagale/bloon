@@ -10,6 +10,7 @@ import yaml
 from bloon.cli.common import (
     PROJECT_PREFIX,
     console,
+    create_shadow_if_missing,
     ensure_project_exists,
     fail,
     focused_task_id,
@@ -33,8 +34,6 @@ from bloon.config import (
     suggest_project_prefix,
 )
 from bloon.db import (
-    add_ref,
-    create_task_with_next_id,
     get_project,
     infer_project_prefix,
     list_projects,
@@ -500,6 +499,8 @@ def _handle_external_pm_project(
     if unshadowed_result.success and unshadowed_result.issues:
         for issue in unshadowed_result.issues:
             task_id = _create_shadow_task(conn, project_name, issue, pm_config)
+            if task_id is None:
+                continue
             shadows_created.append(
                 {"task_id": task_id, "external_id": issue.id, "title": issue.title}
             )
@@ -660,27 +661,17 @@ def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
     return response.upper() == "Y"
 
 
-def _create_shadow_task(conn, project: str, issue, pm_config) -> str:
-    """Create a shadow task for an external issue."""
+def _create_shadow_task(conn, project: str, issue, pm_config) -> str | None:
+    """Create a shadow task for an external issue, or None if one already exists."""
     # Map external priority to bloon priority (default to P2)
     priority = get_default_priority()
     if issue.priority is not None:
         # Linear uses 0-4, map to 0-3
         priority = min(issue.priority, 3) if issue.priority <= 4 else 2
 
-    task = create_task_with_next_id(
-        conn,
-        title=f"Shadow: {issue.title}",
-        project=project,
-        priority=priority,
-        owner=get_default_owner(),
+    return create_shadow_if_missing(
+        conn, project, issue, pm_config.pm_type, priority=priority, owner=get_default_owner()
     )
-    task_id = task["id"]
-
-    # Add external reference
-    add_ref(conn, task_id, pm_config.pm_type, issue.id)
-
-    return task_id
 
 
 def _handle_bloon_only_project(

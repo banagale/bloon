@@ -87,6 +87,11 @@ def _raise_json_error_if_requested(json_output: bool, exc: click.ClickException)
     fail(exc.format_message(), json_output=True, exit_code=exc.exit_code)
 
 
+def _before_separator(tokens: list[str]) -> list[str]:
+    """Tokens before a ``--`` separator, which Click never parses as options."""
+    return tokens[: tokens.index("--")] if "--" in tokens else tokens
+
+
 class UniqueGroup(click.Group):
     """Reject a second registration under an existing command name."""
 
@@ -266,29 +271,53 @@ class AliasedGroup(UniqueGroup):
 
         return ["unknown"]
 
-    def _requests_subcommand_help(self, ctx, args):
-        """Detect Click's help option before dispatch without running callbacks."""
-        if "--help" not in args:
-            return False
+    def _parse_invocation(self, ctx, args):
+        """Resolve the command path and its parsed options without running callbacks.
 
-        name, *remaining = args
-        group = self
-        if name not in group.commands and name in self.ALIASES:
-            # Resolve aliases without adding their help epilog during this probe.
-            name, *target = self.ALIASES[name].split()
-            remaining = target + remaining
+        Walks the groups as Click does, expanding aliases and honouring each
+        command's own option values and ``--`` separator, so a token is only an
+        option when Click would parse it as one.
 
-        while command := group.get_command(ctx, name):
+        Returns:
+            The canonical command path, its leaf command's parsed option values
+            keyed by parameter name, whether that command was given ``--json``,
+            and whether help was requested anywhere on the path.
+        """
+        path: list[str] = []
+        options: dict = {}
+        json_output = False
+        help_requested = False
+        group, parent, remaining = self, ctx, list(args)
+        while remaining:
+            name, *rest = remaining
+            if group is self and name not in self.commands and name in self.ALIASES:
+                # Resolve aliases without adding their help epilog during this probe.
+                name, *target = self.ALIASES[name].split()
+                rest = target + rest
+            command = click.Group.get_command(group, parent, name)
+            if command is None:
+                # Click reports the unknown command; choose its error format
+                # from the tokens it would otherwise have parsed as options.
+                json_output = "--json" in _before_separator(rest)
+                break
+            path.append(name)
             settings = {**command.context_settings, "resilient_parsing": True}
-            ctx = command.context_class(command, parent=ctx, **settings)
-            _, remaining, parsed = command.make_parser(ctx).parse_args(remaining)
-            if command.get_help_option(ctx) in parsed:
-                return True
-            if not isinstance(command, click.Group) or not remaining:
+            parent = command.context_class(command, info_name=name, parent=parent, **settings)
+            json_params = [p.name for p in command.params if "--json" in getattr(p, "opts", ())]
+            try:
+                options, remaining, order = command.make_parser(parent).parse_args(rest)
+            except click.UsageError:
+                # Click reports the malformed invocation itself.
+                options = {}
+                json_output = bool(json_params) and "--json" in _before_separator(rest)
+                break
+            json_output = any(options.get(param) for param in json_params)
+            if command.get_help_option(parent) in order:
+                help_requested = True
+            if not isinstance(command, click.Group):
                 break
             group = command
-            name, *remaining = remaining
-        return False
+        return path, options, json_output, help_requested
 
     def invoke(self, ctx):
         """Override invoke to catch and log errors during command execution.
@@ -303,20 +332,19 @@ class AliasedGroup(UniqueGroup):
         - Keyboard interrupts (click.Abort)
         """
         args = self._get_cli_args(ctx)
-        invoked_args = list(args)
-        options = invoked_args[: invoked_args.index("--")] if "--" in invoked_args else invoked_args
-        json_output = "--json" in options
+        path, options, json_output, help_requested = self._parse_invocation(ctx, args)
         # Argument types (TASK_ID) read this to keep notes off --json output.
-        ctx.meta["bloon.argv"] = invoked_args
         ctx.meta["bloon.json_output"] = json_output
-        command = args[0] if args else "unknown"
+        command = path[0] if path else (args[0] if args else "unknown")
+        typed = args[0] if args else "unknown"
         # Rename reconciles and drains explicitly because it stamps many task rows.
         # An init preview must not pull or push, so it is excluded before dispatch.
         auto_sync = (
             command not in self._AUTO_SYNC_EXCLUDED
-            and not self._requests_subcommand_help(ctx, args)
-            and args[:2] != ["project", "rename"]
-            and not (command == "init" and "--dry-run" in args[1:])
+            and typed not in self._AUTO_SYNC_EXCLUDED
+            and not help_requested
+            and path[:2] != ["project", "rename"]
+            and not (path == ["init"] and options.get("dry_run"))
         )
         try:
             if auto_sync:

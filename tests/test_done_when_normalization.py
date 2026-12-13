@@ -5,9 +5,9 @@ The normalization function defends every done_when intake path against
 YAML frontmatter in scratch documents.
 The behavior contract is in the ``normalize_done_when`` docstring.
 
-Evidence cases E1/E2/E3 model prior failures where the hook's frontmatter
-flowed through ``bloon edit --done-when`` into ``bloon decompose`` and
-produced garbage subtasks.
+Fixture cases E1/E2/E3 model scratch documents whose metadata frontmatter
+would otherwise flow through ``bloon edit --done-when`` into
+``bloon decompose`` and become spurious subtasks.
 """
 
 from __future__ import annotations
@@ -76,8 +76,8 @@ E3_INPUT = (
         ("example_case_3", E3_INPUT, E3_BODY),
     ],
 )
-def test_strips_hook_frontmatter_from_documented_failure_cases(label, raw, expected):
-    """Documented failure shapes are normalized cleanly."""
+def test_strips_metadata_frontmatter_from_fixture_cases(label, raw, expected):
+    """Metadata frontmatter shapes are normalized cleanly."""
     assert normalize_done_when(raw) == expected
 
 
@@ -152,29 +152,29 @@ def test_empty_yaml_block_returned_unchanged():
 
 
 def test_malformed_yaml_returned_unchanged():
-    """Invalid YAML inside the delimiters is treated as 'not our hook's
-    output'; we don't strip and we don't raise."""
+    """Invalid YAML inside the delimiters is treated as 'not metadata';
+    we don't strip and we don't raise."""
     raw = "---\nthis is: not: valid: yaml: [unbalanced\n---\n- Item\n"
     assert normalize_done_when(raw) == raw
 
 
-def test_non_hook_keys_not_stripped_in_strict_mode():
+def test_non_metadata_keys_not_stripped_in_strict_mode():
     """Default (strict) mode only strips frontmatter whose keys are a
-    subset of the hook-known set. Arbitrary YAML is preserved."""
-    raw = "---\ntitle: My Notes\nauthor: Alice\n---\n- Item\n"
+    recognized metadata keys. Arbitrary YAML is preserved."""
+    raw = "---\ntitle: My Notes\nauthor: example\n---\n- Item\n"
     assert normalize_done_when(raw) == raw
 
 
-def test_non_hook_keys_stripped_when_broad_true():
+def test_non_metadata_keys_stripped_when_broad_true():
     """``broad=True`` opts in to stripping any leading YAML block that
     parses validly within the size cap, regardless of keys."""
-    raw = "---\ntitle: My Notes\nauthor: Alice\n---\n- Item\n"
+    raw = "---\ntitle: My Notes\nauthor: example\n---\n- Item\n"
     assert normalize_done_when(raw, broad=True) == "- Item\n"
 
 
 def test_mixed_keys_stripped_in_strict_mode():
-    """Hook output may include additional keys in future versions;
-    so long as at least one recognized key is present, strip it."""
+    """Metadata may include additional keys; so long as at least one
+    recognized key is present, strip it."""
     raw = "---\nsession_id: s\nfuture_field: whatever\n---\n- Item\n"
     assert normalize_done_when(raw) == "- Item\n"
 
@@ -419,8 +419,8 @@ def test_edit_accepts_checkbox_bullets():
         )
 
 
-def test_edit_strips_hook_frontmatter_at_save_time():
-    """Frontmatter prepended by the hook is stripped before save."""
+def test_edit_strips_metadata_frontmatter_at_save_time():
+    """Metadata frontmatter at the start of the input is stripped before save."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -496,7 +496,7 @@ def test_edit_rejects_pure_frontmatter_input_as_nonbullet_if_body_present():
 # ---------------------------------------------------------------------------
 
 
-def test_decompose_strips_stored_hook_frontmatter():
+def test_decompose_strips_stored_metadata_frontmatter():
     """Decompose defensively strips historical contamination from
     the stored done_when (values written before edit-time normalization)."""
     runner = CliRunner()
