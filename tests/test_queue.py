@@ -437,7 +437,7 @@ class TestQueueDB:
     def test_queue_add_respects_outer_transaction(self):
         """Test that queue_add() doesn't commit caller's transaction.
 
-        Regression test for bl-125 iter-03 fix. When queue_add is called
+        Regression test: when queue_add is called
         from within an existing transaction, it should not commit that
         transaction - otherwise the caller can't rollback on error.
         """

@@ -246,7 +246,7 @@ def requested_task_id(task_id: str) -> str:
 class TaskIdType(click.ParamType):
     """Custom Click type that normalizes task IDs and follows aliases.
 
-    Task IDs are stored lowercase (e.g., bl-53) but users may type
+    Task IDs are stored lowercase (e.g., pd-53) but users may type
     BL-53, Bl-53, etc. This accepts any case.
 
     An id that is no longer a task but redirects to one (after `bloon move`

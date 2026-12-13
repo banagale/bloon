@@ -5374,8 +5374,8 @@ def test_worktrees_happy_path_json():
         conn = get_connection(db_path)
         init_db(conn)
         create_project(conn, "testproject", "bl")
-        create_task(conn, "bl-42", "Focused task", "testproject")
-        set_focus(conn, wt1_dir.resolve(), "bl-42")
+        create_task(conn, "pd-42", "Focused task", "testproject")
+        set_focus(conn, wt1_dir.resolve(), "pd-42")
         conn.commit()
         conn.close()
 
@@ -5408,7 +5408,7 @@ def test_worktrees_happy_path_json():
         wt1 = data["worktrees"][0]
         assert wt1["name"] == "wb1"
         assert wt1["path_exists"] is True
-        assert wt1["focus"] == "bl-42"
+        assert wt1["focus"] == "pd-42"
 
         wt2 = data["worktrees"][1]
         assert wt2["name"] == "wb2"
@@ -5550,7 +5550,7 @@ def test_worktrees_json_output_format():
         # Set up focus
         claude_dir = wt_dir / ".claude"
         claude_dir.mkdir()
-        (claude_dir / "current-task").write_text("bl-10")
+        (claude_dir / "current-task").write_text("pd-10")
 
         config_path = Path(tmpdir) / "project-config.yaml"
         config_path.write_text(

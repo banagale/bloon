@@ -72,12 +72,12 @@ def normalize_target(target: str | None) -> str:
 
 
 def looks_like_task_id(value: str) -> bool:
-    """True when a string has the shape of a task ID (``bl-443``)."""
+    """True when a string has the shape of a task ID (``pd-443``)."""
     return bool(_TASK_ID_RE.match(value))
 
 
 def _id_sort_key(task_id: str) -> tuple[str, int, str]:
-    """Sort key that orders ``bl-443`` after ``bl-99`` instead of before it."""
+    """Sort key that orders ``pd-443`` after ``pd-99`` instead of before it."""
     prefix, _, sequence = task_id.rpartition("-")
     try:
         number = int(sequence)
