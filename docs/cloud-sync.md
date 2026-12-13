@@ -443,6 +443,13 @@ stale local row from overtaking a newer remote row that has not been read yet.
 Content applies the same rule per stream; see
 [Catching up](#catching-up-on-a-large-backlog).
 
+Both pull paths check every fetched task row before applying any of them. A row
+whose content is not a valid task (unparseable JSON, a missing id, title or
+project, or a field of the wrong shape) stops the pull: nothing from that
+batch is applied, the cursor and bootstrap state stay where they were, push
+stays blocked, and `--full` removes no local tasks. `bloon cloud pull` exits 1
+and names the row. Once the remote row is corrected, the next pull applies it.
+
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
 remote cursor status. Times are shown as relative ages such as `3 seconds ago`
