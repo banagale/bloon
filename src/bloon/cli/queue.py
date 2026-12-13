@@ -254,9 +254,9 @@ def queue_list_cmd(project, show_global, json_output):
 def queue_next_cmd(project, show_global, json_output):
     """Get the next task to work on.
 
-    Returns the first actionable task from the queue.
-    If the first queue item is an umbrella task with open subtasks,
-    returns the first ready subtask instead.
+    Returns the first actionable task from the queue: open, unblocked, not
+    deferred, without active children and not focused in another worktree.
+    A queued umbrella yields its first ready descendant, at any depth.
 
     By default, auto-detects project from cwd and returns the next
     task for that project only.
@@ -266,7 +266,14 @@ def queue_next_cmd(project, show_global, json_output):
     # Resolve project and worktree scope
     effective_project, worktree_id = _resolve_queue_scope(conn, project, show_global)
 
-    task = queue_next(conn, project=effective_project, worktree_id=worktree_id)
+    from bloon.cli.status import get_tasks_focused_elsewhere
+
+    task = queue_next(
+        conn,
+        project=effective_project,
+        worktree_id=worktree_id,
+        exclude=get_tasks_focused_elsewhere(conn),
+    )
 
     if json_output:
         if task:

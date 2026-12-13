@@ -17,8 +17,11 @@
 #   --project NAME  Scope bloon data to this project (optional; uses cwd auto-detection if absent)
 #
 # Output:
-#   JSON object to stdout with all gathered data.
-#   Errors/warnings go to stderr.
+#   JSON object to stdout with all gathered data. A bloon query that fails or
+#   prints malformed JSON leaves its field null (a successful empty result is
+#   [] or null-by-design) and adds {"field", "message"} to "errors". The
+#   "project" object reports the requested scope, the scope used and how it
+#   was resolved. "p0_alerts" is deliberately global and ignores the scope.
 #
 # Dependencies:
 #   - jq (required, fails fast if missing)
@@ -70,34 +73,79 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-# Resolve bloon project name from --project argument.
-# The caller may pass a repo name (e.g., "orchestrator-repo") that differs from
-# the bloon project name (e.g., "orchestrator"). Resolve by:
-#   1. Check if --project matches an existing bloon project name exactly
-#   2. If not, use the focused task's project from bloon status
-#   3. If still no match, use the value as-is (best effort)
-if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
-    # Check if the project name exists in bloon
-    if ! bloon list --project "$PROJECT" --json --limit 1 &>/dev/null 2>&1 || \
-       [ "$(bloon list --project "$PROJECT" --json --limit 1 2>/dev/null)" = "[]" ]; then
-        resolved=$(cd "$REPO_ROOT" && bloon status --json 2>/dev/null | \
-            jq -r '.focus_task.project // empty' 2>/dev/null) || resolved=""
-        if [ -n "$resolved" ] && [ "$resolved" != "null" ]; then
-            PROJECT="$resolved"
-        fi
-        # If still unresolved, keep original value (bloon commands will just return empty)
-    fi
-fi
-
-# Build project scoping flag for bloon commands
-PROJECT_FLAG=""
-if [ -n "$PROJECT" ]; then
-    PROJECT_FLAG="-p $PROJECT"
-fi
-
 # --- Temp directory for parallel outputs, cleaned up on exit ---
 TMPDIR_GATHER=$(mktemp -d "${TMPDIR:-/tmp}/start-gather.XXXXXX")
 trap 'rm -rf "$TMPDIR_GATHER"' EXIT
+mkdir "$TMPDIR_GATHER/errors"
+
+# --- Helper: record a failed query for the "errors" output ---
+# Each failure is a file named after its output field holding the message.
+record_error() {
+    local field="$1"
+    local message="$2"
+    printf '%s' "$message" > "$TMPDIR_GATHER/errors/$field"
+}
+
+# --- Helper: run a bloon query, keep its stdout or record its failure ---
+# Usage: run_query FIELD OUTFILE COMMAND...
+# On a nonzero exit the field's stderr (or exit status) becomes its error.
+run_query() {
+    local field="$1"
+    local out="$2"
+    shift 2
+    local err="$TMPDIR_GATHER/$field.stderr"
+    local status=0
+    "$@" > "$out" 2> "$err" || status=$?
+    [ "$status" -eq 0 ] && return 0
+    local message
+    message=$(tail -c 500 "$err" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+    record_error "$field" "${message:-exited with status $status}"
+    echo 'null' > "$out"
+    return 1
+}
+
+# Resolve the bloon project for --project. The caller may pass a repo name
+# (e.g., "orchestrator-repo") that differs from the bloon project name (e.g.,
+# "orchestrator"). Resolution:
+#   1. A registered project of that name is used as-is, even with no tasks.
+#   2. A name that is not registered falls back to the focused task's project.
+#   3. If the project list cannot be read, the name is kept unverified and the
+#      failure is reported; it never silently switches to another project.
+PROJECT_REQUESTED="$PROJECT"
+PROJECT_RESOLUTION="null"
+if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
+    projects_file="$TMPDIR_GATHER/projects.json"
+    if run_query project "$projects_file" bloon project list --json; then
+        if ! jq -e 'type == "array"' "$projects_file" &>/dev/null; then
+            record_error project "bloon project list printed malformed JSON"
+            PROJECT_RESOLUTION="unverified"
+        elif jq -e --arg p "$PROJECT" 'any(.[]; .name == $p)' "$projects_file" &>/dev/null; then
+            PROJECT_RESOLUTION="registered"
+        else
+            focus_file="$TMPDIR_GATHER/project_focus.json"
+            resolved=""
+            if run_query project "$focus_file" bash -c 'cd "$1" && bloon status --json' _ "$REPO_ROOT"; then
+                resolved=$(jq -r '.focus_task.project // empty' "$focus_file" 2>/dev/null) || resolved=""
+            fi
+            if [ -n "$resolved" ]; then
+                PROJECT="$resolved"
+                PROJECT_RESOLUTION="focus"
+            else
+                PROJECT_RESOLUTION="unregistered"
+            fi
+        fi
+    else
+        PROJECT_RESOLUTION="unverified"
+    fi
+elif [ -n "$PROJECT" ]; then
+    PROJECT_RESOLUTION="unverified"
+fi
+
+# Project scoping flags for bloon commands (an array keeps names intact)
+PROJECT_ARGS=()
+if [ -n "$PROJECT" ]; then
+    PROJECT_ARGS=(-p "$PROJECT")
+fi
 
 # Initialize all output files with safe defaults
 echo '[]'   > "$TMPDIR_GATHER/queue.json"
@@ -111,78 +159,60 @@ echo 'null' > "$TMPDIR_GATHER/worktree_status.txt"
 echo '[]'   > "$TMPDIR_GATHER/p0_alerts.json"
 echo 'null' > "$TMPDIR_GATHER/continuation_docs.txt"
 
-# --- Helper: validate JSON or return fallback ---
-validate_json_array() {
-    local file="$1"
-    local fallback="${2:-[]}"
-    if [ -s "$file" ] && jq -e 'type == "array"' "$file" &>/dev/null; then
-        return 0
-    else
-        echo "$fallback" > "$file"
-        return 0
-    fi
-}
-
-validate_json_object() {
-    local file="$1"
-    local fallback="${2:-null}"
-    if [ -s "$file" ] && jq -e 'type == "object"' "$file" &>/dev/null; then
-        return 0
-    else
-        echo "$fallback" > "$file"
-        return 0
+# --- Helper: a successful query must print the expected JSON type ---
+# A field already recorded as failed stays null.
+validate_json() {
+    local field="$1"
+    local file="$2"
+    local type="$3"
+    [ -e "$TMPDIR_GATHER/errors/$field" ] && return 0
+    if ! jq -e --arg t "$type" 'type == $t' "$file" &>/dev/null; then
+        record_error "$field" "malformed output (expected a JSON $type)"
+        echo 'null' > "$file"
     fi
 }
 
 # --- Launch parallel jobs ---
 
-# 1. Queue check (bloon only)
+# 1. Queue rows (bloon only). An explicit project is passed through so the
+#    rows match the scope even when the cwd belongs to another project.
 if [ "$IS_BLOON" = true ]; then
-    (
-        result=$(bloon queue list --json 2>/dev/null) || result="[]"
-        if [ -n "$PROJECT" ]; then
-            # Filter queue to items belonging to this project
-            result=$(echo "$result" | jq --arg p "$PROJECT" '[.[] | select(.project == $p)]' 2>/dev/null) || result="[]"
-        fi
-        echo "$result" > "$TMPDIR_GATHER/queue.json"
-    ) &
+    run_query queue "$TMPDIR_GATHER/queue.json" \
+        bloon queue list --json "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
 # 2. Focus check (bloon only, scoped from REPO_ROOT)
 if [ "$IS_BLOON" = true ]; then
     (
-        task_id=$(cd "$REPO_ROOT" && bloon status --json 2>/dev/null | \
-            jq -r '.current_focus // empty' 2>/dev/null) || task_id=""
-        if [ -n "$task_id" ]; then
-            jq -Rn --arg id "$task_id" '$id' > "$TMPDIR_GATHER/focus_task_id.txt"
-            task_json=$(bloon show "$task_id" --json 2>/dev/null) || task_json="null"
-            echo "$task_json" > "$TMPDIR_GATHER/focus_task_json.json"
+        status_file="$TMPDIR_GATHER/focus_status.json"
+        if run_query focus "$status_file" bash -c 'cd "$1" && bloon status --json' _ "$REPO_ROOT"; then
+            task_id=$(jq -r '.current_focus // empty' "$status_file" 2>/dev/null) || task_id=""
+            if [ -n "$task_id" ]; then
+                jq -Rn --arg id "$task_id" '$id' > "$TMPDIR_GATHER/focus_task_id.txt"
+                run_query focus_task "$TMPDIR_GATHER/focus_task_json.json" \
+                    bloon show "$task_id" --json || true
+            fi
         fi
     ) &
 fi
 
 # 3. Suggestions (bloon only)
 if [ "$IS_BLOON" = true ]; then
-    (
-        result=$(bloon suggest --json --limit 5 $PROJECT_FLAG 2>/dev/null) || result="[]"
-        echo "$result" > "$TMPDIR_GATHER/suggestions.json"
-    ) &
+    run_query suggestions "$TMPDIR_GATHER/suggestions.json" \
+        bloon suggest --json --limit 5 "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
 # 4. Recent done (bloon only)
 if [ "$IS_BLOON" = true ]; then
-    (
-        result=$(bloon list --status done --sort recent --limit 3 --json $PROJECT_FLAG 2>/dev/null) || result="[]"
-        echo "$result" > "$TMPDIR_GATHER/recent_done.json"
-    ) &
+    run_query recent_done "$TMPDIR_GATHER/recent_done.json" \
+        bloon list --status done --sort recent --limit 3 --json \
+        "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
 # 5. Recent created (bloon only)
 if [ "$IS_BLOON" = true ]; then
-    (
-        result=$(bloon list --sort newest --limit 5 --json $PROJECT_FLAG 2>/dev/null) || result="[]"
-        echo "$result" > "$TMPDIR_GATHER/recent_created.json"
-    ) &
+    run_query recent_created "$TMPDIR_GATHER/recent_created.json" \
+        bloon list --sort newest --limit 5 --json "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
 # 6. Worktree context (worktree-managed only)
@@ -208,12 +238,11 @@ if [ "$IS_WORKTREE" = true ]; then
     ) &
 fi
 
-# 9. P0 alerts (bloon only, global scope)
+# 9. P0 alerts (bloon only). Global by design: an alert from any project is
+#    kept separate from the scoped selection fields above.
 if [ "$IS_BLOON" = true ]; then
-    (
-        result=$(bloon list --priority 0 --json --global 2>/dev/null) || result="[]"
-        echo "$result" > "$TMPDIR_GATHER/p0_alerts.json"
-    ) &
+    run_query p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
+        bloon list --priority 0 --json --global &
 fi
 
 # 10. Continuation docs (always, uses REPO_ROOT to derive project name)
@@ -239,20 +268,14 @@ fi
 wait
 
 # --- Validate JSON outputs ---
-validate_json_array "$TMPDIR_GATHER/queue.json"
-validate_json_array "$TMPDIR_GATHER/suggestions.json"
-validate_json_array "$TMPDIR_GATHER/recent_done.json"
-validate_json_array "$TMPDIR_GATHER/recent_created.json"
-validate_json_array "$TMPDIR_GATHER/p0_alerts.json"
-
-# Validate focus_task_json (object or null)
-focus_json_file="$TMPDIR_GATHER/focus_task_json.json"
-if [ -s "$focus_json_file" ]; then
-    content=$(cat "$focus_json_file")
-    if [ "$content" != "null" ]; then
-        if ! jq -e 'type == "object"' "$focus_json_file" &>/dev/null; then
-            echo "null" > "$focus_json_file"
-        fi
+if [ "$IS_BLOON" = true ]; then
+    validate_json queue "$TMPDIR_GATHER/queue.json" array
+    validate_json suggestions "$TMPDIR_GATHER/suggestions.json" array
+    validate_json recent_done "$TMPDIR_GATHER/recent_done.json" array
+    validate_json recent_created "$TMPDIR_GATHER/recent_created.json" array
+    validate_json p0_alerts "$TMPDIR_GATHER/p0_alerts.json" array
+    if [ "$(cat "$TMPDIR_GATHER/focus_task_id.txt")" != "null" ]; then
+        validate_json focus_task "$TMPDIR_GATHER/focus_task_json.json" object
     fi
 fi
 
@@ -286,6 +309,24 @@ read_as_json_string() {
 }
 
 FOCUS_TASK_ID=$(cat "$TMPDIR_GATHER/focus_task_id.txt")
+
+# Collect recorded failures as [{"field", "message"}], sorted by field
+ERRORS="[]"
+for err_file in "$TMPDIR_GATHER"/errors/*; do
+    [ -e "$err_file" ] || continue
+    ERRORS=$(jq -c --arg f "$(basename "$err_file")" --rawfile m "$err_file" \
+        '. + [{field: $f, message: $m}] | sort_by(.field)' <<< "$ERRORS")
+done
+
+PROJECT_SCOPE=$(jq -n \
+    --arg requested "$PROJECT_REQUESTED" \
+    --arg used "$PROJECT" \
+    --arg resolution "$PROJECT_RESOLUTION" \
+    '{
+        requested: (if $requested == "" then null else $requested end),
+        used: (if $used == "" then null else $used end),
+        resolution: (if $resolution == "null" then null else $resolution end)
+    }')
 WORKTREE_STATUS=$(read_as_json_string "$TMPDIR_GATHER/worktree_status.txt")
 CONTINUATION_DOCS=$(read_as_json_string "$TMPDIR_GATHER/continuation_docs.txt")
 
@@ -300,7 +341,10 @@ jq -n \
     --argjson worktree_status "$WORKTREE_STATUS" \
     --slurpfile p0_alerts "$TMPDIR_GATHER/p0_alerts.json" \
     --argjson continuation_docs "$CONTINUATION_DOCS" \
+    --argjson project "$PROJECT_SCOPE" \
+    --argjson errors "$ERRORS" \
     '{
+        project: $project,
         queue: $queue[0],
         focus: {
             task_id: $focus_task_id,
@@ -312,5 +356,6 @@ jq -n \
         worktree_context: $worktree_context[0],
         worktree_status: $worktree_status,
         p0_alerts: $p0_alerts[0],
-        continuation_docs: $continuation_docs
+        continuation_docs: $continuation_docs,
+        errors: $errors
     }'

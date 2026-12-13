@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 import uuid as uuid_module
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -5548,10 +5548,47 @@ def queue_list(
     return [dict(row) for row in cursor.fetchall()]
 
 
+def queue_ready_tasks(
+    conn: sqlite3.Connection,
+    project: str | None = None,
+    worktree_id: str | None = None,
+    exclude: Collection[str] = (),
+) -> list[dict]:
+    """Return the actionable task for each queue item, in queue order.
+
+    This is the one work-selection rule shared by ``queue next``, status
+    ``next`` and ``suggest``. "Actionable" is the ``get_ready_tasks`` predicate
+    (open, unblocked, not deferred, no active children) minus ``exclude``
+    (tasks focused in other worktrees). A queued task that is not itself ready
+    contributes the first ready task in its subtree, recursing through nested
+    umbrellas. Each returned entry is ``{"task": ..., "queue_task_id": ...}``;
+    a task reached from more than one queue item appears once.
+    """
+    queue = queue_list(conn, project=project, worktree_id=worktree_id)
+    if not queue:
+        return []
+
+    # Compute the ready set once with the same predicate `ready` uses, scoped
+    # to the queue's project so the commands never disagree.
+    ready_by_id = {
+        t["id"]: t for t in get_ready_tasks(conn, project=project) if t["id"] not in exclude
+    }
+
+    found: list[dict] = []
+    seen: set[str] = set()
+    for item in queue:
+        task = _first_ready_in_subtree(conn, item["task_id"], ready_by_id)
+        if task is not None and task["id"] not in seen:
+            seen.add(task["id"])
+            found.append({"task": task, "queue_task_id": item["task_id"]})
+    return found
+
+
 def queue_next(
     conn: sqlite3.Connection,
     project: str | None = None,
     worktree_id: str | None = None,
+    exclude: Collection[str] = (),
 ) -> dict | None:
     """Get the next task to work on from the queue.
 
@@ -5559,30 +5596,14 @@ def queue_next(
         conn: Database connection
         project: Filter to tasks in this project (None = all projects)
         worktree_id: Filter to this worktree (None = all worktrees)
+        exclude: Task IDs that are not eligible (focused in other worktrees)
 
-    Returns the first actionable task. Scans forward if the leading queue items
-    are not actionable. "Actionable" reuses the exact same predicate as
-    ``get_ready_tasks`` (open, unblocked, not deferred, leaf), so a queue item
-    that is blocked or deferred is skipped rather than surfaced. For umbrella
-    tasks the search recurses into the subtree (including nested umbrellas) and
-    returns the first ready descendant.
-    Returns None if the queue is empty or has no actionable tasks.
+    Returns the first entry of ``queue_ready_tasks``: leading queue items that
+    are blocked, deferred or excluded are skipped, and an umbrella yields its
+    first ready descendant. Returns None if no queue item is actionable.
     """
-    queue = queue_list(conn, project=project, worktree_id=worktree_id)
-    if not queue:
-        return None
-
-    # Compute the ready set once with the same predicate `ready` uses, scoped
-    # to the queue's project so the two commands never disagree.
-    ready_by_id = {t["id"]: t for t in get_ready_tasks(conn, project=project)}
-
-    for item in queue:
-        found = _first_ready_in_subtree(conn, item["task_id"], ready_by_id)
-        if found is not None:
-            return found
-
-    # No actionable tasks found in queue
-    return None
+    candidates = queue_ready_tasks(conn, project=project, worktree_id=worktree_id, exclude=exclude)
+    return candidates[0]["task"] if candidates else None
 
 
 def _first_ready_in_subtree(

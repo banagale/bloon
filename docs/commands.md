@@ -211,6 +211,14 @@ bloon queue clear --yes             # Empty this project's queue (--global for a
 bloon suggest                       # Top candidates for this project (--global, --limit)
 ```
 
+`queue next`, the `next` in `bloon status`, `suggest` and `ready` share one
+eligibility rule: a task is open, has no unresolved blocker, is not deferred,
+has no open or in-progress child and is not focused in another worktree. A
+queued task that is not itself eligible contributes the first eligible task in
+its subtree, at any depth. `suggest` lists those queue candidates in queue
+order, then fills from the ready set by priority. `status` and `queue list`
+still show the raw queue rows.
+
 ## Blocking
 
 ```bash
@@ -256,8 +264,17 @@ bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Interrupted sessions from this worktree (--global: every worktree)
 bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
 bloon worktrees                 # Worktrees and the task each one is focused on
-bloon start-gather REPO_ROOT [--bloon] [--worktree]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
+bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
+
+`start-gather` keeps an explicit `--project` that is registered, even when it
+has no tasks and focus is in another project. Only a name that is not a
+registered project falls back to the focused task's project. Its `project`
+object reports `requested`, `used` and `resolution` (`registered`, `focus`,
+`unregistered`, or `unverified` when the project list could not be read). A
+query that fails or prints malformed JSON leaves its field `null` and adds
+`{"field", "message"}` to `errors`; a successful empty result stays `[]`.
+`p0_alerts` is global by design and ignores the project scope.
 
 Session times are stored as UTC with an offset. Older records without an offset are
 read as this machine's local time and are not rewritten. A session is interrupted when it
