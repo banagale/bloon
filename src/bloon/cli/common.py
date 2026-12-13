@@ -247,7 +247,7 @@ class TaskIdType(click.ParamType):
     """Custom Click type that normalizes task IDs and follows aliases.
 
     Task IDs are stored lowercase (e.g., pd-53) but users may type
-    BL-53, Bl-53, etc. This accepts any case.
+    PD-53, Pd-53, etc. This accepts any case.
 
     An id that is no longer a task but redirects to one (after `bloon move`
     or `bloon project rename --reserve-alias`) converts to the current id, so

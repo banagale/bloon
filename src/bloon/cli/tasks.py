@@ -1793,7 +1793,7 @@ def edit(
     if done_when:
         normalized_done_when = normalize_done_when(done_when)
         if not normalized_done_when.strip():
-            # Input normalized to empty (e.g. was pure hook frontmatter).
+            # Input normalized to empty (e.g. was pure metadata frontmatter).
             # Preserve the existing ``if done_when:`` skip behavior by
             # not updating the field rather than silently clearing it.
             pass
@@ -3200,7 +3200,7 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
         broad: Opt-in wider stripping (see rule 5 above).
 
     Returns:
-        The input text with any leading hook-shaped YAML block removed.
+        The input text with any leading metadata YAML block removed.
         Body trailing content is preserved verbatim except for leading
         blank lines which are trimmed once the block is stripped.
     """

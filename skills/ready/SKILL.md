@@ -27,7 +27,7 @@ Use only tracker reads, including through other skills. Do not create, comment, 
 
 ### Finding an existing shadow
 
-A shadow is a Bloon task linked to the tracker issue. Run `bloon search --ref linear:TEAM-123 --global --json` before creating one. Use `bloon search --ref`, never `bloon search --ref`. The search includes partial matches. Read each candidate with `bloon show <id> --json` and match both `refs[].type` and `refs[].value` to the exact reference. Reuse a unique exact match, even across projects. If multiple exact matches remain, name them and ask. Stop on failed lookups rather than assuming no shadow exists.
+A shadow is a Bloon task linked to the tracker issue. Run `bloon search --ref linear:TEAM-123 --global --json` before creating one. The search includes partial matches. Read each candidate with `bloon show <id> --json` and match both `refs[].type` and `refs[].value` to the exact reference. Reuse a unique exact match, even across projects. If multiple exact matches remain, name them and ask. Stop on failed lookups rather than assuming no shadow exists.
 
 ## Brief, review and prepare
 
