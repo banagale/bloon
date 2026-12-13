@@ -3189,12 +3189,10 @@ def subtasks(task_id, phases_only, json_output):
 
 
 # Maximum size of a leading YAML block we'll consider for stripping.
-# Anything larger is treated as intentional content, not hook output.
+# Keep the limit small to avoid parsing an entire input document as metadata.
 _NORMALIZE_YAML_MAX_BYTES = 4096
 
-# Keys emitted by bloon-frontmatter-inject.sh. If the leading YAML block
-# parses to a mapping containing at least one of these keys, it's the
-# hook's output and safe to strip (strict mode).
+# Recognized metadata keys in scratch documents.
 _HOOK_FRONTMATTER_KEYS = frozenset(
     {
         "session_id",
@@ -3208,11 +3206,8 @@ _HOOK_FRONTMATTER_KEYS = frozenset(
 def normalize_done_when(text: str, *, broad: bool = False) -> str:
     """Strip bloon's own YAML frontmatter from done_when input.
 
-    Protects against contamination from the bloon-frontmatter-inject.sh
-    PostToolUse hook, which prepends YAML frontmatter to files written
-    under /tmp. When that frontmatter flows into ``bloon edit --done-when``
-    via ``@path`` references, the ``---`` and ``session_id:`` lines become
-    garbage subtasks at decompose time.
+    Scratch documents supplied via ``@path`` may start with metadata.
+    Remove it before parsing the document's acceptance criteria.
 
     Behavior contract:
 
@@ -3221,21 +3216,19 @@ def normalize_done_when(text: str, *, broad: bool = False) -> str:
     2. Inspect only the first leading ``---\\n...---\\n`` block. Body-
        internal ``---`` horizontal rules are never touched.
     3. Parse the block body as YAML, with a ~4KB size cap. If parsing
-       fails or the block exceeds the cap, return the text unchanged --
-       it's not our hook's output, so leave it alone.
-    4. Strict-by-default (the default shape bloon's hook emits):
+       fails or the block exceeds the cap, return the text unchanged.
+    4. Strict by default:
        strip only if the parsed YAML is a mapping AND contains at
        least one key from ``{session_id, agent_id, date, task_id}``.
        Other keys may be present; they don't block stripping.
     5. ``broad=True`` opt-in: strip any leading YAML block that parses
-       as valid YAML within the size cap. Use only when a future hook
-       version adds keys outside the strict set and strict matching
-       fails. Not safe as the general-purpose default.
+       as valid YAML within the size cap. Use when metadata keys fall
+       outside the strict set.
 
     Idempotent on already-normalized input.
 
     Args:
-        text: Raw done_when input (may include hook frontmatter).
+        text: Raw done_when input (may include YAML frontmatter).
         broad: Opt-in wider stripping (see rule 5 above).
 
     Returns:

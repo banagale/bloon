@@ -3,7 +3,7 @@
 # Marks a session as ended (best effort - may not fire on context exhaustion)
 #
 # IMPORTANT: This hook may NOT fire if Claude runs out of context.
-# For crash recovery, use bloon-checkpoint.sh to save state incrementally.
+# For crash recovery, use bloon checkpoint to save state incrementally.
 #
 # Installation:
 # Run: bloon hooks install

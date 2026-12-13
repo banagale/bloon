@@ -16,7 +16,7 @@ def test_hooks_list():
     assert result.exit_code == 0
     assert "bloon-session-start.sh" in result.output
     assert "bloon-session-end.sh" in result.output
-    assert "bloon-checkpoint.sh" in result.output
+    assert "bloon-precompact.sh" in result.output
     assert "bloon-statusline.sh" in result.output
 
 
@@ -26,10 +26,12 @@ def test_hooks_list_json():
     result = runner.invoke(main, ["hooks", "list", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.output)
-    assert len(data) == 10
-    names = [h["name"] for h in data]
-    assert "bloon-session-start.sh" in names
-    assert "bloon-session-end.sh" in names
+    assert {hook["name"] for hook in data} == {
+        "bloon-session-start.sh",
+        "bloon-session-end.sh",
+        "bloon-precompact.sh",
+        "bloon-statusline.sh",
+    }
 
 
 def test_hooks_install_fresh(tmp_path, monkeypatch):
@@ -56,7 +58,7 @@ def test_hooks_install_fresh(tmp_path, monkeypatch):
     with open(settings) as f:
         config = json.load(f)
     assert "statusLine" in config
-    assert "hooks" in config
+    assert set(config["hooks"]) == {"SessionStart", "SessionEnd", "PreCompact"}
     # Paths should be absolute, pointing to bloon source
     assert "bloon" in config["statusLine"]["command"]
     assert "/hooks/" in config["statusLine"]["command"]
@@ -69,13 +71,8 @@ def test_hooks_install_fresh(tmp_path, monkeypatch):
 def test_hooks_install_global_alias(monkeypatch):
     """`bloon hooks install --global` exits 0 and installs globally.
 
-    bl-603: --global is a compatibility alias for the default (global) scope.
-    The CLI's own fix hints, AGENTS.md, and the hook scripts all instruct users
-    to run `bloon hooks install --global`, so the option must be accepted.
-    HOME is isolated to a temp dir and the darwin-only artifact daemon is
-    skipped so the test has no machine side effects.
+    Both forms select the same settings file.
     """
-    import bloon.cli.hooks as hooks_mod
 
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -83,8 +80,6 @@ def test_hooks_install_global_alias(monkeypatch):
         home.mkdir()
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("BLOON_DB_PATH", str(Path(tmpdir) / "test.db"))
-        # Skip the macOS-only launchd artifact daemon install.
-        monkeypatch.setattr(hooks_mod.sys, "platform", "linux")
 
         result = runner.invoke(main, ["hooks", "install", "--global"])
         assert result.exit_code == 0, result.output
@@ -308,113 +303,6 @@ def test_hooks_install_backup(tmp_path, monkeypatch):
     assert backup_content == existing
 
 
-def test_remove_project_local_bloon_hooks():
-    """Test cleanup of project-local bloon hook references."""
-    from bloon.cli.hooks import remove_project_local_bloon_hooks
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        settings_path = Path(tmpdir) / "settings.json"
-
-        # Create settings with bloon hooks and other hooks mixed
-        settings = {
-            "statusLine": {
-                "type": "command",
-                "command": '"$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-statusline.sh',
-            },
-            "hooks": {
-                "SessionStart": [
-                    {
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": '"$CLAUDE_PROJECT_DIR"'
-                                "/.claude/hooks/bloon-session-start.sh",
-                            },
-                            {
-                                "type": "command",
-                                "command": "some-other-hook.sh",
-                            },
-                        ]
-                    }
-                ],
-                "SessionEnd": [
-                    {
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": '"$CLAUDE_PROJECT_DIR"'
-                                "/.claude/hooks/bloon-session-end.sh",
-                            }
-                        ]
-                    }
-                ],
-            },
-        }
-        with open(settings_path, "w") as f:
-            json.dump(settings, f)
-
-        # Run cleanup
-        result = remove_project_local_bloon_hooks(settings_path)
-
-        assert result["cleaned"] is True
-        assert result["hooks_removed"] == 2  # session-start and session-end
-        assert result["error"] is None
-
-        # Verify the file was modified correctly
-        with open(settings_path) as f:
-            cleaned = json.load(f)
-
-        # statusLine should be preserved (not in hooks section)
-        assert "statusLine" in cleaned
-
-        # The other hook should remain
-        assert "hooks" in cleaned
-        assert "SessionStart" in cleaned["hooks"]
-        assert len(cleaned["hooks"]["SessionStart"]) == 1
-        assert len(cleaned["hooks"]["SessionStart"][0]["hooks"]) == 1
-        assert "some-other-hook.sh" in cleaned["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-
-        # SessionEnd should be removed (had only bloon hook)
-        assert "SessionEnd" not in cleaned["hooks"]
-
-
-def test_remove_project_local_bloon_hooks_no_hooks():
-    """Test cleanup when no bloon hooks present."""
-    from bloon.cli.hooks import remove_project_local_bloon_hooks
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        settings_path = Path(tmpdir) / "settings.json"
-
-        # Create settings without bloon hooks
-        settings = {
-            "model": "opus",
-            "hooks": {
-                "SessionStart": [{"hooks": [{"type": "command", "command": "other-hook.sh"}]}]
-            },
-        }
-        with open(settings_path, "w") as f:
-            json.dump(settings, f)
-
-        # Run cleanup
-        result = remove_project_local_bloon_hooks(settings_path)
-
-        assert result["cleaned"] is False
-        assert result["hooks_removed"] == 0
-
-
-def test_remove_project_local_bloon_hooks_missing_file():
-    """Test cleanup when settings file doesn't exist."""
-    from bloon.cli.hooks import remove_project_local_bloon_hooks
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        settings_path = Path(tmpdir) / "nonexistent.json"
-
-        result = remove_project_local_bloon_hooks(settings_path)
-
-        assert result["cleaned"] is False
-        assert result["error"] is None
-
-
 def test_hook_alignment_update_no_focus(tmp_path, monkeypatch):
     """Test alignment update with no focus set."""
     runner = CliRunner()
@@ -566,34 +454,6 @@ def test_generate_settings_bash_format():
     session_start_cmd = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     assert session_start_cmd.startswith("/bin/bash ")
     assert "/test/bloon/hooks/bloon-session-start.sh" in session_start_cmd
-
-
-def test_daemon_plist_uses_source_dir(monkeypatch, tmp_path):
-    """Test that artifact daemon plist uses source hooks directory (regression test).
-
-    The daemon plist must point to the source hooks directory, not ~/.claude/hooks/.
-    This is a critical regression test for the P0 daemon path bug.
-
-    HOME is redirected to a temp dir so the plist lands outside the real
-    ~/Library/LaunchAgents, and the conftest launchctl stub keeps the real
-    launchd job untouched.
-    """
-    from bloon.cli.hooks import get_hooks_source_dir, install_artifact_daemon
-
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    source_dir = get_hooks_source_dir()
-
-    install_artifact_daemon(source_dir, source_dir, force=True)
-
-    plist_path = home / "Library" / "LaunchAgents" / "com.bloon.artifact-watcher.plist"
-    assert plist_path.exists()
-    content = plist_path.read_text()
-    # Verify it does NOT contain .claude/hooks (old broken path)
-    assert ".claude/hooks" not in content, "Plist should not reference .claude/hooks"
-    # Verify it DOES contain the source hooks directory
-    assert str(source_dir) in content, f"Plist should reference source dir: {source_dir}"
 
 
 def test_launchctl_is_stubbed_in_suite():

@@ -16,57 +16,12 @@ bloon hooks status                  # Verify installation
 Then set focus and start Claude Code:
 
 ```bash
-bloon focus bl-123
+bloon focus pd-1
 ```
 
 Sessions are tracked automatically.
 
 > The scripts in this directory are the canonical copies that `bloon hooks install` points `settings.json` at. They ship inside the installed `bloon` package and run directly from there (no copying).
-
-## How It Works
-
-### Session Lifecycle
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│  Claude Code starts                                             │
-│       │                                                         │
-│       ▼                                                         │
-│  SessionStart hook fires                                        │
-│       │                                                         │
-│       ▼                                                         │
-│  bloon-session-start.sh                                         │
-│    - Reads worktree focus from bloon's local database           │
-│    - Creates session record in bloon                            │
-│    - Links session to task if focused                           │
-│       │                                                         │
-│       ▼                                                         │
-│  ┌─────────────────────────────────────────────────────────┐    │
-│  │  Work happens...                                        │    │
-│  │    - PostToolUse hooks checkpoint after commits         │    │
-│  │    - Progress tracked incrementally                     │    │
-│  └─────────────────────────────────────────────────────────┘    │
-│       │                                                         │
-│       ▼                                                         │
-│  SessionEnd hook fires (if clean exit)                          │
-│       │                                                         │
-│       ▼                                                         │
-│  bloon-session-end.sh                                           │
-│    - Marks session as ended                                     │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Why Incremental Checkpoints Matter
-
-**Context exhaustion is the primary failure mode.** When Claude runs out of context:
-- The session crashes immediately
-- SessionEnd hook NEVER fires
-- All progress tracking must already be persisted
-
-The `bloon-checkpoint.sh` hook solves this by:
-- Running after each Bash command
-- Detecting git commits and bloon commands
-- Recording progress as task comments
 
 ## Scripts
 
@@ -74,7 +29,7 @@ The `bloon-checkpoint.sh` hook solves this by:
 
 Custom status line showing current task and context usage.
 
-Display format: `[bl-75] Task title | 45% | 32min | $0.15`
+Display format: `[pd-1] Task title | 45% | 32min | $0.15`
 
 Context threshold colors:
 - **Green** (<70%): Normal operation
@@ -106,7 +61,6 @@ UTF-8 bytes. Use the commands in the message to retrieve details on demand.
 Omission counts cover eligible rows whose IDs are absent. Identifiers longer than
 48 bytes or unsuitable as shell arguments are kept in storage and omitted from
 the message. Task excerpts and artifact discovery stay out of startup context.
-The artifact watcher is a separate opt-in integration.
 
 For a validated response, the hook appends shell-quoted `BLOON_SESSION_ID` and,
 when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It also
@@ -115,8 +69,8 @@ a repeated resume. Missing dependencies and invalid input or producer output
 yield an unavailable-context message in a valid `SessionStart` envelope and
 exit zero. If an installed hook is stale, use `bloon hooks check`.
 
-There is no UserPromptSubmit hook. Mentioning a task ID in a prompt does not set focus;
-`bloon hooks install` removes the retired `bloon-prompt-detect.sh` handler if present.
+Re-run `bloon hooks install` to remove retired handlers from the selected settings file.
+Use `bloon checkpoint` for progress notes and `bloon attachment add` for files.
 
 ### bloon-session-end.sh
 
@@ -125,41 +79,28 @@ Runs at session end (best effort).
 - Marks session as ended via `bloon session end`
 - **Warning**: May not fire on context exhaustion
 
-### bloon-checkpoint.sh
+### bloon-precompact.sh
 
-Runs after Bash commands (PostToolUse).
+Runs on the PreCompact event.
 
-- Detects checkpoint-worthy actions:
-  - Git commits
-  - `bloon done` (task completion)
-  - `bloon archive`, `bloon block`, etc.
-- Records as task comment
+### bloon-git-post-commit.sh
+
+Install with `bloon hooks install --git` to log commits on the focused task.
 
 ## Commands
 
 Set focus before starting Claude:
 ```bash
-bloon focus bl-123      # Set current task
+bloon focus pd-1      # Set current task
 bloon unfocus           # Clear focus
 ```
 
 View session data:
 ```bash
-bloon session list bl-123   # Sessions for a task
+bloon session list pd-1   # Sessions for a task
 ```
 
 ## Customization
-
-### Adding More Checkpoint Triggers
-
-Edit `bloon-checkpoint.sh` to detect additional patterns:
-
-```bash
-# Example: checkpoint after running tests
-if echo "$COMMAND" | grep -qE '^(npm test|pytest|cargo test)'; then
-    CHECKPOINT_NOTE="Tests run"
-fi
-```
 
 ### Project-Specific Settings
 

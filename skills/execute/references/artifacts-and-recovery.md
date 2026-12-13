@@ -4,8 +4,7 @@
 
 Use task-prefixed paths under `/tmp/`, such as `<child-id>-research.json`,
 `<child-id>-design-spec.md`, `<child-id>-impl-report.json` and `<parent-id>-audit.md`.
-An installed artifact watcher may attach them later. Immediately attach critical outputs such
-as the design spec to its child and the final audit to the parent:
+Attach critical outputs such as the design spec to its child and the final audit to the parent.
 
 ```bash
 bloon attachment add <design-child-id> /tmp/<design-child-id>-design-spec.md

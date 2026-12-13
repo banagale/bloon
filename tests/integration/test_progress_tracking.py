@@ -1,9 +1,14 @@
 """
 Integration tests for progress tracking features.
 
-Tests bl-114 (subtask progress), bl-115 (checkpoint command),
-bl-116 (git hooks), bl-119 (subagent hooks), bl-121 (precompact).
+Covers subtask progress, explicit checkpoints, and PreCompact.
 """
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -127,102 +132,68 @@ class TestCheckpointCommand:
 class TestGitCommitLogging:
     """Test git commit auto-logging."""
 
-    def test_git_hook_install_command(self, integration_env):
-        """
-        RED TEST: bloon hooks install --git should exist.
-        """
+    def test_installed_git_hook_creates_checkpoint(self, integration_env):
+        git_env = {**os.environ, **integration_env.env}
+        git_env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{git_env['PATH']}"
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        git_options = {
+            "cwd": integration_env.tmp_path,
+            "env": git_env,
+            "check": True,
+            "capture_output": True,
+            "timeout": 15,
+        }
+        subprocess.run(["git", "init"], **git_options)
+        task_id = integration_env.create_task("Record project progress")
+        integration_env.focus_task(task_id)
+
         exit_code, stdout, stderr = integration_env.run_bloon(
-            "hooks", "install", "--project", "--git"
+            "hooks", "install", "--project", "--git", "--json"
+        )
+        assert exit_code == 0, stderr
+        assert json.loads(stdout)["git_hook_installed"]
+
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=user@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Record progress",
+            ],
+            **git_options,
         )
 
-        # Command should exist
-        assert exit_code == 0, f"--git flag should exist: {stderr}"
-
-    def test_checkpoint_hook_captures_git_commit(self, integration_env):
-        """
-        PostToolUse(Bash) checkpoint hook should detect git commits.
-
-        This tests the EXISTING checkpoint hook (bloon-checkpoint.sh).
-        """
-        # Setup: Create and focus task
-        task_id = integration_env.create_task("Git commit task")
-        integration_env.focus_task(task_id)
-
-        # Simulate Bash tool with git commit
-        hook_input = {
-            "tool_name": "Bash",
-            "tool_input": {"command": "git commit -m 'Test commit'"},
-            "tool_result": {"stdout": "[main abc1234] Test commit"},
-            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
-            "cwd": str(integration_env.tmp_path),
-        }
-
-        exit_code, stdout, stderr = integration_env.run_hook(
-            "bloon-checkpoint.sh",
-            hook_input,
-        )
-
-        # Hook should succeed
-        assert exit_code == 0
-
-        # Should create comment (current mechanism)
-        integration_env.get_comments(task_id)
-        # Note: May or may not create comment depending on hook logic
-        # This test verifies the hook runs without error
+        checkpoints = [
+            row
+            for row in integration_env.get_activity(task_id)
+            if row["event_type"] == "checkpoint"
+        ]
+        assert len(checkpoints) == 1
+        assert checkpoints[0]["note"].endswith(": Record progress")
 
 
-class TestSubagentLogging:
-    """Test subagent work logging."""
+def test_completing_task_does_not_comment_on_either_task(integration_env):
+    from bloon.db import create_project, create_task
 
-    @pytest.mark.xfail(reason="bl-119: SubagentStart hook doesn't exist")
-    def test_subagent_start_logged(self, integration_env):
-        """
-        RED TEST: SubagentStart should log to bloon.
-        """
-        task_id = integration_env.create_task("Subagent task")
-        integration_env.focus_task(task_id)
+    conn = integration_env.conn
+    create_project(conn, "product", "pd")
+    create_task(conn, "pd-1", "Parent", "product")
+    create_task(conn, "pd-2", "Phase", "product", parent_id="pd-1")
+    create_task(conn, "pd-3", "First step", "product", parent_id="pd-2")
+    create_task(conn, "pd-4", "Second step", "product", parent_id="pd-2")
+    integration_env.focus_task("pd-3")
 
-        # Simulate SubagentStart hook (doesn't exist yet)
-        hook_input = {
-            "agent_type": "research-agent",
-            "agent_id": "test-agent-123",
-            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
-            "cwd": str(integration_env.tmp_path),
-        }
-
-        exit_code, stdout, stderr = integration_env.run_hook(
-            "bloon-subagent-start.sh",
-            hook_input,
-        )
-
-        assert exit_code == 0, "Hook should exist"
-
-        # Check for work_log or comment
-        comments = integration_env.get_comments(task_id)
-        agent_comments = [c for c in comments if "subagent" in c["body"].lower()]
-        assert len(agent_comments) >= 1, "Should log subagent start"
-
-    @pytest.mark.xfail(reason="bl-119: SubagentStop hook doesn't exist")
-    def test_subagent_stop_logged(self, integration_env):
-        """
-        RED TEST: SubagentStop should log completion.
-        """
-        task_id = integration_env.create_task("Subagent stop task")
-        integration_env.focus_task(task_id)
-
-        hook_input = {
-            "agent_type": "research-agent",
-            "agent_id": "test-agent-123",
-            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
-            "cwd": str(integration_env.tmp_path),
-        }
-
-        exit_code, stdout, stderr = integration_env.run_hook(
-            "bloon-subagent-stop.sh",
-            hook_input,
-        )
-
-        assert exit_code == 0, "Hook should exist"
+    exit_code, stdout, stderr = integration_env.run_bloon("done", "pd-3", "--json")
+    assert exit_code == 0, stderr
+    assert json.loads(stdout)["focus_advanced_to"] == "pd-4"
+    assert integration_env.get_comments("pd-3") == []
+    assert integration_env.get_comments("pd-4") == []
 
 
 class TestPreCompactCheckpointing:

@@ -31,7 +31,7 @@ class IntegrationEnv:
         Execute a bloon hook script.
 
         Args:
-            hook_name: Name of the hook script (e.g., 'bloon-checkpoint.sh')
+            hook_name: Name of the hook script (e.g., 'bloon-session-start.sh')
             input_data: JSON data to pass to stdin
 
         Returns:
@@ -54,10 +54,6 @@ class IntegrationEnv:
             cwd=str(self.tmp_path),
         )
         return result.returncode, result.stdout, result.stderr
-
-    def run_artifact_watcher(self) -> tuple[int, str, str]:
-        """Execute artifact watcher script."""
-        return self.run_hook("bloon-artifact-watch.sh")
 
     def run_bloon(self, *args) -> tuple[int, str, str]:
         """Run a bloon CLI command."""
@@ -126,60 +122,6 @@ class IntegrationEnv:
         row = get_focus(self.conn, focus_root(self.tmp_path))
         return row["task_id"] if row else None
 
-    def write_artifact(
-        self, filename: str, content: str, frontmatter: dict = None, subdir: str = None
-    ) -> Path:
-        """
-        Write a file to the test tmp directory with optional frontmatter.
-
-        Args:
-            filename: Name of the file
-            content: File content
-            frontmatter: Optional YAML frontmatter dict
-            subdir: Optional subdirectory within tmp
-
-        Returns:
-            Path to the created file
-        """
-        if subdir:
-            file_dir = self.tmp_path / subdir
-            file_dir.mkdir(parents=True, exist_ok=True)
-            file_path = file_dir / filename
-        else:
-            file_path = self.tmp_path / filename
-
-        if frontmatter:
-            import yaml
-
-            content = f"---\n{yaml.dump(frontmatter, default_flow_style=False)}---\n\n{content}"
-
-        file_path.write_text(content)
-        return file_path
-
-    def simulate_hook_input(self, hook_event: str, **fields) -> dict:
-        """
-        Generate standard Claude Code hook input.
-
-        Args:
-            hook_event: Type of hook (SessionStart, PostToolUse, etc.)
-            **fields: Additional fields to include
-
-        Returns:
-            Dict suitable for passing to run_hook()
-        """
-        base = {
-            "session_id": self.env["CLAUDE_SESSION_ID"],
-            "cwd": str(self.tmp_path),
-        }
-        base.update(fields)
-        return base
-
-    def get_attachments(self, task_id: str) -> list:
-        """Get attachments for a task."""
-        from bloon.db import get_task_attachments
-
-        return get_task_attachments(self.conn, task_id)
-
     def get_activity(self, task_id: str) -> list:
         """Get activity entries for a task."""
         from bloon.db import get_activity
@@ -203,9 +145,7 @@ def integration_env(tmp_path):
     - Fresh bloon database
     - Mock Claude Code environment variables
     - Clean .claude/ directory structure
-    - Isolated artifact watcher state
     """
-    # Generate a unique session ID (must be valid UUID format for artifact watcher)
     import uuid
 
     session_id = str(uuid.uuid4())
@@ -219,10 +159,6 @@ def integration_env(tmp_path):
         "BLOON_AUTO_SYNC": "0",
         "CLAUDE_SESSION_ID": session_id,
         "CLAUDE_PROJECT_DIR": str(tmp_path),
-        # Isolate artifact watcher state
-        "BLOON_ARTIFACT_STATE": str(tmp_path / "artifact-watch.state"),
-        "BLOON_ARTIFACT_LOG": str(tmp_path / "artifact-watch.log"),
-        "BLOON_ARTIFACT_WATCH_DIR": str(tmp_path),
         # Use test tmp for HOME to isolate .bloon/
         "HOME": str(tmp_path),
     }

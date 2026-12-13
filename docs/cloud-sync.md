@@ -112,12 +112,10 @@ Finish the local integration and verify it:
 bloon skills install
 bloon hooks install
 bloon hooks status
-bloon daemon status
 bloon cloud status
 bloon project list
 ```
 
-The global hooks installer also installs the macOS artifact-watcher LaunchAgent.
 Ensure the CLI is on the login shell PATH. Verify a disposable task can be
 created, pulled on another peer, then deleted with the deletion pulled back.
 Comments, references, links, aliases and attachments transfer (see

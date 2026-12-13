@@ -198,8 +198,7 @@ def summary(task_id, context_pct, attach, output, json_output):
     - Done criteria
     - Context warnings if usage is high
 
-    The summary is written to /tmp/ by default (choose with --output), with
-    frontmatter for artifact collection.
+    The summary is written to /tmp/ by default (choose with --output).
     Use --attach to also link it to the task's attachments.
 
     \b

@@ -323,7 +323,7 @@ Install Claude Code hooks for automatic session tracking:
 ```bash
 bloon hooks install             # Install globally (~/.claude/settings.json)
 bloon hooks install --project   # Install to current project only
-bloon hooks install --with-watcher  # Also install the artifact watcher (macOS, opt-in)
+bloon hooks install --git       # Also install the Git post-commit checkpoint
 bloon hooks status              # Check installation status
 ```
 
@@ -332,32 +332,20 @@ bloon hooks status              # Check installation status
 - Installation is idempotent and safe to run multiple times
 - Settings are backed up automatically before modification
 - Use `--replace-statusline` to replace existing non-bloon statusLine configs
-- `hooks install` never installs the artifact watcher unless you pass `--with-watcher` (see Artifact Watcher below)
+- Global installation updates the global settings file. Use `--project` to update a project's settings.
 
 Hooks provide:
 - **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
-- **PostToolUse** - Checkpoint on git commits for crash recovery
+- **PreCompact** - Hook for context compaction
 - **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
 
-Bloon no longer installs a UserPromptSubmit hook. The old `bloon-prompt-detect.sh` set focus
-whenever a task ID appeared in a prompt, including machine-written ones. `bloon hooks install`
-removes an installed handler for it, and `bloon hooks status` / `check` report one as retired.
+Re-run `bloon hooks install` to remove retired Bloon handlers from the selected settings file.
+This removes the old automatic checkpoints after Bash commands, subagent hooks, frontmatter
+injection and end-of-turn artifact scanning. `bloon hooks status` and `bloon hooks check` report
+retired handlers that are still configured.
 
-## Artifact Watcher
-
-A launchd job (macOS) that scans `/tmp` and attaches recent `.md` and `.txt`
-files. It resolves the task from a validated `task_id` in front matter or
-in the filename, then tries a session ID in the filename or front matter.
-
-It is off by default: `bloon hooks install` does not install it. Opt in with:
-
-```bash
-bloon daemon install            # Write the LaunchAgent plist and load it (also: hooks install --with-watcher)
-bloon daemon start | stop | status | logs
-```
-
-The job uses the fixed launchd label `com.bloon.artifact-watcher` and scans `/tmp` every few minutes. `daemon install` refuses to replace a watcher that is already loaded from a different plist (another HOME or install); pass `--force` to take it over.
+Run `bloon checkpoint` to record progress and `bloon attachment add` to store a file on a task.
 
 ## Diagnostics
 
@@ -404,4 +392,4 @@ bloon bootstrap --file candidates.json --yes
 
 ## Commands without --json
 
-Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `daemon install`, `daemon logs`, `daemon start`, `daemon stop`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
+Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.

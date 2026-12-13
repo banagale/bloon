@@ -52,4 +52,4 @@ Start with the [documentation index](docs/README.md).
 | Choose a skill or decide whether a task needs orchestration | [Skills](docs/README.md#skills) and [Drive substantial work end to end](docs/workflows.md#drive-substantial-work-end-to-end) |
 | Change task rendering, server lifetime or attachment safety | [Process lifetime](docs/reading-surface.md#process-lifetime) |
 | Change the schema or sync behavior | [Changing the schema](docs/development.md#changing-the-schema) and [Normal behavior](docs/cloud-sync.md#normal-behavior) |
-| Understand session tracking, worktree focus or artifact collection | [Work alignment](docs/commands.md#work-alignment) and [Artifact watcher](docs/commands.md#artifact-watcher) |
+| Understand session tracking, worktree focus or attachments | [Work alignment](docs/commands.md#work-alignment) and [Attachments](docs/commands.md#attachments) |
