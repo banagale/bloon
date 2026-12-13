@@ -17,8 +17,10 @@
 #   --project NAME  Scope bloon data to this project (optional; uses cwd auto-detection if absent)
 #
 # Output:
-#   JSON object to stdout with all gathered data. A bloon query that fails or
-#   prints malformed JSON leaves its field null (a successful empty result is
+#   JSON object to stdout with all gathered data. Every bloon query runs in
+#   REPO_ROOT, so worktree focus and exclusions belong to that worktree. A
+#   query that fails or does not print exactly one JSON document of the
+#   expected type leaves its field null (a successful empty result is
 #   [] or null-by-design) and adds {"field", "message"} to "errors". The
 #   "project" object reports the requested scope, the scope used and how it
 #   was resolved. "p0_alerts" is deliberately global and ignores the scope.
@@ -86,7 +88,7 @@ record_error() {
     printf '%s' "$message" > "$TMPDIR_GATHER/errors/$field"
 }
 
-# --- Helper: run a bloon query, keep its stdout or record its failure ---
+# --- Helper: run a bloon query in REPO_ROOT, keep its stdout or record its failure ---
 # Usage: run_query FIELD OUTFILE COMMAND...
 # On a nonzero exit the field's stderr (or exit status) becomes its error.
 run_query() {
@@ -95,13 +97,18 @@ run_query() {
     shift 2
     local err="$TMPDIR_GATHER/$field.stderr"
     local status=0
-    "$@" > "$out" 2> "$err" || status=$?
+    (cd "$REPO_ROOT" && "$@") > "$out" 2> "$err" || status=$?
     [ "$status" -eq 0 ] && return 0
     local message
     message=$(tail -c 500 "$err" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
     record_error "$field" "${message:-exited with status $status}"
     echo 'null' > "$out"
     return 1
+}
+
+# --- Helper: does FILE hold exactly one JSON document of TYPE? ---
+is_single_json() {
+    jq -se --arg t "$2" 'length == 1 and (.[0] | type == $t)' "$1" &>/dev/null
 }
 
 # Resolve the bloon project for --project. The caller may pass a repo name
@@ -116,7 +123,7 @@ PROJECT_RESOLUTION="null"
 if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
     projects_file="$TMPDIR_GATHER/projects.json"
     if run_query project "$projects_file" bloon project list --json; then
-        if ! jq -e 'type == "array"' "$projects_file" &>/dev/null; then
+        if ! is_single_json "$projects_file" array; then
             record_error project "bloon project list printed malformed JSON"
             PROJECT_RESOLUTION="unverified"
         elif jq -e --arg p "$PROJECT" 'any(.[]; .name == $p)' "$projects_file" &>/dev/null; then
@@ -124,8 +131,13 @@ if [ -n "$PROJECT" ] && [ "$IS_BLOON" = true ]; then
         else
             focus_file="$TMPDIR_GATHER/project_focus.json"
             resolved=""
-            if run_query project "$focus_file" bash -c 'cd "$1" && bloon status --json' _ "$REPO_ROOT"; then
-                resolved=$(jq -r '.focus_task.project // empty' "$focus_file" 2>/dev/null) || resolved=""
+            if run_query project "$focus_file" bloon status --json; then
+                if is_single_json "$focus_file" object; then
+                    resolved=$(jq -r '.focus_task.project // empty | strings' "$focus_file" 2>/dev/null) ||
+                        resolved=""
+                else
+                    record_error project "bloon status printed malformed JSON"
+                fi
             fi
             if [ -n "$resolved" ]; then
                 PROJECT="$resolved"
@@ -166,8 +178,8 @@ validate_json() {
     local file="$2"
     local type="$3"
     [ -e "$TMPDIR_GATHER/errors/$field" ] && return 0
-    if ! jq -e --arg t "$type" 'type == $t' "$file" &>/dev/null; then
-        record_error "$field" "malformed output (expected a JSON $type)"
+    if ! is_single_json "$file" "$type"; then
+        record_error "$field" "malformed output (expected one JSON $type)"
         echo 'null' > "$file"
     fi
 }
@@ -181,12 +193,20 @@ if [ "$IS_BLOON" = true ]; then
         bloon queue list --json "${PROJECT_ARGS[@]+"${PROJECT_ARGS[@]}"}" &
 fi
 
-# 2. Focus check (bloon only, scoped from REPO_ROOT)
+# 2. Focus check (bloon only). The status result must be one JSON object whose
+#    current_focus is null or a task ID; anything else is a recorded failure.
 if [ "$IS_BLOON" = true ]; then
     (
         status_file="$TMPDIR_GATHER/focus_status.json"
-        if run_query focus "$status_file" bash -c 'cd "$1" && bloon status --json' _ "$REPO_ROOT"; then
-            task_id=$(jq -r '.current_focus // empty' "$status_file" 2>/dev/null) || task_id=""
+        if run_query focus "$status_file" bloon status --json; then
+            task_id=""
+            if is_single_json "$status_file" object &&
+                jq -e '.current_focus | . == null or (type == "string" and length > 0)' \
+                    "$status_file" &>/dev/null; then
+                task_id=$(jq -r '.current_focus // empty' "$status_file")
+            else
+                record_error focus "malformed output (expected one JSON status object)"
+            fi
             if [ -n "$task_id" ]; then
                 jq -Rn --arg id "$task_id" '$id' > "$TMPDIR_GATHER/focus_task_id.txt"
                 run_query focus_task "$TMPDIR_GATHER/focus_task_json.json" \

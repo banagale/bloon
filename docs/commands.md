@@ -291,14 +291,17 @@ bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]  # One JSON
 has no tasks and focus is in another project. Only a name that is not a
 registered project can fall back to the focused task's project. Its `project`
 object reports `requested`, `used` and `resolution` (`registered`, `focus`,
-`unregistered`, or `unverified` when the project list could not be read). A
-failed list query or a list result of the wrong shape leaves that field
-`null` and adds an entry with `field` and `message` to `errors`. A successful
+`unregistered`, or `unverified` when the project list could not be read).
+Every query runs in `REPO_ROOT`, so focus and work focused in other worktrees
+are judged from that worktree. A failed query, or one that does not print
+exactly one JSON document of the expected shape, leaves that field `null` and
+adds an entry with `field` and `message` to `errors`. A successful
 empty list stays `[]`. The scoped lists are `queue` (raw rows), `suggestions`
 (up to five eligible candidates), `recent_done` and `recent_created`.
 `p0_alerts` is global. `focus` contains the worktree's `task_id` and
-`task_json`, which can describe a different project. A failed task detail
-lookup leaves `focus.task_json` null and reports `focus_task` in `errors`.
+`task_json`, which can describe a different project. A failed or malformed
+focus lookup leaves both null and reports `focus` in `errors`. A failed task
+detail lookup leaves `focus.task_json` null and reports `focus_task`.
 `worktree_context` and `worktree_status` come from configured helpers when
 `--worktree` is supplied. `continuation_docs` is a newline-separated string
 of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).

@@ -222,3 +222,65 @@ def test_failed_project_lookup_keeps_the_explicit_project(tmp_path, monkeypatch)
     assert data["project"] == {"requested": "empty", "used": "empty", "resolution": "unverified"}
     assert data["errors"] == [{"field": "project", "message": "synthetic project failure"}]
     assert data["suggestions"] == []
+
+
+@needs_jq
+@needs_bloon
+def test_gather_runs_every_scoped_query_in_the_supplied_root(tmp_path, monkeypatch):
+    _fixture(tmp_path, monkeypatch)
+    expected = _ids(_invoke("suggest", "-p", "first", "--json", "--limit", "5"))
+    # From the other worktree, fi-9 is its own focus and so eligible there.
+    monkeypatch.chdir(tmp_path / "other")
+    assert "fi-9" in _ids(_invoke("suggest", "-p", "first", "--json", "--limit", "5"))
+
+    data = _gather(tmp_path, "--bloon", "--project", "first")
+    assert data["errors"] == []
+    assert data["focus"]["task_id"] == "fi-1"
+    assert _ids(data["suggestions"]) == expected
+
+
+def _scripted_bloon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, body: str):
+    """Put a bloon wrapper first on PATH that prints BODY for one subcommand."""
+    real = shutil.which("bloon")
+    assert real is not None
+    shim = tmp_path / "shim-bin"
+    shim.mkdir()
+    wrapper = shim / "bloon"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"if [ \"$1\" = \"{command}\" ]; then printf '%s' '{body}'; exit 0; fi\n"
+        f'exec "{real}" "$@"\n'
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+
+
+@needs_jq
+@needs_bloon
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        '{"current_focus": "fi-1"} {"current_focus": "fi-1"}',
+        "[]",
+        '{"current_focus": 7}',
+    ],
+)
+def test_malformed_focus_status_is_reported(tmp_path, monkeypatch, body):
+    _fixture(tmp_path, monkeypatch)
+    _scripted_bloon(tmp_path, monkeypatch, "status", body)
+
+    data = _gather(tmp_path, "--bloon", "--project", "first")
+    assert data["focus"] == {"task_id": None, "task_json": None}
+    assert [error["field"] for error in data["errors"]] == ["focus"]
+
+
+@needs_jq
+@needs_bloon
+def test_more_than_one_json_document_is_a_failed_query(tmp_path, monkeypatch):
+    _fixture(tmp_path, monkeypatch)
+    _scripted_bloon(tmp_path, monkeypatch, "suggest", "[] []")
+
+    data = _gather(tmp_path, "--bloon", "--project", "first")
+    assert data["suggestions"] is None
+    assert [error["field"] for error in data["errors"]] == ["suggestions"]

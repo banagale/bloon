@@ -16,8 +16,10 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
 - `errors` (array): Entries with `field` and `message`. A failed list query
   has a null result. A failed project lookup retains the requested name and
-  uses `resolution: "unverified"`. A failed detail lookup uses
-  `field: "focus_task"` and leaves `focus.task_json` null.
+  uses `resolution: "unverified"`. A failed or malformed focus lookup uses
+  `field: "focus"` and leaves both focus fields null, so unknown focus is not
+  "no focus". A failed detail lookup uses `field: "focus_task"` and leaves
+  `focus.task_json` null.
 
 Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. The packaged script needs `jq`. An empty array is a successful empty result. A field named in `errors` is unknown, not empty: report it and use the scoped fallback read for that field before concluding there is no work. A registered project stays selected even when it is empty. Only an unregistered name uses the focused task's project (`resolution: "focus"`); check that task rows used for selection belong to the verified project.
 
