@@ -5197,6 +5197,23 @@ def parse_session_time(value: str) -> datetime:
     return parsed
 
 
+def _recent_sessions_first(rows: list[sqlite3.Row]) -> list[dict]:
+    """Order session rows by their normalized start time, most recent first.
+
+    Legacy naive and UTC-offset timestamps do not compare correctly as text, so
+    ordering (and any limit) happens after parsing. Unparseable rows sort last.
+    """
+    earliest = datetime.min.replace(tzinfo=UTC)
+
+    def started(session: dict) -> datetime:
+        try:
+            return parse_session_time(session["started_at"])
+        except (TypeError, ValueError):
+            return earliest
+
+    return sorted((dict(row) for row in rows), key=started, reverse=True)
+
+
 def session_duration_seconds(session: dict) -> int | None:
     """Return an ended session's duration in seconds, or None while it is open."""
     if not session.get("started_at") or not session.get("ended_at"):
@@ -5379,13 +5396,11 @@ def list_sessions(
         conditions.append("ended_at IS NULL")
 
     where = " AND ".join(conditions) if conditions else "1=1"
-    params.append(limit)
 
-    cursor = conn.execute(
-        f"SELECT * FROM sessions WHERE {where} ORDER BY started_at DESC LIMIT ?",
-        params,
-    )
-    return [dict(row) for row in cursor.fetchall()]
+    cursor = conn.execute(f"SELECT * FROM sessions WHERE {where}", params)
+    sessions = _recent_sessions_first(cursor.fetchall())
+    # A negative limit means no limit, as SQLite's LIMIT treats it.
+    return sessions if limit < 0 else sessions[:limit]
 
 
 def get_interrupted_sessions(
@@ -5440,18 +5455,11 @@ def get_active_session_for_task(
     Returns the most recent session for the task that hasn't ended.
     """
     cursor = conn.execute(
-        """
-        SELECT * FROM sessions
-        WHERE task_id = ? AND ended_at IS NULL
-        ORDER BY started_at DESC
-        LIMIT 1
-        """,
+        "SELECT * FROM sessions WHERE task_id = ? AND ended_at IS NULL",
         (task_id,),
     )
-    row = cursor.fetchone()
-    if row is None:
-        return None
-    return dict(row)
+    sessions = _recent_sessions_first(cursor.fetchall())
+    return sessions[0] if sessions else None
 
 
 def get_total_session_time(

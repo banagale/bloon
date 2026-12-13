@@ -307,7 +307,8 @@ detail lookup leaves `focus.task_json` null and reports `focus_task`.
 of recent scratch paths or `null`. See [the gather field reference](../skills/start/references/gather-and-select.md).
 
 Session times are stored as UTC with an offset. Older records without an
-offset are read as this machine's local time. A session is eligible for
+offset are read as this machine's local time, and session lists order both
+kinds by that actual time. A session is eligible for
 interruption recovery once it has been open for more than an hour. Repeating
 registration in the same worktree keeps the original start, task link and
 single `started` activity. Registration from another worktree is refused.
