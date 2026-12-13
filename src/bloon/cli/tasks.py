@@ -105,6 +105,7 @@ from bloon.db import (
     list_projects,
     list_tasks,
     move_task,
+    preview_next_task_ids,
     queue_list,
     queue_remove,
     remove_link,
@@ -3590,7 +3591,7 @@ def _build_suggested_actions(phase: str, task_id: str) -> list[dict]:
 @click.option(
     "--refresh",
     is_flag=True,
-    help="Re-plan onto existing subtasks (matched by stable item ID and unit key)",
+    help="Re-plan existing units or add missing per-item subtasks",
 )
 @click.option(
     "--confirm",
@@ -3626,7 +3627,8 @@ def decompose(
                                            deletes manual subtasks; in-progress or
                                            done subtasks change only with --confirm
     Steps:   --per-item [--execute]        one subtask per done_when item (small,
-                                           step-shaped tasks); --refresh supported
+                                           step-shaped tasks); with --refresh,
+                                           keeps all children and adds missing items
     --define: set done_when criteria first, then decompose
 
     \b
@@ -3754,7 +3756,7 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     if execute and pending and not refresh:
         msg = (
             f"Task {task_id} already has {len(pending)} pending subtask(s). "
-            "Use --per-item --refresh --execute to regenerate."
+            "Use --per-item --refresh --execute to add missing items."
         )
         if json_output:
             click.echo(json.dumps({"error": msg}), err=True)
@@ -3762,28 +3764,14 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
             error_console.print(f"[red]{msg}[/red]")
         sys.exit(1)
 
-    # Under --refresh, match each criterion to an existing subtask (completed
-    # or pending) by normalized title. Matched criteria are not recreated.
-    # Pending subtasks that match no criterion (and are not a configured
-    # closing subtask) are the ones --refresh deletes.
+    # Titles identify existing matches. Per-item subtasks have no ownership
+    # record, so refresh preserves every existing child.
     def _norm(text: str) -> str:
         return " ".join(text.split()).casefold()
 
     existing_by_title: dict[str, dict] = {}
     for sub in completed + pending:
         existing_by_title.setdefault(_norm(sub["title"]), sub)
-    closing_prefixes = {c["title"].split(":")[0] + ":" for c in get_closing_subtasks()}
-    to_delete: list[dict] = []
-    if refresh:
-        item_keys = {_norm(i["title"]) for i in items}
-        to_delete = [
-            sub
-            for sub in pending
-            if _norm(sub["title"]) not in item_keys
-            and not any(sub["title"].startswith(cp) for cp in closing_prefixes)
-        ]
-    delete_ids = {sub["id"] for sub in to_delete}
-
     # Build output
     output = {
         "task_id": task_id,
@@ -3794,7 +3782,7 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
         "existing_pending": len(pending),
     }
     if refresh:
-        output["will_delete"] = [sub["id"] for sub in to_delete]
+        output["preserved"] = [sub["id"] for sub in existing]
 
     clarity_icons = {"clear": "✓", "vague": "?", "mixed": "~"}
 
@@ -3815,8 +3803,7 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     # `task.decompose.closing_subtasks` in project-config.yaml; if unset or
     # malformed, the built-in defaults apply. Empty list = opt-out. Preview
     # computes the same list so it matches what --execute creates.
-    surviving = [sub for sub in completed + pending if sub["id"] not in delete_ids]
-    existing_titles = {s["title"] for s in surviving} | {item["title"] for item in items}
+    existing_titles = {sub["title"] for sub in existing} | {item["title"] for item in items}
     closing_to_add: list[str] = []
     for closing in get_closing_subtasks():
         title = closing["title"]
@@ -3830,22 +3817,16 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
         existing_titles.add(title)
     output["closing_subtasks"] = closing_to_add
 
+    new_items = [
+        (idx, item) for idx, item in enumerate(items) if output["items"][idx].get("new", True)
+    ]
+    count_to_create = len(new_items) + len(closing_to_add)
+    project = task["project"]
+    created_by_index: dict[int, str] = {}
+    closing_ids: list[str] = []
     if execute:
         session_id = os.environ.get("CLAUDE_SESSION_ID")
-        created_ids = []
-        project = task["project"]
-
-        # Delete pending subtasks first (if refresh), then create new ones.
-        # Note: DB helpers commit individually (each calls conn.commit()).
-        # True atomicity would require refactoring all helpers to defer commits.
-        # The duplicate guard above prevents the most common footgun.
-        for sub in to_delete:
-            delete_task(conn, sub["id"])
-
-        created_by_index: dict[int, str] = {}
-        for idx, item in enumerate(items):
-            if refresh and _norm(item["title"]) in existing_by_title:
-                continue
+        for idx, item in new_items:
             created = create_task_with_next_id(
                 conn,
                 title=item["title"],
@@ -3855,7 +3836,6 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
                 description=item.get("description"),
                 created_in_session=session_id,
             )
-            created_ids.append(created["id"])
             created_by_index[idx] = created["id"]
 
         for title in closing_to_add:
@@ -3867,12 +3847,17 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
                 parent_id=task_id,
                 created_in_session=session_id,
             )
-            created_ids.append(created["id"])
+            closing_ids.append(created["id"])
 
-        output["created"] = created_ids
+        output["created"] = [*created_by_index.values(), *closing_ids]
         output["mode"] = "execute"
     else:
         output["mode"] = "preview"
+        if refresh:
+            ids = preview_next_task_ids(conn, project, count_to_create)
+            output["will_create"] = ids
+            created_by_index = {idx: task_id_hint for (idx, _), task_id_hint in zip(new_items, ids)}
+            closing_ids = ids[len(new_items) :]
 
     if json_output:
         click.echo(json.dumps(output, indent=2))
@@ -3882,12 +3867,11 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     mode_label = "[green]CREATED[/green]" if execute else "[yellow]PREVIEW[/yellow]"
     console.print(f"\n[bold]{task_id}:[/bold] {escape(task['title'])}  {mode_label}")
 
-    if completed:
+    if refresh and output["preserved"]:
+        ids = ", ".join(output["preserved"])
+        console.print(f"[dim]  Preserved {len(existing)} subtask(s): {ids}[/dim]")
+    elif completed:
         console.print(f"[dim]  {len(completed)} completed subtask(s) preserved[/dim]")
-    if refresh and to_delete:
-        verb = "removed" if execute else "will be removed"
-        ids = ", ".join(sub["id"] for sub in to_delete)
-        console.print(f"[dim]  {len(to_delete)} pending subtask(s) {verb}: {ids}[/dim]")
 
     console.print()
     for i, item in enumerate(items):
@@ -3902,10 +3886,9 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
         entry = output["items"][i]
         if refresh and not entry["new"]:
             prefix = f"[dim]({entry['existing']} exists, kept)[/dim] "
-        elif execute:
-            prefix = f"[green]{created_by_index[i]}[/green] "
-        elif refresh:
-            prefix = "[green](new)[/green] "
+        elif i in created_by_index:
+            task_id_hint = created_by_index[i]
+            prefix = f"[green]{task_id_hint if execute else f'({task_id_hint} planned)'}[/green] "
 
         console.print(
             f"  [{clarity_color}]{icon}[/{clarity_color}] {prefix}{escape(item['title'])}"
@@ -3917,12 +3900,13 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     if closing_to_add:
         label = "Closing subtasks added" if execute else "Closing subtasks (added by --execute)"
         console.print(f"\n[dim]{label}:[/dim]")
-        for title in closing_to_add:
-            console.print(f"  [dim]+[/dim] {escape(title)}")
+        for idx, title in enumerate(closing_to_add):
+            id_label = f"{closing_ids[idx]} " if refresh else ""
+            console.print(f"  [dim]+[/dim] {id_label}{escape(title)}")
 
     if not execute:
-        n_new = sum(1 for e in output["items"] if e.get("new", True)) + len(closing_to_add)
-        console.print(f"\n[dim]Run with --per-item --execute to create {n_new} subtask(s)[/dim]")
+        flags = "--per-item --refresh --execute" if refresh else "--per-item --execute"
+        console.print(f"\n[dim]Run with {flags} to create {count_to_create} subtask(s)[/dim]")
 
     console.print("[dim]Clarity: ✓ clear  ? vague (needs detail)  ~ mixed[/dim]")
 

@@ -88,6 +88,7 @@ bloon decompose TASK_ID --units @plan.json --execute   # Create units, links, cl
 bloon decompose TASK_ID --refresh               # Packet with item ownership and changes
 bloon decompose TASK_ID --units @plan.json --refresh --execute [--confirm]
 bloon decompose TASK_ID --per-item --execute    # One subtask per done_when item
+bloon decompose TASK_ID --per-item --refresh    # Preview missing items and preserve all children
 bloon decompose TASK_ID --define '- A\n- B'     # Set done_when, then decompose
 bloon done TASK_ID --operator                   # Operator closes a gate unit
 ```

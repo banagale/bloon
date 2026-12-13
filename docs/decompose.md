@@ -271,10 +271,15 @@ description edits below the threshold.
 
 ## Per-item mode
 
-`--per-item` is the earlier behavior, unchanged: one subtask per item with clarity markers,
-closing subtasks appended, the duplicate guard, and `--refresh` matching items to subtasks by
-normalized title (it keeps completed subtasks and deletes stale pending ones). Use it for a few
-items that are already steps.
+`--per-item` creates one subtask per item with clarity markers and appends missing closing
+subtasks. Use it for a few items that are already steps.
+
+`--per-item --refresh` matches criteria to existing subtasks by normalized title. It adds
+missing work and keeps every existing child and its descendants. Both preview and execution
+list the preserved child IDs in `preserved` under `--json`. Preview reports predicted IDs in
+`will_create`, including IDs for missing closing subtasks. Execution reports the actual IDs
+in `created`. Preview leaves the IDs available for other tasks, so intervening task creation
+can change the IDs assigned during execution.
 
 ## Storage
 

@@ -5706,7 +5706,7 @@ def test_decompose_refresh():
         # Mark one as done
         assert runner.invoke(main, ["done", "pr-2"]).exit_code == 0
 
-        # Refresh should keep completed, remove pending, create new
+        # Refresh keeps existing children and adds missing items.
         result = runner.invoke(
             main, ["decompose", "pr-1", "--per-item", "--refresh", "--execute", "--json"]
         )

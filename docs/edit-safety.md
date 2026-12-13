@@ -123,7 +123,7 @@ Every write path that replaces a value or a set, and what protects it.
 | `edit --needs-*` / `--no-needs-*` | No, incremental on expectations | Recorded as `expectations`. |
 | `decompose --define` | Replaces done_when | Recoverable: goes through `update_task`, so it is recorded. |
 | `decompose --units --refresh --execute` | Updates, creates and deletes plan-created subtasks | Explicit: needs a plan and both flags. Manually added subtasks are never deleted; in-progress and done subtasks are rewritten or deleted only with `--confirm`. Updates are in field history; deleted rows are not. Every applied plan is kept as an attachment version. |
-| `decompose --per-item --refresh --execute` | Deletes pending subtasks and regenerates them | Explicit: needs all three flags and only touches pending children rebuilt from done_when. Completed subtasks are kept. Not in field history (rows are deleted). |
+| `decompose --per-item --refresh --execute` | Adds missing subtasks | Preserves every existing child and its descendants. |
 | `block --by` / `unblock --from` (freeform) | No, incremental on blocked_by | Recorded as `blocked_by`. |
 | `comment --edit N` | Replaces one comment body | Recoverable: the previous body is kept in the `comment_edited` activity row. `bloon log` shows it truncated and `bloon log --json` in full; `comment --edit` puts it back. |
 | `comment --delete N` | Deletes one comment | Recoverable the same way: the body is kept in the `comment_deleted` row. |
