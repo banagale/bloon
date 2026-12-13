@@ -50,7 +50,8 @@ Runs on Claude Code's `startup` and `resume` events. It reads `session_id` and `
 from JSON on stdin, with optional `transcript_path` and `model`. The hook calls
 `bloon hook session-start --startup-context --json` once. The local database's
 validated worktree focus determines the new session's task and work activity.
-The startup handler clears stale focus on a missing or terminal task.
+A missing or terminal focused task is not linked to the new session. Startup
+leaves persisted focus unchanged; `bloon unfocus` and completion remove it.
 Interruption suggestions are advisory and scoped to the same worktree.
 
 Claude receives pointers in `additionalContext`, with a limit of 700 decoded

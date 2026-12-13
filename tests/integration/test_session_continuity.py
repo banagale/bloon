@@ -358,7 +358,7 @@ def test_installed_session_start_resumes_with_global_signals(integration_env, in
     assert env.read_current_task() == focus
 
 
-def test_installed_startup_clears_stale_focus_and_reports_blocked_queue(
+def test_installed_startup_keeps_stale_focus_and_reports_blocked_queue(
     integration_env, installed_startup
 ):
     from bloon import db
@@ -399,8 +399,13 @@ def test_installed_startup_clears_stale_focus_and_reports_blocked_queue(
     assert "completed-session" not in context
     assert "試" not in context
     assert db.get_session(conn, session_id)["task_id"] is None
-    assert env.read_current_task() is None
-    assert not cache.exists()
+    # Startup leaves persisted focus and its cache alone; it only declines to
+    # link the terminal task to the new session.
+    assert env.read_current_task() == done
+    assert cache.read_text(encoding="utf-8").startswith(f"{done}\n")
+    # `session check` filters to the current focus by default; clearing the
+    # terminal focus explicitly shows the taskless suggestion survives.
+    cli("unfocus")
     assert "taskless-session" in {
         row["session_id"] for row in json.loads(cli("session", "check", "--json"))["sessions"]
     }
@@ -616,8 +621,7 @@ class TestInterruptedSessionDetection:
     def test_no_interrupted_warning_when_task_done(self, integration_env):
         """
         SessionStart hook should NOT warn about interrupted sessions when
-        the task has been completed (status=done). Stale database focus
-        should be cleared.
+        the task has been completed (status=done). Persisted focus stays.
         """
         from bloon.db import update_task
 
@@ -657,10 +661,8 @@ class TestInterruptedSessionDetection:
 
         assert "Interrupted " not in _session_start_context(stdout)
 
-        # The .claude/current-task file should have been cleared
-        assert integration_env.read_current_task() is None, (
-            "Stale current-task file should be removed when task is done"
-        )
+        # Startup never clears persisted focus, even on a terminal task.
+        assert integration_env.read_current_task() == task_id
 
     def test_interrupted_warning_still_shows_for_open_task(self, integration_env):
         """

@@ -1191,7 +1191,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
         from bloon.cli.common import focus_root, get_db, refresh_focus_cache
         from bloon.db import (
             TERMINAL_STATUSES,
-            clear_focus,
             get_comments,
             get_focus,
             get_interrupted_sessions,
@@ -1214,6 +1213,8 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
             task = get_task(conn, task_id)
             if task:
                 # A task in any terminal status must not link a new session.
+                # Persisted focus stays as it is: only explicit cleanup and
+                # completion remove it.
                 if task["status"] in TERMINAL_STATUSES:
                     if not startup_context:
                         result["stale_focus"] = True
@@ -1222,10 +1223,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                             "title": task["title"],
                             "status": task["status"],
                         }
-                    clear_focus(conn, root)
-                    conn.commit()
-                    if not startup_context:
-                        result["stored_focus"] = None
                 else:
                     result["task_id"] = task_id
                 if result["task_id"] and not startup_context:
@@ -1259,10 +1256,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                             "message": f"Auto-detected task {task_id} not found in database",
                         }
                     )
-                clear_focus(conn, root)
-                conn.commit()
-                if not startup_context:
-                    result["stored_focus"] = None
 
         # Only the stored DB focus, never an interrupted-session suggestion,
         # controls the derived shell cache.

@@ -309,7 +309,8 @@ interruption recovery once it has been open for more than an hour. Repeating
 registration in the same worktree keeps the original start, task link and
 single `started` activity. Registration from another worktree is refused.
 Tasks that are done, archived or closed are excluded from new session links
-and recovery suggestions. `bloon status` and `bloon session check` report
+and recovery suggestions. Startup never clears persisted focus, even when it
+names such a task. `bloon status` and `bloon session check` report
 interruptions from the current worktree unless given `--global`. By default,
 `session check` filters to the current focus when set. Use `--task TASK_ID`
 to choose a task explicitly. `--global` widens the worktree scope and keeps

@@ -332,9 +332,11 @@ def test_session_start_stored_stale_missing_and_resume(
     )
     data = json.loads(result.output)
     assert data["stale_focus"] is True
-    assert data["stored_focus"] is None
-    assert get_focus(conn, root) is None
-    assert not focus_cache_path(root).exists()
+    assert data["task_id"] is None
+    # Startup never clears persisted focus; it only declines to link the task.
+    assert data["stored_focus"] == "sa-1"
+    assert get_focus(conn, root)["task_id"] == "sa-1"
+    assert focus_cache_path(root).read_text().startswith("sa-1\n")
 
     set_focus(conn, root, "sa-2")
     conn.commit()
@@ -346,9 +348,10 @@ def test_session_start_stored_stale_missing_and_resume(
         main, ["hook", "session-start", "--session-id", "session-c", "--cwd", str(root)]
     )
     data = json.loads(result.output)
-    assert data["stored_focus"] is None
+    assert data["task_id"] is None
     assert data["warnings"][0]["code"] == "AUTO_TASK_NOT_FOUND"
-    assert get_focus(conn, root) is None
+    conn.execute("DELETE FROM focus WHERE worktree_root = ?", (str(root),))
+    conn.commit()
 
     conn.execute("DELETE FROM sessions WHERE id LIKE 'session-%'")
     conn.commit()

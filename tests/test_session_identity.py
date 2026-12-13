@@ -267,6 +267,8 @@ def test_terminal_tasks_are_never_linked_or_suggested(workspace, status):
     startup = _start(first, "after-terminal")
     assert startup["task_id"] is None
     assert startup["stale_focus_task"]["status"] == status
+    assert startup["stored_focus"] == "ex-1"
+    assert _focus(conn, first) == "ex-1"
     assert get_session(conn, "after-terminal")["task_id"] is None
     assert get_activity(conn, "ex-1", session_id="after-terminal") == []
 
