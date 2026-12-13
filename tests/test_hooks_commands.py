@@ -4,6 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
@@ -487,8 +488,10 @@ def test_hooks_check_accepts_interpreter_prefixed_commands(tmp_path, monkeypatch
     home = tmp_path / "home"
     hooks_dir = tmp_path / "source dir" / "hooks"
     hooks_dir.mkdir(parents=True)
+    from bloon.cli.hooks import get_hooks_source_dir
+
     for name in ("bloon-statusline.sh", "bloon-session-start.sh"):
-        (hooks_dir / name).write_text("#!/bin/bash\nexit 0\n")
+        (hooks_dir / name).write_bytes((get_hooks_source_dir() / name).read_bytes())
     _write_global_settings(
         home,
         [
@@ -509,6 +512,32 @@ def test_hooks_check_accepts_interpreter_prefixed_commands(tmp_path, monkeypatch
     assert data["global"]["invalid_paths"] == []
     assert data["global"]["source_dir"] == str(hooks_dir)
     assert data["issues"] == []
+
+
+@pytest.mark.parametrize("script", ['BLOON_HOOKS_VERSION="old"\n', "#!/bin/bash\n"])
+def test_hook_diagnostics_report_stale_configured_session_start(tmp_path, monkeypatch, script):
+    home = tmp_path / "home"
+    work = tmp_path / "project"
+    work.mkdir()
+    external = tmp_path / "external hooks"
+    external.mkdir()
+    stale = external / "bloon-session-start.sh"
+    stale.write_text(script)
+    _write_global_settings(home, ["", f'/bin/bash "{stale}"'])
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(work)
+
+    runner = CliRunner()
+    version = runner.invoke(main, ["hooks", "version", "--bundled"])
+    assert version.exit_code == 0
+    data = json.loads(runner.invoke(main, ["hooks", "check", "--json"]).output)
+    assert data["hook_version"] == version.output.strip()
+    assert data["global"]["paths_valid"] is True
+    assert data["global"]["stale_paths"] == [str(stale)]
+    assert data["recommendation"] == "bloon hooks install"
+
+    status = json.loads(runner.invoke(main, ["hooks", "status", "--json"]).output)
+    assert status["global"]["stale_paths"] == [str(stale)]
 
 
 def test_hooks_check_reports_missing_script_not_command(tmp_path, monkeypatch):

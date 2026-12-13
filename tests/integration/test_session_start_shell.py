@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bloon.cli.hooks import get_hooks_source_dir
+from bloon.cli.hooks import get_hook_version, get_hooks_source_dir
 
 FALLBACK = "Bloon startup context unavailable."
 VALID_CONTEXT = "Session example-session; bloon session list --all --json\nNo focused task."
@@ -34,7 +34,7 @@ case "$1 $2" in
         printf '%s' "$PRODUCER_RESPONSE"
         exit "$PRODUCER_EXIT"
         ;;
-    "hooks version") printf '%s\\n' 'bundled' ;;
+    "hooks check") printf '%s\\n' "$CHECK_RESPONSE" ;;
 esac
 """
     )
@@ -51,6 +51,12 @@ esac
     exports = tmp_path / "claude env"
     projection_log = tmp_path / "producer.log"
     call_log = tmp_path / "calls.log"
+    hook = get_hooks_source_dir() / "bloon-session-start.sh"
+    check = {
+        "hook_version": get_hook_version(hook),
+        "project": {"invalid_paths": [], "stale_paths": []},
+        "global": {"invalid_paths": [], "stale_paths": []},
+    }
     env = {
         "PATH": str(bin_dir),
         "HOME": str(tmp_path),
@@ -61,7 +67,6 @@ esac
         "PROJECTION_LOG": str(projection_log),
         "CALL_LOG": str(call_log),
     }
-    hook = get_hooks_source_dir() / "bloon-session-start.sh"
 
     def run(label, *, stdin=None, response=None):
         result = subprocess.run(
@@ -69,6 +74,7 @@ esac
             env={
                 **env,
                 "PRODUCER_RESPONSE": json.dumps(projection) if response is None else response,
+                "CHECK_RESPONSE": json.dumps(check),
             },
             cwd=tmp_path,
             input=json.dumps(payload) if stdin is None else stdin,
@@ -96,6 +102,7 @@ esac
         jq=jq_path,
         payload=payload,
         projection=projection,
+        check=check,
         env=env,
         exports=exports,
         projection_log=projection_log,
@@ -193,16 +200,14 @@ def _assert_only_startup_calls(path):
     end = time.monotonic() + 0.5
     while time.monotonic() < end:
         calls = set(path.read_text().splitlines()) if path.exists() else set()
-        assert calls <= {"hook session-start", "hooks version"}
+        assert calls <= {"hook session-start", "hooks check"}
         time.sleep(0.05)
 
 
 def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures(shell_probe):
     probe = shell_probe
     cwd = Path(probe.payload["cwd"])
-    project_hooks = cwd / ".claude/hooks"
-    project_hooks.mkdir(parents=True)
-    (project_hooks / "bloon-session-start.sh").write_text('BLOON_HOOKS_VERSION="old"\n')
+    probe.check["project"]["stale_paths"] = [str(cwd / "bloon-session-start.sh")]
     probe.payload["session_id"] = "example-session ' \" $;\n"
     task_id = "example-task ' \" $;\n"
     compact = "界" * 213 + "x"
@@ -231,4 +236,16 @@ def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures
     )
     assert exported.split(b"\0") == [probe.payload["session_id"].encode(), task_id.encode(), b""]
     _assert_only_startup_calls(probe.call_log)
-    assert set(probe.call_log.read_text().splitlines()) == {"hook session-start", "hooks version"}
+    assert set(probe.call_log.read_text().splitlines()) == {"hook session-start", "hooks check"}
+
+
+def test_shell_uses_diagnostics_without_probing_legacy_hook_directories(shell_probe):
+    directory = Path(shell_probe.payload["cwd"]) / ".claude/hooks"
+    directory.mkdir(parents=True)
+    (directory / "bloon-session-start.sh").write_text('BLOON_HOOKS_VERSION="old"\n')
+    assert shell_probe.run("current configured handler") == VALID_CONTEXT
+
+    shell_probe.check["global"]["invalid_paths"] = [str(directory / "missing")]
+    assert shell_probe.run("missing configured handler") == (
+        f"Stale hooks: bloon hooks check.\n{VALID_CONTEXT}"
+    )

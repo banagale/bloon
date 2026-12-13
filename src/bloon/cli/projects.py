@@ -16,6 +16,12 @@ from bloon.cli.common import (
     resolve_project_prefix,
     stdin_is_interactive,
 )
+from bloon.cli.hooks import (
+    SESSION_START_FILE,
+    get_hook_version,
+    get_hooks_source_dir,
+    inspect_hook_settings,
+)
 from bloon.cli.main import main
 from bloon.config import find_project_config, get_project_settings, load_project_config
 from bloon.db import (
@@ -37,23 +43,21 @@ from bloon.db import (
 
 
 def check_hooks_installed(project_path: str | None) -> str:
-    """Check if hooks are installed for a project.
-
-    Returns:
-        "installed" if hooks directory exists with hook files
-        "not_installed" if hooks directory doesn't exist or is empty
-        "no_path" if project path is not set
-    """
+    """Report whether the project's settings point to usable Bloon hooks."""
     if not project_path:
         return "no_path"
 
-    hooks_dir = Path(project_path) / ".claude" / "hooks"
-    if not hooks_dir.exists():
-        return "not_installed"
-
-    # Check if directory has any .sh files (hook scripts)
-    hook_files = list(hooks_dir.glob("*.sh"))
-    if hook_files:
+    root = Path(project_path)
+    bundled_version = get_hook_version(get_hooks_source_dir() / SESSION_START_FILE)
+    status = inspect_hook_settings(
+        root / ".claude/settings.json", root, bundled_version, project_dir=root
+    )
+    if (
+        status["configured"]
+        and status["paths_valid"]
+        and not status["stale_paths"]
+        and not status.get("error")
+    ):
         return "installed"
 
     return "not_installed"
@@ -133,9 +137,8 @@ def project_add(name, prefix, force):
                 f"'{p['name']}' with prefix '{p['prefix']}'.[/yellow]"
             )
             # Only suggest hooks install if not already installed
-            hooks_dir = Path(cwd) / ".claude" / "hooks"
-            if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
-                console.print("Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            if check_hooks_installed(cwd) != "installed":
+                console.print("Run [cyan]bloon hooks install --project[/cyan] to set up hooks.")
             return
 
     # Check if project already exists
@@ -169,9 +172,8 @@ def project_add(name, prefix, force):
                 f"'{existing_proj}' with prefix '{prefix}'.[/yellow]"
             )
             # Only suggest hooks install if not already installed
-            hooks_dir = Path(cwd) / ".claude" / "hooks"
-            if not hooks_dir.exists() or not any(hooks_dir.iterdir()):
-                console.print("Run [cyan]bloon hooks install[/cyan] to set up hooks.")
+            if check_hooks_installed(cwd) != "installed":
+                console.print("Run [cyan]bloon hooks install --project[/cyan] to set up hooks.")
             return
 
         # Show helpful error with path context

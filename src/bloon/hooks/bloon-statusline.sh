@@ -24,8 +24,6 @@
 #    }
 
 # Version marker - synced with bloon Python package
-BLOON_HOOKS_VERSION="0.1.0"
-
 source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
 
 # ANSI color codes
