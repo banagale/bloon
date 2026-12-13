@@ -7,8 +7,6 @@ Covers subtask progress, explicit checkpoints, and PreCompact.
 import json
 import os
 import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -190,8 +188,7 @@ class TestGitCommitLogging:
     """Test git commit auto-logging."""
 
     def test_installed_git_hook_creates_checkpoint(self, integration_env):
-        git_env = {**os.environ, **integration_env.env}
-        git_env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{git_env['PATH']}"
+        git_env = integration_env.process_env
         git_env["GIT_CONFIG_GLOBAL"] = os.devnull
         git_env["GIT_CONFIG_NOSYSTEM"] = "1"
         git_options = {
@@ -260,19 +257,9 @@ def _checkpoints(integration_env, task_id):
 
 
 def _run_precompact(integration_env, event):
-    env = {**os.environ, **integration_env.env}
-    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
-    result = subprocess.run(
-        ["bash", str(integration_env.hooks_dir / "bloon-precompact.sh")],
-        cwd=integration_env.tmp_path,
-        env=env,
-        input=json.dumps(event),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == result.stderr == ""
+    code, stdout, stderr = integration_env.run_hook("bloon-precompact.sh", event)
+    assert code == 0, stderr
+    assert stdout == stderr == ""
 
 
 @pytest.mark.parametrize(

@@ -5,12 +5,9 @@ Tests session start/end hooks and interrupted session detection.
 """
 
 import json
-import os
 import re
 import shlex
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -235,25 +232,10 @@ def installed_startup(integration_env):
 
     env = integration_env
     workspace = env.tmp_path
-    # The integration fixture creates an empty copied-hook directory. The
-    # current installer points directly to packaged files and needs no copy.
-    (workspace / ".claude/hooks").rmdir()
-    env.env.update(
-        BLOON_CONFIG_PATH=str(workspace / "config.yaml"),
-        CLAUDE_ENV_FILE=str(workspace / "claude env"),
-        PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
-    )
+    env.env["CLAUDE_ENV_FILE"] = str(workspace / "claude env")
 
     def cli(*args):
-        return subprocess.run(
-            ["bloon", *args],
-            cwd=workspace,
-            env={**os.environ, **env.env},
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        ).stdout
+        return env.run_command([env.bloon, *args], check=True).stdout
 
     cli("hooks", "install", "--project")
     settings = json.loads((workspace / ".claude/settings.json").read_text())
@@ -265,16 +247,7 @@ def installed_startup(integration_env):
     def run(source, session_id, *, scenario, **fields):
         assert re.fullmatch(session_start["matcher"], source)
         event = {"session_id": session_id, "cwd": str(workspace), "source": source, **fields}
-        completed = subprocess.run(
-            command,
-            cwd=workspace,
-            env={**os.environ, **env.env},
-            input=json.dumps(event),
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        completed = env.run_command(command, input_data=event, check=True)
         assert completed.stderr == ""
         context = _session_start_context(completed.stdout)
         print(f"{scenario} ({source}): {len(context.encode('utf-8'))} decoded bytes")
@@ -489,16 +462,8 @@ def test_installed_start_and_end_in_a_negative_offset_zone(integration_env, inst
     assert json.loads(cli("session", "check", "--json")) == {"interrupted": False, "sessions": []}
     assert json.loads(cli("status", "--global", "--json"))["interrupted_sessions"] == []
 
-    completed = subprocess.run(
-        ["bash", str(env.hooks_dir / "bloon-session-end.sh")],
-        cwd=env.tmp_path,
-        env={**os.environ, **env.env},
-        input=json.dumps({"session_id": "zone-session"}),
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert completed.returncode == 0, completed.stderr
+    code, _, stderr = env.run_hook("bloon-session-end.sh", {"session_id": "zone-session"})
+    assert code == 0, stderr
     record = db.get_session(env.conn, "zone-session")
     assert record["started_at"].endswith("+00:00")
     assert record["ended_at"].endswith("+00:00")
