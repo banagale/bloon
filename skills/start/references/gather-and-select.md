@@ -16,10 +16,20 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
 - `errors` (array): Entries with `field` and `message`. A failed list query
   has a null result. A failed project lookup retains the requested name and
-  uses `resolution: "unverified"`. A failed or malformed focus lookup uses
+  uses `resolution: "unverified"`. Every project-list entry must have a
+  non-empty string name before gather can fall back to the focused project.
+  A failed or malformed focus lookup uses
   `field: "focus"` and leaves both focus fields null, so unknown focus is not
   "no focus". A failed detail lookup uses `field: "focus_task"` and leaves
-  `focus.task_json` null.
+  `focus.task_json` null. The status query must include both `current_focus`
+  and `focus_task`. A null value is valid for either field.
+
+With `--worktree`, configured helpers run in the requested repository root.
+`BLOON_WORKTREE_CONTEXT_CMD` must emit exactly one JSON object.
+`BLOON_WORKTREE_STATUS_CMD` prints a plain-text status summary, which
+becomes a JSON string. A helper that fails or returns invalid output leaves its
+field null and adds a matching entry to `errors`. An unset helper leaves
+its field null without an error.
 
 Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. The packaged script needs `jq`. An empty array is a successful empty result. A field named in `errors` is unknown, not empty: report it and use the scoped fallback read for that field before concluding there is no work. A registered project stays selected even when it is empty. Only an unregistered name uses the focused task's project (`resolution: "focus"`); check that task rows used for selection belong to the verified project.
 
