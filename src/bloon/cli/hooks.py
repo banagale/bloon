@@ -8,7 +8,6 @@ import re
 import shlex
 import shutil
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
@@ -16,9 +15,8 @@ import click
 from rich.markup import escape
 
 from bloon import __version__ as BLOON_VERSION
-from bloon.cli.common import console, error_console, get_db
+from bloon.cli.common import console, error_console
 from bloon.cli.main import main
-from bloon.db import list_projects
 from bloon.identity import CLAIM_FIELDS
 
 # =============================================================================
@@ -28,14 +26,8 @@ from bloon.identity import CLAIM_FIELDS
 HOOK_FILES = [
     "bloon-session-start.sh",
     "bloon-session-end.sh",
-    "bloon-checkpoint.sh",
     "bloon-statusline.sh",
-    "bloon-artifact-watch.sh",
-    "bloon-frontmatter-inject.sh",
-    "bloon-subagent-start.sh",
-    "bloon-subagent-stop.sh",
     "bloon-precompact.sh",
-    "bloon-session-wrap.sh",
 ]
 
 # Hook scripts bloon used to ship. A handler that still names one is bloon's,
@@ -45,9 +37,17 @@ HOOK_FILES = [
 # bloon-prompt-detect.sh (UserPromptSubmit) set focus whenever a task ID
 # appeared in a prompt, including machine-written ones such as background-agent
 # notifications, and misattributed work across sessions and projects.
-RETIRED_HOOK_FILES = frozenset({"bloon-prompt-detect.sh"})
-
-LAUNCHD_PLIST = "com.bloon.artifact-watcher.plist"
+RETIRED_HOOK_FILES = frozenset(
+    {
+        "bloon-prompt-detect.sh",
+        "bloon-artifact-watch.sh",
+        "bloon-checkpoint.sh",
+        "bloon-frontmatter-inject.sh",
+        "bloon-session-wrap.sh",
+        "bloon-subagent-start.sh",
+        "bloon-subagent-stop.sh",
+    }
+)
 
 
 # =============================================================================
@@ -94,7 +94,7 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
     Returns:
         dict suitable for merging into settings.json
     """
-    hooks_path = str(source_dir)
+    hooks_path = shlex.quote(str(source_dir))
 
     return {
         "statusLine": {
@@ -125,66 +125,12 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
                     ]
                 }
             ],
-            "PostToolUse": [
-                {
-                    "matcher": "Bash",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-checkpoint.sh",
-                            "async": True,
-                        }
-                    ],
-                },
-                {
-                    "matcher": "Write",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-frontmatter-inject.sh",
-                            "async": True,
-                        }
-                    ],
-                },
-            ],
-            "SubagentStart": [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-subagent-start.sh",
-                            "async": True,
-                        }
-                    ]
-                }
-            ],
-            "SubagentStop": [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-subagent-stop.sh",
-                            "async": True,
-                        }
-                    ]
-                }
-            ],
             "PreCompact": [
                 {
                     "hooks": [
                         {
                             "type": "command",
                             "command": f"/bin/bash {hooks_path}/bloon-precompact.sh",
-                        }
-                    ]
-                }
-            ],
-            "Stop": [
-                {
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"/bin/bash {hooks_path}/bloon-session-wrap.sh",
                         }
                     ]
                 }
@@ -197,46 +143,9 @@ def generate_settings_for_source_hooks(source_dir: Path) -> dict:
 HOOK_BASENAMES = frozenset(HOOK_FILES)
 
 
-def _command_basenames(command: str) -> set[str]:
-    """Basenames of the tokens in a hook command, skipping shell prefixes."""
-    if not command:
-        return set()
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        # If shlex fails (unbalanced quotes, etc.), fall back to simple check
-        tokens = command.split()
-    return {
-        Path(token).name for token in tokens if token not in ("bash", "/bin/bash", "sh", "/bin/sh")
-    }
-
-
-def is_retired_bloon_hook_command(command: str) -> bool:
-    """Check if a command runs a hook script bloon no longer ships."""
-    return bool(_command_basenames(command) & RETIRED_HOOK_FILES)
-
-
-def is_bloon_hook_command(command: str) -> bool:
-    """Check if a command string references a bloon hook script.
-
-    Uses shlex to parse the command and matches the script basename against
-    the known set of HOOK_FILES plus RETIRED_HOOK_FILES, so a handler for a
-    hook bloon has since retired is still recognised as bloon's own and can be
-    removed. This handles various command formats:
-    - Direct execution: /path/to/bloon-session-start.sh
-    - Bash wrapper: bash /path/to/bloon-session-start.sh
-    - With arguments: bash /path/to/bloon-session-start.sh --json
-    - Old project paths: "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-*.sh
-    - Old global paths: ~/.claude/hooks/bloon-*.sh
-
-    Returns True if any token's basename matches a known bloon hook filename.
-    """
-    return bool(_command_basenames(command) & (HOOK_BASENAMES | RETIRED_HOOK_FILES))
-
-
 # Interpreters whose first non-option argument is the script they run, mapped
 # to the flags that mean "the code is inline or a module, not a script file".
-_SHELL_INLINE = frozenset({"-c"})
+_SHELL_INLINE = frozenset({"-c", "-s"})
 SCRIPT_INTERPRETERS: dict[str, frozenset[str]] = {
     "bash": _SHELL_INLINE,
     "sh": _SHELL_INLINE,
@@ -324,10 +233,30 @@ def hook_command_target(command: str) -> str | None:
 
     i += 1
     while i < len(tokens) and tokens[i].startswith("-"):
-        if tokens[i] in inline_flags:
+        option = tokens[i]
+        if option == "--":
+            i += 1
+            break
+        if option in inline_flags or (
+            inline_flags is _SHELL_INLINE
+            and not option.startswith("--")
+            and any(flag[1:] in option[1:] for flag in inline_flags)
+        ):
             return None
         i += 1
     return tokens[i] if i < len(tokens) else None
+
+
+def is_retired_bloon_hook_command(command: str) -> bool:
+    """Check if the executed script is a hook Bloon no longer ships."""
+    target = hook_command_target(command)
+    return target is not None and Path(target).name in RETIRED_HOOK_FILES
+
+
+def is_bloon_hook_command(command: str) -> bool:
+    """Check if the executed script is a current or retired Bloon hook."""
+    target = hook_command_target(command)
+    return target is not None and Path(target).name in (HOOK_BASENAMES | RETIRED_HOOK_FILES)
 
 
 def expand_hook_target(target: str, variables: dict[str, str] | None = None) -> str:
@@ -468,89 +397,6 @@ def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True)
     return result
 
 
-def install_artifact_daemon(source_dir: Path, hooks_dir: Path, force: bool = False) -> dict:
-    """Install the artifact watcher launchd daemon.
-
-    Returns dict with installation status.
-    """
-    result = {
-        "installed": False,
-        "skipped": False,
-        "loaded": False,
-        "error": None,
-    }
-
-    launch_agents_dir = Path.home() / "Library" / "LaunchAgents"
-    plist_source = source_dir / LAUNCHD_PLIST
-    plist_dest = launch_agents_dir / LAUNCHD_PLIST
-
-    # Check if source exists
-    if not plist_source.exists():
-        result["error"] = f"Plist template not found: {plist_source}"
-        return result
-
-    # A loaded job under this fixed label that came from another plist is
-    # someone else's watcher (another HOME or install root). Never replace it
-    # silently: bootstrapping ours would unload theirs.
-    loaded = query_watcher_status(plist_dest)
-    loaded_path = loaded.get("loaded_plist_path")
-    if (
-        loaded.get("loaded")
-        and loaded_path
-        and not _same_path(loaded_path, plist_dest)
-        and not force
-    ):
-        result["conflict"] = True
-        result["error"] = (
-            f"The watcher label {WATCHER_LABEL} is already loaded from {loaded_path}; "
-            f"installing would replace it. Re-run with --force to take it over."
-        )
-        return result
-
-    # Check if already installed
-    if plist_dest.exists() and not force:
-        result["skipped"] = True
-        return result
-
-    # Ensure LaunchAgents directory exists
-    launch_agents_dir.mkdir(parents=True, exist_ok=True)
-
-    # Ensure ~/.bloon directory exists for logs
-    bloon_dir = Path.home() / ".bloon"
-    bloon_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        # Read and customize plist template
-        with open(plist_source) as f:
-            plist_content = f.read()
-
-        # Replace placeholders
-        home_dir = str(Path.home())
-        plist_content = plist_content.replace("__HOME__", home_dir)
-        plist_content = plist_content.replace("__HOOKS_DIR__", str(hooks_dir))
-
-        # Unload existing daemon if running (not-loaded is fine)
-        launchd_bootout(WATCHER_LABEL)
-
-        # Write customized plist
-        with open(plist_dest, "w") as f:
-            f.write(plist_content)
-
-        result["installed"] = True
-
-        # Load the daemon into the per-user GUI domain
-        outcome, detail = launchd_bootstrap(plist_dest)
-        if outcome in ("loaded", "already_loaded"):
-            result["loaded"] = True
-        else:
-            result["error"] = f"Failed to load daemon: {detail}"
-
-    except Exception as e:
-        result["error"] = str(e)
-
-    return result
-
-
 def _same_path(a: str | Path, b: str | Path) -> bool:
     try:
         return Path(a).resolve() == Path(b).resolve()
@@ -577,117 +423,6 @@ def get_hook_version(hooks_dir: Path) -> str | None:
         pass
 
     return None
-
-
-def remove_project_local_bloon_hooks(settings_path: Path) -> dict:
-    """Remove bloon hook references from a project's settings.json.
-
-    This is called during --global install to clean up project-local
-    hook references that would conflict with global hooks.
-
-    Returns dict with:
-        - cleaned: bool - whether any hooks were removed
-        - hooks_removed: int - count of hook entries removed
-        - error: str | None - error message if failed
-    """
-    result = {"cleaned": False, "hooks_removed": 0, "error": None}
-
-    if not settings_path.exists():
-        return result
-
-    try:
-        with open(settings_path) as f:
-            settings = json.load(f)
-    except Exception as e:
-        result["error"] = f"Failed to read: {e}"
-        return result
-
-    if "hooks" not in settings:
-        return result
-
-    # Pattern to match bloon hook commands
-    # e.g., "$CLAUDE_PROJECT_DIR"/.claude/hooks/bloon-session-start.sh
-    bloon_hook_pattern = re.compile(r'\$CLAUDE_PROJECT_DIR["\']?/\.claude/hooks/bloon-')
-
-    hooks_removed = 0
-    modified = False
-
-    for hook_type, hook_entries in list(settings["hooks"].items()):
-        new_entries = []
-        for entry in hook_entries:
-            new_hooks = []
-            for hook in entry.get("hooks", []):
-                command = hook.get("command", "")
-                if bloon_hook_pattern.search(command):
-                    hooks_removed += 1
-                    modified = True
-                else:
-                    new_hooks.append(hook)
-
-            if new_hooks:
-                new_entries.append({**entry, "hooks": new_hooks})
-            elif entry.get("hooks"):
-                # Entry had hooks but all were removed
-                modified = True
-
-        if new_entries:
-            settings["hooks"][hook_type] = new_entries
-        else:
-            # All entries removed for this hook type
-            del settings["hooks"][hook_type]
-            modified = True
-
-    # Clean up empty hooks dict
-    if not settings["hooks"]:
-        del settings["hooks"]
-        modified = True
-
-    if modified:
-        try:
-            with open(settings_path, "w") as f:
-                json.dump(settings, f, indent=2)
-                f.write("\n")
-            result["cleaned"] = True
-            result["hooks_removed"] = hooks_removed
-        except Exception as e:
-            result["error"] = f"Failed to write: {e}"
-
-    return result
-
-
-def cleanup_project_local_hooks() -> list[dict]:
-    """Scan all registered projects and clean up local bloon hook references.
-
-    Returns list of dicts describing what was cleaned up in each project.
-    """
-    results = []
-
-    try:
-        conn = get_db()
-        projects = list_projects(conn)
-    except Exception:
-        return results
-
-    for project in projects:
-        project_path = project.get("path")
-        if not project_path:
-            continue
-
-        settings_path = Path(project_path) / ".claude" / "settings.json"
-        if not settings_path.exists():
-            continue
-
-        cleanup_result = remove_project_local_bloon_hooks(settings_path)
-        if cleanup_result["cleaned"] or cleanup_result["error"]:
-            results.append(
-                {
-                    "project": project["name"],
-                    "path": str(settings_path),
-                    **cleanup_result,
-                }
-            )
-
-    return results
 
 
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
@@ -837,12 +572,6 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     help="Install globally (the default; accepted for compatibility)",
 )
 @click.option("--git", "use_git", is_flag=True, help="Also install git post-commit hook")
-@click.option(
-    "--with-watcher",
-    "with_watcher",
-    is_flag=True,
-    help="Also install and load the artifact watcher launchd job (macOS; off by default)",
-)
 @click.option("--force", is_flag=True, help="Force update even if already configured")
 @click.option(
     "--replace-statusline",
@@ -850,9 +579,7 @@ def cleanup_copied_hooks(target_dir: Path) -> list[str]:
     help="Replace existing non-bloon statusLine configuration",
 )
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def hooks_install(
-    use_project, use_global, use_git, with_watcher, force, replace_statusline, json_output
-):
+def hooks_install(use_project, use_global, use_git, force, replace_statusline, json_output):
     """Configure bloon hooks in settings.json.
 
     Updates settings.json to reference hook scripts directly from the bloon
@@ -866,12 +593,7 @@ def hooks_install(
     --global flag is accepted for compatibility and simply requests the
     default global behavior.
 
-    Old copied hook files in .claude/hooks/ are automatically removed.
-
-    The artifact watcher (a launchd job that scans /tmp every few minutes and
-    attaches files to tasks) is never installed by default. Add --with-watcher,
-    or run `bloon daemon install`, to opt in. An already-loaded watcher from
-    another install is only replaced with --force.
+    Existing Bloon handlers in the selected settings file are reconciled.
 
     Use --git to also install a git post-commit hook that automatically
     logs commits to the currently focused task.
@@ -964,30 +686,12 @@ def hooks_install(
     except Exception as e:
         errors.append(f"Failed to update settings.json: {e}")
 
-    # The artifact watcher is opt-in (global install only, macOS only)
-    daemon_result = None
-    if with_watcher and not use_project and sys.platform == "darwin":
-        # Daemon runs from source hooks directory, not copied hooks
-        daemon_result = install_artifact_daemon(source_dir, source_dir, force)
-        if daemon_result.get("error"):
-            errors.append(f"Artifact daemon: {daemon_result['error']}")
-
     # Install git post-commit hook if requested
     git_hook_result = {"installed": False, "skipped": False}
     if use_git:
         git_hook_result = install_git_hook(source_dir, force)
         if git_hook_result.get("error"):
             errors.append(f"Git hook: {git_hook_result['error']}")
-
-    # Clean up project-local hook references when installing globally
-    # This prevents conflicts where projects have settings.json pointing to
-    # non-existent local hooks
-    cleanup_results = []
-    if not use_project:
-        cleanup_results = cleanup_project_local_hooks()
-        for cr in cleanup_results:
-            if cr.get("error"):
-                errors.append(f"Cleanup {cr['project']}: {cr['error']}")
 
     result = {
         "target_dir": str(target_dir),
@@ -996,11 +700,8 @@ def hooks_install(
         "settings_merged": settings_merged,
         "settings_created": settings_created,
         "settings_backup": str(backup_path) if backup_path else None,
-        "daemon_installed": daemon_result.get("installed") if daemon_result else False,
-        "daemon_loaded": daemon_result.get("loaded") if daemon_result else False,
         "git_hook_installed": git_hook_result.get("installed", False),
         "git_hook_skipped": git_hook_result.get("skipped", False),
-        "projects_cleaned": [cr for cr in cleanup_results if cr.get("cleaned")],
         "errors": errors,
     }
 
@@ -1023,27 +724,6 @@ def hooks_install(
     else:
         console.print(f"[dim]No changes needed[/dim] - hooks already point to {source_dir}")
 
-    # Report daemon status
-    if daemon_result:
-        if daemon_result.get("installed") and daemon_result.get("loaded"):
-            console.print("[green]Installed artifact watcher daemon[/green]")
-        elif daemon_result.get("skipped"):
-            msg = "[yellow]Artifact watcher daemon already installed[/yellow] "
-            msg += "(use --force to reinstall)"
-            console.print(msg)
-        elif daemon_result.get("installed"):
-            console.print("[yellow]Installed artifact watcher daemon[/yellow] (failed to load)")
-        elif daemon_result.get("error"):
-            error_console.print(
-                f"[red]Artifact watcher not installed:[/red] {daemon_result['error']}"
-            )
-
-    elif not use_project and sys.platform == "darwin":
-        console.print(
-            "[dim]Artifact watcher (background /tmp scanner) not installed; "
-            "enable it with: bloon daemon install[/dim]"
-        )
-
     # Report git hook status
     if use_git:
         if git_hook_result.get("installed"):
@@ -1053,19 +733,6 @@ def hooks_install(
             console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
         elif git_hook_result.get("not_git"):
             console.print("[yellow]Not a git repository[/yellow] - skipping git hook")
-
-    # Report project cleanup (global install only)
-    cleaned_projects = [cr for cr in cleanup_results if cr.get("cleaned")]
-    if cleaned_projects:
-        console.print()
-        console.print(
-            f"[green]Cleaned up local hook references[/green] in "
-            f"{len(cleaned_projects)} project(s):"
-        )
-        for cr in cleaned_projects:
-            console.print(
-                f"  [dim]- {cr['project']}: removed {cr['hooks_removed']} hook ref(s)[/dim]"
-            )
 
     if errors:
         for err in errors:
@@ -1446,404 +1113,6 @@ def hooks_status(json_output):
 # =============================================================================
 # Daemon management commands
 # =============================================================================
-
-
-@main.group()
-def daemon():
-    """Manage the artifact watcher daemon.
-
-    The artifact watcher runs in the background via launchd, collecting
-    markdown files from /tmp/ and attaching them to relevant tasks.
-    """
-    pass
-
-
-WATCHER_LABEL = "com.bloon.artifact-watcher"
-
-
-def launchd_gui_target(label: str) -> str:
-    """Return the explicit ``gui/<uid>/<label>`` service target.
-
-    LaunchAgents load into the per-user GUI domain. ``launchctl list`` only
-    looks in the caller's own bootstrap context, which from SSH, a sandboxed
-    agent, or another non-GUI session is not ``gui/<uid>``, so it misses a
-    loaded agent. Naming the domain makes the query context-independent.
-    """
-    return f"gui/{os.getuid()}/{label}"
-
-
-def parse_launchctl_print(output: str) -> dict[str, str]:
-    """Parse the top-level ``key = value`` fields of ``launchctl print <service>``.
-
-    Nested blocks (environment, coalitions, endpoints) are skipped, so a
-    nested ``state = active`` cannot shadow the service's own ``state``.
-    """
-    fields: dict[str, str] = {}
-    depth = 0
-    for raw in output.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.endswith("{"):
-            depth += 1
-            continue
-        if line.startswith("}"):
-            depth -= 1
-            continue
-        if depth == 1 and " = " in line:
-            key, value = line.split(" = ", 1)
-            fields.setdefault(key.strip(), value.strip())
-    return fields
-
-
-def _leading_int(value: str | None) -> int | None:
-    match = re.match(r"-?\d+", value or "")
-    return int(match.group()) if match else None
-
-
-def query_watcher_status(plist_path: Path) -> dict:
-    """Report the artifact watcher's launchd state from ``gui/<uid>``.
-
-    ``state`` is one of:
-
-    - ``running``: a run is executing now (has a PID).
-    - ``idle``: loaded and waiting for its next interval; healthy when the
-      last run exited 0 or it has not run yet. This is the normal state of a
-      periodic job between runs.
-    - ``failing``: loaded, but the last run exited non-zero.
-    - ``not_loaded``: launchd has no such service in the GUI domain.
-    - ``unknown``: launchctl could not be queried (``error`` has the detail).
-    """
-    target = launchd_gui_target(WATCHER_LABEL)
-    result: dict = {
-        "installed": plist_path.exists(),
-        "loaded": False,
-        "running": False,
-        "healthy": False,
-        "state": "unknown",
-        "service": target,
-        "plist_path": str(plist_path),
-    }
-    try:
-        check = subprocess.run(
-            ["launchctl", "print", target],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as e:
-        result["error"] = str(e)
-        return result
-
-    if check.returncode != 0:
-        detail = (check.stderr or check.stdout or "").strip()
-        if "could not find service" in detail.lower():
-            result["state"] = "not_loaded"
-        else:
-            result["error"] = detail or f"launchctl print exited {check.returncode}"
-        return result
-
-    fields = parse_launchctl_print(check.stdout)
-    result["loaded"] = True
-    result["launchd_state"] = fields.get("state")
-    if fields.get("path"):
-        result["loaded_plist_path"] = fields["path"]
-    pid = _leading_int(fields.get("pid"))
-    if pid is not None:
-        result["pid"] = pid
-    interval = _leading_int(fields.get("run interval"))
-    if interval is not None:
-        result["run_interval_seconds"] = interval
-    runs = _leading_int(fields.get("runs"))
-    if runs is not None:
-        result["runs"] = runs
-    last_exit = fields.get("last exit code")
-    last_exit_code = _leading_int(last_exit)
-    result["last_exit_code"] = last_exit_code
-    if last_exit is not None and last_exit_code is None:
-        result["last_exit"] = last_exit  # e.g. "(never exited)"
-
-    if fields.get("state") == "running" or pid is not None:
-        result["state"] = "running"
-        result["running"] = True
-        result["healthy"] = True
-    elif last_exit_code not in (None, 0):
-        result["state"] = "failing"
-    else:
-        result["state"] = "idle"
-        result["healthy"] = True
-    return result
-
-
-def launchd_bootstrap(plist_path: Path) -> tuple[str, str]:
-    """Load the watcher plist into ``gui/<uid>`` with ``launchctl bootstrap``.
-
-    Returns ``(outcome, detail)`` where outcome is ``loaded``,
-    ``already_loaded`` or ``failed``. Bootstrap reports an already-loaded
-    service as exit 5 ("Input/output error"), which is indistinguishable from
-    a real I/O failure, so a non-zero exit is confirmed with ``launchctl
-    print`` before it is called a failure.
-    """
-    domain = f"gui/{os.getuid()}"
-    try:
-        run = subprocess.run(
-            ["launchctl", "bootstrap", domain, str(plist_path)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as e:
-        return "failed", str(e)
-    if run.returncode == 0:
-        return "loaded", ""
-    detail = (run.stderr or run.stdout or "").strip() or f"launchctl exited {run.returncode}"
-    if run.returncode == 5 or "already" in detail.lower() or "input/output error" in detail.lower():
-        try:
-            check = subprocess.run(
-                ["launchctl", "print", launchd_gui_target(WATCHER_LABEL)],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return "failed", detail
-        if check.returncode == 0:
-            return "already_loaded", detail
-    return "failed", detail
-
-
-def launchd_bootout(label: str) -> tuple[str, str]:
-    """Unload a service from ``gui/<uid>`` with ``launchctl bootout``.
-
-    Returns ``(outcome, detail)`` where outcome is ``stopped``,
-    ``not_loaded`` (exit 3 "No such process", or 113 "Could not find
-    service") or ``failed``.
-    """
-    try:
-        run = subprocess.run(
-            ["launchctl", "bootout", launchd_gui_target(label)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as e:
-        return "failed", str(e)
-    if run.returncode == 0:
-        return "stopped", ""
-    detail = (run.stderr or run.stdout or "").strip() or f"launchctl exited {run.returncode}"
-    lowered = detail.lower()
-    if run.returncode in (3, 113) or "no such process" in lowered or "could not find" in lowered:
-        return "not_loaded", detail
-    return "failed", detail
-
-
-def _print_watcher_state(plist_path: Path) -> None:
-    status = query_watcher_status(plist_path)
-    line = f"State: {status['state']}"
-    if status.get("pid") is not None:
-        line += f" (pid {status['pid']})"
-    if status.get("error"):
-        line += f" - {status['error']}"
-    console.print(f"[dim]{line}[/dim]")
-
-
-@daemon.command("status")
-@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def daemon_status(json_output):
-    """Check whether the artifact watcher is loaded and healthy.
-
-    Queries the per-user GUI launchd domain (launchctl print
-    gui/<uid>/com.bloon.artifact-watcher), so the answer is the same from a
-    GUI terminal, SSH, or an agent sandbox. The watcher is a periodic job:
-    between runs it is idle, which is healthy as long as its last run
-    exited 0.
-
-    \b
-    Examples:
-        bloon daemon status
-        bloon daemon status --json
-    """
-    if sys.platform != "darwin":
-        if json_output:
-            click.echo(json.dumps({"error": "Daemon only supported on macOS"}), err=True)
-        else:
-            error_console.print("[red]Daemon is only supported on macOS[/red]")
-        return
-
-    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
-    result = query_watcher_status(plist_path)
-
-    if json_output:
-        click.echo(json.dumps(result, indent=2))
-        return
-
-    state = result["state"]
-    service = result["service"]
-    domain = service.rsplit("/", 1)[0]
-    if not result["installed"] and not result["loaded"]:
-        console.print("[yellow]Artifact watcher not installed[/yellow]")
-        console.print("[dim]Run: bloon daemon install[/dim]")
-        return
-
-    interval = result.get("run_interval_seconds")
-    every = f"every {interval}s" if interval else "on demand"
-    runs = result.get("runs")
-    runs_str = f", {runs} runs" if runs is not None else ""
-    if result.get("last_exit_code") is not None:
-        last = f"last exit {result['last_exit_code']}"
-    else:
-        last = result.get("last_exit", "not run yet")
-
-    if state == "running":
-        console.print(f"[green]Artifact watcher is running (PID: {result['pid']})[/green]")
-        console.print(f"[dim]{service}: {every}{runs_str}[/dim]")
-    elif state == "idle":
-        console.print("[green]Artifact watcher is loaded and idle between runs[/green]")
-        console.print(f"[dim]{service}: {every}, {last}{runs_str}[/dim]")
-    elif state == "failing":
-        console.print(
-            f"[yellow]Artifact watcher is loaded but its last run failed ({last})[/yellow]"
-        )
-        console.print(f"[dim]{service}: {every}{runs_str}[/dim]")
-        console.print("[dim]Run: bloon daemon logs -e[/dim]")
-    elif state == "not_loaded":
-        console.print(f"[yellow]Artifact watcher is installed but not loaded in {domain}[/yellow]")
-        console.print(f"[dim]Run: launchctl bootstrap {domain} {plist_path}[/dim]")
-    else:
-        console.print(f"[yellow]Could not query launchd for {service}[/yellow]")
-        console.print(f"[dim]{result.get('error', 'unknown error')}[/dim]")
-
-    if result["loaded"] and not result["installed"]:
-        console.print(f"[yellow]Plist missing:[/yellow] {plist_path}")
-
-
-@daemon.command("logs")
-@click.option("--lines", "-n", default=20, help="Number of lines to show (default: 20)")
-@click.option("--follow", "-f", is_flag=True, help="Follow log output")
-@click.option("--errors", "-e", is_flag=True, help="Show error log instead")
-def daemon_logs(lines, follow, errors):
-    """View artifact watcher logs.
-
-    \b
-    Examples:
-        bloon daemon logs           # Last 20 lines
-        bloon daemon logs -n 50     # Last 50 lines
-        bloon daemon logs -f        # Follow log
-        bloon daemon logs -e        # Show error log
-    """
-    log_name = "artifact-watcher.error.log" if errors else "artifact-watcher.log"
-    log_file = Path.home() / ".bloon" / log_name
-
-    if not log_file.exists():
-        console.print(f"[dim]Log file not found: {log_file}[/dim]")
-        console.print("[dim]The daemon may not have run yet.[/dim]")
-        return
-
-    if follow:
-        # Use tail -f for following
-        try:
-            subprocess.run(["tail", "-f", str(log_file)])
-        except KeyboardInterrupt:
-            pass
-    else:
-        # Show last N lines
-        try:
-            result = subprocess.run(
-                ["tail", f"-{lines}", str(log_file)],
-                capture_output=True,
-                text=True,
-            )
-            if result.stdout:
-                console.print(result.stdout)
-            else:
-                console.print("[dim]Log is empty[/dim]")
-        except Exception as e:
-            error_console.print(f"[red]Error reading log: {e}[/red]")
-
-
-@daemon.command("install")
-@click.option(
-    "--force", is_flag=True, help="Replace an existing plist or a watcher loaded elsewhere"
-)
-def daemon_install(force):
-    """Install and load the artifact watcher (opt-in).
-
-    Writes ~/Library/LaunchAgents/com.bloon.artifact-watcher.plist and loads it
-    into the per-user GUI domain. The job scans /tmp every few minutes and
-    attaches files to tasks. Nothing else in bloon installs it.
-
-    Refuses to replace a watcher that is already loaded from a different plist
-    (for example another HOME) unless --force is given.
-    """
-    if sys.platform != "darwin":
-        error_console.print("[red]Daemon is only supported on macOS[/red]")
-        sys.exit(1)
-    source_dir = get_hooks_source_dir()
-    result = install_artifact_daemon(source_dir, source_dir, force)
-    if result.get("error"):
-        error_console.print(f"[red]{result['error']}[/red]")
-        sys.exit(1)
-    if result.get("skipped"):
-        console.print(
-            "[yellow]Artifact watcher already installed[/yellow] "
-            "(use --force to rewrite it, or `bloon daemon start` to load it)"
-        )
-        return
-    console.print("[green]Installed artifact watcher daemon[/green]")
-
-
-@daemon.command("start")
-def daemon_start():
-    """Start the artifact watcher daemon.
-
-    Bootstraps the launchd plist into the per-user GUI domain if not
-    already loaded.
-    """
-    if sys.platform != "darwin":
-        error_console.print("[red]Daemon is only supported on macOS[/red]")
-        return
-
-    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
-
-    if not plist_path.exists():
-        error_console.print("[red]Artifact watcher not installed[/red]")
-        console.print("[dim]Run: bloon daemon install[/dim]")
-        return
-
-    outcome, detail = launchd_bootstrap(plist_path)
-    if outcome == "loaded":
-        console.print("[green]Artifact watcher started[/green]")
-    elif outcome == "already_loaded":
-        console.print("[yellow]Artifact watcher is already running[/yellow]")
-    else:
-        error_console.print(f"[red]Failed to start: {detail}[/red]")
-        return
-    _print_watcher_state(plist_path)
-
-
-@daemon.command("stop")
-def daemon_stop():
-    """Stop the artifact watcher daemon.
-
-    Boots the service out of the per-user GUI domain.
-    """
-    if sys.platform != "darwin":
-        error_console.print("[red]Daemon is only supported on macOS[/red]")
-        return
-
-    plist_path = Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST
-
-    if not plist_path.exists():
-        error_console.print("[red]Artifact watcher not installed[/red]")
-        return
-
-    outcome, detail = launchd_bootout(WATCHER_LABEL)
-    if outcome == "stopped":
-        console.print("[green]Artifact watcher stopped[/green]")
-    elif outcome == "not_loaded":
-        console.print("[yellow]Artifact watcher was not running[/yellow]")
-    else:
-        error_console.print(f"[red]Failed to stop: {detail}[/red]")
 
 
 # =============================================================================

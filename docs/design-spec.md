@@ -97,8 +97,7 @@ and payloads below the threshold. Reads continue to return the original bytes.
 
 ## Artifact collection
 
-The optional macOS [artifact watcher](commands.md#artifact-watcher) matches
-recent scratch files to tasks and attaches them as managed copies.
+Use [`bloon attachment add`](commands.md#attachments) to store managed copies of scratch files on a task.
 
 ## Design decisions
 

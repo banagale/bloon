@@ -38,14 +38,9 @@ def _suppress_cloud_warning(monkeypatch):
 def _block_real_launchctl(monkeypatch, tmp_path):
     """Shadow ``launchctl`` on PATH with a stub that refuses to act.
 
-    ``bloon hooks install`` (global scope) and ``install_artifact_daemon`` run
-    ``launchctl unload``/``load`` on darwin. The plist they pass carries the
-    real ``com.bloon.artifact-watcher`` label, so even a plist written under a
-    temp HOME would unload the operator's live watcher and load a job pointing
-    at throwaway paths. The stub sits first on PATH, which covers both
-    in-process ``subprocess.run(["launchctl", ...])`` calls and child
-    ``bloon`` processes that inherit the environment. It records each call to
-    ``launchctl-calls.log`` beside it and exits non-zero.
+    The stub sits first on PATH and blocks calls from both the test process
+    and child processes. It records each call to ``launchctl-calls.log``
+    beside it and exits nonzero.
     """
     fake_bin = tmp_path / "launchctl-stub-bin"
     fake_bin.mkdir()

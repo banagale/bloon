@@ -2,7 +2,7 @@
 ``bloon edit --done-when``.
 
 The normalization function defends every done_when intake path against
-YAML frontmatter contamination from ``bloon-frontmatter-inject.sh``.
+YAML frontmatter in scratch documents.
 The behavior contract is in the ``normalize_done_when`` docstring.
 
 Evidence cases E1/E2/E3 model prior failures where the hook's frontmatter
