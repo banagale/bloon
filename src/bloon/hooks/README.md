@@ -4,13 +4,16 @@ These hook scripts integrate bloon session tracking with Claude Code's lifecycle
 
 ## Quick Setup
 
-Use the CLI installer. It writes the hook configuration into your `settings.json` and points it at the bloon-installed scripts (no copying, always up-to-date).
+Have Bash, `jq` and `bloon` on the hook's PATH. The installer backs up
+existing settings before updating them and points to the scripts in the
+installed package or editable checkout.
 
 ```bash
 bloon hooks install                 # Install globally to ~/.claude/settings.json
 bloon hooks install --project       # Install to current project's .claude/settings.json
 bloon hooks install --git           # Also install a git post-commit hook
-bloon hooks status                  # Verify installation
+bloon hooks status                  # Inspect the configured handlers
+bloon hooks check                   # Diagnose missing paths and stale SessionStart scripts
 ```
 
 Then set focus and start Claude Code:
@@ -21,8 +24,6 @@ bloon focus pd-1
 
 Sessions are tracked automatically.
 
-> The scripts in this directory are the canonical copies that `bloon hooks install` points `settings.json` at. They ship inside the installed `bloon` package and run directly from there (no copying).
-
 ## Scripts
 
 ### bloon-statusline.sh
@@ -30,17 +31,18 @@ Sessions are tracked automatically.
 Custom status line showing the worktree's cached focus and the context usage
 Claude Code supplies.
 
-Display format: `WB1 | [pd-1] Task title | 45%`
+Example display `WB1 │ [pd-1] Task title │ 45%`.
 
-Context threshold colors:
-- **Green** (<70%): Normal operation
-- **Yellow** (70-85%): Consider checkpointing more frequently
-- **Red** (85-90%): Warning - context getting full
-- **Blinking Red** (>90%): Prepare for graceful handoff
+Context threshold colors
 
-Rendering is passive. The task comes from the worktree's focus cache and runs
-no `bloon` command. Each render writes the supplied context percentage once,
-atomically, to `/tmp/claude-context/<session_id>.pct` for supervising tools.
+- **Green** below 70%
+- **Yellow** from 70% through 84%
+- **Red** from 85% through 89%
+- **Blinking red** from 90%
+
+Rendering reads the worktree's focus cache without invoking the CLI. When the
+event includes a session ID, the script attempts one atomic sidecar update in
+`/tmp/claude-context/<session_id>.pct` with the supplied context percentage.
 
 ### bloon-session-start.sh
 
@@ -48,14 +50,15 @@ Runs on Claude Code's `startup` and `resume` events. It reads `session_id` and `
 from JSON on stdin, with optional `transcript_path` and `model`. The hook calls
 `bloon hook session-start --startup-context --json` once. The local database's
 validated worktree focus determines the new session's task and work activity.
-Interruptions are advisory and scoped to the same worktree.
+The startup handler clears stale focus on a missing or terminal task.
+Interruption suggestions are advisory and scoped to the same worktree.
 
 Claude receives pointers in `additionalContext`, with a limit of 700 decoded
 UTF-8 bytes. Use the commands in the message to retrieve details on demand.
 
 | Pointer | Retrieval |
 | --- | --- |
-| Current session | `bloon session list --all --json` |
+| Current session | `bloon session list --all --limit -1 --json` |
 | Focus | `bloon read ID --markdown` for criteria, comments and eligible primary attachment text. If the ID is omitted, use `bloon read focus --markdown`. |
 | Interruption | `bloon session check --task ID --json` or `bloon session check --json` when the task ID is absent. Match the full prior `session_id` when shown. Use session metadata and never open a transcript. |
 | P0 or fresh-start P1 | `bloon list --global --status open --priority 0 --include-parents` or the priority `1` form. |
@@ -66,11 +69,11 @@ Omission counts cover eligible rows whose IDs are absent. Identifiers longer tha
 the message. Task excerpts and artifact discovery stay out of startup context.
 
 For a validated response, the hook appends shell-quoted `BLOON_SESSION_ID` and,
-when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It starts
-no other `bloon` command. An unconfirmed registration can mean
-a repeated resume. Missing dependencies and invalid input or producer output
-yield an unavailable-context message in a valid `SessionStart` envelope and
-exit zero. If an installed hook is stale, use `bloon hooks check`.
+when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It calls
+`bloon hooks check --json` with sync disabled to determine whether to show
+a compatibility notice. An unconfirmed registration can mean a repeated
+resume. Missing dependencies and invalid input or producer output yield an
+unavailable-context message in a valid `SessionStart` envelope and exit zero.
 
 Re-run `bloon hooks install` to remove retired handlers from the selected settings file.
 Use `bloon checkpoint` for progress notes and `bloon attachment add` for files.
@@ -89,7 +92,8 @@ worktree focus has moved. Sessions without a linked task are skipped.
 
 ### bloon-git-post-commit.sh
 
-Install with `bloon hooks install --git` to log commits on the focused task.
+Install with `bloon hooks install --git` to record the commit's abbreviated
+hash and subject as a checkpoint on the task in the worktree's focus cache.
 
 ## Commands
 
@@ -101,22 +105,27 @@ bloon unfocus           # Clear focus
 
 View session data:
 ```bash
-bloon session list pd-1   # Sessions for a task
+bloon session list pd-1 --all   # Active and ended sessions for a task
 ```
 
 ## Customization
 
 ### Project-Specific Settings
 
-Put hooks in `.claude/settings.local.json` for per-project settings that aren't committed to git.
+Use `bloon hooks install --project` to update `.claude/settings.json` in the
+current project. A global install updates `~/.claude/settings.json`.
+`bloon hooks check` and `bloon hooks status` inspect those two settings files.
 
 ## Troubleshooting
 
 ### Hooks not firing
 
-1. Check `/hooks` menu in Claude Code
-2. Run `claude --debug` to see hook execution
-3. Verify scripts are executable: `chmod +x .claude/hooks/*.sh`
+1. Run `bloon hooks check` to inspect the configured script paths. A stale
+   SessionStart handler has a compatibility marker that differs from
+   `bloon hooks version --bundled`.
+2. Re-run the installer at the affected scope if paths are missing or stale.
+   Settings invoke the scripts through Bash.
+3. Check the `/hooks` menu in Claude Code or run `claude --debug` to see hook execution.
 
 ### Session not linked to task
 

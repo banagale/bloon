@@ -37,7 +37,7 @@ bloon add "Look into why search is slow"
 Someone (human or AI) is exploring the problem. The task has a description and has no approved success criteria yet. Add the research context to its description so the CLI infers the Research phase.
 
 ```bash
-bloon edit bl-42 --desc "Search latency spikes to 3s on queries with >100 results. \
+bloon edit pd-42 --desc "Search latency spikes to 3s on queries with >100 results. \
 Possibly the FTS5 index isn't covering the tags column."
 ```
 
@@ -49,7 +49,7 @@ Possibly the FTS5 index isn't covering the tags column."
 Success criteria exist. Someone decided what "done" means. The task is now clear enough to act on.
 
 ```bash
-bloon edit bl-42 --done-when "- FTS5 index covers tags column
+bloon edit pd-42 --done-when "- FTS5 index covers tags column
 - Search <100ms for queries up to 500 results
 - Existing tests pass with new index"
 ```
@@ -62,8 +62,8 @@ bloon edit bl-42 --done-when "- FTS5 index covers tags column
 For complex tasks, the success criteria get grouped into work units, each a subtask. This is a fork, not a sequential stage: the parent becomes an organizer, and each child starts its own lifecycle. The agent plans the units (bloon coaches it and validates the plan); bloon creates them. See [decompose.md](decompose.md).
 
 ```bash
-bloon decompose bl-42 --json                              # coaching packet
-bloon decompose bl-42 --units @/tmp/bl-42-plan.json --execute
+bloon decompose pd-42 --json                              # coaching packet
+bloon decompose pd-42 --units @/tmp/pd-42-plan.json --execute
 ```
 
 **State:** Has subtasks.
@@ -218,13 +218,15 @@ This enables workflows like:
 
 ## Design Decisions
 
-**Phase is computed, not stored.** Bloon infers phase from task state (status, done_when, subtasks, description) rather than adding a "phase" column. This means phase is always consistent with reality and can't drift from actual state.
+**Phase comes from task state.** Bloon computes it from status, `done_when`,
+subtasks and description whenever it reports a task.
 
 **The definition gate approves the success criteria.** The AI drives
 research, decomposition and implementation, with any operator-owned
 execution decisions represented by gate units.
 
-**Humans never run bloon commands.** The AI operates bloon. When designing features, the question isn't "what CLI flags does the user need" but "what does the AI need to understand about the lifecycle to escort the user's idea to completion."
+**Agents can guide work through the lifecycle.** Users can run commands
+directly or ask an agent to apply the workflow and report progress.
 
 **Decompose is planning, not design.** It takes known criteria (done_when) and breaks them into actionable subtasks. It assumes someone (human or AI) already decided WHAT to build. If you run decompose on a task without done_when, bloon tells you what phase the task is in and what to do next.
 

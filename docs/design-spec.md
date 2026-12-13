@@ -9,6 +9,10 @@ document, or carry a managed copy of a file. See [Configuration](configuration.m
 for the database path and [Valt cloud sync](cloud-sync.md) for synchronization
 between machines.
 
+The database initializer refuses a schema version newer than the installed
+Bloon supports before running migrations or repairs. Upgrade the CLI to a
+version that supports the database.
+
 ## Attachments
 
 | Use | What Bloon keeps |
@@ -55,7 +59,7 @@ original bytes from your backup under their hash filename in the sibling
 `bloon attachment add TASK FILE --move` deletes the source only after its
 bytes are stored, verified and linked to the task. A storage, restore or link
 failure keeps the source, and a failed `--primary` link keeps the task's
-existing primary. If the source changes while it is being attached, the
+existing primary. If Bloon detects a source change while attaching the file, the
 captured bytes stay attached, the source is kept and the command exits
 nonzero. See [Backup considerations](#backup-considerations).
 

@@ -43,7 +43,7 @@ Write your findings to `/tmp/<task-id>-research.json`:
 }
 ```
 
-Replace `<task-id>` in the filename with the actual bloon task ID (e.g., `bl-101`).
+Replace `<task-id>` in the filename with the actual bloon task ID (e.g., `pd-101`).
 
 ## Constraints
 

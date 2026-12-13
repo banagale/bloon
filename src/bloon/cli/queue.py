@@ -46,12 +46,12 @@ def queue():
 
     \b
     Examples:
-        bloon queue add bl-125        # Add task to queue
-        bloon queue add bl-127 --top  # Add at front of queue
+        bloon queue add pd-125        # Add task to queue
+        bloon queue add pd-127 --top  # Add at front of queue
         bloon queue list              # Show queue (current project)
         bloon queue list --global     # Show full queue (all projects)
         bloon queue next              # Get next actionable task
-        bloon queue remove bl-125     # Remove from queue
+        bloon queue remove pd-125     # Remove from queue
         bloon queue clear             # Clear current project's queue
     """
     pass
@@ -71,10 +71,10 @@ def queue_add_cmd(task_ids, top, from_subtasks, json_output):
 
     \b
     Examples:
-        bloon queue add bl-125              # Add one task
-        bloon queue add bl-125 bl-127       # Add multiple in order
-        bloon queue add bl-127 --top        # Add at front
-        bloon queue add --from-subtasks bl-120  # Add all open subtasks
+        bloon queue add pd-125              # Add one task
+        bloon queue add pd-125 pd-127       # Add multiple in order
+        bloon queue add pd-127 --top        # Add at front
+        bloon queue add --from-subtasks pd-120  # Add all open subtasks
     """
     conn = get_db()
 
@@ -394,8 +394,8 @@ def queue_set_cmd(task_ids, project, show_global, json_output):
 
     \b
     Examples:
-        bloon queue set bl-125 bl-127 bl-130    # Set project queue
-        bloon queue set bl-125 bl-127 --global  # Replace entire queue
+        bloon queue set pd-125 pd-127 pd-130    # Set project queue
+        bloon queue set pd-125 pd-127 --global  # Replace entire queue
     """
     conn = get_db()
 
@@ -449,11 +449,11 @@ def queue_move_cmd(task_id, pos_arg, position, top, bottom, json_output):
 
     \b
     Examples:
-        bloon queue move bl-125 0         # Move to front
-        bloon queue move bl-125 --to 0    # Same (flag form)
-        bloon queue move bl-125 --to 3    # Move to position 3
-        bloon queue move bl-125 --top     # Move to the front
-        bloon queue move bl-125 --bottom  # Move to the end
+        bloon queue move pd-125 0         # Move to front
+        bloon queue move pd-125 --to 0    # Same (flag form)
+        bloon queue move pd-125 --to 3    # Move to position 3
+        bloon queue move pd-125 --top     # Move to the front
+        bloon queue move pd-125 --bottom  # Move to the end
 
     Positions are those shown by `queue list` for the same view (the current
     project, or all projects outside a project directory).

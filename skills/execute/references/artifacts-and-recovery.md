@@ -14,7 +14,9 @@ bloon attachment add <parent-id> /tmp/<parent-id>-audit.md
 Attachment storage deduplicates by hash. Record paths, findings and commit IDs in close notes.
 On resume, check that every needed file exists. If missing, find the hash with
 `bloon attachment list <task-id> --json` and restore with
-`bloon attachment export <hash> /tmp/<filename>`. If no attachment exists, reconstruct evidence
+`bloon attachment export <hash> /tmp/<filename>`. If the managed external file
+is missing or corrupt, reattach the original bytes if available before exporting.
+If no attachment exists, reconstruct evidence
 from commits and comments. Rerun the producer of missing research or design if needed.
 
 ## Resume or retry

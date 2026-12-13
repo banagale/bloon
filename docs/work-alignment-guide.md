@@ -11,7 +11,9 @@ BLOON_AUTO_SYNC=0 bloon status -p product --json
 BLOON_AUTO_SYNC=0 bloon stats -p product --json
 ```
 
-`bloon stats --json` prints `No tasks found` as plain text for an empty project.
+For an empty project, `stats --json` reports the project name, `total: 0`
+and zero-valued metrics. See the [JSON contract](commands.md#json-results-and-errors)
+for command failures.
 
 Use `/work-alignment` for a roadmap that summarizes the current state,
 focus and concrete next steps. For a session handoff or a task switch,
@@ -35,12 +37,13 @@ shadows in a configured external PM project.
 - **Bloon-only project.** Initialization reports open task counts and
   can fill empty focus with a task suggestion.
 
-`bloon init --dry-run` previews any project type: absent, invalid (no `repo`
-value), Bloon-only or external PM. A preview writes no project file, database,
+`bloon init --dry-run` previews new, Bloon-only and external PM projects.
+A config missing `repo` follows the new-project preview. A preview writes no project file, database,
 focus or focus cache, runs no automatic sync and sends no tracker request. It
-reports the detected settings, open task counts and the focus autofocus would
-set (`suggested_focus`, `would_set_focus`). An external PM preview describes
-the tracker query without running it.
+reports detected settings for a new or unconfigured checkout. A Bloon-only
+preview reports local task counts. Both configured-project previews report
+`suggested_focus` and `would_set_focus` in JSON. The external PM preview
+describes the tracker query without running it.
 
 Creating external shadows needs the consent prompt or `--yes`. `--json` only
 chooses the output format: `bloon init --json` on an external PM project

@@ -580,8 +580,8 @@ def attachment_show(identifier, filename, force):
 
     IDENTIFIER can be:
       - A hash prefix (e.g., 'c152f8d2')
-      - A task ID with FILENAME as second argument (e.g., 'bl-150 design.md')
-      - A task ID and filename with colon syntax (e.g., 'bl-150:design.md')
+      - A task ID with FILENAME as second argument (e.g., 'pd-150 design.md')
+      - A task ID and filename with colon syntax (e.g., 'pd-150:design.md')
 
     When using task ID + filename, the filename can be a partial match.
 

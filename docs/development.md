@@ -12,9 +12,13 @@ Run the same lint, format, build and test commands that CI runs.
 uv run --frozen ruff check .
 uv run --frozen ruff format --check .
 uv build
-uv run --frozen pytest
-uv run pytest -x                    # Stop at the first failure
-uv run pytest -k test_add           # Run a targeted subset
+(
+    test_dir=$(mktemp -d)
+    trap 'rm -rf "$test_dir"' EXIT
+    export BLOON_DB_PATH="$test_dir/test.db"
+    uv run --frozen pytest
+    # Use pytest -x to stop at the first failure, or -k test_add for a subset.
+)
 ```
 
 CI installs the built wheel in a disposable virtual environment. The smoke
@@ -41,8 +45,9 @@ when you push `main` to `origin`.
 ## Isolated test databases
 
 For local CLI experiments, use a fresh temporary directory. Point
-`BLOON_DB_PATH` at a database in it, point `BLOON_CONFIG_PATH` at a config
-file path there, and set `BLOON_AUTO_SYNC=0` before running Bloon. Keep these
+`BLOON_DB_PATH` at a database in it, set `BLOON_CONFIG_PATH` and
+`BLOON_LOG_PATH` to paths there, and set `BLOON_AUTO_SYNC=0` before running
+Bloon. Keep these
 environment settings in the shell or subprocess used for the experiment.
 
 The shared pytest configuration isolates home, database, configuration,

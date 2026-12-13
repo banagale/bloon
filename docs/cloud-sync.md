@@ -19,8 +19,8 @@
 <!-- contents:end -->
 
 Bloon clients configured with Valt synchronize automatically during ordinary
-CLI use. This is command-boundary synchronization, not a daemon: Bloon does no
-work while no `bloon` command is running.
+CLI use. Synchronization runs at command boundaries while an eligible
+`bloon` command is running.
 
 ## Setup and initial reconciliation
 
@@ -321,8 +321,9 @@ kind, so they never see content entries, and new clients never depend on an
 old client's cursor. The one thing an old client cannot do is upload its
 content, so finish the rollout on every machine:
 
-1. Upgrade Bloon on every machine. Opening the database migrates it (schema v22); this assigns comment sync ids
-   and queues nothing.
+1. Upgrade Bloon on every machine. On opening a database from before schema
+   v22, the migration assigns sync IDs to its existing comments. Backfill
+   queues them for upload.
 2. On each machine, one at a time: `bloon cloud pull`, then `bloon cloud
    backfill --dry-run`, then `bloon cloud backfill`, then `bloon cloud status`.
 3. After the last machine's backfill, run `bloon cloud pull` once more on each
@@ -446,7 +447,10 @@ whose content is not a valid task (unparseable JSON, a missing id, title or
 project, or a field of the wrong shape) stops the pull: nothing from that
 batch is applied, the cursor and bootstrap state stay where they were, push
 stays blocked, and `--full` removes no local tasks. `bloon cloud pull` exits 1
-and names the row. Once the remote row is corrected, the next pull applies it.
+and identifies the invalid remote row by its source ID. An automatic failure
+appears in `bloon cloud status` and the local command can continue. Once the
+remote row is corrected, retry with `bloon cloud pull` or wait for automatic
+retry.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and

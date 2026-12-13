@@ -301,9 +301,9 @@ def history(task_id, field_name, limit, full, json_output):
 
     \b
     Examples:
-        bloon history bl-12
-        bloon history bl-12 --field tags
-        bloon history bl-12 --field done-when --full
+        bloon history pd-12
+        bloon history pd-12 --field tags
+        bloon history pd-12 --field done-when --full
     """
     conn = get_db()
     task = get_task(conn, task_id)
@@ -378,8 +378,8 @@ def revert(task_id, field_name, event_id, force, json_output):
 
     \b
     Examples:
-        bloon revert bl-12 --field tags
-        bloon revert bl-12 --field done-when --event 418
+        bloon revert pd-12 --field tags
+        bloon revert pd-12 --field done-when --event 418
     """
     conn = get_db()
     task = get_task(conn, task_id)

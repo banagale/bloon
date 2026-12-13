@@ -14,7 +14,7 @@ When the session permits tracker writes, run `bloon init` at the start of a work
 
 Accept common spellings. Refuse ambiguous intent, implicit project creation and fuzzy guesses. Input normalization happens at the boundary; canonical forms are stored and displayed.
 
-## No daemon and read-only viewing
+## Foreground viewing and read-only access
 
 `bloon read` and `bloon view` run and exit. `bloon serve` runs in the foreground until Ctrl-C. Nothing auto-starts in the background, nothing survives its invoking command, and there is no PID file, idle watchdog, or orphan reaping anywhere in the viewer.
 

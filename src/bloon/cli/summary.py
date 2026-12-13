@@ -1,10 +1,4 @@
-"""Bloon CLI - Session summary commands.
-
-RFC Principle 4: "Context Survives Sessions" - Automatic state preservation.
-
-Context exhaustion is a CRASH scenario. SessionEnd never fires.
-State must be preserved proactively via summaries.
-"""
+"""Generate task summaries for session handoff."""
 
 import json
 import os
@@ -43,7 +37,7 @@ def _build_summary_content(
     """Build session summary markdown content.
 
     Args:
-        task_id: The focused task ID
+        task_id: The selected task ID
         session_id: Current session ID
         task: Task dict from database
         conn: Database connection
@@ -173,12 +167,10 @@ def _build_summary_content(
 def summary(task_id, context_pct, attach, output, json_output):
     """Generate a session summary for context preservation.
 
-    Creates a markdown summary capturing:
-    - Focus history and tangents
-    - Progress checkpoints
-    - Notes and decisions
-    - Done criteria
-    - Context warnings if usage is high
+    Summarizes the selected task, or the current focus if no task is given.
+    Includes linked session time, recent checkpoints and comments, task
+    context and completion criteria. Pass --context-pct to include a warning
+    for usage of 85 percent or higher.
 
     The summary is written to /tmp/ by default (choose with --output).
     Use --attach to also link it to the task's attachments.
@@ -186,7 +178,7 @@ def summary(task_id, context_pct, attach, output, json_output):
     \b
     Examples:
         bloon summary              # Summary for current focus
-        bloon summary bl-125       # Summary for specific task
+        bloon summary pd-1         # Summary for specific task
         bloon summary --context-pct 85  # Include context warning
         bloon summary --attach     # Attach to task
         bloon summary -o notes.md  # Write to a chosen file (or directory)

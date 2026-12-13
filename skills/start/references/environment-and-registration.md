@@ -9,7 +9,7 @@
 
 ## Registration branch
 
-For a genuinely new checkout with no project config in scope, `bloon init --dry-run --json` previews repo, description, suggested prefix, and canonical branch. Present those settings and ask whether to register. If the checkout already has a config or project binding that needs repair, inspect it and follow the [work alignment setup guide](../../../docs/work-alignment-guide.md#project-types). The dry-run is read-only for every configuration: it writes nothing, skips automatic sync and sends no tracker request. Creating external shadows needs `--yes` after authorization; `--json` alone is refused.
+For a genuinely new checkout with no project config in scope, `bloon init --dry-run --json` previews repo, description, suggested prefix, and canonical branch. Present those settings and ask whether to register. If the checkout already has a config or project binding that needs repair, inspect it and follow the [work alignment setup guide](../../../docs/work-alignment-guide.md#project-types). The dry-run is read-only for every configuration: it writes nothing, skips automatic sync and sends no tracker request. For unattended external shadow creation, pass `--yes` after authorization.
 
 Only after authorization, follow the [setup procedure](../../../docs/work-alignment-guide.md#quick-start). For a new project, run `BLOON_AUTO_SYNC=0 bloon init --yes --no-focus` and verify the checkout config and registry before gathering. On this route, `--json` returns detection information without creating the project. If declined, gather without Bloon task data and continue checkout orientation. Make the registration decision before gathering to avoid rerunning it.
 

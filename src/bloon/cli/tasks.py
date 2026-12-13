@@ -1758,10 +1758,10 @@ def edit(
 
     \b
     Examples:
-        bloon edit bl-12 --add-tag release-1.2
-        bloon edit bl-12 --rm-tag stale --add-tag triaged
-        bloon edit bl-12 --done-when @/tmp/criteria.md
-        bloon edit bl-12 --replace-tags cli,ux
+        bloon edit pd-12 --add-tag release-1.2
+        bloon edit pd-12 --rm-tag stale --add-tag triaged
+        bloon edit pd-12 --done-when @/tmp/criteria.md
+        bloon edit pd-12 --replace-tags cli,ux
     """
     conn = get_db()
 
@@ -2036,7 +2036,7 @@ def move(task_id, target_project, project_opt, json_output, force, yes):
 @click.option(
     "--force",
     is_flag=True,
-    help="Close even if the task still has open child tasks",
+    help="Skip the warning when closing a task with open child tasks",
 )
 @click.option(
     "--operator",
@@ -2049,6 +2049,10 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
     Use --wontfix or --duplicate-of X to record why a task is closed without
     being completed (the two are mutually exclusive). A task that is already
     done is left untouched (completed_at is never rewritten).
+
+    A failed duplicate link leaves that task unchanged. When completing
+    multiple tasks, successful items are retained and any item failure
+    makes the command exit nonzero.
 
     A gate unit (a decompose work unit tagged 'gate', such as an operator
     approval) is closed only by the operator, with --operator.
@@ -2667,10 +2671,10 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 
     Supports positional args with auto-detection:
 
-        bloon ref bl-1 PROJ-123                  (auto-detects as linear)
-        bloon ref bl-1 PROJ-123 "Design doc"     (with description)
-        bloon ref bl-1 https://example.com        (auto-detects as url)
-        bloon ref bl-1 --add "linear:PROJ-123"   (explicit form)
+        bloon ref pd-1 TEAM-123                  (auto-detects as linear)
+        bloon ref pd-1 TEAM-123 "Design doc"     (with description)
+        bloon ref pd-1 https://example.test        (auto-detects as url)
+        bloon ref pd-1 --add "linear:TEAM-123"   (explicit form)
     """
     if add_ref_str and rm_ref_str:
         raise click.UsageError("--add and --rm cannot be used together; run them separately.")
@@ -2740,7 +2744,7 @@ def ref(task_id, reference, description, add_ref_str, rm_ref_str):
 def comment(task_id, message, list_comments, json_output, edit, delete):
     """Add, list, edit, or delete comments on a task.
 
-    MESSAGE supports @path to read from a file (e.g. bloon comment bl-1 @/tmp/note.md).
+    MESSAGE supports @path to read from a file (e.g. bloon comment pd-1 @/tmp/note.md).
     """
     from bloon.db import delete_comment, update_comment
 
@@ -3034,7 +3038,7 @@ def commits(task_id, limit, show_all, json_output):
     git post-commit hook.
 
     Example:
-        bloon commits bl-116
+        bloon commits pd-116
     """
     import re
 
@@ -3094,8 +3098,8 @@ def subtasks(task_id, phases_only, json_output):
     Shows all subtasks with their status and progress.
 
     Example:
-        bloon subtasks bl-123
-        bloon subtasks bl-123 --phases-only
+        bloon subtasks pd-123
+        bloon subtasks pd-123 --phases-only
     """
     conn = get_db()
 
@@ -3591,12 +3595,12 @@ def decompose(
 
     \b
     Examples:
-        bloon decompose bl-123                                  # Coaching packet
-        bloon decompose bl-123 --units @/tmp/bl-123-plan.json   # Validate + preview
-        bloon decompose bl-123 --units @/tmp/bl-123-plan.json --execute
-        bloon decompose bl-123 --per-item --execute             # One per item
-        bloon decompose bl-123 --define '- Step A\\n- Step B'    # Define + coach
-        bloon decompose bl-123 --json                           # Machine-readable
+        bloon decompose pd-123                                  # Coaching packet
+        bloon decompose pd-123 --units @/tmp/pd-123-plan.json   # Validate + preview
+        bloon decompose pd-123 --units @/tmp/pd-123-plan.json --execute
+        bloon decompose pd-123 --per-item --execute             # One per item
+        bloon decompose pd-123 --define '- Step A\\n- Step B'    # Define + coach
+        bloon decompose pd-123 --json                           # Machine-readable
     """
     from bloon.cli import decompose_units
 
@@ -3870,7 +3874,7 @@ def phases(ctx, task_id, json_output):
     Shows only subtasks with titles starting with "Phase".
 
     Example:
-        bloon phases bl-123
+        bloon phases pd-123
     """
     ctx.invoke(subtasks, task_id=task_id, phases_only=True, json_output=json_output)
 
@@ -3980,7 +3984,7 @@ def unlink(source_id, link_type, target_id):
 @click.option(
     "--ref",
     "ref_pattern",
-    help="Search by ref pattern (e.g., 'linear:PROJ-9008' or 'linear:PROJ')",
+    help="Search by ref pattern (e.g., 'linear:TEAM-123' or 'linear:TEAM')",
 )
 @click.option("--has-attachments", is_flag=True, help="Only show tasks with attachments")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
@@ -4385,11 +4389,11 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
     \b
     Examples:
       bloon tree                    # Show current project's tasks
-      bloon tree bl-75              # Show subtree starting at bl-75
+      bloon tree pd-75              # Show subtree starting at pd-75
       bloon tree --global           # Show all projects
       bloon tree -p myproject       # Filter to specific project
-      bloon tree --from bl-75       # Show subtree (flag form)
-      bloon tree bl-75 --all        # Include done children
+      bloon tree --from pd-75       # Show subtree (flag form)
+      bloon tree pd-75 --all        # Include done children
       bloon tree --depth 1          # Show only top-level tasks
       bloon tree --no-refs          # Hide external references
       bloon tree --json             # JSON output for scripting
@@ -5054,10 +5058,10 @@ def shadow(
     Supports partial matching - searching for "9010" will find "PROJ-9010".
 
     Examples:
-        bloon shadow PROJ-9008           # Find shadow for PROJ-9008
-        bloon shadow PROJ-9008 --quiet   # Output just task ID
-        bloon shadow PROJ-9008 --focus   # Find and set focus
-        bloon shadow PROJ-9008 --create  # Create if not found
+        bloon shadow TEAM-123           # Find shadow for TEAM-123
+        bloon shadow TEAM-123 --quiet   # Output just task ID
+        bloon shadow TEAM-123 --focus   # Find and set focus
+        bloon shadow TEAM-123 --create  # Create if not found
         bloon shadow 2082                 # Partial match
     """
     from bloon.external_pm import find_shadow_for_external_id, search_shadows_by_external_id

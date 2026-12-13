@@ -5,8 +5,11 @@ Bloon is designed for AI-operated workflows. It auto-detects sessions from envir
 | Variable | Source |
 |----------|--------|
 | `CLAUDE_SESSION_ID` | Claude Code |
-| `CODEX_SESSION_ID` | Codex |
+| `CODEX_SESSION_ID`, `CODEX_THREAD_ID` | Codex |
 | `GEMINI_SESSION_ID` | Gemini |
+| `CURSOR_SESSION_ID` | Cursor |
+| `COPILOT_SESSION_ID` | Copilot |
+| `BLOON_SESSION_ID` | Claude Code SessionStart hook |
 
 Task creation can record the detected session ID and source. In Claude
 Code, `CLAUDE_SESSION_ID` also supplies creation provenance.
@@ -15,7 +18,8 @@ Code, `CLAUDE_SESSION_ID` also supplies creation provenance.
 
 Install the [bundled skills](commands.md#skills) with `bloon skills install`.
 For optional Claude Code session tracking, interrupted-session recovery,
-commit checkpoints and status line, follow [Hooks](commands.md#hooks).
+compaction and commit checkpoints, and a status line, follow [Hooks](commands.md#hooks).
+For automation, use the [JSON result and error contract](commands.md#json-results-and-errors).
 
 Capture follow-up work as a task, add source references or attachments, and
 use [the external PM setup](external-pm-integration.md#quick-start) for
@@ -53,9 +57,11 @@ snapshot and include the topic next to the link.
 
 When a user asks to set up bloon in a repo:
 
-1. Verify `bloon` is installed: `command -v bloon`. If missing, walk the user through [Setup](../README.md#setup).
+1. Check for the CLI with `command -v bloon`. To install it, use Python 3.13
+   or newer and run `uv tool install bloon`.
 2. Run `bloon doctor --json` to confirm the install is healthy end-to-end (Python version, source dir, skills links, umbrella, AI tools). The stable `checks[].name` keys (`python`, `worktree`, `claude_links`, `umbrella`, `agents_md`, ...) let you key off specific failures without parsing prose. Add `--strict` to treat warnings as failures before bootstrapping.
 3. Check the project type and follow [authorized initialization](work-alignment-guide.md#project-types).
-   Preview new-project setup with `bloon init --dry-run --json` when no project
-   config exists. Use the external PM preview procedure for configured projects.
+   Use `bloon init --dry-run --json` to preview setup without writes or
+   network requests. For an external project, the assigned-issue preview
+   is a separate tracker read.
 4. Tell the user to run `/start` in their AI editor (or run it yourself if you are that editor).
