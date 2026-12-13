@@ -73,7 +73,8 @@ def smoke(root: Path) -> None:
         command = shlex.split(handler["command"])
         script = Path(command[-1]).resolve()
         assert script.is_file() and script.is_relative_to(site_packages), script
-        return json.loads(run(*command, event=event))
+        output = run(*command, event=event)
+        return json.loads(output) if output.strip() else None
 
     cli("project", "add", "product", "--prefix", "pd")
     task_id = json.loads(cli("add", "Wheel smoke task", "-p", "product", "--json"))["id"]
@@ -108,7 +109,9 @@ def smoke(root: Path) -> None:
     (saved,) = [entry for entry in interrupted["work_log"] if entry["event_type"] == "checkpoint"]
     assert saved["id"] == checkpoint["id"] and saved["note"] == note
 
-    ended = hook("SessionEnd", **event)
+    # SessionEnd is silent by design; confirm the end through the CLI instead.
+    assert hook("SessionEnd", **event) is None
+    (ended,) = json.loads(cli("session", "list", task_id, "--all", "--json"))
     assert ended["id"] == session_id and ended["ended_at"], ended
     assert json.loads(cli("session", "check", "--json")) == {"interrupted": False, "sessions": []}
     assert not (stub_bin / "launchctl-called").exists()
