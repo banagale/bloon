@@ -236,6 +236,7 @@ Track focus and time across sessions. Detect interrupted sessions for crash reco
 bloon init                      # Initialize work alignment for current project
 bloon init --yes                # Skip confirmation prompts
 bloon init --no-focus           # Don't auto-set focus
+bloon init --dry-run --json     # Read-only preview: no writes, sync or tracker request
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus

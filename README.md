@@ -99,8 +99,9 @@ cd ~/code/your-project && bloon init
 ```
 
 Before initializing, check the [project setup workflow](https://github.com/banagale/bloon/blob/main/docs/work-alignment-guide.md#project-types).
-For a new project, `bloon init --dry-run --json` previews setup. An existing
-external PM configuration can cause initialization to create local shadows.
+`bloon init --dry-run --json` previews setup without changing anything. For an
+external PM project, initialization creates local shadows only after the
+consent prompt or `--yes`.
 
 Verify the install end-to-end with `bloon doctor` — it reports Python version, source dir, skills links, AI-tool detection, and project state in one pass.
 
