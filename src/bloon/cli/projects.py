@@ -757,7 +757,7 @@ def project_rename(old_name, new_name, prefix, reserve_alias, rewrite_text, forc
                 f"Rewrote {renamed.text_rewrites} old id(s) in "
                 f"{renamed.text_fields} description(s), done_when(s) and comment(s)"
             )
-    click.get_text_stream("stdout").flush()
+    sys.stdout.flush()
     push_after_project_rename(conn, json_output=json_output)
 
 
