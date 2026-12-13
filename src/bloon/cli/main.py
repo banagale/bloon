@@ -263,7 +263,12 @@ class AliasedGroup(click.Group):
         ctx.meta["bloon.argv"] = invoked_args
         command = args[0] if args else "unknown"
         # Rename reconciles and drains explicitly because it stamps many task rows.
-        auto_sync = command not in self._AUTO_SYNC_EXCLUDED and args[:2] != ["project", "rename"]
+        # An init preview must not pull or push, so it is excluded before dispatch.
+        auto_sync = (
+            command not in self._AUTO_SYNC_EXCLUDED
+            and args[:2] != ["project", "rename"]
+            and not (command == "init" and "--dry-run" in args[1:])
+        )
         try:
             if auto_sync:
                 # Import lazily: cloud registers this root group and importing

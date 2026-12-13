@@ -35,11 +35,17 @@ shadows in a configured external PM project.
 - **Bloon-only project.** Initialization reports open task counts and
   can fill empty focus with a task suggestion.
 
-Use the dry-run preview only when the configuration file is absent. With a
-valid existing configuration, initialization can set focus or create external
-issue shadows despite `--dry-run`. A configuration without a `repo` value can
-enter setup. Check the file before running initialization. `--json` bypasses the
-external PM consent prompt. `--no-focus` suppresses autofocus.
+`bloon init --dry-run` previews any project type: absent, invalid (no `repo`
+value), Bloon-only or external PM. A preview writes no project file, database,
+focus or focus cache, runs no automatic sync and sends no tracker request. It
+reports the detected settings, open task counts and the focus autofocus would
+set (`suggested_focus`, `would_set_focus`). An external PM preview describes
+the tracker query without running it.
+
+Creating external shadows needs the consent prompt or `--yes`. `--json` only
+chooses the output format: `bloon init --json` on an external PM project
+without `--yes` exits with an error and creates nothing. `--no-focus`
+suppresses autofocus.
 
 ## Focus selection logic
 
