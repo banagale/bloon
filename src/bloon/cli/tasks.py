@@ -3764,18 +3764,25 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     # `task.decompose.closing_subtasks` in project-config.yaml; if unset or
     # malformed, the built-in defaults apply. Empty list = opt-out. Preview
     # computes the same list so it matches what --execute creates.
-    existing_titles = {sub["title"] for sub in existing} | {item["title"] for item in items}
+    existing_titles = {_norm(sub["title"]) for sub in existing} | {
+        _norm(item["title"]) for item in items
+    }
     closing_to_add: list[str] = []
     for closing in get_closing_subtasks():
         title = closing["title"]
-        # Skip if a subtask with matching prefix already exists. Prefix dedup
-        # (text before the colon) means "Review: ..." matches any existing
-        # "Review:" subtask regardless of trailing text.
-        prefix = title.split(":")[0] + ":"
-        if any(t.startswith(prefix) for t in existing_titles):
+        normalized = _norm(title)
+        # Skip a closing subtask that already exists. An exact normalized title
+        # match comes first, so a title without a colon ("Review") is found
+        # too. A titled prefix (text before the colon) then means
+        # "Review: ..." matches any existing "Review:" subtask.
+        if normalized in existing_titles:
             continue
+        if ":" in normalized:
+            prefix = normalized.split(":")[0] + ":"
+            if any(t.startswith(prefix) for t in existing_titles):
+                continue
         closing_to_add.append(title)
-        existing_titles.add(title)
+        existing_titles.add(normalized)
     output["closing_subtasks"] = closing_to_add
 
     new_items = [

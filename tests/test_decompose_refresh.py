@@ -152,6 +152,28 @@ def test_refresh_previews_ids_for_missing_closing_subtasks():
         assert [children[task_id] for task_id in applied["created"]] == preview["closing_subtasks"]
 
 
+def test_refresh_does_not_duplicate_closing_titles_without_a_colon():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        runner, work = _setup(tmpdir)
+        (work / "project-config.yaml").write_text(
+            "repo: example\ntask:\n  decompose:\n    closing_subtasks:\n"
+            "      - id: review\n        title: Review\n"
+        )
+        _make_parent(runner, work)
+        args = ("decompose", "dm-1", "--per-item", "--refresh", "--execute", "--json")
+
+        for _ in range(2):
+            result = _run(runner, work, *args)
+            assert result.exit_code == 0, result.output
+            assert json.loads(result.output)["closing_subtasks"] == []
+        (review,) = [c["id"] for c in _children(runner, work, "dm-1") if c["title"] == "Review"]
+
+        # Matching is on the normalized title, so spacing and case do not matter.
+        assert _run(runner, work, "edit", review, "--title", "  review ").exit_code == 0
+        result = _run(runner, work, *args)
+        assert json.loads(result.output)["closing_subtasks"] == []
+
+
 def test_done_hints_when_last_child_completes():
     with tempfile.TemporaryDirectory() as tmpdir:
         runner, work = _setup(tmpdir)
