@@ -361,7 +361,7 @@ def test_session_start_stored_stale_missing_and_resume(
         main, ["hook", "session-start", "--session-id", "session-d", "--cwd", str(root)]
     )
     data = json.loads(result.output)
-    # bl-662: reported, never adopted as focus or linked to the new session.
+    # The interrupted session appears only as a suggestion.
     assert data["stored_focus"] is None
     assert data["task_id"] is None, data
     assert data["focus"] is None
