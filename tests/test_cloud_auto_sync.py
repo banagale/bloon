@@ -758,6 +758,7 @@ def test_tombstone_invalidates_stored_collision_record(auto_env: AutoEnv) -> Non
     db_path, env, sync = auto_env
     conn = get_connection(db_path)
     cloud._set_cloud_state(conn, "sync_cursor", "0")
+    incoming_uuid = "00000000-0000-4000-8000-000000000001"
     # Local A owns pr-1; a stored collision snapshot exists for remote B on pr-1.
     local_a = create_task_with_next_id(conn, "Local A", "proj")
     cloud._set_cloud_state(
@@ -767,12 +768,12 @@ def test_tombstone_invalidates_stored_collision_record(auto_env: AutoEnv) -> Non
             [
                 {
                     "id": local_a["id"],
-                    "incoming_uuid": "B-UUID",
+                    "incoming_uuid": incoming_uuid,
                     "local_uuid": "a-uuid",
                     "incoming_title": "Remote B",
                     "incoming_task": {
                         "id": local_a["id"],
-                        "uuid": "B-UUID",
+                        "uuid": incoming_uuid,
                         "title": "Remote B",
                         "project": "proj",
                     },
@@ -784,7 +785,7 @@ def test_tombstone_invalidates_stored_collision_record(auto_env: AutoEnv) -> Non
 
     # B is deleted remotely while absent locally.
     sync.next_cursor = 1
-    sync.remote_entries = [SimpleNamespace(source_id="B-UUID", content="", is_deleted=True)]
+    sync.remote_entries = [SimpleNamespace(source_id=incoming_uuid, content="", is_deleted=True)]
 
     result = CliRunner().invoke(main, ["list", "--global"], env=env)
     assert result.exit_code == 0, result.output
@@ -897,3 +898,62 @@ def test_manual_push_clears_refused_automatic_backlog_state(
     assert _state(db_path, "auto_sync_last_error") == ""
     assert _state(db_path, "auto_sync_push_retry_count") == "0"
     assert _state(db_path, "auto_sync_push_next_retry_at") == ""
+
+
+def test_done_json_keeps_automatic_collision_diagnostic_out_of_error(auto_env: AutoEnv) -> None:
+    db_path, env, sync = auto_env
+    with get_connection(db_path) as conn:
+        local = create_task_with_next_id(conn, "Local task", "proj")
+    sync.remote_entries = [
+        FakeEntry(
+            source_id="00000000-0000-4000-8000-000000000001",
+            is_deleted=False,
+            content=json.dumps({"id": local["id"], "title": "Other task", "project": "proj"}),
+        )
+    ]
+
+    result = CliRunner().invoke(main, ["done", "pr-999", "--json"], env=env)
+
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    assert "pr-999" in json.loads(result.stderr)["error"]
+    with get_connection(db_path) as conn:
+        assert len(cloud._load_id_collision_records(conn)) == 1
+
+
+def test_invalid_automatic_page_keeps_guard_and_holds_push_until_retry(
+    auto_env: AutoEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path, env, sync = auto_env
+    clock = [datetime.now()]
+    monkeypatch.setattr(cloud, "_auto_now", lambda: clock[0])
+    with get_connection(db_path) as conn:
+        cloud._set_cloud_state(conn, "sync_cursor", "7")
+        cloud._set_cloud_state(conn, "auto_sync_push_blocked", "false")
+    remote_uuid = "00000000-0000-4000-8000-000000000001"
+    remote = {"id": "pr-99", "title": "Remote task", "project": "proj", "status": 7}
+    sync.next_cursor = 9
+    sync.remote_entries = [
+        FakeEntry(source_id=remote_uuid, is_deleted=False, content=json.dumps(remote))
+    ]
+
+    created = CliRunner().invoke(main, ["add", "Local task", "-p", "proj", "--json"], env=env)
+
+    assert created.exit_code == 0, created.output
+    assert created.stderr == ""
+    assert json.loads(created.stdout)["title"] == "Local task"
+    assert sync.push_calls == []
+    assert _state(db_path, "sync_cursor") == "7"
+    assert _state(db_path, "bootstrapped") == "true"
+    assert _state(db_path, "auto_sync_push_blocked") == "false"
+    assert _state(db_path, "auto_sync_pull_retry_count") == "1"
+
+    remote["status"] = "open"
+    sync.remote_entries[0].content = json.dumps(remote)
+    clock[0] += timedelta(seconds=6)
+    result = CliRunner().invoke(main, ["list", "--global", "--json"], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert _state(db_path, "sync_cursor") == "9"
+    assert sync.push_calls

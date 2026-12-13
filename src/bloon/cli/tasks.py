@@ -5262,7 +5262,9 @@ def sync(project, status_opt, create, json_output):
 
     Use at session start to see what needs attention.
 
-    In JSON mode, failed queries are reported on stderr with a nonzero exit.
+    With --create --json, the result includes the new task and external IDs
+    under "created". In JSON mode, failed queries are reported on stderr with
+    a nonzero exit.
 
     Example:
         bloon sync -p product              # Check sync status
@@ -5271,6 +5273,7 @@ def sync(project, status_opt, create, json_output):
     """
     from bloon.config import get_project_from_cwd, get_project_settings
     from bloon.external_pm import (
+        find_shadow_for_external_id,
         find_stale_shadows,
         get_external_pm_config,
         get_unshadowed_issues,
@@ -5309,6 +5312,25 @@ def sync(project, status_opt, create, json_output):
     # Get stale shadows (project-scoped)
     stale_result = find_stale_shadows(conn, pm_config, project=project)
 
+    created = []
+    if create and unshadowed_result.success:
+        for issue in unshadowed_result.issues:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # The external query ran before acquiring the writer lock.
+                if find_shadow_for_external_id(conn, issue.id, pm_config.pm_type):
+                    continue
+                task = create_task_with_next_id(
+                    conn,
+                    title=f"Shadow: {issue.title}",
+                    project=project,
+                    priority=get_default_priority(),
+                    owner=get_default_owner(),
+                )
+                task_id = task["id"]
+                add_ref(conn, task_id, pm_config.pm_type, issue.id)
+            created.append((task_id, issue.id))
+
     if json_output:
         result = {
             "project": project,
@@ -5339,6 +5361,11 @@ def sync(project, status_opt, create, json_output):
                 "type": stale_result.error_type,
             }
 
+        if create:
+            result["created"] = [
+                {"task_id": task_id, "external_id": issue_id} for task_id, issue_id in created
+            ]
+
         if not unshadowed_result.success or not stale_result.success:
             fail("external_pm_unavailable", json_output=True, extra=result)
 
@@ -5358,19 +5385,8 @@ def sync(project, status_opt, create, json_output):
 
             if create:
                 console.print()
-                for issue in unshadowed_result.issues:
-                    title = f"Shadow: {issue.title}"
-                    task = create_task_with_next_id(
-                        conn,
-                        title=title,
-                        project=project,
-                        priority=get_default_priority(),
-                        owner=get_default_owner(),
-                    )
-                    task_id = task["id"]
-                    add_ref(conn, task_id, pm_config.pm_type, issue.id)
-                    conn.commit()  # Commit each shadow creation
-                    console.print(f"  [green]Created {task_id}[/green] → {issue.id}")
+                for task_id, issue_id in created:
+                    console.print(f"  [green]Created {task_id}[/green] → {escape(issue_id)}")
             else:
                 console.print()
                 console.print("[dim]Use --create to auto-create shadows[/dim]")
