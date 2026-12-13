@@ -303,68 +303,6 @@ def test_hooks_install_backup(tmp_path, monkeypatch):
     assert backup_content == existing
 
 
-def test_hook_alignment_update_no_focus(tmp_path, monkeypatch):
-    """Test alignment update with no focus set."""
-    runner = CliRunner()
-    db_path = tmp_path / "test.db"
-    bloon_dir = tmp_path / ".bloon"
-    bloon_dir.mkdir()
-
-    runner.env = {
-        "BLOON_DB_PATH": str(db_path),
-        "HOME": str(tmp_path),
-    }
-
-    # Run alignment update with no focus
-    monkeypatch.chdir(tmp_path)
-    result = runner.invoke(main, ["hook", "alignment-update", "--json"])
-    assert result.exit_code == 0
-    data = json.loads(result.output)
-    assert data["ok"] is True
-    assert data["alignment"] == "unknown"
-    assert data["focus_task_id"] is None
-
-
-def test_hook_alignment_update_with_focus(tmp_path, monkeypatch):
-    """Test alignment update with a focused task."""
-    runner = CliRunner()
-    db_path = tmp_path / "test.db"
-    bloon_dir = tmp_path / ".bloon"
-    bloon_dir.mkdir()
-
-    runner.env = {
-        "BLOON_DB_PATH": str(db_path),
-        "HOME": str(tmp_path),
-    }
-
-    monkeypatch.chdir(tmp_path)
-    # Create a task and project
-    result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
-    assert result.exit_code == 0
-
-    # Extract task ID
-    import re
-
-    match = re.search(r"(te-\d+)", result.output)
-    assert match is not None
-    task_id = match.group(1)
-
-    # Focus on the task
-    result = runner.invoke(main, ["focus", task_id])
-    assert result.exit_code == 0
-
-    # Run alignment update - must pass --task-id explicitly since
-    # alignment-update no longer falls back to cwd-based lookup
-    result = runner.invoke(main, ["hook", "alignment-update", "--task-id", task_id, "--json"])
-    assert result.exit_code == 0
-    data = json.loads(result.output)
-    assert data["ok"] is True
-    assert data["focus_task_id"] == task_id
-    # Alignment should be "on_track" since we just focused (no time has passed)
-    assert data["alignment"] in ("on_track", "unknown")
-    assert "signals" in data
-
-
 def test_is_bloon_hook_command():
     """Test is_bloon_hook_command with various command formats."""
     from bloon.cli.hooks import is_bloon_hook_command

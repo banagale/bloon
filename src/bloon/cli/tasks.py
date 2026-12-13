@@ -47,7 +47,6 @@ from bloon.cli.common import (
     resolve_file_reference,
     set_focus_for_cwd,
     task_to_dict,
-    update_session_state,
 )
 from bloon.cli.history import (
     compute_changes,
@@ -2333,33 +2332,6 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
         if current_focus == task_id:
             refresh_focus_cache(conn, focus_root())
-            try:
-                from bloon.focus_inference import log_focus_transition
-
-                transition_target = focus_change.get("advanced_to") or focus_change.get("candidate")
-                transition_source = (
-                    f"auto_advance_{focus_change['source']}"
-                    if focus_change.get("advanced_to")
-                    else "candidate_presented"
-                    if focus_change.get("candidate")
-                    else "interactive_clear"
-                )
-                log_focus_transition(task_id, transition_target, source=transition_source)
-            except ImportError:
-                pass
-            next_focus = focus_change.get("advanced_to")
-            next_task = get_task(conn, next_focus) if next_focus else None
-            update_session_state(
-                focus={
-                    "issue": next_focus,
-                    "title": next_task["title"],
-                    "started_at": datetime.now().isoformat(),
-                }
-                if next_task
-                else None,
-                alignment="unknown",
-                last_focus_change=datetime.now().isoformat(),
-            )
 
         # When this was the last open child, the parent is ready to close.
         ready_parent = None
@@ -2938,14 +2910,6 @@ def checkpoint(task_id, message, json_output):
 
     log_id = add_activity(conn, task_id, "checkpoint", session_id=session_id, note=message)
     conn.commit()
-
-    # Reset drift state - checkpoints signal active work
-    try:
-        from bloon.drift import log_checkpoint as drift_log_checkpoint
-
-        drift_log_checkpoint(task_id)
-    except ImportError:
-        pass  # Drift module not available
 
     if json_output:
         output = {
@@ -5129,16 +5093,6 @@ def shadow(
         # Handle focus flag
         if focus:
             set_focus_for_cwd(conn, existing_shadow)
-            # Update session state if in a Claude session
-            if os.environ.get("CLAUDE_SESSION_ID"):
-                update_session_state(
-                    focused_task=existing_shadow,
-                    focus={
-                        "issue": existing_shadow,
-                        "title": task["title"],
-                        "started_at": datetime.now().isoformat(),
-                    },
-                )
 
         # Output format
         if quiet:
@@ -5272,15 +5226,6 @@ def shadow(
     # Handle focus flag for newly created task
     if focus:
         set_focus_for_cwd(conn, task_id)
-        if os.environ.get("CLAUDE_SESSION_ID"):
-            update_session_state(
-                focused_task=task_id,
-                focus={
-                    "issue": task_id,
-                    "title": task["title"],
-                    "started_at": datetime.now().isoformat(),
-                },
-            )
 
     if quiet:
         click.echo(task_id)

@@ -246,17 +246,10 @@ bloon session end ID                          # End it
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
 bloon session check             # Check for interrupted sessions
-bloon focus-history             # Focus transitions over time
 bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
-bloon pulse TASK_ID             # Alignment check for a task
-bloon drift                     # Has recent work drifted from the focused task?
 bloon worktrees                 # Worktrees and the task each one is focused on
 bloon start-gather REPO_ROOT [--bloon] [--worktree]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
-
-`bloon pulse` reports `on_track`, `uncertain` or `drifting` from focus,
-recent activity and available history signals. When the optional history
-tool is unavailable, the other signals still contribute.
 
 See [work alignment](work-alignment-guide.md#quick-start) for scoped roadmap
 queries and authorized initialization. For assigned issues, follow the
@@ -338,7 +331,7 @@ Hooks provide:
 - **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
 - **PreCompact** - Hook for context compaction
-- **Status line** - Display `[task-id] Title | 45% ctx | 12min | $0.08`
+- **Status line** - Display `[task-id] Title | 45%` from the worktree's focus cache and the supplied context percentage, without running any Bloon command
 
 Re-run `bloon hooks install` to remove retired Bloon handlers from the selected settings file.
 This removes the old automatic checkpoints after Bash commands, subagent hooks, frontmatter

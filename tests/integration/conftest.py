@@ -155,7 +155,6 @@ def integration_env(tmp_path):
         "BLOON_DB_PATH": str(tmp_path / "test.db"),
         "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
         "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
-        "BLOON_STATE_DIR": str(tmp_path / "state"),
         "BLOON_AUTO_SYNC": "0",
         "CLAUDE_SESSION_ID": session_id,
         "CLAUDE_PROJECT_DIR": str(tmp_path),

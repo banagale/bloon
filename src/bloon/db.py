@@ -1672,8 +1672,6 @@ def get_recent_activity(
 ) -> list[dict]:
     """Get recent activity across all tasks.
 
-    For pulse/alignment analysis.
-
     Args:
         conn: Database connection
         session_id: Optional filter by session

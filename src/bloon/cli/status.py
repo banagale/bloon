@@ -433,8 +433,7 @@ def status(project_arg, project, show_global, json_output, hours):
     filters to that project. Use --global to see all projects, or
     --project to specify a different project.
 
-    Unlike 'pulse' which checks alignment for ONE task, 'status' shows
-    where you are in the overall flow of work across many tasks.
+    Shows where you are in the overall flow of work across many tasks.
 
     \b
     Examples:
