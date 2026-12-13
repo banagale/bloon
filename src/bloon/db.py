@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class UnsupportedSchemaVersionError(RuntimeError):
-    """The database was written by a newer version of Bloon."""
+    """The database's schema version is newer than supported or ambiguous."""
 
 
 # Attachment storage threshold (512KB)
@@ -871,17 +871,27 @@ def init_db(conn: sqlite3.Connection) -> None:
     version_table = conn.execute(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version'"
     ).fetchone()
-    row = None
+    versions = []
     if version_table is not None:
-        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        if row is not None and row[0] > SCHEMA_VERSION:
+        # Read every row before any mutation: a second row must not hide a newer version.
+        versions = [
+            row[0] for row in conn.execute("SELECT version FROM schema_version ORDER BY version")
+        ]
+        if versions and versions[-1] > SCHEMA_VERSION:
             raise UnsupportedSchemaVersionError(
-                f"Database schema version {row[0]} exceeds this Bloon version's "
+                f"Database schema version {versions[-1]} exceeds this Bloon version's "
                 f"supported schema version {SCHEMA_VERSION}. Upgrade Bloon to a "
                 "version that supports this database."
             )
+        if len(versions) > 1:
+            listed = ", ".join(str(version) for version in versions)
+            raise UnsupportedSchemaVersionError(
+                f"Database schema_version table holds {len(versions)} versions ({listed}); "
+                "expected exactly one. Back up the database, then keep only the row for "
+                "the version its schema matches."
+            )
 
-    if row is None:
+    if not versions:
         # Fresh database - run full schema
         conn.executescript(SCHEMA)
         conn.executescript(UPDATED_AT_TRIGGER)
