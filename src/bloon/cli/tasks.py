@@ -2195,140 +2195,153 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
         else:
             updates["state_reason"] = "completed"
 
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            # Handle duplicate link
-            if duplicate_of:
-                dup_task = get_task(conn, duplicate_of)
-                if not dup_task:
-                    failed.append((task_id, f"duplicate target {duplicate_of} not found"))
-                    continue
-                try:
-                    add_link(conn, task_id, "duplicates", duplicate_of, commit=False)
-                except Exception:
-                    pass  # Link may already exist
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                # Handle duplicate link
+                if duplicate_of:
+                    dup_task = get_task(conn, duplicate_of)
+                    if not dup_task:
+                        failed.append((task_id, f"duplicate target {duplicate_of} not found"))
+                        continue
+                    # Only an identical existing link is idempotent; any other
+                    # failure to write it aborts this task's completion.
+                    existing = conn.execute(
+                        "SELECT 1 FROM task_links WHERE source_task_id = ?"
+                        " AND target_task_id = ? AND link_type = 'duplicates'",
+                        (task["id"], dup_task["id"]),
+                    ).fetchone()
+                    if not existing:
+                        add_link(conn, task["id"], "duplicates", dup_task["id"], commit=False)
 
-            # Add completion note as a comment
-            if note:
-                add_comment(conn, task_id, note, commit=False)
+                # Add completion note as a comment
+                if note:
+                    add_comment(conn, task_id, note, commit=False)
 
-            updated = update_task(conn, task_id, commit=False, **updates)
+                updated = update_task(conn, task_id, commit=False, **updates)
 
-            # Emit a single closed activity with metadata
-            event_metadata = {"reason": updates["state_reason"]}
-            if git_context:
-                event_metadata["commit"] = git_context["commit"]
-                event_metadata["branch"] = git_context["branch"]
-            if duplicate_of:
-                event_metadata["duplicate_of"] = duplicate_of
+                # Emit a single closed activity with metadata
+                event_metadata = {"reason": updates["state_reason"]}
+                if git_context:
+                    event_metadata["commit"] = git_context["commit"]
+                    event_metadata["branch"] = git_context["branch"]
+                if duplicate_of:
+                    event_metadata["duplicate_of"] = duplicate_of
 
-            # Get session context if available
-            session_id = os.environ.get("CLAUDE_SESSION_ID")
-            if session_id and not get_session(conn, session_id):
-                session_id = None
+                # Get session context if available
+                session_id = os.environ.get("CLAUDE_SESSION_ID")
+                if session_id and not get_session(conn, session_id):
+                    session_id = None
 
-            add_activity(
-                conn,
-                task_id,
-                "closed",
-                session_id=session_id,
-                metadata=event_metadata,
-                note=note or "Task completed",
-            )
-            # Auto-advance focus if this task was the current focus
-            # Depth-aware: leaf (2+) auto-advances, subissue (1) presents
-            # candidate, top-level (0) always clears.
-            focus_change = None
-            current_focus = focused_task_id(conn)
-            if current_focus == task_id:
-                # Remove from queue if present (always clean up)
-                queue_remove(conn, task_id, commit=False)
+                add_activity(
+                    conn,
+                    task_id,
+                    "closed",
+                    session_id=session_id,
+                    metadata=event_metadata,
+                    note=note or "Task completed",
+                )
+                # Auto-advance focus if this task was the current focus
+                # Depth-aware: leaf (2+) auto-advances, subissue (1) presents
+                # candidate, top-level (0) always clears.
+                focus_change = None
+                current_focus = focused_task_id(conn)
+                if current_focus == task_id:
+                    # Remove from queue if present (always clean up)
+                    queue_remove(conn, task_id, commit=False)
 
-                depth = get_task_depth(conn, task_id)
+                    depth = get_task_depth(conn, task_id)
 
-                if depth >= 2:
-                    # LEAF EXECUTION STEP: auto-advance silently (existing behavior)
-                    candidate = _find_advance_candidate(conn, task, None)
+                    if depth >= 2:
+                        # LEAF EXECUTION STEP: auto-advance silently (existing behavior)
+                        candidate = _find_advance_candidate(conn, task, None)
 
-                    if candidate:
-                        advance_task = get_task(conn, candidate["id"])
-                        if advance_task:
-                            set_focus_for_cwd(conn, candidate["id"], commit=False)
+                        if candidate:
+                            advance_task = get_task(conn, candidate["id"])
+                            if advance_task:
+                                set_focus_for_cwd(conn, candidate["id"], commit=False)
 
+                                focus_change = {
+                                    "advanced_to": candidate["id"],
+                                    "source": candidate["source"],
+                                    "depth_class": "leaf",
+                                }
+                                if not json_output:
+                                    src = f" ({candidate['source']})"
+                                    console.print(
+                                        f"  Focus advanced to {candidate['id']}:"
+                                        f" {escape(advance_task['title'])}{escape(src)}"
+                                    )
+
+                        if not focus_change:
+                            # No candidate found at depth 2+, clear focus
+                            _clear_focus_interactive(conn, task_id)
                             focus_change = {
-                                "advanced_to": candidate["id"],
-                                "source": candidate["source"],
+                                "cleared": True,
+                                "suggest": True,
                                 "depth_class": "leaf",
+                            }
+                            if not json_output:
+                                console.print(
+                                    "  Focus cleared (run [bold]bloon suggest[/bold]"
+                                    " for next task candidates)"
+                                )
+
+                    elif depth == 1:
+                        # SUBSTANTIAL SUBISSUE: output candidate, don't auto-set
+                        candidate = _find_advance_candidate(conn, task, None)
+
+                        if candidate:
+                            # Clear focus on completed task, but don't set new focus
+                            clear_focus_for_cwd(conn, commit=False)
+                            focus_change = {
+                                "candidate": candidate["id"],
+                                "candidate_title": candidate["title"],
+                                "candidate_source": candidate["source"],
+                                "depth_class": "subissue",
+                                "action": "confirm_before_advance",
                             }
                             if not json_output:
                                 src = f" ({candidate['source']})"
                                 console.print(
-                                    f"  Focus advanced to {candidate['id']}:"
-                                    f" {escape(advance_task['title'])}{escape(src)}"
+                                    f"  Next candidate: {candidate['id']} - "
+                                    f"{escape(candidate['title'])}{escape(src)}"
+                                )
+                                console.print(
+                                    f"  Confirm with: [bold]bloon focus {candidate['id']}[/bold]"
+                                )
+                        else:
+                            # No candidate at depth 1, clear focus
+                            _clear_focus_interactive(conn, task_id)
+                            focus_change = {
+                                "cleared": True,
+                                "suggest": True,
+                                "depth_class": "subissue",
+                            }
+                            if not json_output:
+                                console.print("  Subissue completed. Focus cleared.")
+                                console.print(
+                                    "  Run [bold]bloon suggest[/bold] for next task candidates."
                                 )
 
-                    if not focus_change:
-                        # No candidate found at depth 2+, clear focus
-                        _clear_focus_interactive(conn, task_id)
-                        focus_change = {
-                            "cleared": True,
-                            "suggest": True,
-                            "depth_class": "leaf",
-                        }
-                        if not json_output:
-                            console.print(
-                                "  Focus cleared (run [bold]bloon suggest[/bold]"
-                                " for next task candidates)"
-                            )
-
-                elif depth == 1:
-                    # SUBSTANTIAL SUBISSUE: output candidate, don't auto-set
-                    candidate = _find_advance_candidate(conn, task, None)
-
-                    if candidate:
-                        # Clear focus on completed task, but don't set new focus
-                        clear_focus_for_cwd(conn, commit=False)
-                        focus_change = {
-                            "candidate": candidate["id"],
-                            "candidate_title": candidate["title"],
-                            "candidate_source": candidate["source"],
-                            "depth_class": "subissue",
-                            "action": "confirm_before_advance",
-                        }
-                        if not json_output:
-                            src = f" ({candidate['source']})"
-                            console.print(
-                                f"  Next candidate: {candidate['id']} - "
-                                f"{escape(candidate['title'])}{escape(src)}"
-                            )
-                            console.print(
-                                f"  Confirm with: [bold]bloon focus {candidate['id']}[/bold]"
-                            )
                     else:
-                        # No candidate at depth 1, clear focus
+                        # TOP-LEVEL TASK (depth 0): always clear focus
                         _clear_focus_interactive(conn, task_id)
                         focus_change = {
                             "cleared": True,
                             "suggest": True,
-                            "depth_class": "subissue",
+                            "depth_class": "top_level",
                         }
                         if not json_output:
-                            console.print("  Subissue completed. Focus cleared.")
+                            console.print("  Top-level task completed. Focus cleared.")
                             console.print(
                                 "  Run [bold]bloon suggest[/bold] for next task candidates."
                             )
-
-                else:
-                    # TOP-LEVEL TASK (depth 0): always clear focus
-                    _clear_focus_interactive(conn, task_id)
-                    focus_change = {
-                        "cleared": True,
-                        "suggest": True,
-                        "depth_class": "top_level",
-                    }
-                    if not json_output:
-                        console.print("  Top-level task completed. Focus cleared.")
-                        console.print("  Run [bold]bloon suggest[/bold] for next task candidates.")
+        except sqlite3.Error as exc:
+            # The per-task transaction rolled back, so this task, its notes,
+            # activity, links and focus are exactly as they were before.
+            failed.append((task_id, f"could not be completed: {exc}"))
+            continue
 
         if current_focus == task_id:
             refresh_focus_cache(conn, focus_root())
