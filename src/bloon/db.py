@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 import uuid as uuid_module
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -4446,48 +4446,115 @@ def _read_captured(captured: _CapturedContent) -> bytes:
     return captured.staged_path.read_bytes()
 
 
+@contextmanager
+def immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run the body holding SQLite's write lock, committing on success.
+
+    Attachment publication and garbage collection both run under this lock,
+    so neither can observe the other half-done. When the connection is
+    already inside a transaction the body joins it and the caller commits.
+    """
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    if conn.in_transaction:
+        conn.commit()
+
+
+def _inline_content_is_valid(row: dict, file_hash: str) -> bool:
+    """Return True if an inline row decodes to bytes of its hash and size."""
+    if row["content"] is None:
+        return False
+    try:
+        decoded = _decompress_attachment_content(
+            bytes(row["content"]), row["compression"], row["size"]
+        )
+    except Exception:
+        return False
+    return compute_bytes_hash(decoded) == file_hash
+
+
+def _restore_existing_attachment(
+    conn: sqlite3.Connection,
+    existing: dict,
+    captured: _CapturedContent,
+    db_path: Path,
+) -> None:
+    """Verify an existing attachment's stored copy, restoring it when corrupt.
+
+    An existing metadata row is not proof of storage. Inline content is
+    checked after decompression against its hash and size; an external blob
+    is checked against its hash. Either is rewritten from the captured bytes
+    when it fails, and a failure to rewrite is raised.
+    """
+    if existing["external_path"] is not None:
+        files_dir = get_files_dir(db_path)
+        blob_path = files_dir / existing["external_path"]
+        if not _external_blob_is_valid(blob_path, captured.file_hash):
+            logger.warning(
+                "Restoring missing or corrupt attachment blob %s from supplied content",
+                captured.file_hash,
+            )
+            _place_external_blob(captured, files_dir)
+        return
+
+    if existing["size"] == captured.size and _inline_content_is_valid(existing, captured.file_hash):
+        return
+    logger.warning(
+        "Restoring corrupt inline attachment %s from supplied content", captured.file_hash
+    )
+    stored_content, compression = _compress_attachment_content(_read_captured(captured))
+    conn.execute(
+        "UPDATE attachments SET content = ?, compression = ?, size = ? WHERE hash = ?",
+        (stored_content, compression, captured.size, captured.file_hash),
+    )
+
+
 def _store_captured_attachment(
     conn: sqlite3.Connection,
     captured: _CapturedContent,
     db_path: Path,
     threshold: int,
+    link: Callable[[str], object] | None,
 ) -> tuple[str, int, bool]:
     """Store captured content, verifying or restoring any existing copy.
 
     Shared by file and byte inputs so both resolve identical content to the
-    same hash and the same storage. An existing metadata row is not proof of
-    storage: an external blob is checked against its hash and restored from
-    the captured bytes when it is missing or corrupt. A failure to restore is
-    raised, never treated as success.
+    same hash and the same storage. Storage, restoration and ``link`` run in
+    one write transaction, so garbage collection cannot delete the content
+    between storing and linking it, and a failed link leaves no new row.
     """
     try:
-        existing = get_attachment(conn, captured.file_hash)
-        if existing is not None:
-            if existing["external_path"] is not None:
-                files_dir = get_files_dir(db_path)
-                blob_path = files_dir / existing["external_path"]
-                if not _external_blob_is_valid(blob_path, captured.file_hash):
-                    logger.warning(
-                        "Restoring missing or corrupt attachment blob %s from supplied content",
-                        captured.file_hash,
-                    )
-                    _place_external_blob(captured, files_dir)
-            return captured.file_hash, captured.size, False
-
-        if captured.size < threshold:
-            stored_content, compression = _compress_attachment_content(_read_captured(captured))
-            conn.execute(
-                "INSERT INTO attachments (hash, content, size, compression) VALUES (?, ?, ?, ?)",
-                (captured.file_hash, stored_content, captured.size, compression),
-            )
-        else:
-            _place_external_blob(captured, get_files_dir(db_path))
-            conn.execute(
-                "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
-                (captured.file_hash, captured.file_hash, captured.size),
-            )
-        conn.commit()
-        return captured.file_hash, captured.size, True
+        with immediate_transaction(conn):
+            existing = get_attachment(conn, captured.file_hash)
+            if existing is not None:
+                _restore_existing_attachment(conn, existing, captured, db_path)
+                is_new = False
+            elif captured.size < threshold:
+                stored_content, compression = _compress_attachment_content(_read_captured(captured))
+                conn.execute(
+                    "INSERT INTO attachments (hash, content, size, compression) "
+                    "VALUES (?, ?, ?, ?)",
+                    (captured.file_hash, stored_content, captured.size, compression),
+                )
+                is_new = True
+            else:
+                _place_external_blob(captured, get_files_dir(db_path))
+                conn.execute(
+                    "INSERT INTO attachments (hash, external_path, size) VALUES (?, ?, ?)",
+                    (captured.file_hash, captured.file_hash, captured.size),
+                )
+                is_new = True
+            if link is not None:
+                link(captured.file_hash)
+        return captured.file_hash, captured.size, is_new
     finally:
         captured.discard()
 
@@ -4497,16 +4564,21 @@ def add_attachment(
     file_path: Path,
     db_path: Path,
     threshold: int = ATTACHMENT_THRESHOLD,
+    *,
+    link: Callable[[str], object] | None = None,
 ) -> tuple[str, int, bool]:
     """Store a file as an attachment.
 
-    The file is read once; the stored bytes are exactly the hashed bytes.
+    The file is read once, before the write lock is taken; the stored bytes
+    are exactly the hashed bytes.
 
     Args:
         conn: Database connection
         file_path: Path to the file to attach
         db_path: Path to the database (for determining files directory)
         threshold: Size threshold for external storage (default 512KB)
+        link: Called with the hash inside the storage transaction, to link
+            the content before the write lock is released
 
     Returns:
         Tuple of (hash, size, is_new) where is_new is True if the attachment
@@ -4516,7 +4588,7 @@ def add_attachment(
         OSError: The content could not be durably stored or restored.
     """
     captured = _capture_file(file_path, db_path, threshold)
-    return _store_captured_attachment(conn, captured, db_path, threshold)
+    return _store_captured_attachment(conn, captured, db_path, threshold, link)
 
 
 def add_attachment_from_bytes(
@@ -4524,6 +4596,8 @@ def add_attachment_from_bytes(
     data: bytes,
     db_path: Path,
     threshold: int = ATTACHMENT_THRESHOLD,
+    *,
+    link: Callable[[str], object] | None = None,
 ) -> tuple[str, int, bool]:
     """Store bytes as an attachment.
 
@@ -4532,6 +4606,8 @@ def add_attachment_from_bytes(
         data: Bytes to store
         db_path: Path to the database (for determining files directory)
         threshold: Size threshold for external storage (default 512KB)
+        link: Called with the hash inside the storage transaction, to link
+            the content before the write lock is released
 
     Returns:
         Tuple of (hash, size, is_new) where is_new is True if the attachment
@@ -4541,7 +4617,7 @@ def add_attachment_from_bytes(
         OSError: The content could not be durably stored or restored.
     """
     captured = _CapturedContent(compute_bytes_hash(data), len(data), data=data)
-    return _store_captured_attachment(conn, captured, db_path, threshold)
+    return _store_captured_attachment(conn, captured, db_path, threshold, link)
 
 
 def get_attachment(conn: sqlite3.Connection, file_hash: str) -> dict | None:
@@ -4807,43 +4883,71 @@ def get_orphaned_attachments(conn: sqlite3.Connection) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
-def delete_attachment(
-    conn: sqlite3.Connection,
-    file_hash: str,
-    db_path: Path,
-) -> bool:
-    """Delete an attachment and its external file if applicable.
+def _managed_blob_path(files_dir: Path, external_path: str) -> Path:
+    """Return the blob path for ``external_path``, refusing anything outside ``files_dir``."""
+    if "/" in external_path or "\\" in external_path:
+        raise ValueError(f"Invalid external_path: {external_path}")
+    blob_path = files_dir / external_path
+    try:
+        blob_path.resolve().relative_to(files_dir.resolve())
+    except ValueError:
+        raise ValueError(f"Path traversal detected: {external_path}")
+    return blob_path
 
-    WARNING: This does not check for task references. Use get_orphaned_attachments
-    to find safe-to-delete attachments.
 
-    Returns True if attachment was deleted.
+def _delete_orphaned_attachment(conn: sqlite3.Connection, file_hash: str, db_path: Path) -> bool:
+    """Delete one attachment if it is still unreferenced; return True if deleted.
+
+    Runs under the write lock that publication also takes. Orphanhood is
+    rechecked inside the transaction, so content linked since an earlier
+    snapshot is kept. External bytes are renamed aside while the lock is held
+    and unlinked only after the row deletion commits; if the deletion fails
+    they are renamed back before the lock is released.
     """
-    attachment = get_attachment(conn, file_hash)
-    if attachment is None:
-        return False
+    import secrets
 
-    # Delete external file if exists
-    if attachment["external_path"]:
-        # Validate path is hash-only (no traversal)
-        if "/" in attachment["external_path"] or "\\" in attachment["external_path"]:
-            raise ValueError(f"Invalid external_path: {attachment['external_path']}")
+    if conn.in_transaction:
+        raise RuntimeError("attachment garbage collection needs its own transaction")
 
-        files_dir = get_files_dir(db_path)
-        file_path = files_dir / attachment["external_path"]
-
-        # Verify file is under files_dir
+    quarantine: tuple[Path, Path] | None = None
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """
+            SELECT a.external_path FROM attachments a
+            WHERE a.hash = ?
+              AND NOT EXISTS (SELECT 1 FROM task_attachments ta WHERE ta.hash = a.hash)
+            """,
+            (file_hash,),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return False
+        if row["external_path"]:
+            files_dir = get_files_dir(db_path)
+            blob_path = _managed_blob_path(files_dir, row["external_path"])
+            aside = files_dir / f"{file_hash}.gc.{secrets.token_hex(8)}"
+            try:
+                os.rename(blob_path, aside)
+                quarantine = (aside, blob_path)
+            except FileNotFoundError:
+                pass
+        conn.execute("DELETE FROM attachments WHERE hash = ?", (file_hash,))
+        conn.commit()
+    except BaseException:
         try:
-            file_path.resolve().relative_to(files_dir.resolve())
-        except ValueError:
-            raise ValueError(f"Path traversal detected: {attachment['external_path']}")
+            if quarantine is not None:
+                os.rename(*quarantine)
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
+        raise
 
-        if file_path.exists():
-            file_path.unlink()
-
-    # Delete from database
-    conn.execute("DELETE FROM attachments WHERE hash = ?", (file_hash,))
-    conn.commit()
+    if quarantine is not None:
+        try:
+            os.unlink(quarantine[0])
+        except OSError:
+            logger.warning("Could not remove collected attachment file %s", quarantine[0])
     return True
 
 
@@ -5038,7 +5142,9 @@ def gc_attachments(
 ) -> list[dict]:
     """Garbage collect orphaned attachments.
 
-    Removes attachments with no task references.
+    Removes attachments with no task references. Each deletion rechecks
+    orphanhood under the write lock, so content linked after the orphan
+    list was taken is kept.
 
     Args:
         conn: Database connection
@@ -5056,8 +5162,8 @@ def gc_attachments(
     deleted = []
     for attachment in orphaned:
         try:
-            delete_attachment(conn, attachment["hash"], db_path)
-            deleted.append(attachment)
+            if _delete_orphaned_attachment(conn, attachment["hash"], db_path):
+                deleted.append(attachment)
         except Exception as e:
             # Log but continue with other attachments
             attachment["error"] = str(e)

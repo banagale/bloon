@@ -48,9 +48,10 @@ or read needs the bytes themselves.
 
 Run `bloon verify --attachments` to identify missing external files. It
 checks existence. Attaching the same bytes again, as a file or on stdin,
-restores a missing or corrupt external file: Bloon checks the existing file
-against its hash before treating the content as already stored. If the
-restore fails, the command reports the error. You can also restore the
+restores missing or corrupt stored content before linking it. Bloon checks an
+external file against its hash, and inline content after decompression
+against its hash and size, before treating the content as already stored. If
+the restore fails, the command reports the error and adds no link. You can also restore the
 original bytes from your backup under their hash filename in the sibling
 `files/` directory, then verify again and retry the export.
 
@@ -59,9 +60,18 @@ original bytes from your backup under their hash filename in the sibling
 `bloon attachment add TASK FILE --move` deletes the source only after its
 bytes are stored, verified and linked to the task. A storage, restore or link
 failure keeps the source, and a failed `--primary` link keeps the task's
-existing primary. If Bloon detects a source change while attaching the file, the
-captured bytes stay attached, the source is kept and the command exits
-nonzero. See [Backup considerations](#backup-considerations).
+existing primary. A source inside Bloon's managed `files/` storage, including
+a link that resolves there, is refused before anything is stored.
+
+To dispose of the source, Bloon first renames it aside in its own directory,
+then checks that the renamed file is the one it read, by device, inode, size
+and modification time before and after hashing it again. Only that verified
+file is deleted, so a file swapped into the source path meanwhile is never
+touched. If Bloon detects a source change, the captured bytes stay attached,
+the source is returned to its path and the command exits nonzero. If its path
+was recreated meanwhile, the source stays beside it under a hidden
+`.NAME.bloon-move-*` name, which the error reports. See
+[Backup considerations](#backup-considerations).
 
 ### Garbage collection
 
@@ -69,6 +79,13 @@ nonzero. See [Backup considerations](#backup-considerations).
 remaining task links. After reviewing the list, run `bloon gc --attachments`
 to remove the orphaned rows and their external files. Bloon checks that each
 file path stays inside managed storage and tolerates an already missing file.
+
+Collection and attachment share SQLite's write lock. An attachment stores and
+links its content in one transaction. Collection deletes each candidate in its
+own transaction, rechecking that it is still unlinked, so content linked after
+the preview or orphan list is kept. An external file is renamed aside before
+its row is deleted and is unlinked only after that deletion commits. If the
+deletion fails, the file is renamed back.
 
 ### Task deletion behavior
 
