@@ -1559,7 +1559,7 @@ def test_attachment_add_primary_demotes_multiple_primaries() -> None:
 
         # Inject legacy dirty state directly: two primary-labeled rows on
         # the same task. The atomic helper would prevent this in the CLI,
-        # so we drop below it to simulate pre-bl-449 corrupt data.
+        # so we drop below it to simulate legacy corruption.
         conn = get_connection(db_path)
         h_a, _, _ = add_attachment(conn, file_a, db_path)
         h_b, _, _ = add_attachment(conn, file_b, db_path)

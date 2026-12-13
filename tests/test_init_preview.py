@@ -151,13 +151,9 @@ def test_absent_config_preview_reads_existing_registration(env, calls):
     assert calls == []
 
 
-@pytest.mark.parametrize(
-    "content",
-    ["schema_version: 1\ndescription: no repo here\n", "repo: [unterminated\n"],
-    ids=["missing-repo", "unparseable"],
-)
 @pytest.mark.parametrize("json_flag", [[], ["--json"]])
-def test_invalid_config_preview_writes_nothing(env, calls, content, json_flag):
+def test_config_without_repo_previews_without_writes(env, calls, json_flag):
+    content = "schema_version: 1\ndescription: no repo here\n"
     _add_task()
     (env["project"] / "project-config.yaml").write_text(content)
     before = _snapshot(env["root"])
@@ -169,6 +165,28 @@ def test_invalid_config_preview_writes_nothing(env, calls, content, json_flag):
     if json_flag:
         assert json.loads(result.output)["action"] == "dry_run"
     assert (env["project"] / "project-config.yaml").read_text() == content
+    assert _snapshot(env["root"]) == before
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ("- project\n", "project-config.yaml must contain a YAML mapping."),
+        ("[]\n", "project-config.yaml must contain a YAML mapping."),
+        ("repo: [unterminated\n", "Unable to parse project-config.yaml as YAML."),
+    ],
+    ids=["sequence", "empty-sequence", "unparseable"],
+)
+def test_malformed_config_preview_reports_json_error_without_writes(env, calls, content, error):
+    (env["project"] / "project-config.yaml").write_text(content)
+    before = _snapshot(env["root"])
+
+    result = _invoke(["init", "--dry-run", "--json"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert json.loads(result.stderr) == {"ok": False, "error": error}
     assert _snapshot(env["root"]) == before
     assert calls == []
 

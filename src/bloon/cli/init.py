@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import click
+import yaml
 
 from bloon.cli.common import (
     PROJECT_PREFIX,
@@ -134,6 +135,7 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: boo
     tracker request. Creating external shadows needs the consent prompt or
     --yes; --json alone does not authorize it.
 
+    An existing project-config.yaml must contain a YAML mapping for a preview.
     In JSON mode, initialization failures are reported on stderr with a nonzero exit.
     """
     try:
@@ -171,7 +173,17 @@ def _init_impl(
         return _handle_new_project(json_output, yes, dry_run)
 
     # Load existing project config
-    project_config = load_project_config(config_path)
+    if dry_run:
+        try:
+            project_config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, UnicodeError) as e:
+            raise ValueError("Unable to parse project-config.yaml as YAML.") from e
+        if project_config is None:
+            project_config = {}
+        if not isinstance(project_config, dict):
+            raise ValueError("project-config.yaml must contain a YAML mapping.")
+    else:
+        project_config = load_project_config(config_path)
     project_name = project_config.get("repo")
 
     if not project_name:

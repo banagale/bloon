@@ -408,7 +408,7 @@ def test_launchctl_is_stubbed_in_suite():
 
 
 def test_hook_command_target_parses_command_lines():
-    """bl-615: a hook command is a command line; find the file it runs."""
+    """A hook command is a command line; find the file it runs."""
     from bloon.cli.hooks import hook_command_target
 
     # Direct execution validates argv[0].
@@ -441,7 +441,7 @@ def test_hook_command_target_parses_command_lines():
 
 
 def test_check_hook_command_expands_and_validates(tmp_path, monkeypatch):
-    """bl-615: targets expand ~ and $VARS before the existence check."""
+    """Targets expand ~ and $VARS before the existence check."""
     from bloon.cli.hooks import check_hook_command
 
     home = tmp_path / "home"
@@ -540,7 +540,7 @@ def test_hook_diagnostics_report_stale_configured_session_start(tmp_path, monkey
 
 
 def test_hooks_check_reports_missing_script_not_command(tmp_path, monkeypatch):
-    """bl-615: a missing script is reported by its path, not the whole command."""
+    """A missing script is reported by its path, not the whole command."""
     home = tmp_path / "home"
     hooks_dir = tmp_path / "hooks"
     hooks_dir.mkdir()
@@ -565,7 +565,7 @@ def test_hooks_check_reports_missing_script_not_command(tmp_path, monkeypatch):
 
 
 def test_hooks_check_expands_claude_project_dir(tmp_path, monkeypatch):
-    """bl-615: "$CLAUDE_PROJECT_DIR" in project hooks resolves to the project."""
+    """A "$CLAUDE_PROJECT_DIR" variable in project hooks resolves to the project."""
     project = tmp_path / "project"
     hooks_dir = project / ".claude" / "hooks"
     hooks_dir.mkdir(parents=True)

@@ -48,5 +48,6 @@ jobs:
           trap 'rm -rf "$test_root"' EXIT
           mkdir "$test_root/home"
           uv sync --frozen
+          export PATH="$PWD/.venv/bin:$PATH"
           export HOME="$test_root/home" TMPDIR="$test_root" BLOON_DB_PATH="$test_root/test.db"
           .venv/bin/python -m pytest

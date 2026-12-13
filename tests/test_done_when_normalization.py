@@ -239,7 +239,7 @@ def _invoke(runner: CliRunner, *args: str):
 
 
 def test_edit_rejects_prose_done_when_with_precise_error():
-    """bl-395: prose input after normalization has no bullets; reject."""
+    """Prose input after normalization has no bullets; reject."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -420,7 +420,7 @@ def test_edit_accepts_checkbox_bullets():
 
 
 def test_edit_strips_hook_frontmatter_at_save_time():
-    """bl-392: frontmatter prepended by the hook is stripped before save."""
+    """Frontmatter prepended by the hook is stripped before save."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test.db"
@@ -497,7 +497,7 @@ def test_edit_rejects_pure_frontmatter_input_as_nonbullet_if_body_present():
 
 
 def test_decompose_strips_stored_hook_frontmatter():
-    """bl-393: decompose defensively strips historical contamination from
+    """Decompose defensively strips historical contamination from
     the stored done_when (values written before edit-time normalization)."""
     runner = CliRunner()
     with tempfile.TemporaryDirectory() as tmpdir:
