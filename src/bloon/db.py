@@ -4992,7 +4992,7 @@ def lookup_attachment_by_task_and_filename(
 
     Args:
         conn: Database connection
-        task_id: Task ID (e.g., 'bl-150')
+        task_id: Task ID (e.g., 'pd-150')
         filename_pattern: Filename or partial filename to match (case-insensitive contains)
 
     Returns:

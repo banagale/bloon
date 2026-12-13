@@ -316,8 +316,8 @@ SAFE_URLS = [
     "https://example.com/path?q=1#frag",
     "HTTPS://EXAMPLE.COM",
     "mailto:someone@example.com",
-    "/bl-152",
-    "bl-152.html",
+    "/pd-152",
+    "pd-152.html",
     "./relative/path",
     "../up/one",
     "#anchor",
@@ -753,68 +753,68 @@ def _href(task_id: str) -> str:
 
 
 def test_autolink_links_known_id() -> None:
-    out = autolink_task_ids("<p>see bl-152 now</p>", ["bl-152"], _href)
-    assert '<a href="/bl-152" class="task-link">bl-152</a>' in out
+    out = autolink_task_ids("<p>see pd-152 now</p>", ["pd-152"], _href)
+    assert '<a href="/pd-152" class="task-link">pd-152</a>' in out
 
 
 def test_autolink_ignores_unknown_id() -> None:
-    out = autolink_task_ids("<p>see zz-999 now</p>", ["bl-152"], _href)
+    out = autolink_task_ids("<p>see zz-999 now</p>", ["pd-152"], _href)
     assert "<a " not in out
     assert "zz-999" in out
 
 
 def test_autolink_does_not_fire_inside_code_span() -> None:
-    rendered = render_markdown("literal `bl-152` here")
-    out = autolink_task_ids(rendered, ["bl-152"], _href)
-    assert "<code>bl-152</code>" in out
+    rendered = render_markdown("literal `pd-152` here")
+    out = autolink_task_ids(rendered, ["pd-152"], _href)
+    assert "<code>pd-152</code>" in out
     assert "<a " not in out
 
 
 def test_autolink_does_not_fire_inside_fenced_code_block() -> None:
-    rendered = render_markdown("```\nbloon show bl-152\n```")
-    out = autolink_task_ids(rendered, ["bl-152"], _href)
+    rendered = render_markdown("```\nbloon show pd-152\n```")
+    out = autolink_task_ids(rendered, ["pd-152"], _href)
     assert "<a " not in out
-    assert "bloon show bl-152" in out
+    assert "bloon show pd-152" in out
 
 
 def test_autolink_fires_outside_but_not_inside_a_fence() -> None:
-    rendered = render_markdown("before bl-152\n\n```\nbl-152\n```\n\nafter bl-152")
-    out = autolink_task_ids(rendered, ["bl-152"], _href)
+    rendered = render_markdown("before pd-152\n\n```\npd-152\n```\n\nafter pd-152")
+    out = autolink_task_ids(rendered, ["pd-152"], _href)
     assert out.count('class="task-link"') == 2
-    assert "<pre><code>bl-152\n</code></pre>" in out
+    assert "<pre><code>pd-152\n</code></pre>" in out
 
 
 def test_autolink_does_not_nest_inside_existing_anchor() -> None:
-    html = '<p><a href="/x">bl-152</a> and bl-152</p>'
-    out = autolink_task_ids(html, ["bl-152"], _href)
+    html = '<p><a href="/x">pd-152</a> and pd-152</p>'
+    out = autolink_task_ids(html, ["pd-152"], _href)
     assert out.count("<a ") == 2
 
 
 def test_autolink_does_not_touch_attribute_values() -> None:
-    html = '<p><img src="/img/bl-152.png" alt="bl-152" /> bl-152</p>'
-    out = autolink_task_ids(html, ["bl-152"], _href)
-    assert 'src="/img/bl-152.png"' in out
-    assert 'alt="bl-152"' in out
+    html = '<p><img src="/img/pd-152.png" alt="pd-152" /> pd-152</p>'
+    out = autolink_task_ids(html, ["pd-152"], _href)
+    assert 'src="/img/pd-152.png"' in out
+    assert 'alt="pd-152"' in out
     assert out.count('class="task-link"') == 1
 
 
 def test_autolink_respects_token_boundaries() -> None:
-    html = "<p>bl-152 some-bl-152-thing xbl-152 bl-152x bl-152.</p>"
-    out = autolink_task_ids(html, ["bl-152"], _href)
+    html = "<p>pd-152 some-pd-152-thing xpd-152 pd-152x pd-152.</p>"
+    out = autolink_task_ids(html, ["pd-152"], _href)
     assert out.count('class="task-link"') == 2  # the bare one and the sentence-final one
-    assert "some-bl-152-thing" in out
-    assert "xbl-152" in out
+    assert "some-pd-152-thing" in out
+    assert "xpd-152" in out
 
 
 def test_autolink_degrades_when_href_is_unavailable() -> None:
     """Static mode: a neighbor that was not materialized stays inert text."""
-    out = autolink_task_ids("<p>bl-152</p>", ["bl-152"], lambda _task_id: None)
+    out = autolink_task_ids("<p>pd-152</p>", ["pd-152"], lambda _task_id: None)
     assert "<a " not in out
-    assert "bl-152" in out
+    assert "pd-152" in out
 
 
 def test_autolink_rejects_unsafe_href() -> None:
-    out = autolink_task_ids("<p>bl-152</p>", ["bl-152"], lambda t: f"javascript:alert('{t}')")
+    out = autolink_task_ids("<p>pd-152</p>", ["pd-152"], lambda t: f"javascript:alert('{t}')")
     assert "<a " not in out
     assert "javascript" not in out
 

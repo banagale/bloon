@@ -1,4 +1,4 @@
-"""Tests for bl-450: search forgiveness for option-looking queries.
+"""Tests for search forgiveness for option-looking queries.
 
 The `search` command auto-reinterprets unknown option-looking tokens as query
 text via Click's `ignore_unknown_options=True` plus a variadic UNPROCESSED

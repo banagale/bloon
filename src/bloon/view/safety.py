@@ -272,7 +272,7 @@ def render_markdown(text: str | None) -> str:
 # --------------------------------------------------------------------------
 
 # Tightened past a plain `\b`: a leading or trailing word character or hyphen
-# means the match is part of a longer token (`some-bl-12-thing`), not an ID.
+# means the match is part of a longer token (`some-pd-12-thing`), not an ID.
 _TASK_ID_RE = re.compile(r"(?<![\w\-])([a-z]{2,4}-\d+)(?![\w\-])")
 
 _TAG_RE = re.compile(r"<[^>]*>", re.DOTALL)

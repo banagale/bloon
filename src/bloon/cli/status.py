@@ -553,7 +553,7 @@ def get_worktree_focus_info(conn: sqlite3.Connection) -> dict[str, dict]:
 
     Returns dict mapping task_id to info about the worktree where it's focused:
     {
-        "bl-99": {
+        "pd-99": {
             "worktree_name": "wb2",
             "worktree_path": "/path/to/wb2",
             "time_ago": "4h",

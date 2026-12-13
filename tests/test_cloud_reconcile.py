@@ -1,6 +1,6 @@
 """Tests for `bloon cloud reconcile` and the atomic renumber primitive.
 
-Covers bl-582:
+Covers:
 - [behavioral:new] reconcile lists collisions and renumbers one side to a free
   id, keeping uuid canonical and rewriting parent_id, blocked_by, and free-text.
 - [behavioral:preserve] reconcile is dry-run by default; writes only on --apply.

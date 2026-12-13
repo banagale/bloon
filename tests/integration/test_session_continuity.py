@@ -740,7 +740,7 @@ class TestSessionMetrics:
 
 
 class TestInterruptedSessionScope:
-    """bl-662: interrupted sessions are scoped to the worktree and never adopted."""
+    """Interrupted sessions are scoped to the worktree and never adopted."""
 
     def _interrupted(self, env, session_id: str, task_id: str, worktree_root: str) -> None:
         env.conn.execute(

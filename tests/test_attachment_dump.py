@@ -1,6 +1,6 @@
 """Tests for ``bloon attachment dump`` and the ``--label`` option on attach.
 
-These tests cover the Batch A deliverables of bl-376:
+These tests cover the attachment dump deliverables:
   - ``bloon attachment add --label <value>`` persists the label and surfaces
     it through ``bloon show <task> --json``.
   - ``bloon attachment dump <task-id>`` emits a deterministic markdown
@@ -468,7 +468,7 @@ def test_dump_comment_newest_first_cap_5():
 
 
 # ---------------------------------------------------------------------------
-# attachment recommend-budget (bl-451 look-ahead policy)
+# attachment recommend-budget (look-ahead policy)
 # ---------------------------------------------------------------------------
 
 

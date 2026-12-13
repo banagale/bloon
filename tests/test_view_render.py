@@ -1020,7 +1020,7 @@ def test_static_resolver_refuses_to_embed_a_mislabelled_svg():
 
 def test_served_resolver_routes():
     resolver = ServedResolver()
-    assert resolver.task_href("bl-152") == "/bl-152"
+    assert resolver.task_href("pd-152") == "/pd-152"
     assert resolver.attachment_href("abc") == "/a/abc"
     assert resolver.attachment_href("abc", download=True) == "/a/abc?download=1"
     assert resolver.search_href() == "/search"

@@ -7,8 +7,8 @@ difference is carried entirely by the two policy objects defined here.
 
 A nullable ``base_url`` string cannot express any of what actually differs:
 
-* **Route shape.** A served page links tasks at ``/bl-152`` and attachments at
-  ``/a/<hash>``. A static artifact links a sibling file, ``bl-152.html``.
+* **Route shape.** A served page links tasks at ``/pd-152`` and attachments at
+  ``/a/<hash>``. A static artifact links a sibling file, ``pd-152.html``.
 * **Download policy.** ``/a/<hash>`` renders, ``/a/<hash>?download=1`` sends
   ``Content-Disposition: attachment``. A static artifact has neither route.
 * **Missing destinations.** A static artifact materializes only the immediate

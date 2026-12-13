@@ -95,7 +95,7 @@ def test_done_blocker_releases_task():
 
 def test_is_valid_id_recognizes_real_and_legacy_shapes():
     assert is_valid_id("pd-7")
-    assert is_valid_id("bl-605")
+    assert is_valid_id("pd-605")
     assert is_valid_id("bl-a1b2")  # legacy hash shape
     assert not is_valid_id("PD-7")  # uppercase prefix is not a task ID
     assert not is_valid_id("waiting on vendor")

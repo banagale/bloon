@@ -1,6 +1,6 @@
 """Tests for configurable closing subtasks in `bloon decompose --execute`.
 
-Covers bl-397: project-config.yaml `task.decompose.closing_subtasks[]`
+Covers project-config.yaml `task.decompose.closing_subtasks[]`
 schema with id/title/enabled. Absent config falls back to the hardcoded
 defaults; malformed config falls back with a warning to stderr; empty
 list is the opt-out path.
