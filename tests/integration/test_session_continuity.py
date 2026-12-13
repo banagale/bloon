@@ -290,10 +290,17 @@ def test_installed_session_start_resumes_with_global_signals(integration_env, in
     conn = env.conn
     run, cli = installed_startup
     workspace = env.tmp_path
-    copied_hooks = workspace / ".claude/hooks"
-    copied_hooks.mkdir()
+    configured_hooks = workspace / "other hooks"
+    configured_hooks.mkdir()
     version = "X" * 900
-    (copied_hooks / "bloon-session-start.sh").write_text(f'BLOON_HOOKS_VERSION="{version}"\n')
+    stale = configured_hooks / "bloon-session-start.sh"
+    stale.write_text(f'BLOON_HOOKS_VERSION="{version}"\n')
+    settings_file = workspace / ".claude/settings.json"
+    settings = json.loads(settings_file.read_text())
+    settings["hooks"]["SessionStart"][0]["hooks"].append(
+        {"type": "command", "command": f"/bin/bash {shlex.quote(str(stale))}"}
+    )
+    settings_file.write_text(json.dumps(settings))
 
     organizer = env.create_task("Organizer task detail", "other", "ot")
     focus = env.create_task("Focused task detail " + "試" * 1000, "other", "ot")
@@ -390,6 +397,7 @@ def test_installed_startup_clears_stale_focus_and_reports_blocked_queue(
     empty = run("startup", "empty-session", scenario="empty startup")
     assert "Session empty-session;" in empty
     assert "No focused task." in empty
+    assert "Stale hooks:" not in empty
     assert "unavailable" not in empty
     db.end_session(conn, "empty-session")
 

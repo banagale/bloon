@@ -5,10 +5,12 @@ import os
 import tempfile
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
+from bloon.cli.hooks import generate_settings_for_source_hooks, get_hooks_source_dir
 from bloon.cli.projects import check_hooks_installed
 from bloon.config import get_project_for_linear_team
 from bloon.db import (
@@ -59,6 +61,20 @@ def test_version():
     from bloon import __version__
 
     assert __version__ in result.output
+
+
+@pytest.mark.parametrize("command_path", [("init",), ("hooks", "check")])
+def test_duplicate_command_registration_fails(command_path):
+    group = main
+    for name in command_path[:-1]:
+        group = group.commands[name]
+    name = command_path[-1]
+    original = group.commands[name]
+
+    with pytest.raises(ValueError, match=f"Duplicate command '{name}'"):
+        group.add_command(click.Command(name))
+
+    assert group.commands[name] is original
 
 
 def test_help():
@@ -2675,9 +2691,10 @@ def test_cli_project_list_shows_hooks_status():
         # Create a project directory with hooks installed
         project_with_hooks = Path(tmpdir) / "with-hooks"
         project_with_hooks.mkdir()
-        hooks_dir = project_with_hooks / ".claude" / "hooks"
-        hooks_dir.mkdir(parents=True)
-        (hooks_dir / "bloon-session-start.sh").write_text("#!/bin/bash\n# hook")
+        claude_dir = project_with_hooks / ".claude"
+        claude_dir.mkdir()
+        settings = generate_settings_for_source_hooks(get_hooks_source_dir())
+        (claude_dir / "settings.json").write_text(json.dumps(settings))
 
         # Create a project directory without hooks
         project_without_hooks = Path(tmpdir) / "without-hooks"
@@ -2748,13 +2765,22 @@ def test_check_hooks_installed_function():
         (project_no_hooks / ".claude").mkdir()
         assert check_hooks_installed(str(project_no_hooks)) == "not_installed"
 
-        # Test installed case - has .sh files
+        # A copied script without a settings handler is inactive.
         project_with_hooks = Path(tmpdir) / "with-hooks"
         project_with_hooks.mkdir()
         hooks_dir = project_with_hooks / ".claude" / "hooks"
         hooks_dir.mkdir(parents=True)
         (hooks_dir / "bloon-session-start.sh").write_text("#!/bin/bash\n")
+        assert check_hooks_installed(str(project_with_hooks)) == "not_installed"
+
+        settings = generate_settings_for_source_hooks(get_hooks_source_dir())
+        settings_file = project_with_hooks / ".claude/settings.json"
+        settings_file.write_text(json.dumps(settings))
         assert check_hooks_installed(str(project_with_hooks)) == "installed"
+
+        settings = generate_settings_for_source_hooks(hooks_dir)
+        settings_file.write_text(json.dumps(settings))
+        assert check_hooks_installed(str(project_with_hooks)) == "not_installed"
 
 
 def test_get_project_for_linear_team():

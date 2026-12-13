@@ -11,23 +11,12 @@ from bloon.cli.common import (
     get_db,
 )
 from bloon.cli.main import main
-from bloon.config import get_db_path, init_config
+from bloon.config import get_db_path
 from bloon.db import (
     gc_attachments,
     get_files_dir,
     verify_attachments,
 )
-
-
-@main.command()
-def init():
-    """Initialize bloon configuration."""
-    config_path = init_config()
-    console.print(f"Config initialized at [green]{config_path}[/green]")
-
-    # Also ensure DB is created
-    get_db()
-    console.print(f"Database ready at [green]{get_db_path()}[/green]")
 
 
 @main.command()

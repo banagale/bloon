@@ -6,8 +6,6 @@
 # The installer writes a wrapper so this script can source its sibling library.
 
 # Version marker - synced with bloon Python package
-BLOON_HOOKS_VERSION="0.1.0"
-
 set -e
 
 source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"

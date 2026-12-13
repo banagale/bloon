@@ -2,26 +2,12 @@
 # Bloon SessionStart hook. Keep the decoded context within 700 UTF-8 bytes.
 # Dependency, producer and rendering failures must emit valid JSON and exit zero.
 
-# Canonical marker for installed Bloon hooks.
-BLOON_HOOKS_VERSION="0.1.1"
+# Bump this compatibility marker when the SessionStart script and CLI contract changes.
+BLOON_HOOKS_VERSION="1"
 
 fail_open() {
     printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Bloon startup context unavailable."}}'
     exit 0
-}
-
-installed_version() {
-    local line
-    [ -f "$1" ] || return 0
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            BLOON_HOOKS_VERSION=\"*)
-                line=${line#*\"}
-                printf '%s' "${line%%\"*}"
-                return
-                ;;
-        esac
-    done < "$1"
 }
 
 command -v jq >/dev/null 2>&1 || fail_open
@@ -76,21 +62,19 @@ PROJECTION=$(
         ' 2>/dev/null
 ) || fail_open
 
-# Check the project-local hooks first, then the global hooks. Missing or
-# mismatched markers get the same fixed notice when the bundled version is known.
+# Check the actual settings targets, and compare this running script with the CLI.
 STALE_NOTICE=""
-BUNDLED_VERSION=$(bloon hooks version --bundled 2>/dev/null) || BUNDLED_VERSION=""
-HOOKS_DIR=""
-if [ -d "$CWD/.claude/hooks" ]; then
-    HOOKS_DIR="$CWD/.claude/hooks"
-elif [ -d "$HOME/.claude/hooks" ]; then
-    HOOKS_DIR="$HOME/.claude/hooks"
-fi
-if [ -n "$BUNDLED_VERSION" ] && [ -n "$HOOKS_DIR" ]; then
-    INSTALLED_VERSION=$(installed_version "$HOOKS_DIR/bloon-session-start.sh" 2>/dev/null)
-    if [ "$INSTALLED_VERSION" != "$BUNDLED_VERSION" ]; then
-        STALE_NOTICE="Stale hooks: bloon hooks check."
-    fi
+if (
+    cd -- "$CWD" &&
+        BLOON_AUTO_SYNC=0 bloon hooks check --json |
+        jq -e --arg running "$BLOON_HOOKS_VERSION" '
+            (.hook_version | type == "string" and length > 0) and (
+                .hook_version != $running or
+                ([.project, .global] | any((.stale_paths // []) + (.invalid_paths // []) | length > 0))
+            )
+        '
+) >/dev/null 2>&1; then
+    STALE_NOTICE="Stale hooks: bloon hooks check."
 fi
 
 ENVELOPE=$(printf '%s' "$PROJECTION" | jq -ce --arg stale "$STALE_NOTICE" '

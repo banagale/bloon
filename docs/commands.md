@@ -353,6 +353,8 @@ bloon hooks install             # Install globally (~/.claude/settings.json)
 bloon hooks install --project   # Install to current project only
 bloon hooks install --git       # Also install the Git post-commit checkpoint
 bloon hooks status              # Check installation status
+bloon hooks check               # Diagnose configured hook paths and compatibility
+bloon hooks version --bundled   # Print the bundled hook compatibility version
 ```
 
 **Notes:**
@@ -372,6 +374,13 @@ Re-run `bloon hooks install` to remove retired Bloon handlers from the selected 
 This removes the old automatic checkpoints after Bash commands, subagent hooks, frontmatter
 injection and end-of-turn artifact scanning. `bloon hooks status` and `bloon hooks check` report
 retired handlers that are still configured.
+
+`bloon hooks check` and `bloon hooks status` inspect the commands in the project and
+global `settings.json` files. They report script paths that are missing and SessionStart
+handlers whose compatibility marker differs from the one bundled with the CLI.
+SessionStart uses those checks for its startup notice. `bloon hooks version --bundled`
+prints that marker. `bloon --version` prints the package version.
+`bloon project list` reports installation from each project's own settings file.
 
 Run `bloon checkpoint` to record progress and `bloon attachment add` to store a file on a task.
 

@@ -83,7 +83,19 @@ def _raise_json_error_if_requested(args: list[str], exc: click.ClickException) -
     sys.exit(exc.exit_code)
 
 
-class AliasedGroup(click.Group):
+class UniqueGroup(click.Group):
+    """Reject a second registration under an existing command name."""
+
+    group_class = type
+
+    def add_command(self, cmd: click.Command, name: str | None = None) -> None:
+        name = name or cmd.name
+        if name in self.commands:
+            raise ValueError(f"Duplicate command {name!r} in group {self.name!r}")
+        super().add_command(cmd, name)
+
+
+class AliasedGroup(UniqueGroup):
     """Click group that supports command aliases for AI-friendly usage.
 
     Bloon's CLI is designed for AI agents as primary operators. This means:
@@ -91,6 +103,8 @@ class AliasedGroup(click.Group):
     - Provide helpful error messages that guide to correct usage
     - Point to /bloon skill for comprehensive command reference
     """
+
+    group_class = UniqueGroup
 
     # Aliases for commands AIs commonly try
     # Format: "guessed_name": "actual_command" or "actual_command subcommand"

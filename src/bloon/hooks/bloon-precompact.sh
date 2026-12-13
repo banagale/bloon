@@ -8,8 +8,6 @@
 # Install via: bloon hooks install
 
 # Version marker - synced with bloon Python package
-BLOON_HOOKS_VERSION="0.1.0"
-
 # Read exactly one event and require a session ID that can be passed as an argument.
 if ! {
     IFS= read -r -d '' SESSION_ID &&

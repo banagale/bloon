@@ -23,8 +23,10 @@ from bloon.identity import CLAIM_FIELDS
 # Constants
 # =============================================================================
 
+SESSION_START_FILE = "bloon-session-start.sh"
+
 HOOK_FILES = [
-    "bloon-session-start.sh",
+    SESSION_START_FILE,
     "bloon-session-end.sh",
     "bloon-statusline.sh",
     "bloon-precompact.sh",
@@ -274,7 +276,9 @@ def expand_hook_target(target: str, variables: dict[str, str] | None = None) -> 
     return os.path.expanduser(_VAR_REFERENCE.sub(_substitute, target))
 
 
-def check_hook_command(command: str, variables: dict[str, str] | None = None) -> dict:
+def check_hook_command(
+    command: str, variables: dict[str, str] | None = None, *, cwd: Path | None = None
+) -> dict:
     """Validate the file a configured hook command runs.
 
     Returns ``{"target": <expanded target or None>, "valid": bool}``. A target
@@ -288,20 +292,10 @@ def check_hook_command(command: str, variables: dict[str, str] | None = None) ->
     if "/" not in expanded:
         found = shutil.which(expanded)
         return {"target": found or expanded, "valid": found is not None}
-    return {"target": expanded, "valid": Path(expanded).exists()}
-
-
-def hook_source_dir(command: str, variables: dict[str, str] | None = None) -> str | None:
-    """Return the directory holding the bloon hook script a command runs."""
-    target = hook_command_target(command)
-    if target is None or Path(target).name not in HOOK_BASENAMES:
-        return None
-    return str(Path(expand_hook_target(target, variables)).parent)
-
-
-def _hook_check_variables() -> dict[str, str]:
-    """Variables Claude Code provides to hook commands, for path expansion."""
-    return {"CLAUDE_PROJECT_DIR": os.environ.get("CLAUDE_PROJECT_DIR", str(Path.cwd()))}
+    path = Path(expanded)
+    if cwd is not None:
+        path = cwd / path
+    return {"target": str(path), "valid": path.is_file()}
 
 
 def merge_settings(target: dict, source: dict, replace_bloon_hooks: bool = True) -> dict:
@@ -404,25 +398,78 @@ def _same_path(a: str | Path, b: str | Path) -> bool:
         return str(a) == str(b)
 
 
-def get_hook_version(hooks_dir: Path) -> str | None:
-    """Extract version from installed hooks.
-
-    Reads bloon-session-start.sh as the canonical version source.
-    Returns the version string or None if not found/unreadable.
-    """
-    hook_file = hooks_dir / "bloon-session-start.sh"
-    if not hook_file.exists():
+def get_hook_version(hook_file: Path) -> str | None:
+    """Read the SessionStart compatibility marker without running the script."""
+    try:
+        content = hook_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
         return None
+    match = re.search(r'^BLOON_HOOKS_VERSION="([^"\n]+)"$', content, re.MULTILINE)
+    return match.group(1) if match else None
+
+
+def inspect_hook_settings(
+    settings_path: Path, cwd: Path, bundled_version: str | None, *, project_dir: Path
+) -> dict:
+    """Inspect the Bloon handlers named in one settings file."""
+    result = {
+        "path": str(settings_path),
+        "exists": settings_path.exists(),
+        "configured": False,
+        "hooks_count": 0,
+        "source_dir": None,
+        "paths_valid": True,
+        "invalid_paths": [],
+        "stale_paths": [],
+        "has_statusline": False,
+        "retired_hooks": [],
+    }
+    if not result["exists"]:
+        return result
+
+    variables = {"CLAUDE_PROJECT_DIR": str(project_dir)}
+
+    def inspect_command(event: str, handler: dict) -> None:
+        cmd = handler.get("command", "")
+        if is_retired_bloon_hook_command(cmd):
+            result["retired_hooks"].append({"type": event, "command": cmd})
+            return
+        if not is_bloon_hook_command(cmd):
+            return
+
+        if event == "statusLine":
+            result["has_statusline"] = True
+        else:
+            result["hooks_count"] += 1
+        checked = check_hook_command(cmd, variables, cwd=cwd)
+        path = Path(checked["target"])
+        if not result["source_dir"]:
+            result["source_dir"] = str(path.parent)
+        if not checked["valid"]:
+            if str(path) not in result["invalid_paths"]:
+                result["invalid_paths"].append(str(path))
+        elif (
+            event == "SessionStart"
+            and path.name == SESSION_START_FILE
+            and bundled_version is not None
+            and get_hook_version(path) != bundled_version
+            and str(path) not in result["stale_paths"]
+        ):
+            result["stale_paths"].append(str(path))
 
     try:
-        content = hook_file.read_text()
-        match = re.search(r'^BLOON_HOOKS_VERSION="([^"]*)"', content, re.MULTILINE)
-        if match:
-            return match.group(1)
-    except Exception:
-        pass
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        inspect_command("statusLine", settings.get("statusLine") or {})
+        for event, entries in (settings.get("hooks") or {}).items():
+            for entry in entries:
+                for handler in entry.get("hooks", []):
+                    inspect_command(event, handler)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        result["error"] = f"Failed to read: {exc}"
 
-    return None
+    result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
+    result["paths_valid"] = not result["invalid_paths"]
+    return result
 
 
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
@@ -745,48 +792,36 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
 
 
 @hooks.command("version")
-@click.option("--bundled", is_flag=True, help="Output only bundled version (for shell consumption)")
-@click.option("--json", "json_output", is_flag=True, help="Full JSON output with all version info")
+@click.option("--bundled", is_flag=True, help="Output only the bundled hook compatibility version")
+@click.option(
+    "--json", "json_output", is_flag=True, help="Output package and hook versions as JSON"
+)
 def hooks_version(bundled, json_output):
-    """Show hook version information.
-
-    With source-path hooks, there's only one version - the bloon
-    package version. Hooks always run from source, so they're always current.
-
-    \\b
-    Examples:
-        bloon hooks version           # Human-readable output
-        bloon hooks version --bundled # Just the version string
-        bloon hooks version --json    # Full JSON with all info
-    """
+    """Show the package version and the bundled hook compatibility version."""
+    source_dir = get_hooks_source_dir()
+    source_version = get_hook_version(source_dir / SESSION_START_FILE)
     if bundled:
-        # Shell-friendly output: just the version string
-        click.echo(BLOON_VERSION)
+        if source_version is None:
+            raise click.ClickException("Could not read the bundled hook compatibility version")
+        click.echo(source_version)
         return
-
-    # Get source hooks directory
-    try:
-        source_dir = get_hooks_source_dir()
-        source_version = get_hook_version(source_dir)
-    except Exception:
-        source_dir = None
-        source_version = None
 
     if json_output:
-        result = {
-            "version": BLOON_VERSION,
-            "source_dir": str(source_dir) if source_dir else None,
-            "source_version": source_version,
-        }
-        click.echo(json.dumps(result, indent=2))
+        click.echo(
+            json.dumps(
+                {
+                    "version": BLOON_VERSION,
+                    "source_dir": str(source_dir),
+                    "source_version": source_version,
+                },
+                indent=2,
+            )
+        )
         return
 
-    # Human-readable output
     console.print(f"Bloon version: [bold]{BLOON_VERSION}[/bold]")
-    if source_dir:
-        console.print(f"[dim]Source hooks: {source_dir}[/dim]")
-    console.print()
-    console.print("[dim]Hooks run directly from source, so they're always current.[/dim]")
+    console.print(f"Hook compatibility version: [bold]{source_version or 'unavailable'}[/bold]")
+    console.print(f"[dim]Source hooks: {source_dir}[/dim]")
 
 
 def _print_retired_hooks(retired: list[dict]) -> None:
@@ -801,96 +836,37 @@ def _print_retired_hooks(retired: list[dict]) -> None:
 @hooks.command("check")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def hooks_check(json_output):
-    """Check hook configuration in settings.json.
+    """Check configured hook paths and SessionStart compatibility."""
+    cwd = Path.cwd()
+    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    bundled_version = get_hook_version(get_hooks_source_dir() / SESSION_START_FILE)
+    project_result = inspect_hook_settings(
+        project / ".claude/settings.json", cwd, bundled_version, project_dir=project
+    )
+    global_result = inspect_hook_settings(
+        Path.home() / ".claude/settings.json", cwd, bundled_version, project_dir=project
+    )
 
-    With source-path hooks, staleness is not a concern since hooks
-    always run from source. This command verifies that settings.json is
-    configured correctly and that the script each hook command runs exists.
-    Commands are parsed as command lines: for '/bin/bash <script>' (or sh,
-    zsh, python, uv run, ...) the script argument is checked, with ~ and
-    $VARS such as $CLAUDE_PROJECT_DIR expanded.
-
-    \\b
-    Examples:
-        bloon hooks check        # Human-readable output
-        bloon hooks check --json # JSON output
-    """
-    project_settings = Path.cwd() / ".claude" / "settings.json"
-    global_settings = Path.home() / ".claude" / "settings.json"
-    variables = _hook_check_variables()
-
-    def check_settings(settings_path: Path, label: str) -> dict:
-        """Check settings.json for bloon hook configuration."""
-        result = {
-            "path": str(settings_path),
-            "exists": settings_path.exists(),
-            "configured": False,
-            "hooks_count": 0,
-            "source_dir": None,
-            "paths_valid": True,
-            "invalid_paths": [],
-            "has_statusline": False,
-            "retired_hooks": [],
-        }
-
-        if not settings_path.exists():
-            return result
-
-        try:
-            with open(settings_path) as f:
-                settings = json.load(f)
-        except Exception as e:
-            result["error"] = f"Failed to read: {e}"
-            return result
-
-        # Check statusLine
-        if "statusLine" in settings:
-            cmd = settings["statusLine"].get("command", "")
-            if is_bloon_hook_command(cmd):
-                result["has_statusline"] = True
-                result["source_dir"] = hook_source_dir(cmd, variables)
-                checked = check_hook_command(cmd, variables)
-                if not checked["valid"]:
-                    result["paths_valid"] = False
-                    result["invalid_paths"].append(checked["target"])
-
-        # Check hooks
-        if "hooks" in settings:
-            for hook_type, entries in settings["hooks"].items():
-                for entry in entries:
-                    for hook in entry.get("hooks", []):
-                        cmd = hook.get("command", "")
-                        if is_retired_bloon_hook_command(cmd):
-                            result["retired_hooks"].append({"type": hook_type, "command": cmd})
-                        elif is_bloon_hook_command(cmd):
-                            result["hooks_count"] += 1
-                            if not result["source_dir"]:
-                                result["source_dir"] = hook_source_dir(cmd, variables)
-                            checked = check_hook_command(cmd, variables)
-                            if not checked["valid"]:
-                                result["paths_valid"] = False
-                                if checked["target"] not in result["invalid_paths"]:
-                                    result["invalid_paths"].append(checked["target"])
-
-        result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
-        return result
-
-    project_result = check_settings(project_settings, "Project")
-    global_result = check_settings(global_settings, "Global")
-
-    # Determine issues and recommendations
     issues = []
     recommendation = None
-
+    if bundled_version is None:
+        issues.append("Bundled hook compatibility version is unavailable")
     if not project_result["configured"] and not global_result["configured"]:
         issues.append("No bloon hooks configured")
         recommendation = "bloon hooks install"
-    elif project_result["configured"] and not project_result["paths_valid"]:
-        issues.append("Project hook paths are invalid")
-        recommendation = "bloon hooks install --project --force"
-    elif global_result["configured"] and not global_result["paths_valid"]:
-        issues.append("Global hook paths are invalid")
-        recommendation = "bloon hooks install --force"
+
+    for label, result, install in (
+        ("Project", project_result, "bloon hooks install --project"),
+        ("Global", global_result, "bloon hooks install"),
+    ):
+        if result.get("error"):
+            issues.append(f"{label} hook settings could not be read")
+        if not result["paths_valid"]:
+            issues.append(f"{label} hook paths are invalid")
+            recommendation = recommendation or f"{install} --force"
+        if result["stale_paths"]:
+            issues.append(f"{label} SessionStart hook compatibility version is stale")
+            recommendation = recommendation or install
 
     # A retired handler still runs until something removes it; reinstalling does.
     if project_result["retired_hooks"]:
@@ -903,6 +879,7 @@ def hooks_check(json_output):
     if json_output:
         result = {
             "version": BLOON_VERSION,
+            "hook_version": bundled_version,
             "project": project_result,
             "global": global_result,
             "issues": issues,
@@ -945,6 +922,9 @@ def hooks_check(json_output):
             console.print("  [red]Invalid paths:[/red]")
             for path in result["invalid_paths"][:3]:
                 console.print(f"    [dim]{path}[/dim]")
+
+        for path in result["stale_paths"]:
+            console.print(f"  [yellow]Stale SessionStart handler:[/yellow] {escape(path)}")
 
         if result["source_dir"]:
             console.print(f"  [dim]Source: {result['source_dir']}[/dim]")
@@ -1005,62 +985,24 @@ def hooks_list(json_output):
 @hooks.command("status")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def hooks_status(json_output):
-    """Check hook installation status.
-
-    Shows whether hooks are configured in settings.json and
-    the source path they point to. With source-path hooks, there are
-    no copied files to check.
-    """
-    project_dir = Path.cwd() / ".claude"
+    """Show configured hook paths, including missing or stale scripts."""
+    cwd = Path.cwd()
+    project = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
+    project_dir = project / ".claude"
     global_dir = Path.home() / ".claude"
-    variables = _hook_check_variables()
+    bundled_version = get_hook_version(get_hooks_source_dir() / SESSION_START_FILE)
 
     def check_dir(dir_path: Path) -> dict:
-        settings_file = dir_path / "settings.json"
-
-        result = {
+        result = inspect_hook_settings(
+            dir_path / "settings.json", cwd, bundled_version, project_dir=project
+        )
+        return {
+            **result,
             "path": str(dir_path),
             "exists": dir_path.exists(),
-            "settings_exists": settings_file.exists(),
-            "configured": False,
-            "hooks_count": 0,
-            "source_dir": None,
-            "has_statusline": False,
-            "retired_hooks": [],
-            "version": BLOON_VERSION,  # Always current with source paths
+            "settings_exists": result["exists"],
+            "version": BLOON_VERSION,
         }
-
-        if not settings_file.exists():
-            return result
-
-        try:
-            with open(settings_file) as f:
-                settings = json.load(f)
-        except Exception:
-            return result
-
-        # Check statusLine
-        if "statusLine" in settings:
-            cmd = settings["statusLine"].get("command", "")
-            if is_bloon_hook_command(cmd):
-                result["has_statusline"] = True
-                result["source_dir"] = hook_source_dir(cmd, variables)
-
-        # Check hooks
-        if "hooks" in settings:
-            for hook_type, entries in settings["hooks"].items():
-                for entry in entries:
-                    for hook in entry.get("hooks", []):
-                        cmd = hook.get("command", "")
-                        if is_retired_bloon_hook_command(cmd):
-                            result["retired_hooks"].append({"type": hook_type, "command": cmd})
-                        elif is_bloon_hook_command(cmd):
-                            result["hooks_count"] += 1
-                            if not result["source_dir"]:
-                                result["source_dir"] = hook_source_dir(cmd, variables)
-
-        result["configured"] = result["hooks_count"] > 0 or result["has_statusline"]
-        return result
 
     project_status = check_dir(project_dir)
     global_status = check_dir(global_dir)
@@ -1100,6 +1042,13 @@ def hooks_status(json_output):
         else:
             console.print("  [yellow]No bloon hooks configured[/yellow]")
             console.print("  [dim]Run: bloon hooks install[/dim]")
+
+        if status.get("error"):
+            console.print(f"  [red]Error:[/red] {escape(status['error'])}")
+        for path in status["invalid_paths"]:
+            console.print(f"  [red]Invalid path:[/red] {escape(path)}")
+        for path in status["stale_paths"]:
+            console.print(f"  [yellow]Stale SessionStart handler:[/yellow] {escape(path)}")
 
         if status["retired_hooks"]:
             _print_retired_hooks(status["retired_hooks"])
