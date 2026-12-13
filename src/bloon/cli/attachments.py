@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import sys
 import tempfile
 from pathlib import Path
@@ -132,14 +133,54 @@ def _source_identity(path: Path) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _source_unchanged(path: Path, before: tuple[int, int, int, int] | None, file_hash: str) -> bool:
-    """Return True if ``path`` is the same file, holding the stored bytes."""
+def _inside_managed_storage(path: Path, db_path: Path) -> bool:
+    """Return True if ``path`` resolves into bloon's attachment storage."""
+    files_dir = get_files_dir(db_path, create=False).resolve()
     try:
-        if before is None or _source_identity(path) != before:
-            return False
-        return compute_file_hash(path) == file_hash
-    except OSError:
+        path.resolve().relative_to(files_dir)
+    except ValueError:
         return False
+    return True
+
+
+def _dispose_moved_source(
+    path: Path, before: tuple[int, int, int, int] | None, file_hash: str
+) -> Path | None:
+    """Remove a moved source only if it is still the file whose bytes were stored.
+
+    The source is first renamed aside so that whatever is checked is exactly
+    what gets deleted: a file swapped into ``path`` afterwards is untouched.
+    Identity is checked before and after the final hash of the aside file.
+    When the check fails the file is returned to ``path``; if ``path`` has
+    been recreated meanwhile, the file stays aside rather than overwrite it.
+
+    Returns None once the source is removed, else the path now holding it.
+    """
+    if before is None:
+        return path
+    aside = path.with_name(f".{path.name}.bloon-move-{secrets.token_hex(6)}")
+    try:
+        os.rename(path, aside)
+    except OSError:
+        return path
+    try:
+        verified = (
+            _source_identity(aside) == before
+            and compute_file_hash(aside) == file_hash
+            and _source_identity(aside) == before
+        )
+    except OSError:
+        verified = False
+    if verified:
+        aside.unlink()
+        return None
+    # Put the file back without replacing anything created at ``path``.
+    try:
+        os.link(aside, path)
+    except OSError:
+        return aside
+    aside.unlink()
+    return path
 
 
 @main.group()
@@ -226,41 +267,55 @@ def attachment_add(
             f"Use --primary OR --label primary, not both with a different value."
         )
 
+    if move and file and _inside_managed_storage(Path(file), db_path):
+        fail(
+            f"Error: {file} is inside bloon's managed attachment storage; attach it without --move",
+            json_output=json_output,
+        )
+
+    demoted = 0
+    previous_primaries: list[str] = []
+    if primary_requested:
+        previous_primaries = [
+            a["hash"]
+            for a in get_task_attachments(conn, task["id"])
+            if (a.get("label") or "") == "primary"
+        ]
+
+    def link(file_hash: str) -> None:
+        # Runs inside the storage transaction, so the content is stored and
+        # linked under one write lock. Primary path: route both --primary and
+        # --label primary through one atomic helper that demotes the old
+        # primary and links the new one, so a failure cannot leave the task
+        # with zero primaries.
+        nonlocal demoted
+        if primary_requested:
+            demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
+        else:
+            link_attachment(conn, task_id, file_hash, label, filename, mime_type)
+
     try:
         if from_stdin:
-            # Read from stdin
-            data = sys.stdin.buffer.read()
-            file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path)
             filename = name
             if not mime_type:
                 # Try to detect from name
                 mime_type = detect_mime_type(Path(name))
+            data = sys.stdin.buffer.read()
+            file_hash, file_size, is_new = add_attachment_from_bytes(conn, data, db_path, link=link)
         else:
             # Read from file. Record the source's identity before capture so
             # --move can refuse to delete a source that changed meanwhile.
             file_path = Path(file)
-            source_before = _source_identity(file_path) if move else None
-            file_hash, file_size, is_new = add_attachment(conn, file_path, db_path)
             filename = name or file_path.name
             if not mime_type:
                 mime_type = detect_mime_type(file_path)
+            source_before = _source_identity(file_path) if move else None
+            file_hash, file_size, is_new = add_attachment(conn, file_path, db_path, link=link)
 
-        # Primary path: route both --primary and --label primary through one
-        # atomic helper. link_primary_attachment runs UPDATE-demote +
-        # INSERT-link + tasks.updated_at in a BEGIN IMMEDIATE transaction so
-        # a failure cannot leave the task with zero primaries and concurrent
-        # writers cannot interleave to produce multiple primaries.
-        demoted = 0
         nudge = None
         if primary_requested:
-            previous = [
-                a["hash"]
-                for a in get_task_attachments(conn, task["id"])
-                if (a.get("label") or "") == "primary"
-            ]
-            demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
             label = "primary"
-            if file_hash not in previous:
+            if file_hash not in previous_primaries:
                 from bloon.cli.decompose_units import definition_nudge
 
                 definition = {
@@ -272,25 +327,27 @@ def attachment_add(
                     task["id"],
                     before=definition,
                     after=definition,
-                    primary_change="replaced" if previous else "added",
+                    primary_change="replaced" if previous_primaries else "added",
                 )
-        else:
-            # Non-primary path: plain upsert.
-            link_attachment(conn, task_id, file_hash, label, filename, mime_type)
 
         # --move removes the source only now, after the content is stored,
-        # verified and linked, and only if the source still holds exactly
-        # the bytes that were stored. Any earlier failure raised above and
-        # left the source in place.
+        # verified and linked, and only if the source is still the file
+        # whose bytes were stored. Any earlier failure raised above and left
+        # the source in place.
         if move and file:
-            if not _source_unchanged(Path(file), source_before, file_hash):
+            kept_at = _dispose_moved_source(Path(file), source_before, file_hash)
+            if kept_at is not None:
                 fail(
                     f"Attached {file_hash[:12]} to {task_id}, but {file} changed while it "
-                    "was being attached; the source was kept",
+                    f"was being attached; the source was kept at {kept_at}",
                     json_output=json_output,
-                    extra={"task_id": task_id, "hash": file_hash, "source_kept": True},
+                    extra={
+                        "task_id": task_id,
+                        "hash": file_hash,
+                        "source_kept": True,
+                        "source_path": str(kept_at),
+                    },
                 )
-            Path(file).unlink()
 
         # Determine storage location
         if file_size < ATTACHMENT_THRESHOLD:
