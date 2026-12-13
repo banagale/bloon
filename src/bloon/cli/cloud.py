@@ -1406,6 +1406,9 @@ def _run_automatic_sync(phase: str) -> None:
 
 
 def _warn_auto_failure(exc: BaseException) -> None:
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None and ctx.meta.get("bloon.json_output"):
+        return  # Recovery details are recorded in cloud status.
     click.secho(
         "Warning: automatic Valt sync failed; local Bloon work "
         f"was preserved ({' '.join(str(exc).split())[:160]}). "

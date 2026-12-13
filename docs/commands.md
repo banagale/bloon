@@ -427,6 +427,20 @@ bloon bootstrap --file candidates.json --yes
 | P2 | Medium - default |
 | P3 | Low - when time permits |
 
+## JSON results and errors
+
+An empty scope under `stats --json` returns the regular stats object with zero
+counts and completion rate. With `-p PROJECT`, the object includes the project
+even if it has no tasks.
+
+Failures from `sync --json`, `hooks install --json` and `init --json` produce a
+single error object on stderr with a nonzero exit. The object may include
+details about partial results. If cloud is configured and the Valt package is
+missing, ordinary commands using `--json` fail before running. Human-readable
+commands warn and continue locally. Set `BLOON_SUPPRESS_CLOUD_WARN=1` to bypass
+this check. Automatic sync failures during a command remain available in
+`bloon cloud status`.
+
 ## Commands without --json
 
 Commands that report data accept `--json`; under `--json` failures are one `{"error": ...}` document on stderr (stdout stays empty) with a nonzero exit. These commands do not accept `--json`: <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.

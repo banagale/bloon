@@ -19,10 +19,9 @@ BLOON_AUTO_SYNC=0 bloon status -p "$PROJECT" --json
 BLOON_AUTO_SYNC=0 bloon stats -p "$PROJECT" --json
 ```
 
-Check `filtered_project` in status and `project` in nonempty stats. Stats currently
-returns plain text `No tasks found` for an empty result, even with `--json`. Use
-that as an empty result after verifying scope. Report other parse or command
-failures as evidence gaps. Status can show focus from the worktree even when
+Check `filtered_project` in status and `project` in stats. An empty scope has
+`total: 0` and zero-valued metrics. Report parse or command failures as
+evidence gaps. Status can show focus from the worktree even when
 filtered to a different project. Only include focus analysis if `focus_task.project`
 matches the requested project. If it matches, use
 `BLOON_AUTO_SYNC=0 bloon show ID --full --json` for description, criteria, comments

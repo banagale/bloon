@@ -78,6 +78,7 @@ def fail(
     style: str = "red",
     hint: str | None = None,
     extra: dict | None = None,
+    log_failure: bool = True,
 ) -> NoReturn:
     """Single CLI failure path: emit an error to stderr and exit nonzero.
 
@@ -96,6 +97,7 @@ def fail(
         style: Rich style for the non-JSON message.
         hint: Optional follow-up guidance shown dimmed in non-JSON mode.
         extra: Additional keys merged into the JSON error document.
+        log_failure: Allow the root command to write an error log entry.
     """
     if not json_output:
         # Commands that take --json get the JSON error shape without having
@@ -113,7 +115,9 @@ def fail(
         error_console.print(f"[{style}]{escape(message)}[/{style}]")
         if hint:
             error_console.print(f"[dim]{escape(hint)}[/dim]")
-    sys.exit(exit_code)
+    if log_failure:
+        sys.exit(exit_code)
+    raise click.exceptions.Exit(exit_code)
 
 
 # =============================================================================

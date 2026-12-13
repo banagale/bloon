@@ -4587,7 +4587,10 @@ def tree(task_id_arg, project, show_global, show_all, from_task, no_refs, depth,
 @click.option("-p", "--project", help="Filter by project (default: all projects)")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
 def stats(project, json_output):
-    """Show project health metrics and statistics."""
+    """Show project health metrics and statistics.
+
+    In JSON mode, an empty scope returns the usual metrics with zero counts.
+    """
     conn = get_db()
 
     # Get all tasks for analysis
@@ -4598,7 +4601,7 @@ def stats(project, json_output):
         include_archived=True,
     )
 
-    if not all_tasks:
+    if not all_tasks and not json_output:
         console.print("[dim]No tasks found[/dim]")
         return
 
@@ -5255,6 +5258,8 @@ def sync(project, status_opt, create, json_output):
 
     Use at session start to see what needs attention.
 
+    In JSON mode, failed queries are reported on stderr with a nonzero exit.
+
     Example:
         bloon sync -p product              # Check sync status
         bloon sync -p product --create     # Auto-create missing shadows
@@ -5273,26 +5278,23 @@ def sync(project, status_opt, create, json_output):
     if not project:
         project = get_project_from_cwd()
         if not project:
-            if json_output:
-                err = {"error": "no_project", "message": "No project specified and none detected"}
-                click.echo(json.dumps(err))
-            else:
-                console.print(
-                    "[red]Error: No project specified and none detected from cwd. "
-                    "Use -p/--project.[/red]"
-                )
-            sys.exit(1)
+            message = "No project specified and none detected from cwd. Use -p/--project."
+            fail(
+                "no_project" if json_output else message,
+                json_output=json_output,
+                extra={"message": message},
+            )
 
     # Get project settings and external PM config
     settings = get_project_settings(project)
     pm_config = get_external_pm_config(settings)
 
     if not pm_config:
+        message = f"No external PM configured for project '{project}'"
         if json_output:
-            click.echo(json.dumps({"error": "no_external_pm", "project": project}), err=True)
-        else:
-            console.print(f"[yellow]No external PM configured for project '{project}'[/yellow]")
-        sys.exit(0)
+            fail("no_external_pm", json_output=True, extra={"project": project, "message": message})
+        console.print(escape(message), style="yellow")
+        return
 
     # Determine status filter
     status_filter = None if status_opt == "all" else status_opt
@@ -5302,9 +5304,6 @@ def sync(project, status_opt, create, json_output):
 
     # Get stale shadows (project-scoped)
     stale_result = find_stale_shadows(conn, pm_config, project=project)
-
-    # Check for adapter errors
-    has_error = not unshadowed_result.success or not stale_result.success
 
     if json_output:
         result = {
@@ -5336,14 +5335,10 @@ def sync(project, status_opt, create, json_output):
                 "type": stale_result.error_type,
             }
 
-        if has_error:
-            result["error"] = "external_pm_unavailable"
+        if not unshadowed_result.success or not stale_result.success:
+            fail("external_pm_unavailable", json_output=True, extra=result)
 
         click.echo(json.dumps(result, indent=2))
-
-        # Exit non-zero if adapter failed completely
-        if not unshadowed_result.success:
-            sys.exit(1)
     else:
         console.print(f"[bold]Sync status for {project}[/bold] ({pm_config.pm_type})")
         console.print()

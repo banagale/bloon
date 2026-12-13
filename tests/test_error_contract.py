@@ -7,7 +7,10 @@
 
 import importlib
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -158,6 +161,20 @@ def test_usage_error_under_json_is_json(seeded):
     assert json.loads(result.stderr)["error"]
 
 
+def test_automatic_sync_warning_does_not_precede_json_error(seeded, monkeypatch):
+    from bloon.cli import cloud
+
+    def warn(command):
+        cloud._warn_auto_failure(RuntimeError("Example network failure"))
+
+    monkeypatch.setattr(cloud, "auto_sync_before", warn)
+    runner, _ = seeded
+    result = runner.invoke(main, ["show", "zz-9", "--json"])
+    assert result.exit_code != 0
+    assert result.stdout == ""
+    assert json.loads(result.stderr)["error"]
+
+
 def test_edit_json_without_changes_is_json(seeded):
     runner, _ = seeded
     result = runner.invoke(main, ["edit", "ex-1", "--json"])
@@ -165,3 +182,177 @@ def test_edit_json_without_changes_is_json(seeded):
     doc = json.loads(result.stdout)
     assert doc["id"] == "ex-1"
     assert doc["changes"] == {}
+
+
+@pytest.fixture
+def process_cli(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "BLOON_DB_PATH": str(tmp_path / "test.db"),
+        "BLOON_CONFIG_PATH": str(tmp_path / "config.yaml"),
+        "BLOON_LOG_PATH": str(tmp_path / "errors.log"),
+    }
+    executable = Path(sys.executable).with_name("bloon")
+
+    def run(*args, **overrides):
+        return subprocess.run(
+            [str(executable), *args],
+            cwd=tmp_path,
+            env=env | overrides,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    return run
+
+
+def _process_error(result):
+    assert result.returncode != 0, result
+    assert result.stdout == "", result
+    doc = json.loads(result.stderr)
+    assert doc["error"]
+    return doc
+
+
+@pytest.mark.parametrize("scope", [(), ("-p", "example")], ids=["global", "project"])
+def test_stats_empty_json_has_zero_metrics(process_cli, scope):
+    result = process_cli("stats", *scope, "--json")
+    assert result.returncode == 0, result
+    assert result.stderr == ""
+    expected = {
+        "total": 0,
+        "by_status": dict.fromkeys(("open", "in_progress", "done", "archived"), 0),
+        "by_priority": dict.fromkeys(("P0", "P1", "P2", "P3"), 0),
+        "blocked": 0,
+        "overdue": 0,
+        "with_session": 0,
+        "completion_rate": 0,
+    }
+    if scope:
+        expected["project"] = "example"
+    assert json.loads(result.stdout) == expected
+
+
+@pytest.mark.parametrize(
+    ("scope", "error"),
+    [((), "no_project"), (("-p", "example"), "no_external_pm")],
+)
+def test_sync_configuration_failure_is_json_on_stderr(process_cli, scope, error):
+    assert _process_error(process_cli("sync", *scope, "--json"))["error"] == error
+
+
+@pytest.fixture
+def external_project(tmp_path):
+    (tmp_path / "project-config.yaml").write_text(
+        "repo: example\ntask:\n  external:\n    linear:\n      team: TEAM\n"
+    )
+    (tmp_path / "config.yaml").write_text(f"projects:\n  example:\n    path: {tmp_path}\n")
+    return tmp_path
+
+
+def test_sync_reports_failed_stale_query_on_stderr(process_cli, external_project):
+    assert process_cli("add", "Example task", "-p", "example", "--prefix", "ex").returncode == 0
+    assert process_cli("ref", "ex-1", "--add", "linear:TEAM-123").returncode == 0
+    adapter = external_project / "linearis"
+    adapter.write_text('#!/bin/sh\nif [ "$2" = search ]; then echo "[]"; else exit 1; fi\n')
+    adapter.chmod(0o755)
+
+    error = _process_error(process_cli("sync", "--json", PATH=str(external_project)))
+    assert error["error"] == "external_pm_unavailable"
+    assert error["unshadowed"] == []
+    assert error["stale_error"]["type"] == "status_fetch_failed"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    ["{", '{"statusLine": {"type": "command", "command": "example-status"}}'],
+    ids=["invalid_settings", "statusline_conflict"],
+)
+def test_hook_install_settings_failure_is_json_on_stderr(process_cli, tmp_path, settings):
+    config = tmp_path / ".claude" / "settings.json"
+    config.parent.mkdir()
+    config.write_text(settings)
+    _process_error(process_cli("hooks", "install", "--project", "--json"))
+    assert config.read_text() == settings
+
+
+def test_hook_install_git_failure_reports_partial_install(process_cli, tmp_path):
+    (tmp_path / ".git").touch()
+    error = _process_error(process_cli("hooks", "install", "--project", "--git", "--json"))
+    assert error["settings_created"] is True
+    assert error["git_hook_installed"] is False
+    assert error["error"].startswith("Git hook:")
+
+
+def test_init_external_query_failure_is_json_on_stderr(process_cli, external_project):
+    error = _process_error(
+        process_cli("init", "--yes", "--no-focus", "--json", PATH=str(external_project))
+    )
+    assert error["ok"] is False
+    assert error["sync_result"]["errors"] == ["cli_not_found"]
+
+
+def test_cloud_missing_sdk_produces_one_json_error_before_dispatch(process_cli, tmp_path):
+    cloud_config = tmp_path / "home" / ".config" / "bloon" / "cloud.json"
+    cloud_config.parent.mkdir(parents=True)
+    cloud_config.write_text('{"server_url": "https://example.test", "api_key": "example"}')
+    (tmp_path / "sitecustomize.py").write_text(
+        "import importlib.util\n"
+        "find_spec = importlib.util.find_spec\n"
+        "importlib.util.find_spec = lambda name, *args: "
+        "None if name == 'valt' else find_spec(name, *args)\n"
+    )
+
+    env = {"BLOON_SUPPRESS_CLOUD_WARN": "0", "PYTHONPATH": str(tmp_path)}
+    error = _process_error(process_cli("stats", "--json", **env))
+    assert "'valt' package is not installed" in error["error"]
+    assert not (tmp_path / "test.db").exists()
+
+    human = process_cli("stats", **env)
+    assert human.returncode == 0, human
+    assert "WARNING" in human.stderr
+    assert "No tasks found" in human.stdout
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["read", "ex-1"],
+        ["cat", "ex-1"],
+        *[
+            [command, "ex-1", "--no-open"]
+            for command in ("view", "open", "web", "browse", "preview")
+        ],
+        ["serve", "--port", "0"],
+    ],
+)
+def test_reading_commands_and_aliases_do_not_run_automatic_sync(
+    seeded, monkeypatch, tmp_path, argv
+):
+    from bloon.cli import cloud
+    from bloon.view import server
+
+    calls = []
+    monkeypatch.setattr(cloud, "auto_sync_before", calls.append)
+    monkeypatch.setattr(cloud, "auto_sync_after", calls.append)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+
+    def stop_server(*args, **kwargs):
+        raise OSError("Example server failure")
+
+    monkeypatch.setattr(server, "create_server", stop_server)
+    runner, db_dir = seeded
+    database = Path(db_dir) / "test.db"
+    before = database.read_bytes()
+    result = runner.invoke(main, argv)
+    if argv[0] == "serve":
+        assert result.exit_code != 0
+        assert "Example server failure" in result.stderr
+    else:
+        assert result.exit_code == 0, result.output
+    assert calls == []
+    assert database.read_bytes() == before

@@ -10,6 +10,7 @@ from bloon.cli.common import (
     PROJECT_PREFIX,
     console,
     ensure_project_exists,
+    fail,
     focused_task_id,
     get_db,
     get_git_context,
@@ -132,18 +133,26 @@ def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: boo
     no file, database row, focus or cache, runs no automatic sync and sends no
     tracker request. Creating external shadows needs the consent prompt or
     --yes; --json alone does not authorize it.
+
+    In JSON mode, initialization failures are reported on stderr with a nonzero exit.
     """
     try:
         result = _init_impl(json_output, yes, no_focus, status, dry_run)
-        if json_output:
-            click.echo(json.dumps(result, indent=2))
-        return 0 if result.get("ok", True) else 1
+    except (click.Abort, click.exceptions.Exit):
+        raise
     except Exception as e:
-        if json_output:
-            click.echo(json.dumps({"ok": False, "error": str(e)}), err=True)
-        else:
-            console.print(f"[red]Error:[/red] {e}")
-        raise click.exceptions.Exit(1) from e
+        # Preview and consent failures must leave the local files untouched.
+        fail(
+            str(e) or type(e).__name__,
+            json_output=json_output,
+            extra={"ok": False},
+            log_failure=False,
+        )
+    if not result.get("ok", True):
+        message = result.pop("error")
+        fail(message, json_output=json_output, extra=result, log_failure=False)
+    if json_output:
+        click.echo(json.dumps(result, indent=2))
 
 
 def _init_impl(
@@ -526,7 +535,7 @@ def _handle_external_pm_project(
     if not stale_result.success:
         errors.append(stale_result.error_type)
 
-    return {
+    result = {
         "ok": True,
         "project_type": "external_pm",
         "pm_type": pm_type,
@@ -540,6 +549,10 @@ def _handle_external_pm_project(
         },
         "focus": focus_info,
     }
+    if not unshadowed_result.success or not stale_result.success:
+        result["ok"] = False
+        result["error"] = unshadowed_result.error or stale_result.error
+    return result
 
 
 def _plan_autofocus(
