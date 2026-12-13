@@ -76,10 +76,13 @@ def _build_summary_content(
         ]
     )
 
-    # Total time on task
+    # Summed duration of ended sessions linked to the task. Sessions can overlap,
+    # and focus may have moved during one, so this is not time spent focused.
     total_seconds = get_total_session_time(conn, task_id)
     if total_seconds:
-        lines.append(f"- Total focused time: {format_duration(total_seconds)}")
+        lines.append(
+            f"- Linked session time: {format_duration(total_seconds)} (ended sessions, summed)"
+        )
 
     lines.append("")
 

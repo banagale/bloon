@@ -89,10 +89,10 @@ class IntegrationEnv:
         return str(focus_root(self.tmp_path))
 
     def create_session(self, session_id: str, task_id: str | None = None) -> dict:
-        """Create a session in the database."""
+        """Create a session in the database, started in this environment's worktree."""
         from bloon.db import create_session
 
-        return create_session(self.conn, session_id, task_id)
+        return create_session(self.conn, session_id, task_id, worktree_root=self.worktree_root)
 
     def focus_task(self, task_id: str):
         """Set the isolated worktree's database focus and derived cache."""

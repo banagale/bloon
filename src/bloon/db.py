@@ -8,7 +8,7 @@ import uuid as uuid_module
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -5071,6 +5071,40 @@ def gc_attachments(
 # =============================================================================
 
 
+# A session that has not ended within this time is reported as interrupted.
+INTERRUPTED_SESSION_AGE = timedelta(hours=1)
+
+
+def session_now() -> str:
+    """Return the current time as a UTC-aware ISO timestamp for session records."""
+    return datetime.now(UTC).isoformat()
+
+
+def parse_session_time(value: str) -> datetime:
+    """Parse a stored session timestamp as an aware datetime.
+
+    New records carry a UTC offset. Sessions are machine-local, so a legacy naive
+    timestamp is read as this machine's local time. Legacy rows are never rewritten.
+    """
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    return parsed
+
+
+def session_duration_seconds(session: dict) -> int | None:
+    """Return an ended session's duration in seconds, or None while it is open."""
+    if not session.get("started_at") or not session.get("ended_at"):
+        return None
+    started = parse_session_time(session["started_at"])
+    ended = parse_session_time(session["ended_at"])
+    return int((ended - started).total_seconds())
+
+
+class SessionRootConflictError(ValueError):
+    """Raised when a session ID is registered again from a different worktree."""
+
+
 def create_session(
     conn: sqlite3.Connection,
     session_id: str,
@@ -5079,10 +5113,9 @@ def create_session(
     model: str | None = None,
     worktree_root: str | None = None,
 ) -> dict:
-    """Create a new session record.
+    """Insert a session record and commit it, without any task activity.
 
-    Sessions are created at the start of a Claude Code session.
-    The task_id can be set later via update_session when focus is determined.
+    Use register_session for a session starting in a worktree.
 
     Args:
         conn: Database connection
@@ -5095,16 +5128,67 @@ def create_session(
     Returns:
         The created session record.
     """
-    now = datetime.now().isoformat()
     conn.execute(
         """
         INSERT INTO sessions (id, task_id, started_at, transcript_path, model, worktree_root)
         VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (session_id, task_id, now, transcript_path, model, worktree_root),
+        (session_id, task_id, session_now(), transcript_path, model, worktree_root),
     )
     conn.commit()
     return get_session(conn, session_id)
+
+
+def register_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    task_id: str | None = None,
+    transcript_path: str | None = None,
+    model: str | None = None,
+    worktree_root: str | None = None,
+) -> tuple[dict, bool]:
+    """Register a starting session and its ``started`` activity in one transaction.
+
+    A repeated registration of the same session in the same worktree returns the
+    existing record unchanged, keeping its original start and task link, and logs
+    no further activity.
+
+    Returns:
+        The session record and whether this call created it.
+
+    Raises:
+        SessionRootConflictError: The session is already registered in another root.
+    """
+    existing = get_session(conn, session_id)
+    if existing is None:
+        try:
+            conn.execute(
+                """
+                INSERT INTO sessions
+                    (id, task_id, started_at, transcript_path, model, worktree_root)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, task_id, session_now(), transcript_path, model, worktree_root),
+            )
+            if task_id:
+                add_activity(
+                    conn, task_id, "started", session_id=session_id, note="Session started"
+                )
+            conn.commit()
+            return get_session(conn, session_id), True
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            existing = get_session(conn, session_id)
+            if existing is None:
+                raise
+        except BaseException:
+            conn.rollback()
+            raise
+    if existing["worktree_root"] != worktree_root:
+        raise SessionRootConflictError(
+            f"Session {session_id} is already registered in another worktree"
+        )
+    return existing, False
 
 
 def get_session(conn: sqlite3.Connection, session_id: str) -> dict | None:
@@ -5154,8 +5238,7 @@ def end_session(
     Sets ended_at to current time. Called when session ends cleanly.
     If the session crashes (context exhaustion), ended_at remains NULL.
     """
-    now = datetime.now().isoformat()
-    fields = {"ended_at": now}
+    fields = {"ended_at": session_now()}
     if context_used_pct is not None:
         fields["context_used_pct"] = context_used_pct
     if total_cost_usd is not None:
@@ -5203,11 +5286,13 @@ def list_sessions(
 def get_interrupted_sessions(
     conn: sqlite3.Connection, worktree_root: str | None = None
 ) -> list[dict]:
-    """Get sessions that didn't end cleanly (crashed/context exhaustion).
+    """Get recovery suggestions for sessions that didn't end cleanly.
 
     A session is considered interrupted if:
     - ended_at is NULL
-    - started_at is older than 1 hour (to avoid false positives for active sessions)
+    - it started more than INTERRUPTED_SESSION_AGE ago (to avoid false positives
+      for active sessions), comparing aware times so the local timezone does not matter
+    - its linked task, if any, is not in a terminal status
 
     Args:
         conn: Database connection
@@ -5215,19 +5300,30 @@ def get_interrupted_sessions(
             Sessions recorded before the root was stored never match.
 
     Returns:
-        List of interrupted sessions.
+        List of interrupted sessions, most recent first.
     """
-    query = """
-        SELECT * FROM sessions
-        WHERE ended_at IS NULL
-          AND datetime(replace(started_at, 'T', ' ')) < datetime('now', '-1 hour')
+    query = f"""
+        SELECT s.* FROM sessions s
+        LEFT JOIN tasks t ON t.id = s.task_id
+        WHERE s.ended_at IS NULL
+          AND (t.id IS NULL OR t.status NOT IN ({_TERMINAL_STATUS_SQL}))
     """
     params: tuple = ()
     if worktree_root is not None:
-        query += " AND worktree_root = ?"
+        query += " AND s.worktree_root = ?"
         params = (worktree_root,)
-    cursor = conn.execute(query + " ORDER BY started_at DESC", params)
-    return [dict(row) for row in cursor.fetchall()]
+    cutoff = datetime.now(UTC) - INTERRUPTED_SESSION_AGE
+    interrupted = []
+    for row in conn.execute(query, params).fetchall():
+        session = dict(row)
+        try:
+            started = parse_session_time(session["started_at"])
+        except (TypeError, ValueError):
+            continue
+        if started < cutoff:
+            interrupted.append((started, session))
+    interrupted.sort(key=lambda item: item[0], reverse=True)
+    return [session for _, session in interrupted]
 
 
 def get_active_session_for_task(
@@ -5257,22 +5353,22 @@ def get_total_session_time(
     conn: sqlite3.Connection,
     task_id: str,
 ) -> int:
-    """Get total time spent on a task across all sessions.
+    """Get the summed duration of ended sessions linked to a task.
 
-    Returns time in seconds. Only counts completed sessions.
+    Returns seconds. This is linked-session time: sessions can overlap and a
+    session's whole interval counts, whether or not the task stayed in focus.
     """
-    cursor = conn.execute(
-        """
-        SELECT SUM(
-            CAST((julianday(ended_at) - julianday(started_at)) * 86400 AS INTEGER)
-        ) as total_seconds
-        FROM sessions
-        WHERE task_id = ? AND ended_at IS NOT NULL
-        """,
+    rows = conn.execute(
+        "SELECT started_at, ended_at FROM sessions WHERE task_id = ? AND ended_at IS NOT NULL",
         (task_id,),
-    )
-    row = cursor.fetchone()
-    return row["total_seconds"] or 0
+    ).fetchall()
+    total = 0
+    for row in rows:
+        try:
+            total += session_duration_seconds(dict(row)) or 0
+        except (TypeError, ValueError):
+            continue
+    return total
 
 
 # =============================================================================

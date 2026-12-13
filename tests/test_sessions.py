@@ -241,14 +241,24 @@ def test_get_total_session_time():
         conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, ended_at)
-            VALUES (?, ?, datetime('now', '-2 hours'), datetime('now', '-1 hour'))
+            VALUES (
+                ?,
+                ?,
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-1 hour')
+            )
             """,
             ("session-1", task_id),
         )
         conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, ended_at)
-            VALUES (?, ?, datetime('now', '-30 minutes'), datetime('now'))
+            VALUES (
+                ?,
+                ?,
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-30 minutes'),
+                strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')
+            )
             """,
             ("session-2", task_id),
         )
@@ -731,14 +741,16 @@ def test_cli_session_check_with_interrupted():
         conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'))
             """,
             ("crashed-session-123", "te-1"),
         )
         conn.commit()
 
-        # Check should find it
+        # A session without a recorded root is reported only across all worktrees.
         result = runner.invoke(main, ["session", "check", "--json"])
+        assert json.loads(result.output) == {"interrupted": False, "sessions": []}
+        result = runner.invoke(main, ["session", "check", "--global", "--json"])
         assert result.exit_code == 0
         data = json.loads(result.output)
         assert data["interrupted"] is True
@@ -764,26 +776,26 @@ def test_cli_session_check_filters_by_task():
         conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'))
             """,
             ("session-task1", "te-1"),
         )
         conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at)
-            VALUES (?, ?, datetime('now', '-2 hours'))
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'))
             """,
             ("session-task2", "te-2"),
         )
         conn.commit()
 
         # Check all - should find both
-        result = runner.invoke(main, ["session", "check", "--json"])
+        result = runner.invoke(main, ["session", "check", "--global", "--json"])
         data = json.loads(result.output)
         assert len(data["sessions"]) == 2
 
         # Check specific task - should only find one
-        result = runner.invoke(main, ["session", "check", "--task", "te-1", "--json"])
+        result = runner.invoke(main, ["session", "check", "--global", "--task", "te-1", "--json"])
         data = json.loads(result.output)
         assert len(data["sessions"]) == 1
         assert data["sessions"][0]["task_id"] == "te-1"

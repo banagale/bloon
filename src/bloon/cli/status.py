@@ -83,13 +83,17 @@ def _get_priority_tasks(conn, max_priority: int = 1) -> list[dict]:
     return all_high_priority
 
 
-def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dict:
+def _build_status_data(
+    conn, hours: int = 24, project: str | None = None, all_roots: bool = False
+) -> dict:
     """Build the complete status dashboard data.
 
     Args:
         conn: Database connection
         hours: Hours of recent activity to include
         project: Filter to specific project (None = all projects)
+        all_roots: Report interrupted sessions from every worktree instead of
+            only the current one
     """
     data = {
         "current_focus": None,
@@ -245,8 +249,11 @@ def _build_status_data(conn, hours: int = 24, project: str | None = None) -> dic
 
     data["recent_activity"] = recent[:10]  # Limit to 10
 
-    # Interrupted sessions - filtered by project if specified
-    interrupted = get_interrupted_sessions(conn)
+    # Interrupted sessions from this worktree (every worktree with --global),
+    # filtered by project if specified. They are suggestions and never change focus.
+    interrupted = get_interrupted_sessions(
+        conn, worktree_root=None if all_roots else str(focus_root())
+    )
     filtered_sessions = []
     for s in interrupted:
         task_id = s.get("task_id")
@@ -298,7 +305,7 @@ def _render_status(data: dict) -> None:
             if claim := format_claim(focus):
                 console.print(f"   Claim: {claim}", markup=False, no_wrap=True, overflow="ellipsis")
             if focus.get("time_spent"):
-                console.print(f"   [dim]Time spent: {focus['time_spent']}[/dim]")
+                console.print(f"   [dim]Linked session time: {focus['time_spent']}[/dim]")
         else:
             console.print(
                 f"[bold cyan]📍 Current Focus:[/bold cyan] "
@@ -427,11 +434,11 @@ def status(project_arg, project, show_global, json_output, hours):
     - P0 and P1 priority tasks
     - Work queue state
     - Recent activity
-    - Interrupted sessions needing recovery
+    - Interrupted sessions needing recovery, from the current worktree
 
     By default, auto-detects current project from working directory and
-    filters to that project. Use --global to see all projects, or
-    --project to specify a different project.
+    filters to that project. Use --global to see all projects and interrupted
+    sessions from every worktree, or --project to specify a different project.
 
     Shows where you are in the overall flow of work across many tasks.
 
@@ -464,7 +471,7 @@ def status(project_arg, project, show_global, json_output, hours):
         effective_project = get_project_from_cwd()
         # If no project detected, fall back to global view
 
-    data = _build_status_data(conn, hours=hours, project=effective_project)
+    data = _build_status_data(conn, hours=hours, project=effective_project, all_roots=show_global)
 
     if json_output:
         click.echo(json.dumps(data, indent=2))

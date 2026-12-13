@@ -24,7 +24,7 @@ from bloon.cli import main
 def _add_interruption(conn, session_id, task_id, root, hours_ago):
     conn.execute(
         "INSERT INTO sessions (id, task_id, started_at, worktree_root) "
-        "VALUES (?, ?, datetime('now', ?), ?)",
+        "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', ?), ?)",
         (session_id, task_id, f"-{hours_ago} hours", root),
     )
 
@@ -80,9 +80,9 @@ def test_compact_projection_preserves_legacy_state_and_skips_enrichment(
         conn.backup(copied)
         copied.close()
 
-    register = Mock(wraps=db.create_session)
+    register = Mock(wraps=db.register_session)
     comments = Mock(wraps=db.get_comments)
-    monkeypatch.setattr(db, "create_session", register)
+    monkeypatch.setattr(db, "register_session", register)
     monkeypatch.setattr(db, "get_comments", comments)
     monkeypatch.setattr(config, "get_project_from_cwd", lambda: "test")
     monkeypatch.setattr(
@@ -185,7 +185,8 @@ def test_compact_resume_links_the_full_task_and_finds_an_older_current_session(
     for index in range(21):
         _add_interruption(env.conn, f"newer-session-{index}", None, env.worktree_root, 1)
         env.conn.execute(
-            "UPDATE sessions SET ended_at = datetime('now') WHERE id = ?",
+            "UPDATE sessions SET ended_at = strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now') "
+            "WHERE id = ?",
             (f"newer-session-{index}",),
         )
     env.conn.commit()
@@ -356,16 +357,18 @@ def test_installed_session_start_resumes_with_global_signals(integration_env, in
 
     # An old resume ID can qualify as an interruption by age. Keep suggestions
     # about prior sessions and preserve exactly one record and activity event.
+    # A repeated registration from the same root is confirmed without changes.
     conn.execute(
-        "UPDATE sessions SET started_at = datetime('now', '-2 hours') WHERE id = ?", (session_id,)
+        "UPDATE sessions SET started_at = "
+        "strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours') WHERE id = ?",
+        (session_id,),
     )
     conn.commit()
     recorded = db.get_session(conn, session_id)
     assert recorded["transcript_path"] == transcript
     for _ in range(2):
         resume = run("resume", session_id, scenario="combined repeated resume")
-        assert resume.replace("Registration unconfirmed.\n", "") == start
-        assert "Registration unconfirmed." in resume
+        assert resume == start
     assert db.get_session(conn, session_id) == recorded
     assert recorded["task_id"] == focus
     assert recorded["worktree_root"] == env.worktree_root
@@ -458,6 +461,41 @@ def test_installed_startup_fails_open_if_database_is_unavailable(
     context = run("startup", "example-session", scenario="database unavailable")
     assert context == "Bloon startup context unavailable."
     assert not Path(env.env["CLAUDE_ENV_FILE"]).exists()
+
+
+def test_installed_start_and_end_in_a_negative_offset_zone(integration_env, installed_startup):
+    from bloon import db
+
+    env = integration_env
+    run, cli = installed_startup
+    # Etc/GMT+8 is UTC-8. Naive local start times once looked eight hours old.
+    env.env["TZ"] = "Etc/GMT+8"
+    task_id = env.create_task("Zone task")
+    env.focus_task(task_id)
+
+    first = run("startup", "zone-session", scenario="negative offset startup")
+    assert "Registration unconfirmed." not in first
+    assert run("startup", "zone-other", scenario="second negative offset startup") == (
+        first.replace("zone-session", "zone-other")
+    )
+    assert json.loads(cli("session", "check", "--json")) == {"interrupted": False, "sessions": []}
+    assert json.loads(cli("status", "--global", "--json"))["interrupted_sessions"] == []
+
+    completed = subprocess.run(
+        ["bash", str(env.hooks_dir / "bloon-session-end.sh")],
+        cwd=env.tmp_path,
+        env={**os.environ, **env.env},
+        input=json.dumps({"session_id": "zone-session"}),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert completed.returncode == 0, completed.stderr
+    record = db.get_session(env.conn, "zone-session")
+    assert record["started_at"].endswith("+00:00")
+    assert record["ended_at"].endswith("+00:00")
+    assert 0 <= db.get_total_session_time(env.conn, task_id) < 60
+    assert [row["event_type"] for row in db.get_activity(env.conn, task_id)].count("started") == 2
 
 
 class TestSessionLifecycle:
@@ -555,10 +593,10 @@ class TestInterruptedSessionDetection:
         # Insert old session without ended_at
         integration_env.conn.execute(
             """
-            INSERT INTO sessions (id, started_at)
-            VALUES (?, datetime('now', '-2 hours'))
+            INSERT INTO sessions (id, started_at, worktree_root)
+            VALUES (?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'), ?)
             """,
-            (old_session_id,),
+            (old_session_id, integration_env.worktree_root),
         )
         integration_env.conn.commit()
 
@@ -581,7 +619,7 @@ class TestInterruptedSessionDetection:
         integration_env.conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, worktree_root)
-            VALUES (?, ?, datetime('now', '-2 hours'), ?)
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'), ?)
             """,
             (old_session_id, task_id, integration_env.worktree_root),
         )
@@ -617,7 +655,7 @@ class TestInterruptedSessionDetection:
         integration_env.conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, worktree_root)
-            VALUES (?, ?, datetime('now', '-2 hours'), ?)
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'), ?)
             """,
             (old_session_id, task_id, integration_env.worktree_root),
         )
@@ -663,7 +701,7 @@ class TestInterruptedSessionDetection:
         integration_env.conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, worktree_root)
-            VALUES (?, ?, datetime('now', '-2 hours'), ?)
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'), ?)
             """,
             (old_session_id, task_id, integration_env.worktree_root),
         )
@@ -733,7 +771,7 @@ class TestInterruptedSessionScope:
         env.conn.execute(
             """
             INSERT INTO sessions (id, task_id, started_at, worktree_root)
-            VALUES (?, ?, datetime('now', '-2 hours'), ?)
+            VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'), ?)
             """,
             (session_id, task_id, worktree_root),
         )
@@ -773,7 +811,7 @@ class TestInterruptedSessionScope:
         task_id = integration_env.create_task("Recorded before roots")
         integration_env.conn.execute(
             "INSERT INTO sessions (id, task_id, started_at) "
-            "VALUES ('legacy-session', ?, datetime('now', '-2 hours'))",
+            "VALUES ('legacy-session', ?, strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-2 hours'))",
             (task_id,),
         )
         integration_env.conn.commit()

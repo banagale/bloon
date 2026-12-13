@@ -1245,9 +1245,8 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
     try:
         from bloon.cli.common import focus_root, get_db, refresh_focus_cache
         from bloon.db import (
-            add_activity,
+            TERMINAL_STATUSES,
             clear_focus,
-            create_session,
             get_comments,
             get_focus,
             get_interrupted_sessions,
@@ -1255,6 +1254,7 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
             list_tasks,
             queue_list,
             queue_next,
+            register_session,
         )
 
         conn = get_db()
@@ -1268,8 +1268,8 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
         if task_id:
             task = get_task(conn, task_id)
             if task:
-                # A completed task must not link a new session.
-                if task["status"] == "done":
+                # A task in any terminal status must not link a new session.
+                if task["status"] in TERMINAL_STATUSES:
                     if not startup_context:
                         result["stale_focus"] = True
                         result["stale_focus_task"] = {
@@ -1332,22 +1332,15 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
 
         # Check for interrupted sessions, from this worktree only. A global
         # lookup surfaced other projects' sessions here, and adopting their
-        # task chained one task across hundreds of unrelated sessions.
-        interrupted = get_interrupted_sessions(conn, worktree_root=str(root))
-
-        # Filter out interrupted sessions whose tasks are already done.
-        # These are stale -- the task was completed in another session,
-        # so alerting about the "interrupted" session is noise.
-        filtered_interrupted = []
-        for s in interrupted:
-            if startup_context and s["id"] == session_id:
-                continue  # A repeated resume can itself be older than the interruption cutoff.
-            if s.get("task_id"):
-                s_task = get_task(conn, s["task_id"])
-                if s_task and s_task["status"] == "done":
-                    continue
-            filtered_interrupted.append(s)
-        interrupted = filtered_interrupted
+        # task chained one task across hundreds of unrelated sessions. Sessions
+        # linked to terminal tasks are already excluded. Suggestions are advisory
+        # and never change focus.
+        interrupted = [
+            # A repeated resume can itself be older than the interruption cutoff.
+            s
+            for s in get_interrupted_sessions(conn, worktree_root=str(root))
+            if s["id"] != session_id
+        ]
 
         # If we have a current task, filter to that task's interrupted sessions
         if result["task_id"]:
@@ -1466,9 +1459,11 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                 # Don't let external PM errors break the hook
                 pass
 
-        # Start the session
+        # Register the session with its start activity (stored focus only). A
+        # repeated registration from this root keeps the original record and
+        # logs nothing; another root is refused.
         try:
-            create_session(
+            register_session(
                 conn,
                 session_id=session_id,
                 task_id=result["task_id"],
@@ -1476,18 +1471,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                 model=model or None,  # Normalize "" to None
                 worktree_root=str(root),
             )
-
-            # Log work event if task is linked (stored focus only)
-            if result["task_id"]:
-                add_activity(
-                    conn,
-                    result["task_id"],
-                    "started",
-                    session_id=session_id,
-                    note="Session started",
-                )
-            conn.commit()
-
             result["session_started"] = True
         except Exception as e:
             if not startup_context:

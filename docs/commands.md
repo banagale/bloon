@@ -248,16 +248,26 @@ bloon init --dry-run --json     # Read-only preview: no writes, sync or tracker 
 bloon init --status in_progress # Filter external issues by status
 bloon focus TASK_ID             # Set current worktree's local database focus
 bloon unfocus                   # Clear focus
-bloon session start [TASK_ID] --session-id ID # Begin tracking, optionally with a task
+bloon session start [TASK_ID] --session-id ID # Begin tracking, optionally with a non-terminal task
 bloon session update ID --task TASK_ID        # Link an existing session to a task
 bloon session end ID                          # End it
 bloon session list              # List all sessions
 bloon session list TASK_ID      # Sessions for a task
-bloon session check             # Check for interrupted sessions
+bloon session check             # Interrupted sessions from this worktree (--global: every worktree)
 bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
 bloon worktrees                 # Worktrees and the task each one is focused on
 bloon start-gather REPO_ROOT [--bloon] [--worktree]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
+
+Session times are stored as UTC with an offset. Older records without an offset are
+read as this machine's local time and are not rewritten. A session is interrupted when it
+has not ended an hour after it started. Starting the same session again in the same
+worktree keeps its original start, task link and single `started` activity; another
+worktree is refused. A task that is done, archived or closed is never linked to a new
+session, and its sessions are not offered for recovery. `bloon status` and
+`bloon session check` report interrupted sessions from the current worktree unless given
+`--global`, and like session startup they never change focus. The summary's linked
+session time sums ended sessions linked to the task; it is not time spent focused.
 
 See [work alignment](work-alignment-guide.md#quick-start) for scoped roadmap
 queries and authorized initialization. For assigned issues, follow the

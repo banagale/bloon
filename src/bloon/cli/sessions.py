@@ -12,6 +12,7 @@ from bloon.cli.common import (
     TASK_ID,
     console,
     error_console,
+    fail,
     focus_root,
     focused_task_id,
     format_duration,
@@ -19,8 +20,9 @@ from bloon.cli.common import (
 )
 from bloon.cli.main import main
 from bloon.db import (
+    TERMINAL_STATUSES,
+    SessionRootConflictError,
     add_activity,
-    create_session,
     end_session,
     get_activity,
     get_comments,
@@ -28,8 +30,16 @@ from bloon.db import (
     get_session,
     get_task,
     list_sessions,
+    parse_session_time,
+    register_session,
+    session_duration_seconds,
     update_session,
 )
+
+
+def _local_time(value: str, fmt: str) -> str:
+    """Format a stored timestamp in this machine's local time."""
+    return parse_session_time(value).astimezone().strftime(fmt)
 
 
 @main.group()
@@ -52,10 +62,13 @@ def session_start(task_id, session_id, transcript, model, json_output):
     """Start tracking a session.
 
     Called by Claude Code hooks at session start. If TASK_ID is not provided,
-    reads the current worktree's database focus.
+    reads the current worktree's database focus. A task in a terminal status is
+    never linked: an explicit one is refused and a focused one is skipped.
 
     The session is created with ended_at=NULL. If the session crashes (context
     exhaustion), ended_at remains NULL and can be detected on next start.
+    Starting the same session again in the same worktree keeps its original
+    start and task link and logs nothing; another worktree is refused.
     """
     conn = get_db()
 
@@ -85,21 +98,31 @@ def session_start(task_id, session_id, transcript, model, json_output):
                         "proceeding without task[/yellow]"
                     )
                 task_id = None
+        elif task["status"] in TERMINAL_STATUSES:
+            if task_from_arg:
+                fail(
+                    f"Task {task_id} is {task['status']} and cannot be linked to a session",
+                    json_output=json_output,
+                )
+            if not json_output:
+                error_console.print(
+                    f"[yellow]Warning: Focused task {task_id} is {task['status']}, "
+                    "proceeding without task[/yellow]"
+                )
+            task_id = None
 
-    # Create session
-    sess = create_session(
-        conn,
-        session_id=session_id,
-        task_id=task_id,
-        transcript_path=transcript,
-        model=model,
-        worktree_root=str(focus_root()),
-    )
-
-    # Log work event if task is linked
-    if task_id:
-        add_activity(conn, task_id, "started", session_id=session_id, note="Session started")
-        conn.commit()
+    try:
+        sess, _created = register_session(
+            conn,
+            session_id=session_id,
+            task_id=task_id,
+            transcript_path=transcript,
+            model=model,
+            worktree_root=str(focus_root()),
+        )
+    except SessionRootConflictError as e:
+        fail(str(e), json_output=json_output)
+    task_id = sess["task_id"]
 
     if json_output:
         click.echo(json.dumps(sess, indent=2))
@@ -152,12 +175,8 @@ def session_end(session_id, context_pct, cost, json_output):
     else:
         console.print(f"[green]Ended session[/green] {session_id[:8]}...")
         if sess["task_id"]:
-            # Calculate session duration
-            started = datetime.fromisoformat(sess["started_at"])
-            ended = datetime.fromisoformat(sess["ended_at"])
-            duration = int((ended - started).total_seconds())
             console.print(f"  Task: {sess['task_id']}")
-            console.print(f"  Duration: {format_duration(duration)}")
+            console.print(f"  Duration: {format_duration(session_duration_seconds(sess))}")
 
 
 @session.command("update")
@@ -255,13 +274,10 @@ def session_list(task_id, show_all, limit, json_output):
     table.add_column("Status")
 
     for sess in sessions:
-        started = datetime.fromisoformat(sess["started_at"])
-        started_str = started.strftime("%Y-%m-%d %H:%M")
+        started_str = _local_time(sess["started_at"], "%Y-%m-%d %H:%M")
 
         if sess["ended_at"]:
-            ended = datetime.fromisoformat(sess["ended_at"])
-            duration = int((ended - started).total_seconds())
-            duration_str = format_duration(duration)
+            duration_str = format_duration(session_duration_seconds(sess))
             status = "[dim]ended[/dim]"
         else:
             duration_str = "-"
@@ -288,15 +304,21 @@ def session_list(task_id, show_all, limit, json_output):
 @click.option(
     "--task", "task_id", type=TASK_ID, help="Check for interrupted sessions for this task"
 )
+@click.option(
+    "-g", "--global", "all_roots", is_flag=True, help="Include sessions from every worktree"
+)
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def session_check(task_id, json_output):
+def session_check(task_id, all_roots, json_output):
     """Check for interrupted (crashed) sessions.
 
     Detects sessions where ended_at is NULL and started_at is over 1 hour ago.
     This indicates a session that crashed (likely due to context exhaustion).
+    Sessions linked to a task in a terminal status are not reported.
 
-    If --task is provided, only checks that task. Otherwise checks
-    the current worktree's focus if set, or shows all interrupted sessions.
+    Only sessions that started in the current worktree are checked unless
+    --global is given. If --task is provided, only checks that task. Otherwise
+    checks the current worktree's focus if set, or shows all of the worktree's
+    interrupted sessions. Results are suggestions and never change focus.
 
     Output includes task context and recent work log for resumption.
     """
@@ -317,7 +339,9 @@ def session_check(task_id, json_output):
             task_id = None
 
     # Get interrupted sessions
-    interrupted = get_interrupted_sessions(conn)
+    interrupted = get_interrupted_sessions(
+        conn, worktree_root=None if all_roots else str(focus_root())
+    )
 
     # Filter by task if specified
     if task_id:
@@ -395,8 +419,7 @@ def session_check(task_id, json_output):
 
     for data in resumption_data:
         console.print(f"[bold red]Interrupted Session: {data['session_id'][:8]}...[/bold red]")
-        started = datetime.fromisoformat(data["started_at"])
-        console.print(f"  Started: {started.strftime('%Y-%m-%d %H:%M')}")
+        console.print(f"  Started: {_local_time(data['started_at'], '%Y-%m-%d %H:%M')}")
 
         if data.get("context_used_pct"):
             console.print(f"  Last known context: {data['context_used_pct']:.0f}%")
