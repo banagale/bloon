@@ -186,12 +186,12 @@ def test_reserve_alias_keeps_old_ids_working_across_commands(runner, tmp_path):
     assert json.loads(_ok(runner, "show", "be-2", "--json").stdout)["status"] == "done"
 
 
-def test_reserve_alias_focus_from_old_id_sets_the_new_id(runner):
+def test_reserve_alias_focus_from_old_id_sets_the_new_id(runner, tmp_path, monkeypatch):
     _seed(runner)
     assert _rename(runner, "--reserve-alias").exit_code == 0
-    with runner.isolated_filesystem():
-        result = _ok(runner, "focus", "al-1")
-        assert "renamed" in result.stderr
+    monkeypatch.chdir(tmp_path)
+    result = _ok(runner, "focus", "al-1")
+    assert "renamed" in result.stderr
     conn = _db(runner)
     rows = [r[0] for r in conn.execute("SELECT task_id FROM focus")]
     conn.close()

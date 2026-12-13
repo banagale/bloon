@@ -6334,14 +6334,13 @@ def test_cli_ref_output_shows_type_and_search_matches_refs():
         assert top["https://example.test/spec"] == "Design spec"
 
 
-def test_cli_sync_no_project_hints_at_p_flag():
+def test_cli_sync_no_project_hints_at_p_flag(tmp_path, monkeypatch):
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        runner.env = {"BLOON_DB_PATH": str(Path(tmpdir) / "test.db")}
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["sync"])
-        assert result.exit_code == 1
-        assert "-p" in result.output
+    runner.env = {"BLOON_DB_PATH": str(tmp_path / "test.db")}
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["sync"])
+    assert result.exit_code == 1
+    assert "-p" in result.output
 
 
 def test_cli_ref_list_keeps_insertion_order_and_comment_time_is_local():

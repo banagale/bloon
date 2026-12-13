@@ -526,140 +526,140 @@ def test_cli_session_list():
         assert len(data) == 2
 
 
-def test_cli_focus_unfocus():
+def test_cli_focus_unfocus(tmp_path, monkeypatch):
     """Test bloon focus and unfocus commands."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        # Create task
-        runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
+    # Create task
+    runner.invoke(main, ["add", "Focus task", "-p", "test", "--prefix", "te"])
 
-        # Focus on task
-        result = runner.invoke(main, ["focus", "te-1"])
-        assert result.exit_code == 0
-        assert "Focus set to" in result.output
+    # Focus on task
+    result = runner.invoke(main, ["focus", "te-1"])
+    assert result.exit_code == 0
+    assert "Focus set to" in result.output
 
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
-        assert not (Path(tmpdir) / ".claude" / "current-task").exists()
+    assert _focus_id(db_path, tmp_path) == "te-1"
+    assert not (tmp_path / ".claude" / "current-task").exists()
 
-        # Unfocus
-        result = runner.invoke(main, ["unfocus"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
+    # Unfocus
+    result = runner.invoke(main, ["unfocus"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
 
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_json():
+def test_cli_focus_json(tmp_path, monkeypatch):
     """Test bloon focus with JSON output."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "JSON focus task", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["focus", "te-1", "--json"])
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["task_id"] == "te-1"
-        assert data["worktree_root"] == str(Path(tmpdir).resolve())
+    result = runner.invoke(main, ["focus", "te-1", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["task_id"] == "te-1"
+    assert data["worktree_root"] == str(tmp_path.resolve())
 
 
-def test_cli_focus_clear():
+def test_cli_focus_clear(tmp_path, monkeypatch):
     """Test bloon focus --clear clears focus."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "Clear test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "Clear test task", "-p", "test", "--prefix", "te"])
 
-        # Set focus first
-        runner.invoke(main, ["focus", "te-1"])
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
+    # Set focus first
+    runner.invoke(main, ["focus", "te-1"])
+    assert _focus_id(db_path, tmp_path) == "te-1"
 
-        # Clear with --clear
-        result = runner.invoke(main, ["focus", "--clear"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    # Clear with --clear
+    result = runner.invoke(main, ["focus", "--clear"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_none():
+def test_cli_focus_none(tmp_path, monkeypatch):
     """Test bloon focus --none clears focus (alias for --clear)."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "None test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "None test task", "-p", "test", "--prefix", "te"])
 
-        # Set focus first
-        runner.invoke(main, ["focus", "te-1"])
-        assert _focus_id(db_path, Path(tmpdir)) == "te-1"
+    # Set focus first
+    runner.invoke(main, ["focus", "te-1"])
+    assert _focus_id(db_path, tmp_path) == "te-1"
 
-        # Clear with --none
-        result = runner.invoke(main, ["focus", "--none"])
-        assert result.exit_code == 0
-        assert "Cleared focus" in result.output
-        assert _focus_id(db_path, Path(tmpdir)) is None
+    # Clear with --none
+    result = runner.invoke(main, ["focus", "--none"])
+    assert result.exit_code == 0
+    assert "Cleared focus" in result.output
+    assert _focus_id(db_path, tmp_path) is None
 
 
-def test_cli_focus_clear_json():
+def test_cli_focus_clear_json(tmp_path, monkeypatch):
     """Test bloon focus --clear with --json output."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "JSON clear task", "-p", "test", "--prefix", "te"])
-        runner.invoke(main, ["focus", "te-1"])
+    runner.invoke(main, ["add", "JSON clear task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["focus", "te-1"])
 
-        result = runner.invoke(main, ["focus", "--clear", "--json"])
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["cleared"] == "te-1"
+    result = runner.invoke(main, ["focus", "--clear", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["cleared"] == "te-1"
 
 
-def test_cli_focus_clear_no_focus():
+def test_cli_focus_clear_no_focus(tmp_path, monkeypatch):
     """Test bloon focus --clear when no focus is set."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["focus", "--clear"])
-        assert result.exit_code == 0
-        assert "No focus was set" in result.output
+    result = runner.invoke(main, ["focus", "--clear"])
+    assert result.exit_code == 0
+    assert "No focus was set" in result.output
 
 
-def test_cli_focus_clear_with_task_id_errors():
+def test_cli_focus_clear_with_task_id_errors(tmp_path, monkeypatch):
     """Test bloon focus --clear with task ID gives error."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        runner.invoke(main, ["add", "Error test task", "-p", "test", "--prefix", "te"])
+    runner.invoke(main, ["add", "Error test task", "-p", "test", "--prefix", "te"])
 
-        result = runner.invoke(main, ["focus", "--clear", "te-1"])
-        assert result.exit_code == 1
-        assert "Cannot specify both" in result.output
+    result = runner.invoke(main, ["focus", "--clear", "te-1"])
+    assert result.exit_code == 1
+    assert "Cannot specify both" in result.output
 
 
-def test_cli_focus_no_args_errors():
+def test_cli_focus_no_args_errors(tmp_path, monkeypatch):
     """Test bloon focus with no args gives helpful error."""
     runner = CliRunner()
-    with runner.isolated_filesystem() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        runner.env = {"BLOON_DB_PATH": str(db_path)}
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "test.db"
+    runner.env = {"BLOON_DB_PATH": str(db_path)}
 
-        result = runner.invoke(main, ["focus"])
-        assert result.exit_code == 1
-        assert "Missing task ID" in result.output
+    result = runner.invoke(main, ["focus"])
+    assert result.exit_code == 1
+    assert "Missing task ID" in result.output
 
 
 def test_cli_session_update():

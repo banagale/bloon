@@ -32,39 +32,38 @@ def test_hooks_list_json():
     assert "bloon-session-end.sh" in names
 
 
-def test_hooks_install_fresh():
+def test_hooks_install_fresh(tmp_path, monkeypatch):
     """Test hooks install in a fresh directory.
 
     No longer copies files - settings.json points to source hooks.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
-            assert "Created" in result.output
-            assert "settings.json" in result.output
-            assert "Hooks point to:" in result.output
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
+    assert "Created" in result.output
+    assert "settings.json" in result.output
+    assert "Hooks point to:" in result.output
 
-            # No hooks directory created (hooks run from source)
-            hooks_dir = Path(".claude/hooks")
-            assert not hooks_dir.exists()
+    # No hooks directory created (hooks run from source)
+    hooks_dir = tmp_path / ".claude/hooks"
+    assert not hooks_dir.exists()
 
-            # Check settings.json was created with source paths
-            settings = Path(".claude/settings.json")
-            assert settings.exists()
-            with open(settings) as f:
-                config = json.load(f)
-            assert "statusLine" in config
-            assert "hooks" in config
-            # Paths should be absolute, pointing to bloon source
-            assert "bloon" in config["statusLine"]["command"]
-            assert "/hooks/" in config["statusLine"]["command"]
-            from bloon.cli.hooks import get_hooks_source_dir
+    # Check settings.json was created with source paths
+    settings = tmp_path / ".claude/settings.json"
+    assert settings.exists()
+    with open(settings) as f:
+        config = json.load(f)
+    assert "statusLine" in config
+    assert "hooks" in config
+    # Paths should be absolute, pointing to bloon source
+    assert "bloon" in config["statusLine"]["command"]
+    assert "/hooks/" in config["statusLine"]["command"]
+    from bloon.cli.hooks import get_hooks_source_dir
 
-            assert (get_hooks_source_dir() / "bloon-focus-lib.sh").is_file()
-            assert str(get_hooks_source_dir() / "bloon-session-start.sh") in json.dumps(config)
+    assert (get_hooks_source_dir() / "bloon-focus-lib.sh").is_file()
+    assert str(get_hooks_source_dir() / "bloon-session-start.sh") in json.dumps(config)
 
 
 def test_hooks_install_global_alias(monkeypatch):
@@ -98,123 +97,117 @@ def test_hooks_install_global_alias(monkeypatch):
         assert "hooks" in config
 
 
-def test_hooks_install_global_project_conflict():
+def test_hooks_install_global_project_conflict(tmp_path, monkeypatch):
     """`--global` and `--project` together is a usage error (strict semantics)."""
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["hooks", "install", "--global", "--project"])
-            assert result.exit_code != 0
-            assert "mutually exclusive" in result.output
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["hooks", "install", "--global", "--project"])
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output
 
 
-def test_hooks_install_json():
+def test_hooks_install_json(tmp_path, monkeypatch):
     """Test hooks install with JSON output.
 
     New JSON format reflects source-path approach.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["hooks", "install", "--project", "--json"])
-            assert result.exit_code == 0
-            data = json.loads(result.output)
-            assert data["hooks_updated"] is True
-            assert data["settings_created"] is True
-            assert "source_dir" in data
-            assert "bloon" in data["source_dir"]
-            assert data["errors"] == []
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["hooks", "install", "--project", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["hooks_updated"] is True
+    assert data["settings_created"] is True
+    assert "source_dir" in data
+    assert "bloon" in data["source_dir"]
+    assert data["errors"] == []
 
 
-def test_hooks_install_idempotent():
+def test_hooks_install_idempotent(tmp_path, monkeypatch):
     """Test that hooks install is idempotent - running twice has no effect.
 
     Install is idempotent, not skip-based.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # First install
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
-            assert "Created" in result.output
+    monkeypatch.chdir(tmp_path)
+    # First install
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
+    assert "Created" in result.output
 
-            # Read settings to compare
-            with open(".claude/settings.json") as f:
-                first_settings = json.load(f)
+    # Read settings to compare
+    with open(tmp_path / ".claude/settings.json") as f:
+        first_settings = json.load(f)
 
-            # Second install should detect no changes needed
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
-            assert "No changes needed" in result.output or "already configured" in result.output
+    # Second install should detect no changes needed
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
+    assert "No changes needed" in result.output or "already configured" in result.output
 
-            # Settings should be unchanged
-            with open(".claude/settings.json") as f:
-                second_settings = json.load(f)
-            assert first_settings == second_settings
+    # Settings should be unchanged
+    with open(tmp_path / ".claude/settings.json") as f:
+        second_settings = json.load(f)
+    assert first_settings == second_settings
 
 
-def test_hooks_install_force():
+def test_hooks_install_force(tmp_path, monkeypatch):
     """Test hooks install with --force updates even if no changes detected.
 
     --force ensures settings are written even if they appear current.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # First install
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
+    monkeypatch.chdir(tmp_path)
+    # First install
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
 
-            # Force reinstall should update even though settings are current
-            result = runner.invoke(main, ["hooks", "install", "--project", "--force"])
-            assert result.exit_code == 0
-            assert "Updated" in result.output
-            assert "settings.json" in result.output
+    # Force reinstall should update even though settings are current
+    result = runner.invoke(main, ["hooks", "install", "--project", "--force"])
+    assert result.exit_code == 0
+    assert "Updated" in result.output
+    assert "settings.json" in result.output
 
 
-def test_hooks_install_merge_settings():
+def test_hooks_install_merge_settings(tmp_path, monkeypatch):
     """Test that hooks install merges with existing settings.json.
 
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Create existing settings
-            claude_dir = Path(".claude")
-            claude_dir.mkdir()
-            existing = {"model": "opus", "customSetting": "value"}
-            with open(claude_dir / "settings.json", "w") as f:
-                json.dump(existing, f)
+    monkeypatch.chdir(tmp_path)
+    # Create existing settings
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    existing = {"model": "opus", "customSetting": "value"}
+    with open(claude_dir / "settings.json", "w") as f:
+        json.dump(existing, f)
 
-            # Install hooks
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
-            assert "Updated" in result.output
+    # Install hooks
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
+    assert "Updated" in result.output
 
-            # Check merged settings
-            with open(claude_dir / "settings.json") as f:
-                config = json.load(f)
-            assert config["customSetting"] == "value"  # Preserved
-            assert "statusLine" in config  # Added
-            assert "hooks" in config  # Added
+    # Check merged settings
+    with open(claude_dir / "settings.json") as f:
+        config = json.load(f)
+    assert config["customSetting"] == "value"  # Preserved
+    assert "statusLine" in config  # Added
+    assert "hooks" in config  # Added
 
 
-def test_hooks_status_not_installed():
+def test_hooks_status_not_installed(tmp_path, monkeypatch):
     """Test hooks status when not installed."""
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["hooks", "status"])
-            assert result.exit_code == 0
-            assert "Not configured" in result.output
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["hooks", "status"])
+    assert result.exit_code == 0
+    assert "Not configured" in result.output
 
 
-def test_hooks_status_installed():
+def test_hooks_status_installed(tmp_path, monkeypatch):
     """Test hooks status after installation.
 
     Status now checks settings.json for hook configuration,
@@ -222,101 +215,97 @@ def test_hooks_status_installed():
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Install first
-            runner.invoke(main, ["hooks", "install", "--project"])
+    monkeypatch.chdir(tmp_path)
+    # Install first
+    runner.invoke(main, ["hooks", "install", "--project"])
 
-            # Check status
-            result = runner.invoke(main, ["hooks", "status"])
-            assert result.exit_code == 0
-            # Output now shows "Configured" with hook count and source path
-            assert "Configured" in result.output
-            assert "hook(s)" in result.output
-            assert "Source:" in result.output
+    # Check status
+    result = runner.invoke(main, ["hooks", "status"])
+    assert result.exit_code == 0
+    # Output now shows "Configured" with hook count and source path
+    assert "Configured" in result.output
+    assert "hook(s)" in result.output
+    assert "Source:" in result.output
 
 
-def test_hooks_status_json():
+def test_hooks_status_json(tmp_path, monkeypatch):
     """Test hooks status with JSON output.
 
     Status JSON reflects settings.json configuration, not copied files.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Install first
-            runner.invoke(main, ["hooks", "install", "--project"])
+    monkeypatch.chdir(tmp_path)
+    # Install first
+    runner.invoke(main, ["hooks", "install", "--project"])
 
-            # Check status
-            result = runner.invoke(main, ["hooks", "status", "--json"])
-            assert result.exit_code == 0
-            data = json.loads(result.output)
-            assert "project" in data
-            assert "global" in data
-            assert data["project"]["settings_exists"] is True
+    # Check status
+    result = runner.invoke(main, ["hooks", "status", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert "project" in data
+    assert "global" in data
+    assert data["project"]["settings_exists"] is True
 
 
-def test_hooks_install_statusline_conflict():
+def test_hooks_install_statusline_conflict(tmp_path, monkeypatch):
     """Test that hooks install errors when non-bloon statusLine exists.
 
     Protect existing statusLine configuration.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Create existing settings with custom statusLine
-            claude_dir = Path(".claude")
-            claude_dir.mkdir()
-            existing = {
-                "statusLine": {
-                    "type": "command",
-                    "command": "/custom/statusline/script.sh",
-                }
-            }
-            with open(claude_dir / "settings.json", "w") as f:
-                json.dump(existing, f)
+    monkeypatch.chdir(tmp_path)
+    # Create existing settings with custom statusLine
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    existing = {
+        "statusLine": {
+            "type": "command",
+            "command": "/custom/statusline/script.sh",
+        }
+    }
+    with open(claude_dir / "settings.json", "w") as f:
+        json.dump(existing, f)
 
-            # Install should fail without --replace-statusline
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 1
-            assert "Existing statusLine" in result.output or "existing_statusline" in result.output
+    # Install should fail without --replace-statusline
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 1
+    assert "Existing statusLine" in result.output or "existing_statusline" in result.output
 
-            # Install should succeed with --replace-statusline
-            result = runner.invoke(main, ["hooks", "install", "--project", "--replace-statusline"])
-            assert result.exit_code == 0
-            assert "Updated" in result.output or "Created" in result.output
+    # Install should succeed with --replace-statusline
+    result = runner.invoke(main, ["hooks", "install", "--project", "--replace-statusline"])
+    assert result.exit_code == 0
+    assert "Updated" in result.output or "Created" in result.output
 
 
-def test_hooks_install_backup():
+def test_hooks_install_backup(tmp_path, monkeypatch):
     """Test that hooks install creates backup of settings.json.
 
     Backup settings before modification.
     Uses --project flag since default is now global.
     """
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Create existing settings
-            claude_dir = Path(".claude")
-            claude_dir.mkdir()
-            existing = {"model": "opus", "customSetting": "value"}
-            with open(claude_dir / "settings.json", "w") as f:
-                json.dump(existing, f)
+    monkeypatch.chdir(tmp_path)
+    # Create existing settings
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    existing = {"model": "opus", "customSetting": "value"}
+    with open(claude_dir / "settings.json", "w") as f:
+        json.dump(existing, f)
 
-            # Install hooks
-            result = runner.invoke(main, ["hooks", "install", "--project"])
-            assert result.exit_code == 0
+    # Install hooks
+    result = runner.invoke(main, ["hooks", "install", "--project"])
+    assert result.exit_code == 0
 
-            # Check backup was created
-            backups = list(claude_dir.glob("settings-backup-bloon-*.json"))
-            assert len(backups) == 1
+    # Check backup was created
+    backups = list(claude_dir.glob("settings-backup-bloon-*.json"))
+    assert len(backups) == 1
 
-            # Verify backup contains original content
-            with open(backups[0]) as f:
-                backup_content = json.load(f)
-            assert backup_content == existing
+    # Verify backup contains original content
+    with open(backups[0]) as f:
+        backup_content = json.load(f)
+    assert backup_content == existing
 
 
 def test_remove_project_local_bloon_hooks():
@@ -426,70 +415,66 @@ def test_remove_project_local_bloon_hooks_missing_file():
         assert result["error"] is None
 
 
-def test_hook_alignment_update_no_focus():
+def test_hook_alignment_update_no_focus(tmp_path, monkeypatch):
     """Test alignment update with no focus set."""
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        bloon_dir = Path(tmpdir) / ".bloon"
-        bloon_dir.mkdir()
+    db_path = tmp_path / "test.db"
+    bloon_dir = tmp_path / ".bloon"
+    bloon_dir.mkdir()
 
-        runner.env = {
-            "BLOON_DB_PATH": str(db_path),
-            "HOME": tmpdir,
-        }
+    runner.env = {
+        "BLOON_DB_PATH": str(db_path),
+        "HOME": str(tmp_path),
+    }
 
-        # Run alignment update with no focus
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            result = runner.invoke(main, ["hook", "alignment-update", "--json"])
-            assert result.exit_code == 0
-            data = json.loads(result.output)
-            assert data["ok"] is True
-            assert data["alignment"] == "unknown"
-            assert data["focus_task_id"] is None
+    # Run alignment update with no focus
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(main, ["hook", "alignment-update", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["ok"] is True
+    assert data["alignment"] == "unknown"
+    assert data["focus_task_id"] is None
 
 
-def test_hook_alignment_update_with_focus():
+def test_hook_alignment_update_with_focus(tmp_path, monkeypatch):
     """Test alignment update with a focused task."""
     runner = CliRunner()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        bloon_dir = Path(tmpdir) / ".bloon"
-        bloon_dir.mkdir()
+    db_path = tmp_path / "test.db"
+    bloon_dir = tmp_path / ".bloon"
+    bloon_dir.mkdir()
 
-        runner.env = {
-            "BLOON_DB_PATH": str(db_path),
-            "HOME": tmpdir,
-        }
+    runner.env = {
+        "BLOON_DB_PATH": str(db_path),
+        "HOME": str(tmp_path),
+    }
 
-        with runner.isolated_filesystem(temp_dir=tmpdir):
-            # Create a task and project
-            result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
-            assert result.exit_code == 0
+    monkeypatch.chdir(tmp_path)
+    # Create a task and project
+    result = runner.invoke(main, ["add", "Test task", "-p", "test", "--prefix", "te"])
+    assert result.exit_code == 0
 
-            # Extract task ID
-            import re
+    # Extract task ID
+    import re
 
-            match = re.search(r"(te-\d+)", result.output)
-            assert match is not None
-            task_id = match.group(1)
+    match = re.search(r"(te-\d+)", result.output)
+    assert match is not None
+    task_id = match.group(1)
 
-            # Focus on the task
-            result = runner.invoke(main, ["focus", task_id])
-            assert result.exit_code == 0
+    # Focus on the task
+    result = runner.invoke(main, ["focus", task_id])
+    assert result.exit_code == 0
 
-            # Run alignment update - must pass --task-id explicitly since
-            # alignment-update no longer falls back to cwd-based lookup
-            result = runner.invoke(
-                main, ["hook", "alignment-update", "--task-id", task_id, "--json"]
-            )
-            assert result.exit_code == 0
-            data = json.loads(result.output)
-            assert data["ok"] is True
-            assert data["focus_task_id"] == task_id
-            # Alignment should be "on_track" since we just focused (no time has passed)
-            assert data["alignment"] in ("on_track", "unknown")
-            assert "signals" in data
+    # Run alignment update - must pass --task-id explicitly since
+    # alignment-update no longer falls back to cwd-based lookup
+    result = runner.invoke(main, ["hook", "alignment-update", "--task-id", task_id, "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    assert data["ok"] is True
+    assert data["focus_task_id"] == task_id
+    # Alignment should be "on_track" since we just focused (no time has passed)
+    assert data["alignment"] in ("on_track", "unknown")
+    assert "signals" in data
 
 
 def test_is_bloon_hook_command():

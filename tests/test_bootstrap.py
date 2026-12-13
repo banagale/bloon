@@ -36,145 +36,145 @@ def test_bootstrap_help():
     assert "Seed project task list" in result.output
 
 
-def test_bootstrap_scan_priority_items():
+def test_bootstrap_scan_priority_items(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("AGENTS.md").write_text(
-            "## Current Priority Items\n\n"
-            "1. **[HIGH]** Fix the authentication bug\n"
-            "2. **[LOW]** Refactor the database layer\n"
-            "3. **[MEDIUM]** Add user notifications\n"
-        )
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        assert data["unique"] == 3
-        titles = [c["title"] for c in data["candidates"]]
-        assert "Fix the authentication bug" in titles
-        # Check priority mapping
-        for c in data["candidates"]:
-            if "authentication" in c["title"]:
-                assert c["priority"] == 1  # HIGH
-            elif "database" in c["title"]:
-                assert c["priority"] == 3  # LOW
-            elif "notifications" in c["title"]:
-                assert c["priority"] == 2  # MEDIUM
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "AGENTS.md").write_text(
+        "## Current Priority Items\n\n"
+        "1. **[HIGH]** Fix the authentication bug\n"
+        "2. **[LOW]** Refactor the database layer\n"
+        "3. **[MEDIUM]** Add user notifications\n"
+    )
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["unique"] == 3
+    titles = [c["title"] for c in data["candidates"]]
+    assert "Fix the authentication bug" in titles
+    # Check priority mapping
+    for c in data["candidates"]:
+        if "authentication" in c["title"]:
+            assert c["priority"] == 1  # HIGH
+        elif "database" in c["title"]:
+            assert c["priority"] == 3  # LOW
+        elif "notifications" in c["title"]:
+            assert c["priority"] == 2  # MEDIUM
 
 
-def test_bootstrap_scan_checkboxes():
+def test_bootstrap_scan_checkboxes(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("TODO.md").write_text(
-            "# Todo List\n\n"
-            "- [ ] Write integration tests for API\n"
-            "- [x] Deploy to staging\n"
-            "- [ ] Update documentation for v2\n"
-            "- [ ] Short\n"  # Too short, should be skipped
-        )
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        titles = [c["title"] for c in data["candidates"]]
-        assert "Write integration tests for API" in titles
-        assert "Update documentation for v2" in titles
-        # Checked items should not appear
-        assert "Deploy to staging" not in titles
-        # Short items should not appear
-        assert "Short" not in titles
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "TODO.md").write_text(
+        "# Todo List\n\n"
+        "- [ ] Write integration tests for API\n"
+        "- [x] Deploy to staging\n"
+        "- [ ] Update documentation for v2\n"
+        "- [ ] Short\n"  # Too short, should be skipped
+    )
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    titles = [c["title"] for c in data["candidates"]]
+    assert "Write integration tests for API" in titles
+    assert "Update documentation for v2" in titles
+    # Checked items should not appear
+    assert "Deploy to staging" not in titles
+    # Short items should not appear
+    assert "Short" not in titles
 
 
-def test_bootstrap_scan_goal_sections():
+def test_bootstrap_scan_goal_sections(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("README.md").write_text(
-            "# My Project\n\n"
-            "Some description here.\n\n"
-            "## Roadmap\n\n"
-            "- Add authentication support\n"
-            "- Implement caching layer\n"
-            "- Write comprehensive tests\n\n"
-            "## Other section\n\n"
-            "Not tasks.\n"
-        )
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        titles = [c["title"] for c in data["candidates"]]
-        assert "Add authentication support" in titles
-        assert "Implement caching layer" in titles
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "README.md").write_text(
+        "# My Project\n\n"
+        "Some description here.\n\n"
+        "## Roadmap\n\n"
+        "- Add authentication support\n"
+        "- Implement caching layer\n"
+        "- Write comprehensive tests\n\n"
+        "## Other section\n\n"
+        "Not tasks.\n"
+    )
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    titles = [c["title"] for c in data["candidates"]]
+    assert "Add authentication support" in titles
+    assert "Implement caching layer" in titles
 
 
-def test_bootstrap_scan_inbox():
+def test_bootstrap_scan_inbox(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("inbox").mkdir()
-        Path("inbox/fix-login-flow.md").write_text(
-            "STATUS: ACTION REQUIRED\n\nThe login flow is broken for SSO users.\n"
-        )
-        Path("inbox/notes.txt").write_text("Just some notes, no status header.\n")
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        titles = [c["title"] for c in data["candidates"]]
-        assert "Fix Login Flow" in titles
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "inbox").mkdir()
+    (tmp_path / "inbox/fix-login-flow.md").write_text(
+        "STATUS: ACTION REQUIRED\n\nThe login flow is broken for SSO users.\n"
+    )
+    (tmp_path / "inbox/notes.txt").write_text("Just some notes, no status header.\n")
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    titles = [c["title"] for c in data["candidates"]]
+    assert "Fix Login Flow" in titles
 
 
-def test_bootstrap_inbox_one_per_doc():
+def test_bootstrap_inbox_one_per_doc(tmp_path, monkeypatch):
     """Inbox should emit one candidate per document, not per checkbox."""
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("inbox").mkdir()
-        Path("inbox/tree-removal.md").write_text(
-            "# Tree Removal Project\n\n"
-            "**Status:** ACTION REQUIRED\n"
-            "**Priority:** HIGH\n\n"
-            "## Checklist\n"
-            "- [ ] Get estimates\n"
-            "- [ ] Submit permit\n"
-            "- [ ] Schedule removal\n"
-            "- [x] Decide on vendor\n"
-        )
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        # Should be ONE candidate (the doc), not 3 (the checkboxes)
-        assert data["unique"] == 1
-        assert data["candidates"][0]["title"] == "Tree Removal Project"
-        assert data["candidates"][0]["priority"] == 1  # HIGH
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "inbox").mkdir()
+    (tmp_path / "inbox/tree-removal.md").write_text(
+        "# Tree Removal Project\n\n"
+        "**Status:** ACTION REQUIRED\n"
+        "**Priority:** HIGH\n\n"
+        "## Checklist\n"
+        "- [ ] Get estimates\n"
+        "- [ ] Submit permit\n"
+        "- [ ] Schedule removal\n"
+        "- [x] Decide on vendor\n"
+    )
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    # Should be ONE candidate (the doc), not 3 (the checkboxes)
+    assert data["unique"] == 1
+    assert data["candidates"][0]["title"] == "Tree Removal Project"
+    assert data["candidates"][0]["priority"] == 1  # HIGH
 
 
-def test_bootstrap_agents_md_not_over_scanned():
+def test_bootstrap_agents_md_not_over_scanned(tmp_path, monkeypatch):
     """AGENTS.md should only yield explicit priority items, not checkboxes."""
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("AGENTS.md").write_text(
-            "# My Project\n\n"
-            "## Task Management\n\n"
-            "- Use bloon for tracking\n"
-            "- [ ] This is instructional, not a task\n\n"
-            "## Current Priority Items\n\n"
-            "1. **[HIGH]** Fix the critical bug\n"
-        )
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        titles = [c["title"] for c in data["candidates"]]
-        # Should get the priority item but NOT the checkbox or bullet
-        assert "Fix the critical bug" in titles
-        assert "This is instructional, not a task" not in titles
-        assert "Use bloon for tracking" not in titles
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "AGENTS.md").write_text(
+        "# My Project\n\n"
+        "## Task Management\n\n"
+        "- Use bloon for tracking\n"
+        "- [ ] This is instructional, not a task\n\n"
+        "## Current Priority Items\n\n"
+        "1. **[HIGH]** Fix the critical bug\n"
+    )
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    titles = [c["title"] for c in data["candidates"]]
+    # Should get the priority item but NOT the checkbox or bullet
+    assert "Fix the critical bug" in titles
+    assert "This is instructional, not a task" not in titles
+    assert "Use bloon for tracking" not in titles
 
 
 def test_bootstrap_from_file():
@@ -197,32 +197,32 @@ def test_bootstrap_from_file():
     assert data["candidates"][0]["title"] == "Task from file one"
 
 
-def test_bootstrap_dry_run():
+def test_bootstrap_dry_run(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("TODO.md").write_text("- [ ] Implement feature X for release\n")
-        result = runner.invoke(main, ["bootstrap", "--scan", "--dry-run", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        assert "Dry run" in result.output
-        assert "1 task(s) would be created" in result.output
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "TODO.md").write_text("- [ ] Implement feature X for release\n")
+    result = runner.invoke(main, ["bootstrap", "--scan", "--dry-run", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    assert "Dry run" in result.output
+    assert "1 task(s) would be created" in result.output
 
 
-def test_bootstrap_dry_run_json():
+def test_bootstrap_dry_run_json(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("TODO.md").write_text("- [ ] Implement feature X for release\n")
-        result = runner.invoke(
-            main,
-            ["bootstrap", "--scan", "--dry-run", "--json", "-p", "testproj"],
-        )
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        assert data["unique"] == 1
-        assert "candidates" in data
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "TODO.md").write_text("- [ ] Implement feature X for release\n")
+    result = runner.invoke(
+        main,
+        ["bootstrap", "--scan", "--dry-run", "--json", "-p", "testproj"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["unique"] == 1
+    assert "candidates" in data
 
 
 def test_bootstrap_dedup():
@@ -275,16 +275,16 @@ def test_bootstrap_creates_tasks():
     assert "Bootstrap created task two" in titles
 
 
-def test_bootstrap_empty_scan():
+def test_bootstrap_empty_scan(tmp_path, monkeypatch):
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        # No scannable files
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        assert data["candidates"] == []
+    monkeypatch.chdir(tmp_path)
+    # No scannable files
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["candidates"] == []
 
 
 def test_bootstrap_idempotent():
@@ -315,23 +315,23 @@ def test_bootstrap_idempotent():
     assert data["duplicates"] == 1
 
 
-def test_bootstrap_symlink_dedup():
+def test_bootstrap_symlink_dedup(tmp_path, monkeypatch):
     """CLAUDE.md -> AGENTS.md symlink should not cause double scanning."""
     runner, tmpdir = _make_runner()
     _setup_project(runner)
 
-    with runner.isolated_filesystem():
-        Path("AGENTS.md").write_text(
-            "## Priority Items\n\n1. **[HIGH]** Build the widget system properly\n"
-        )
-        Path("CLAUDE.md").symlink_to("AGENTS.md")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "AGENTS.md").write_text(
+        "## Priority Items\n\n1. **[HIGH]** Build the widget system properly\n"
+    )
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
 
-        result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
-        assert result.exit_code == 0, result.output
-        data = json.loads(result.output)
-        # Should only appear once despite two file paths
-        matching = [c for c in data["candidates"] if "widget" in c["title"].lower()]
-        assert len(matching) == 1
+    result = runner.invoke(main, ["bootstrap", "--scan", "--json", "-p", "testproj"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    # Should only appear once despite two file paths
+    matching = [c for c in data["candidates"] if "widget" in c["title"].lower()]
+    assert len(matching) == 1
 
 
 def test_bootstrap_scan_reports_each_todo_once_and_names_files():
