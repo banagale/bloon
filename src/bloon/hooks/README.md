@@ -50,7 +50,8 @@ Runs on Claude Code's `startup` and `resume` events. It reads `session_id` and `
 from JSON on stdin, with optional `transcript_path` and `model`. The hook calls
 `bloon hook session-start --startup-context --json` once. The local database's
 validated worktree focus determines the new session's task and work activity.
-The startup handler clears stale focus on a missing or terminal task.
+A missing or terminal focused task is not linked to the new session. Startup
+leaves persisted focus unchanged; `bloon unfocus` and completion remove it.
 Interruption suggestions are advisory and scoped to the same worktree.
 
 Claude receives pointers in `additionalContext`, with a limit of 700 decoded
@@ -82,7 +83,9 @@ Use `bloon checkpoint` for progress notes and `bloon attachment add` for files.
 
 Runs at session end (best effort).
 
-- Marks session as ended via `bloon session end`
+- Marks session as ended via `bloon session end`, passing the whole
+  `session_id` (trailing newlines included) after `--`
+- Exits zero without a call on a malformed event
 - **Warning**: May not fire on context exhaustion
 
 ### bloon-precompact.sh
@@ -90,10 +93,18 @@ Runs at session end (best effort).
 Records a checkpoint on the task linked to the event's session, even if the
 worktree focus has moved. Sessions without a linked task are skipped.
 
+The session start, session end and PreCompact handlers write only to the local
+database. They skip automatic cloud sync and the check for a missing optional
+cloud client, so a configured cloud cannot stop a session from being
+registered, checkpointed or ended.
+
 ### bloon-git-post-commit.sh
 
 Install with `bloon hooks install --git` to record the commit's abbreviated
 hash and subject as a checkpoint on the task in the worktree's focus cache.
+The installer writes `post-commit` to the hooks directory Git reports, so a
+linked worktree uses the repository's shared hooks and a configured
+`core.hooksPath` is respected.
 
 ## Commands
 

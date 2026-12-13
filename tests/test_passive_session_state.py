@@ -88,10 +88,11 @@ def test_focus_clear_and_advancement_stay_per_root(two_roots, monkeypatch):
     assert (_focused(conn, first), _cached(first)) == ("sa-4", "sa-4")
     assert (_focused(conn, second), _cached(second)) == ("sa-5", "sa-5")
 
-    # A direct child of the root clears focus and offers a candidate.
+    # A direct child of the root clears focus. Its sibling sa-2 still has an
+    # open child, so the shared selection rule offers no candidate.
     done = _run(monkeypatch, second, "done", "sa-5")
-    assert done["focus_action"] == "confirm_before_advance"
-    assert done["candidate"]["id"] == "sa-2"
+    assert done["focus_cleared"] is True
+    assert "candidate" not in done
     assert (_focused(conn, second), _cached(second)) == (None, None)
     assert _focused(conn, first) == "sa-4"
 

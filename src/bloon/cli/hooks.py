@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 import click
@@ -471,29 +472,48 @@ def inspect_hook_settings(
     return result
 
 
+def _git_hooks_dir() -> tuple[Path | None, str | None]:
+    """Resolve the current repository's hooks directory through Git.
+
+    Git resolves linked worktrees (whose ``.git`` is a file) and a configured
+    ``core.hooksPath``. Returns ``(path, None)``, ``(None, None)`` outside a
+    repository, or ``(None, message)`` when Git fails inside one.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"could not run git: {exc}"
+    hooks_dir = completed.stdout.strip()
+    if completed.returncode == 0 and hooks_dir:
+        return Path(hooks_dir), None
+    current = Path.cwd()
+    if not any((path / ".git").exists() for path in (current, *current.parents)):
+        return None, None
+    message = completed.stderr.strip() or f"git exited with status {completed.returncode}"
+    return None, message
+
+
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
     """Install git post-commit hook to current repo.
 
-    Installs bloon-git-post-commit.sh to .git/hooks/post-commit.
+    Installs a post-commit wrapper for bloon-git-post-commit.sh in the hooks
+    directory Git reports, which covers linked worktrees and core.hooksPath.
     The hook logs commits to the currently focused task.
     """
     result = {"installed": False, "skipped": False, "not_git": False}
 
-    # Check if we're in a git repo
-    git_dir = Path.cwd() / ".git"
-    if not git_dir.exists():
-        # Try to find .git in parent directories
-        current = Path.cwd()
-        while current != current.parent:
-            if (current / ".git").exists():
-                git_dir = current / ".git"
-                break
-            current = current.parent
-        else:
-            result["not_git"] = True
-            return result
-
-    hooks_dir = git_dir / "hooks"
+    hooks_dir, git_error = _git_hooks_dir()
+    if git_error:
+        result["error"] = git_error
+        return result
+    if hooks_dir is None:
+        result["not_git"] = True
+        return result
 
     source_path = source_dir / "bloon-git-post-commit.sh"
     target_path = hooks_dir / "post-commit"
@@ -1189,12 +1209,13 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
 
     try:
         from bloon.cli.common import focus_root, get_db, refresh_focus_cache
+        from bloon.cli.status import get_tasks_focused_elsewhere
         from bloon.db import (
             TERMINAL_STATUSES,
-            clear_focus,
             get_comments,
             get_focus,
             get_interrupted_sessions,
+            get_ready_tasks,
             get_task,
             list_tasks,
             queue_list,
@@ -1214,6 +1235,8 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
             task = get_task(conn, task_id)
             if task:
                 # A task in any terminal status must not link a new session.
+                # Persisted focus stays as it is: only explicit cleanup and
+                # completion remove it.
                 if task["status"] in TERMINAL_STATUSES:
                     if not startup_context:
                         result["stale_focus"] = True
@@ -1222,10 +1245,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                             "title": task["title"],
                             "status": task["status"],
                         }
-                    clear_focus(conn, root)
-                    conn.commit()
-                    if not startup_context:
-                        result["stored_focus"] = None
                 else:
                     result["task_id"] = task_id
                 if result["task_id"] and not startup_context:
@@ -1259,10 +1278,6 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                             "message": f"Auto-detected task {task_id} not found in database",
                         }
                     )
-                clear_focus(conn, root)
-                conn.commit()
-                if not startup_context:
-                    result["stored_focus"] = None
 
         # Only the stored DB focus, never an interrupted-session suggestion,
         # controls the derived shell cache.
@@ -1329,8 +1344,10 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                 for item in queue_items[:5]
             ]
 
-        # Get next actionable task
-        next_task = queue_next(conn)
+        # Get next actionable task under the shared selection rule, excluding
+        # tasks focused in worktrees other than this event's.
+        focused_elsewhere = get_tasks_focused_elsewhere(conn, cwd)
+        next_task = queue_next(conn, exclude=focused_elsewhere)
         if next_task and not startup_context:
             result["queue"]["next"] = {
                 "id": next_task["id"],
@@ -1341,7 +1358,11 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
         # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
         p1_tasks = []
         if not (result["task_id"] or p0_tasks or interrupted or queue_items):
-            p1_tasks = list_tasks(conn, priority=1, status="open")
+            p1_tasks = [
+                t
+                for t in get_ready_tasks(conn)
+                if t["priority"] == 1 and t["id"] not in focused_elsewhere
+            ]
             if not startup_context:
                 result["p1_suggestions"] = [
                     {"id": t["id"], "title": t["title"], "project": t["project"]}

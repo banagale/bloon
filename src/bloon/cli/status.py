@@ -528,15 +528,19 @@ def _get_worktree_focus(worktree_path: str, conn: sqlite3.Connection | None = No
     return row["task_id"] if row else None
 
 
-def get_tasks_focused_elsewhere(conn: sqlite3.Connection | None = None) -> set[str]:
+def get_tasks_focused_elsewhere(
+    conn: sqlite3.Connection | None = None, cwd: Path | str | None = None
+) -> set[str]:
     """Get task IDs focused in worktrees other than the current one.
 
+    "Current" is the worktree containing ``cwd`` (default: the process cwd),
+    so a hook can resolve exclusions relative to its event's worktree.
     Covers every project's focus on this machine, so an explicit ``-p`` for a
     project other than the cwd's still skips work in progress elsewhere. Work
-    selection (``ready``, ``suggest``, ``queue next`` and status ``next``)
-    treats these tasks as not eligible.
+    selection (``ready``, ``suggest``, ``queue next``, status ``next``,
+    completion advancement and startup) treats these tasks as not eligible.
     """
-    current_root = focus_root()
+    current_root = focus_root(cwd)
     return {
         row["task_id"]
         for row in list_focus(conn if conn is not None else get_db())

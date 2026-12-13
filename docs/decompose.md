@@ -272,7 +272,9 @@ description edits below the threshold.
 ## Per-item mode
 
 `--per-item` creates one subtask per item with clarity markers and appends missing closing
-subtasks. Use it for a few items that are already steps.
+subtasks. Use it for a few items that are already steps. A closing subtask counts as present
+when a child has the same normalized title, or, for a title with a colon, the same text before
+the colon.
 
 `--per-item --refresh` matches criteria to existing subtasks by normalized title. It adds
 missing work and keeps every existing child and its descendants. Both preview and execution

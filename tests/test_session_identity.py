@@ -12,6 +12,7 @@ from bloon.cli.common import focus_root
 from bloon.db import (
     create_project,
     create_task,
+    get_active_session_for_task,
     get_activity,
     get_connection,
     get_focus,
@@ -19,6 +20,7 @@ from bloon.db import (
     get_session,
     get_total_session_time,
     init_db,
+    list_sessions,
     parse_session_time,
     set_focus,
     update_task,
@@ -116,6 +118,31 @@ def test_fresh_session_in_non_utc_zone_is_not_interrupted(workspace, timezone, z
     duration = parse_session_time(record["ended_at"]) - parse_session_time(record["started_at"])
     assert timedelta(0) <= duration < timedelta(minutes=1)
     assert 0 <= get_total_session_time(conn, "ex-1") < 60
+
+
+def test_mixed_legacy_and_utc_sessions_order_by_actual_time(workspace, timezone):
+    conn, first, _ = workspace
+    timezone("Etc/GMT+8")  # UTC-8
+    root = str(focus_root(first))
+    # Legacy 09:00 local is 17:00 UTC, later than the 16:30 UTC session, though
+    # it sorts first as text.
+    for session_id, started in (
+        ("legacy-later", "2026-01-05T09:00:00"),
+        ("utc-earlier", "2026-01-05T16:30:00+00:00"),
+    ):
+        conn.execute(
+            "INSERT INTO sessions (id, task_id, started_at, worktree_root) "
+            "VALUES (?, 'ex-1', ?, ?)",
+            (session_id, started, root),
+        )
+    conn.commit()
+
+    assert [s["id"] for s in list_sessions(conn)] == ["legacy-later", "utc-earlier"]
+    assert [s["id"] for s in list_sessions(conn, limit=1)] == ["legacy-later"]
+    assert get_active_session_for_task(conn, "ex-1")["id"] == "legacy-later"
+    listed = _invoke("session", "list", "--limit", "1", "--json")
+    assert listed.exit_code == 0, listed.output
+    assert [s["id"] for s in json.loads(listed.output)] == ["legacy-later"]
 
 
 @pytest.mark.parametrize("zone", NON_UTC_ZONES)
@@ -267,6 +294,8 @@ def test_terminal_tasks_are_never_linked_or_suggested(workspace, status):
     startup = _start(first, "after-terminal")
     assert startup["task_id"] is None
     assert startup["stale_focus_task"]["status"] == status
+    assert startup["stored_focus"] == "ex-1"
+    assert _focus(conn, first) == "ex-1"
     assert get_session(conn, "after-terminal")["task_id"] is None
     assert get_activity(conn, "ex-1", session_id="after-terminal") == []
 

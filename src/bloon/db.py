@@ -4095,20 +4095,25 @@ def get_task_depth(conn: sqlite3.Connection, task_id: str) -> int:
 def find_next_focus_task(
     conn: sqlite3.Connection,
     completed_task_id: str,
+    exclude: Collection[str] = (),
 ) -> str | None:
     """Find the next task to focus on after completing a task.
 
+    Eligibility is the shared work-selection rule: the ``get_ready_tasks``
+    predicate (open, unblocked, not deferred, no active children) minus
+    ``exclude`` (tasks focused in other worktrees), as in ``queue_ready_tasks``.
+
     Algorithm:
     1. Get completed task's siblings (same parent_id, same project)
-    2. Filter to: status='open', not blocked, not deferred (defer > now)
-    3. Sort by priority ASC, created_at ASC
-    4. If found, return first matching task ID
-    5. If not found AND task has parent: traverse to parent's siblings
-    6. If still not found: return None
+    2. Keep the eligible ones, sorted by priority ASC, created_at ASC
+    3. If found, return the first
+    4. If not found AND task has parent: traverse to parent's siblings
+    5. If still not found: return None
 
     Args:
         conn: Database connection
         completed_task_id: ID of the task that was just completed
+        exclude: Task IDs that are not eligible (focused in other worktrees)
 
     Returns:
         Task ID of next task to focus on, or None if no suitable task
@@ -4119,6 +4124,7 @@ def find_next_focus_task(
 
     current_parent_id = task["parent_id"]
     project = task["project"]
+    ready_ids = {t["id"] for t in get_ready_tasks(conn, project=project)} - set(exclude)
     visited_parents: set[str | None] = set()
     excluded_task_id = completed_task_id
 
@@ -4128,12 +4134,10 @@ def find_next_focus_task(
             # Root level: get all root tasks in same project
             cursor = conn.execute(
                 """
-                SELECT * FROM tasks
+                SELECT id FROM tasks
                 WHERE parent_id IS NULL
                   AND project = ?
-                  AND status = 'open'
                   AND id != ?
-                  AND (defer IS NULL OR defer <= date('now'))
                 ORDER BY priority ASC, created_at ASC
                 """,
                 (project, excluded_task_id),
@@ -4142,25 +4146,20 @@ def find_next_focus_task(
             # Non-root: get siblings with same parent AND same project
             cursor = conn.execute(
                 """
-                SELECT * FROM tasks
+                SELECT id FROM tasks
                 WHERE parent_id = ?
                   AND project = ?
-                  AND status = 'open'
                   AND id != ?
-                  AND (defer IS NULL OR defer <= date('now'))
                 ORDER BY priority ASC, created_at ASC
                 """,
                 (current_parent_id, project, excluded_task_id),
             )
 
-        siblings = [dict(row) for row in cursor.fetchall()]
+        for row in cursor.fetchall():
+            if row["id"] in ready_ids:
+                return row["id"]
 
-        # Filter out blocked tasks and return first unblocked
-        for sibling in siblings:
-            if not is_blocked_by_task(conn, sibling["id"]):
-                return sibling["id"]
-
-        # No unblocked sibling found, try parent's siblings
+        # No eligible sibling found, try parent's siblings
         if current_parent_id is None:
             # Already at root level, no more parents to try
             return None
@@ -5198,6 +5197,23 @@ def parse_session_time(value: str) -> datetime:
     return parsed
 
 
+def _recent_sessions_first(rows: list[sqlite3.Row]) -> list[dict]:
+    """Order session rows by their normalized start time, most recent first.
+
+    Legacy naive and UTC-offset timestamps do not compare correctly as text, so
+    ordering (and any limit) happens after parsing. Unparseable rows sort last.
+    """
+    earliest = datetime.min.replace(tzinfo=UTC)
+
+    def started(session: dict) -> datetime:
+        try:
+            return parse_session_time(session["started_at"])
+        except (TypeError, ValueError):
+            return earliest
+
+    return sorted((dict(row) for row in rows), key=started, reverse=True)
+
+
 def session_duration_seconds(session: dict) -> int | None:
     """Return an ended session's duration in seconds, or None while it is open."""
     if not session.get("started_at") or not session.get("ended_at"):
@@ -5380,13 +5396,11 @@ def list_sessions(
         conditions.append("ended_at IS NULL")
 
     where = " AND ".join(conditions) if conditions else "1=1"
-    params.append(limit)
 
-    cursor = conn.execute(
-        f"SELECT * FROM sessions WHERE {where} ORDER BY started_at DESC LIMIT ?",
-        params,
-    )
-    return [dict(row) for row in cursor.fetchall()]
+    cursor = conn.execute(f"SELECT * FROM sessions WHERE {where}", params)
+    sessions = _recent_sessions_first(cursor.fetchall())
+    # A negative limit means no limit, as SQLite's LIMIT treats it.
+    return sessions if limit < 0 else sessions[:limit]
 
 
 def get_interrupted_sessions(
@@ -5441,18 +5455,11 @@ def get_active_session_for_task(
     Returns the most recent session for the task that hasn't ended.
     """
     cursor = conn.execute(
-        """
-        SELECT * FROM sessions
-        WHERE task_id = ? AND ended_at IS NULL
-        ORDER BY started_at DESC
-        LIMIT 1
-        """,
+        "SELECT * FROM sessions WHERE task_id = ? AND ended_at IS NULL",
         (task_id,),
     )
-    row = cursor.fetchone()
-    if row is None:
-        return None
-    return dict(row)
+    sessions = _recent_sessions_first(cursor.fetchall())
+    return sessions[0] if sessions else None
 
 
 def get_total_session_time(

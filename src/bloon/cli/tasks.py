@@ -7,6 +7,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Collection
 from datetime import datetime
 
 import click
@@ -166,10 +167,13 @@ def _find_advance_candidate(
     conn: sqlite3.Connection,
     task: dict,
     worktree_id: str | None,
+    exclude: Collection[str] = (),
 ) -> dict | None:
     """Find the next focus candidate without setting focus.
 
-    Checks queue first (authoritative), then same-parent sibling.
+    Checks queue first (authoritative), then same-parent sibling. Both use the
+    shared work-selection rule; ``exclude`` holds tasks focused in worktrees
+    other than the completion's own.
 
     Returns dict with keys: id, title, source ("queue" or "sibling"), or None.
     """
@@ -181,7 +185,7 @@ def _find_advance_candidate(
     if worktree_id is not None:
         wt_id = worktree_id
 
-    next_queued = db_queue_next(conn, project=task_project, worktree_id=wt_id)
+    next_queued = db_queue_next(conn, project=task_project, worktree_id=wt_id, exclude=exclude)
     if next_queued:
         return {
             "id": next_queued["id"],
@@ -195,7 +199,7 @@ def _find_advance_candidate(
     is_leaf = len(subtasks) == 0
 
     if is_leaf and task["parent_id"] is not None:
-        next_task_id = find_next_focus_task(conn, task_id)
+        next_task_id = find_next_focus_task(conn, task_id, exclude=exclude)
         if next_task_id:
             next_data = get_task(conn, next_task_id)
             if next_data and next_data["parent_id"] == task["parent_id"]:
@@ -2208,6 +2212,8 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
                 focus_change = None
                 current_focus = focused_task_id(conn)
                 if current_focus == task_id:
+                    from bloon.cli.status import get_tasks_focused_elsewhere
+
                     # Remove from queue if present (always clean up)
                     queue_remove(conn, task_id, commit=False)
 
@@ -2215,7 +2221,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
                     if depth >= 2:
                         # LEAF EXECUTION STEP: auto-advance silently (existing behavior)
-                        candidate = _find_advance_candidate(conn, task, None)
+                        candidate = _find_advance_candidate(
+                            conn, task, None, get_tasks_focused_elsewhere(conn)
+                        )
 
                         if candidate:
                             advance_task = get_task(conn, candidate["id"])
@@ -2250,7 +2258,9 @@ def done(task_ids, note, json_output, dry_run, no_git, wontfix, duplicate_of, fo
 
                     elif depth == 1:
                         # SUBSTANTIAL SUBISSUE: output candidate, don't auto-set
-                        candidate = _find_advance_candidate(conn, task, None)
+                        candidate = _find_advance_candidate(
+                            conn, task, None, get_tasks_focused_elsewhere(conn)
+                        )
 
                         if candidate:
                             # Clear focus on completed task, but don't set new focus
@@ -3754,18 +3764,25 @@ def _decompose_per_item(conn, task, task_id, done_when, execute, refresh, json_o
     # `task.decompose.closing_subtasks` in project-config.yaml; if unset or
     # malformed, the built-in defaults apply. Empty list = opt-out. Preview
     # computes the same list so it matches what --execute creates.
-    existing_titles = {sub["title"] for sub in existing} | {item["title"] for item in items}
+    existing_titles = {_norm(sub["title"]) for sub in existing} | {
+        _norm(item["title"]) for item in items
+    }
     closing_to_add: list[str] = []
     for closing in get_closing_subtasks():
         title = closing["title"]
-        # Skip if a subtask with matching prefix already exists. Prefix dedup
-        # (text before the colon) means "Review: ..." matches any existing
-        # "Review:" subtask regardless of trailing text.
-        prefix = title.split(":")[0] + ":"
-        if any(t.startswith(prefix) for t in existing_titles):
+        normalized = _norm(title)
+        # Skip a closing subtask that already exists. An exact normalized title
+        # match comes first, so a title without a colon ("Review") is found
+        # too. A titled prefix (text before the colon) then means
+        # "Review: ..." matches any existing "Review:" subtask.
+        if normalized in existing_titles:
             continue
+        if ":" in normalized:
+            prefix = normalized.split(":")[0] + ":"
+            if any(t.startswith(prefix) for t in existing_titles):
+                continue
         closing_to_add.append(title)
-        existing_titles.add(title)
+        existing_titles.add(normalized)
     output["closing_subtasks"] = closing_to_add
 
     new_items = [

@@ -29,7 +29,7 @@ else
     NOTE="Context compaction: auto (context full)"
 fi
 
-# Resolve and write locally, without waiting for automatic cloud sync.
-BLOON_AUTO_SYNC=0 bloon checkpoint --session-id="$SESSION_ID" --message="$NOTE" >/dev/null 2>&1 || true
+# Resolve and write locally, without automatic cloud sync or its client check.
+BLOON_AUTO_SYNC=0 BLOON_SUPPRESS_CLOUD_WARN=1 bloon checkpoint --session-id="$SESSION_ID" --message="$NOTE" >/dev/null 2>&1 || true
 
 exit 0

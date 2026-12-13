@@ -21,6 +21,11 @@ completed task's project first, even if the completed task was never queued.
 It also uses the current worktree scope when the detected project matches
 the task's project. If the queue supplies no candidate and the completed task
 is a leaf, Bloon checks for an eligible sibling under the same parent.
+Eligible means the shared work-selection rule used by `queue next`, `status`
+and `suggest`: open, unblocked, not deferred, with no active children, and not
+focused in another worktree. Session startup applies the same rule to its next
+queue item and priority suggestions, judging other worktrees relative to the
+event's `cwd`.
 
 When Bloon returns a next-task candidate after closing a direct child, show
 the candidate and ask before focusing it. If the user wants alternatives,
