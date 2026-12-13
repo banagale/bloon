@@ -27,9 +27,10 @@ Sessions are tracked automatically.
 
 ### bloon-statusline.sh
 
-Custom status line showing current task and context usage.
+Custom status line showing the worktree's cached focus and the context usage
+Claude Code supplies.
 
-Display format: `[pd-1] Task title | 45% | 32min | $0.15`
+Display format: `WB1 | [pd-1] Task title | 45%`
 
 Context threshold colors:
 - **Green** (<70%): Normal operation
@@ -37,7 +38,9 @@ Context threshold colors:
 - **Red** (85-90%): Warning - context getting full
 - **Blinking Red** (>90%): Prepare for graceful handoff
 
-Also updates session metrics in bloon database.
+Rendering is passive. The task comes from the worktree's focus cache and runs
+no `bloon` command. Each render writes the supplied context percentage once,
+atomically, to `/tmp/claude-context/<session_id>.pct` for supervising tools.
 
 ### bloon-session-start.sh
 
@@ -63,8 +66,8 @@ Omission counts cover eligible rows whose IDs are absent. Identifiers longer tha
 the message. Task excerpts and artifact discovery stay out of startup context.
 
 For a validated response, the hook appends shell-quoted `BLOON_SESSION_ID` and,
-when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It also
-updates alignment on a best-effort basis. An unconfirmed registration can mean
+when focused, `BLOON_CURRENT_TASK` to `CLAUDE_ENV_FILE` if provided. It starts
+no other `bloon` command. An unconfirmed registration can mean
 a repeated resume. Missing dependencies and invalid input or producer output
 yield an unavailable-context message in a valid `SessionStart` envelope and
 exit zero. If an installed hook is stale, use `bloon hooks check`.

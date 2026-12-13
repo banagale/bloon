@@ -6,18 +6,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolate_session_state(monkeypatch, tmp_path):
-    """Redirect the session-state directory into a per-test temp dir.
+def _isolate_local_state(monkeypatch, tmp_path):
+    """Point the database, config and focus cache at per-test temp storage.
 
-    ``common.get_session_state_dir()`` otherwise resolves to the operator's real
-    ``~/.bloon``. Any test that starts/ends a session, sets focus, or updates
-    session state would then write ``~/.bloon/session-state.json`` on the real
-    machine. ``BLOON_STATE_DIR`` points that path at throwaway storage so the
-    full suite never touches real state.
+    Without this, a test that sets focus or starts a session would write the
+    operator's real database and ``$XDG_STATE_HOME/bloon/focus`` cache.
     """
     monkeypatch.setenv("BLOON_DB_PATH", str(tmp_path / "default.db"))
     monkeypatch.setenv("BLOON_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("BLOON_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.setenv("BLOON_AUTO_SYNC", "0")
 

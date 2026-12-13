@@ -1,13 +1,9 @@
 #!/bin/bash
 # Bloon Status Line Script
-# Displays: WB1 | 🟢 [task-id] Title | 45% ctx
+# Displays: WB1 | [task-id] Title | 45%
 #
-# Alignment icons (from session-state.json):
-#   🟢 - On track
-#   🟡 - Drifting/tangent
-#   🔴 - Blocked/stuck
-#   ⚪ - Unknown/no focus
-#   ⚠️ - P0 critical
+# Rendering is passive: focus comes from this worktree's focus cache and the
+# context percentage from the status-line input. No bloon command runs.
 #
 # Context threshold colors:
 #   Green:   < 70% (normal)
@@ -121,24 +117,6 @@ if [ -n "$CWD" ]; then
     WORKTREE_COLOR="${WT_INFO##*|}"
 fi
 
-# Read session state for alignment info
-SESSION_STATE_FILE="$HOME/.bloon/session-state.json"
-ALIGNMENT="unknown"
-ALIGNMENT_ICON="⚪"
-
-if [ -f "$SESSION_STATE_FILE" ]; then
-    STATE=$(cat "$SESSION_STATE_FILE" 2>/dev/null)
-    ALIGNMENT=$(echo "$STATE" | jq -r '.alignment // "unknown"')
-
-    case "$ALIGNMENT" in
-        "on_track") ALIGNMENT_ICON="🟢" ;;
-        "drifting"|"tangent") ALIGNMENT_ICON="🟡" ;;
-        "blocked"|"stuck") ALIGNMENT_ICON="🔴" ;;
-        "p0_critical") ALIGNMENT_ICON="⚠️" ;;
-        *) ALIGNMENT_ICON="⚪" ;;
-    esac
-fi
-
 bloon_focus_load "$CWD"
 TASK_ID="$BLOON_FOCUS_ID"
 TASK_TITLE="$BLOON_FOCUS_TITLE"
@@ -146,14 +124,14 @@ TASK_TITLE="$BLOON_FOCUS_TITLE"
 # Determine context color based on percentage
 CONTEXT_INT=${CONTEXT_PCT%.*}
 
-# Sidecar: write the context % to /tmp/claude-context/<session_id>.pct on every
-# render. Agents cannot see their own context usage, so a supervising
-# process can read this file (`cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct`) and
-# the orchestrator reads it to track each lane. Atomic write avoids partial reads.
-if [ -n "$SESSION_ID" ] && [ -n "$CONTEXT_INT" ]; then
+# Sidecar: write the supplied context % to /tmp/claude-context/<session_id>.pct
+# once per render. Agents cannot see their own context usage, so a supervising
+# process can read this file (`cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct`).
+# Write to a temporary file and rename it so readers never see a partial value.
+if [ -n "$SESSION_ID" ]; then
     mkdir -p /tmp/claude-context 2>/dev/null
     PCT_TMP="/tmp/claude-context/${SESSION_ID}.pct.$$"
-    if printf '%s\n' "$CONTEXT_INT" > "$PCT_TMP" 2>/dev/null; then
+    if printf '%s' "$CONTEXT_PCT" > "$PCT_TMP" 2>/dev/null; then
         mv -f "$PCT_TMP" "/tmp/claude-context/${SESSION_ID}.pct" 2>/dev/null || rm -f "$PCT_TMP" 2>/dev/null
     fi
 fi
@@ -184,15 +162,15 @@ if [ -n "$WORKTREE_NAME" ]; then
     fi
 fi
 
-# Task section with alignment icon
+# Task section from the cached focus
 if [ -n "$TASK_ID" ]; then
     if [ -n "$TASK_TITLE" ]; then
-        STATUS="${STATUS}${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
+        STATUS="${STATUS}${BOLD}[${TASK_ID}]${RESET} ${TASK_TITLE}"
     else
-        STATUS="${STATUS}${ALIGNMENT_ICON} ${BOLD}[${TASK_ID}]${RESET}"
+        STATUS="${STATUS}${BOLD}[${TASK_ID}]${RESET}"
     fi
 else
-    STATUS="${STATUS}${ALIGNMENT_ICON} [no task]"
+    STATUS="${STATUS}[no task]"
 fi
 
 # Add separator
@@ -203,30 +181,5 @@ STATUS="$STATUS ${CTX_COLOR}${CONTEXT_INT}%${CTX_WARN}${RESET}"
 
 # Output the status line
 echo -e "$STATUS"
-
-# ============================================================================
-# Background: Update bloon session with context metrics and alignment
-# This runs async so it doesn't block the status line
-# Pass task-id explicitly to avoid cwd mismatch
-# ============================================================================
-
-if [ -n "$SESSION_ID" ]; then
-    # Sidecar: expose context % to the session's own agent (for external tooling).
-    # Agents cannot see their own context usage; the statusline can. One file per session,
-    # overwritten every render, read via: cat /tmp/claude-context/$CLAUDE_SESSION_ID.pct
-    mkdir -p /tmp/claude-context 2>/dev/null
-    printf '%s' "$CONTEXT_PCT" > "/tmp/claude-context/${SESSION_ID}.pct" 2>/dev/null
-
-    # Update session metrics and alignment silently in background
-    (
-        bloon session update "$SESSION_ID" --context-pct "$CONTEXT_PCT" --json >/dev/null 2>&1
-        # Update alignment state for next status line refresh
-        if [ -n "$TASK_ID" ]; then
-            bloon hook alignment-update --task-id "$TASK_ID" --json >/dev/null 2>&1
-        else
-            bloon hook alignment-update --json >/dev/null 2>&1
-        fi
-    ) &
-fi
 
 exit 0

@@ -458,7 +458,6 @@ def test_malicious_repository_focus_file_is_ignored_by_hooks_and_cli(
     env.update(
         HOME=str(home),
         BLOON_DB_PATH=str(tmp_path / "focus.db"),
-        BLOON_STATE_DIR=str(tmp_path / "state"),
         XDG_STATE_HOME=str(tmp_path / "xdg"),
         BLOON_AUTO_SYNC="0",
         PATH=str(Path(sys.executable).parent) + os.pathsep + env["PATH"],

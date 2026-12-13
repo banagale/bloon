@@ -27,15 +27,12 @@ def shell_probe(tmp_path):
     cli = bin_dir / "bloon"
     cli.write_text(
         """#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >> "$CALL_LOG"
 case "$1 $2" in
     "hook session-start")
         printf '%s\\0' "$@" >> "$PROJECTION_LOG"
         printf '%s' "$PRODUCER_RESPONSE"
         exit "$PRODUCER_EXIT"
-        ;;
-    "hook alignment-update")
-        printf '%s\\0' "$@" >> "$ALIGNMENT_LOG"
-        exit "$ALIGNMENT_EXIT"
         ;;
     "hooks version") printf '%s\\n' 'bundled' ;;
 esac
@@ -53,18 +50,16 @@ esac
     }
     exports = tmp_path / "claude env"
     projection_log = tmp_path / "producer.log"
-    alignment_log = tmp_path / "alignment.log"
+    call_log = tmp_path / "calls.log"
     env = {
         "PATH": str(bin_dir),
         "HOME": str(tmp_path),
         "BLOON_DB_PATH": str(tmp_path / "test.db"),
         "BLOON_CONFIG_PATH": str(tmp_path / "config.yaml"),
-        "BLOON_STATE_DIR": str(tmp_path / "state"),
         "CLAUDE_ENV_FILE": str(exports),
         "PRODUCER_EXIT": "0",
         "PROJECTION_LOG": str(projection_log),
-        "ALIGNMENT_EXIT": "0",
-        "ALIGNMENT_LOG": str(alignment_log),
+        "CALL_LOG": str(call_log),
     }
     hook = get_hooks_source_dir() / "bloon-session-start.sh"
 
@@ -104,7 +99,7 @@ esac
         env=env,
         exports=exports,
         projection_log=projection_log,
-        alignment_log=alignment_log,
+        call_log=call_log,
         run=run,
     )
 
@@ -180,7 +175,7 @@ def test_shell_rejects_invalid_producer_output(shell_probe, failure):
     assert call[-3:] == [b"--startup-context", b"--json", b""]
     assert call.count(b"session-start") == 1
     assert not shell_probe.exports.exists()
-    assert not shell_probe.alignment_log.exists()
+    _assert_only_startup_calls(shell_probe.call_log)
 
 
 def test_shell_uses_literal_envelope_when_rendering_fails(shell_probe):
@@ -193,13 +188,13 @@ def test_shell_uses_literal_envelope_when_rendering_fails(shell_probe):
     assert not shell_probe.exports.exists()
 
 
-def _wait_for_alignment(path, expected):
-    end = time.monotonic() + 5
+def _assert_only_startup_calls(path):
+    """Startup runs the producer and the version probe, and nothing in the background."""
+    end = time.monotonic() + 0.5
     while time.monotonic() < end:
-        if path.exists() and path.read_bytes() == expected:
-            return
-        time.sleep(0.01)
-    assert path.exists() and path.read_bytes() == expected
+        calls = set(path.read_text().splitlines()) if path.exists() else set()
+        assert calls <= {"hook session-start", "hooks version"}
+        time.sleep(0.05)
 
 
 def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures(shell_probe):
@@ -218,14 +213,9 @@ def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures
         startup_context=compact,
     )
     probe.env["CLAUDE_ENV_FILE"] = str(cwd)  # A directory cannot be appended to.
-    probe.env["ALIGNMENT_EXIT"] = "17"
-    context = probe.run("640-byte projection, stale, unconfirmed, env and alignment failures")
+    context = probe.run("640-byte projection, stale, unconfirmed and env failures")
     assert context == f"Stale hooks: bloon hooks check.\nRegistration unconfirmed.\n{compact}"
     assert len(context.encode("utf-8")) == 698
-    alignment = b"\0".join(
-        [b"hook", b"alignment-update", b"--task-id", task_id.encode(), b"--json", b""]
-    )
-    _wait_for_alignment(probe.alignment_log, alignment)
     assert not probe.exports.exists()
 
     probe.env["CLAUDE_ENV_FILE"] = str(probe.exports)
@@ -240,4 +230,5 @@ def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures
         ],
     )
     assert exported.split(b"\0") == [probe.payload["session_id"].encode(), task_id.encode(), b""]
-    _wait_for_alignment(probe.alignment_log, alignment * 2)
+    _assert_only_startup_calls(probe.call_log)
+    assert set(probe.call_log.read_text().splitlines()) == {"hook session-start", "hooks version"}

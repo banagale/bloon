@@ -102,7 +102,7 @@ ENVELOPE=$(printf '%s' "$PROJECTION" | jq -ce --arg stale "$STALE_NOTICE" '
           end
 ' 2>/dev/null) || fail_open
 
-# Extract the independently validated task field for state updates.
+# Extract the independently validated task field for the session environment.
 IFS= read -r -d '' TASK_ID < <(printf '%s' "$PROJECTION" |
     jq -j '(.task_id // ""), "\u0000"' 2>/dev/null) || fail_open
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
@@ -113,10 +113,6 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
         fi
     } 2>/dev/null >> "$CLAUDE_ENV_FILE" || true
 fi
-
-ALIGNMENT_ARGS=()
-[ -z "$TASK_ID" ] || ALIGNMENT_ARGS+=(--task-id "$TASK_ID")
-bloon hook alignment-update "${ALIGNMENT_ARGS[@]}" --json >/dev/null 2>&1 &
 
 printf '%s\n' "$ENVELOPE"
 exit 0

@@ -21,7 +21,6 @@ from bloon.cli.common import (
     focused_task_id,
     format_duration,
     get_db,
-    get_session_state,
 )
 from bloon.cli.main import main
 from bloon.db import (
@@ -76,26 +75,6 @@ def _build_summary_content(
             f"- Primary: {task_id} - {task['title']}",
         ]
     )
-
-    # Get focus transitions from session state
-    state = get_session_state() or {}
-    transitions = state.get("transitions", [])
-
-    # Count tangents (focus shifts away from primary)
-    tangents = []
-    for t in transitions[-10:]:  # Last 10 transitions
-        if t.get("from") == task_id and t.get("to"):
-            tangents.append(
-                {
-                    "task": t["to"],
-                    "duration": t.get("duration_seconds", 0),
-                }
-            )
-
-    if tangents:
-        for tangent in tangents[:3]:
-            dur = tangent["duration"] // 60
-            lines.append(f"- Tangent: {tangent['task']} ({dur}min)")
 
     # Total time on task
     total_seconds = get_total_session_time(conn, task_id)

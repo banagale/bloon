@@ -28,7 +28,6 @@ def env(tmp_path, monkeypatch):
     config_path = tmp_path / "config.yaml"
     monkeypatch.setenv("BLOON_DB_PATH", str(db_path))
     monkeypatch.setenv("BLOON_CONFIG_PATH", str(config_path))
-    monkeypatch.setenv("BLOON_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     monkeypatch.chdir(project)
     return {"root": tmp_path, "project": project, "db": db_path, "config": config_path}
