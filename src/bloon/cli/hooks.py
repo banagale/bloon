@@ -1189,11 +1189,13 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
 
     try:
         from bloon.cli.common import focus_root, get_db, refresh_focus_cache
+        from bloon.cli.status import get_tasks_focused_elsewhere
         from bloon.db import (
             TERMINAL_STATUSES,
             get_comments,
             get_focus,
             get_interrupted_sessions,
+            get_ready_tasks,
             get_task,
             list_tasks,
             queue_list,
@@ -1322,8 +1324,10 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
                 for item in queue_items[:5]
             ]
 
-        # Get next actionable task
-        next_task = queue_next(conn)
+        # Get next actionable task under the shared selection rule, excluding
+        # tasks focused in worktrees other than this event's.
+        focused_elsewhere = get_tasks_focused_elsewhere(conn, cwd)
+        next_task = queue_next(conn, exclude=focused_elsewhere)
         if next_task and not startup_context:
             result["queue"]["next"] = {
                 "id": next_task["id"],
@@ -1334,7 +1338,11 @@ def hook_session_start(session_id, cwd, transcript, model, startup_context, json
         # P1 suggestions for fresh start (only if no focus, no P0, no interrupted, no queue)
         p1_tasks = []
         if not (result["task_id"] or p0_tasks or interrupted or queue_items):
-            p1_tasks = list_tasks(conn, priority=1, status="open")
+            p1_tasks = [
+                t
+                for t in get_ready_tasks(conn)
+                if t["priority"] == 1 and t["id"] not in focused_elsewhere
+            ]
             if not startup_context:
                 result["p1_suggestions"] = [
                     {"id": t["id"], "title": t["title"], "project": t["project"]}
