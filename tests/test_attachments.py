@@ -1948,3 +1948,298 @@ def test_get_attachment_content_missing_external_file_does_not_create_files_dir(
         content = get_attachment_content(conn, file_hash, db_path)
         assert content is None
         assert not files_dir.exists()  # the read path must not re-create it
+
+
+# =============================================================================
+# Storage durability and --move source safety
+# =============================================================================
+
+
+def _external_db(tmpdir: str):
+    db_path = Path(tmpdir) / "test.db"
+    conn = get_connection(db_path)
+    init_db(conn)
+    return conn, db_path
+
+
+def _leftover_temp_files(db_path: Path) -> list[Path]:
+    files_dir = db_path.parent / "files"
+    if not files_dir.exists():
+        return []
+    return [p for p in files_dir.iterdir() if ".tmp." in p.name]
+
+
+def test_missing_external_blob_is_restored_from_file_input():
+    """A metadata row without its blob is repaired when the file is attached again."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        content = b"r" * (ATTACHMENT_THRESHOLD + 10)
+        source = Path(tmpdir) / "large.bin"
+        source.write_bytes(content)
+
+        file_hash, _, _ = add_attachment(conn, source, db_path)
+        (get_files_dir(db_path) / file_hash).unlink()
+        assert get_attachment_content(conn, file_hash, db_path) is None
+
+        again, size, is_new = add_attachment(conn, source, db_path)
+
+        assert (again, size, is_new) == (file_hash, len(content), False)
+        assert get_attachment_content(conn, file_hash, db_path) == content
+        assert verify_attachments(conn, db_path) == []
+        assert _leftover_temp_files(db_path) == []
+
+
+def test_corrupt_external_blob_is_restored_from_byte_input():
+    """A blob whose bytes no longer match its hash is replaced by supplied bytes."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        content = b"c" * (ATTACHMENT_THRESHOLD + 10)
+
+        file_hash, _, _ = add_attachment_from_bytes(conn, content, db_path)
+        (get_files_dir(db_path) / file_hash).write_bytes(b"corrupted")
+
+        again, _, is_new = add_attachment_from_bytes(conn, content, db_path)
+
+        assert (again, is_new) == (file_hash, False)
+        assert get_attachment_content(conn, file_hash, db_path) == content
+        assert _leftover_temp_files(db_path) == []
+
+
+def test_blob_restore_failure_is_reported(monkeypatch):
+    """A failed restore raises instead of reporting the content as stored."""
+    import bloon.db as db_module
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        content = b"f" * (ATTACHMENT_THRESHOLD + 10)
+        file_hash, _, _ = add_attachment_from_bytes(conn, content, db_path)
+        (get_files_dir(db_path) / file_hash).unlink()
+
+        def failing_replace(src, dst):
+            raise OSError("injected rename failure")
+
+        monkeypatch.setattr(db_module.os, "replace", failing_replace)
+
+        with pytest.raises(OSError, match="injected rename failure"):
+            add_attachment_from_bytes(conn, content, db_path)
+        assert _leftover_temp_files(db_path) == []
+
+
+def test_new_external_blob_rename_failure_propagates(monkeypatch):
+    """A rename failure is not mistaken for a benign collision; nothing is recorded."""
+    import bloon.db as db_module
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        source = Path(tmpdir) / "large.bin"
+        source.write_bytes(b"n" * (ATTACHMENT_THRESHOLD + 10))
+
+        def failing_replace(src, dst):
+            raise OSError("injected rename failure")
+
+        monkeypatch.setattr(db_module.os, "replace", failing_replace)
+
+        with pytest.raises(OSError, match="injected rename failure"):
+            add_attachment(conn, source, db_path)
+        assert not attachment_exists(conn, compute_file_hash(source))
+        assert _leftover_temp_files(db_path) == []
+
+
+def test_stale_blob_without_row_is_replaced_on_new_attachment():
+    """A leftover corrupt file at the destination does not satisfy storage."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        content = b"s" * (ATTACHMENT_THRESHOLD + 10)
+        file_hash = compute_bytes_hash(content)
+        (get_files_dir(db_path) / file_hash).write_bytes(b"stale")
+
+        _, _, is_new = add_attachment_from_bytes(conn, content, db_path)
+
+        assert is_new is True
+        assert get_attachment_content(conn, file_hash, db_path) == content
+
+
+@pytest.mark.parametrize("size", [64, ATTACHMENT_THRESHOLD + 10])
+def test_file_and_byte_inputs_share_identity_across_tasks(size):
+    """Identical file and byte inputs resolve to one hash, readable from both tasks."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conn, db_path = _external_db(tmpdir)
+        create_project(conn, "test", "te")
+        create_task(conn, "te-1", "Task A", "test")
+        create_task(conn, "te-2", "Task B", "test")
+        content = b"i" * size
+        source = Path(tmpdir) / "shared.bin"
+        source.write_bytes(content)
+
+        from_file, _, new_file = add_attachment(conn, source, db_path)
+        from_bytes, _, new_bytes = add_attachment_from_bytes(conn, content, db_path)
+        link_attachment(conn, "te-1", from_file, filename="shared.bin")
+        link_attachment(conn, "te-2", from_bytes, filename="shared.bin")
+
+        assert from_file == from_bytes == compute_bytes_hash(content)
+        assert (new_file, new_bytes) == (True, False)
+        assert conn.execute("SELECT COUNT(*) FROM attachments").fetchone()[0] == 1
+        for task_id in ("te-1", "te-2"):
+            [linked] = get_task_attachments(conn, task_id)
+            assert get_attachment_content(conn, linked["hash"], db_path) == content
+
+
+def test_cli_move_after_blob_restore_removes_verified_source():
+    """--move over a missing blob restores it first, then removes the source."""
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Restore then move")
+        content = b"m" * (ATTACHMENT_THRESHOLD + 10)
+        first = Path(tmpdir) / "first.bin"
+        first.write_bytes(content)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(first)])
+        assert result.exit_code == 0, result.output
+        file_hash = compute_bytes_hash(content)
+        (db_path.parent / "files" / file_hash).unlink()
+
+        second = Path(tmpdir) / "second.bin"
+        second.write_bytes(content)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(second), "--move"])
+
+        assert result.exit_code == 0, result.output
+        assert not second.exists()
+        conn = get_connection(db_path)
+        assert get_attachment_content(conn, file_hash, db_path) == content
+
+
+def test_cli_move_keeps_source_when_storage_fails(monkeypatch):
+    """--move keeps the source when the blob cannot be stored."""
+    import bloon.db as db_module
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Storage failure")
+        source = Path(tmpdir) / "large.bin"
+        source.write_bytes(b"x" * (ATTACHMENT_THRESHOLD + 10))
+
+        def failing_replace(src, dst):
+            raise OSError("injected rename failure")
+
+        monkeypatch.setattr(db_module.os, "replace", failing_replace)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(source), "--move"])
+
+        assert result.exit_code != 0
+        assert source.exists()
+
+
+def test_cli_move_keeps_source_when_missing_blob_cannot_be_restored(monkeypatch):
+    """--move over a missing blob whose restore fails reports failure and keeps the source."""
+    import bloon.db as db_module
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Restore failure")
+        content = b"y" * (ATTACHMENT_THRESHOLD + 10)
+        source = Path(tmpdir) / "large.bin"
+        source.write_bytes(content)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(source)])
+        assert result.exit_code == 0, result.output
+        (db_path.parent / "files" / compute_bytes_hash(content)).unlink()
+
+        def failing_replace(src, dst):
+            raise OSError("injected rename failure")
+
+        monkeypatch.setattr(db_module.os, "replace", failing_replace)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(source), "--move"])
+
+        assert result.exit_code != 0
+        assert "injected rename failure" in result.output
+        assert source.read_bytes() == content
+
+
+def test_cli_move_keeps_source_when_linking_fails(monkeypatch):
+    """--move keeps the source when the task link cannot be written."""
+    import bloon.cli.attachments as attachments_module
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Link failure")
+        source = Path(tmpdir) / "notes.md"
+        source.write_text("notes")
+
+        def failing_link(*args, **kwargs):
+            raise RuntimeError("injected link failure")
+
+        monkeypatch.setattr(attachments_module, "link_attachment", failing_link)
+        result = runner.invoke(main, ["attachment", "add", task_id, str(source), "--move"])
+
+        assert result.exit_code != 0
+        assert source.exists()
+
+
+def test_cli_move_primary_link_failure_keeps_source_and_previous_primary():
+    """A failed primary link keeps the source and the task's existing primary."""
+    import sqlite3
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Primary link failure")
+        old = Path(tmpdir) / "old.md"
+        old.write_text("old brief")
+        result = runner.invoke(main, ["attachment", "add", task_id, str(old), "--primary"])
+        assert result.exit_code == 0, result.output
+
+        raw = sqlite3.connect(db_path)
+        raw.execute(
+            "CREATE TRIGGER fail_new_link BEFORE INSERT ON task_attachments "
+            "WHEN NEW.filename = 'new.md' BEGIN SELECT RAISE(ABORT, 'injected link failure'); END"
+        )
+        raw.commit()
+        raw.close()
+
+        new = Path(tmpdir) / "new.md"
+        new.write_text("new brief")
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(new), "--primary", "--move"]
+        )
+
+        assert result.exit_code != 0
+        assert new.exists()
+        result = runner.invoke(main, ["attachment", "list", task_id, "--json"])
+        rows = {row["filename"]: row for row in json.loads(result.output)}
+        assert set(rows) == {"old.md"}
+        assert rows["old.md"]["label"] == "primary"
+
+
+def test_cli_move_keeps_source_that_changed_during_attach(monkeypatch):
+    """--move refuses to delete a source rewritten after its bytes were captured."""
+    import bloon.cli.attachments as attachments_module
+
+    runner = CliRunner()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        runner.env = {"BLOON_DB_PATH": str(db_path)}
+        task_id = _create_task(runner, "Source change")
+        source = Path(tmpdir) / "draft.md"
+        source.write_text("first draft")
+        real_link = attachments_module.link_attachment
+
+        def link_then_edit(*args, **kwargs):
+            real_link(*args, **kwargs)
+            source.write_text("second draft, edited during attach")
+
+        monkeypatch.setattr(attachments_module, "link_attachment", link_then_edit)
+        result = runner.invoke(
+            main, ["attachment", "add", task_id, str(source), "--move", "--json"]
+        )
+
+        assert result.exit_code != 0
+        assert source.read_text() == "second draft, edited during attach"
+        conn = get_connection(db_path)
+        [linked] = get_task_attachments(conn, task_id)
+        assert get_attachment_content(conn, linked["hash"], db_path) == b"first draft"

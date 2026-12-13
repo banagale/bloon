@@ -19,8 +19,9 @@ between machines.
 ### Storage strategy
 
 Bloon identifies an attachment by the SHA-256 of the original bytes and records
-the original byte count. For a file argument, hashing streams the file. Identical
-bytes share one stored blob even when attached to several tasks.
+the original byte count. A file argument is read once, and the hash describes
+exactly the bytes that are stored. Identical bytes share one stored blob even
+when attached to several tasks, whether they arrive as a file or on stdin.
 
 | Original size | Storage |
 |---|---|
@@ -29,7 +30,8 @@ bytes share one stored blob even when attached to several tasks.
 | 524,288 bytes (512 KiB) or more | Uncompressed hash-named file in `files/` beside the database. |
 
 External writes use a temporary file in the managed directory followed by a
-rename into place. Inline reads decompress transparently and return the
+rename into place, and the placed file is checked against its hash. A failed
+write or rename is an error, never a silent success. Inline reads decompress transparently and return the
 original bytes. Compression does not change the hash or the size that
 attachment commands report.
 
@@ -41,9 +43,21 @@ storage and compression mode and reports the missing file's status. An export
 or read needs the bytes themselves.
 
 Run `bloon verify --attachments` to identify missing external files. It
-checks existence. Restore the original bytes from your backup under their
-hash filename in the sibling `files/` directory, then verify again and
-retry the export. See [Backup considerations](#backup-considerations).
+checks existence. Attaching the same bytes again, as a file or on stdin,
+restores a missing or corrupt external file: Bloon checks the existing file
+against its hash before treating the content as already stored. If the
+restore fails, the command reports the error. You can also restore the
+original bytes from your backup under their hash filename in the sibling
+`files/` directory, then verify again and retry the export.
+
+### Moving a file into Bloon
+
+`bloon attachment add TASK FILE --move` deletes the source only after its
+bytes are stored, verified and linked to the task. A storage, restore or link
+failure keeps the source, and a failed `--primary` link keeps the task's
+existing primary. If the source changes while it is being attached, the
+captured bytes stay attached, the source is kept and the command exits
+nonzero. See [Backup considerations](#backup-considerations).
 
 ### Garbage collection
 

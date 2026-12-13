@@ -126,6 +126,7 @@ explicit legacy inline compression.
 bloon attachment add TASK ./file.pdf        # Attach file to task
 bloon attach TASK ./file.pdf                # Shorthand for attachment add
 bloon attachment add TASK ./img.png --label "Screenshot"
+bloon attachment add TASK ./notes.md --move  # Delete the source only after it is stored, verified and linked
 bloon attachment add TASK FILE --primary     # Set as canonical primary (demotes any existing primary on the task)
                                         # Same as --label primary; --primary with any other --label is an error
 bloon attachment list TASK              # List attachments
