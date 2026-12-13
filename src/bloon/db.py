@@ -2691,6 +2691,13 @@ def infer_project_prefix(conn: sqlite3.Connection, name: str) -> str | None:
     return prefixes.pop()
 
 
+# Highest numeric task sequence accepted from a peer. The allocator stores
+# ``seq + 1`` in an SQLite INTEGER (signed 64-bit), so a synced id near that
+# limit would make every later local allocation overflow. This bound leaves
+# room for 2**62 further local ids.
+MAX_TASK_SEQUENCE = 2**62
+
+
 def _max_task_sequence(conn: sqlite3.Connection, prefix: str) -> int:
     """Find the highest wholly numeric suffix, excluding legacy hash IDs."""
     offset = len(prefix) + 2

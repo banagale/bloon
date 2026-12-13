@@ -429,6 +429,12 @@ rows). A larger accumulated outbound backlog is left intact with an actionable
 status error; use the paced manual push once to drain it, after which normal
 command-boundary pushes keep up with new work.
 
+Push selection uses a watermark captured before rows are selected, so an
+edit made while a push runs stays pending. `bloon cloud push -p PROJECT`
+sends only that project's rows and leaves the watermark alone; it records the
+exact versions it sent, so other projects' edits stay pending and the next
+unscoped push sends them.
+
 Rows a pull applies are not local changes. Bloon records each pulled row with
 the timestamp it was written at, in `cloud_remote_applied`, and push selection
 skips rows that still match. A bulk edit on one machine therefore arrives on
@@ -447,13 +453,36 @@ Content applies the same rule per stream; see
 Both pull paths check every fetched task row before applying the batch or
 replaying stored changes. The checks cover task IDs, project and title,
 status, priority, dates, and the other recognized task fields. A task may omit
-optional fields. If a batch contains an invalid row, local tasks, the cursor,
+optional fields, including `updated_at`, but may not send it as null. The
+structure must be safe as well: a task cannot be its own parent, the batch's
+parent links may not form a cycle with local tasks, numeric ID sequences stay
+within the range the local allocator can continue from, and `tags` and
+`blocked_by` items must read back unchanged from local storage (no commas, no
+empty items). If a batch contains an invalid row, local tasks, the cursor,
 bootstrap state and the push guard stay as they were before the batch.
 This applies to `--full` as well. `bloon cloud pull` exits 1 and identifies
 the invalid row by its source ID. Automatic sync records the failure in
 `bloon cloud status` and lets the local command continue. In JSON mode,
 automatic sync leaves stdout and stderr to the local command. After the remote
 row is corrected, run `bloon cloud pull` or wait for the automatic retry.
+
+A rejected batch may hold newer versions of tasks this machine also has, so it
+records that a pull is required. Until a pull succeeds, every push is refused:
+automatic pushes, `bloon cloud push` and `bloon cloud push --all`. `bloon cloud
+status` shows the requirement under Automatic Push Safety.
+
+A valid batch is applied in one transaction, together with the cursor and
+bootstrap state it advances. If applying any row fails, none of the batch
+remains, and the failure is recorded only after the rollback.
+
+Pull compares the remote and local `updated_at` as instants, so `T` and space
+separators and UTC offsets order correctly. A timestamp without an offset is
+read as this machine's local time, which is what Bloon writes.
+
+A remote tombstone deletes the task and its descendants that have their own
+tombstone in the same batch. A descendant without one (created or moved here,
+unseen by the sender) is detached to the top level with its comments,
+references and attachments, and the detachment is pushed as a local edit.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
