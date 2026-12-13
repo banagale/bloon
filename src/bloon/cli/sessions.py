@@ -357,7 +357,7 @@ def session_check(task_id, json_output):
                     "status": task["status"],
                 }
 
-                # Get recent comments (checkpoints)
+                # Get recent task comments as well as session activity.
                 comments = get_comments(conn, sess["task_id"])
                 session_info["recent_comments"] = comments[-5:] if len(comments) > 5 else comments
 
@@ -407,8 +407,21 @@ def session_check(task_id, json_output):
             if task.get("done_when"):
                 console.print(f"  Done when: {escape(task['done_when'])}")
 
-            if data.get("recent_comments"):
+            checkpoints = [
+                entry
+                for entry in data.get("work_log", [])
+                if entry["event_type"] == "checkpoint" and entry["note"]
+            ]
+            if checkpoints:
                 console.print("  Recent checkpoints:")
+                for checkpoint in reversed(checkpoints[:3]):
+                    created = datetime.fromisoformat(checkpoint["timestamp"])
+                    console.print(
+                        f"    \\[{created.strftime('%H:%M')}] {escape(checkpoint['note'])}"
+                    )
+
+            if data.get("recent_comments"):
+                console.print("  Recent comments:")
                 for comment in data["recent_comments"][-3:]:
                     created = datetime.fromisoformat(comment["created_at"])
                     console.print(

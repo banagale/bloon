@@ -89,44 +89,101 @@ class TestSubtaskProgress:
 class TestCheckpointCommand:
     """Test explicit checkpoint functionality."""
 
-    def test_checkpoint_command_creates_entry(self, integration_env):
-        """
-        bloon checkpoint should create work_log entry with event_type='checkpoint'.
-        """
-        task_id = integration_env.create_task("Checkpoint test")
+    def test_explicit_checkpoint_appears_once_with_requested_session(self, integration_env):
+        task_id = integration_env.create_task("Checkpoint task")
+        inherited_session_id = integration_env.env["CLAUDE_SESSION_ID"]
+        integration_env.create_session(inherited_session_id, task_id)
+        session_id = "example-session"
+        integration_env.create_session(session_id, task_id)
+        integration_env.conn.execute(
+            "UPDATE sessions SET started_at = '2000-01-01T00:00:00' WHERE id = ?",
+            (session_id,),
+        )
+        integration_env.conn.commit()
+        message = "Completed phase 1"
 
-        # Run checkpoint command (doesn't exist yet)
         exit_code, stdout, stderr = integration_env.run_bloon(
-            "checkpoint", task_id, "Completed phase 1"
+            "checkpoint", task_id, message, "--session-id", session_id, "--json"
+        )
+        assert exit_code == 0, stderr
+        assert json.loads(stdout)["session_id"] == session_id
+
+        exit_code, stdout, stderr = integration_env.run_bloon("log", task_id, "--json")
+        assert exit_code == 0, stderr
+        checkpoints = [row for row in json.loads(stdout) if row["event_type"] == "checkpoint"]
+        assert [(row["session_id"], row["note"]) for row in checkpoints] == [(session_id, message)]
+
+        summary_path = integration_env.tmp_path / "summary.md"
+        exit_code, _, stderr = integration_env.run_bloon(
+            "summary", task_id, "--output", str(summary_path)
+        )
+        assert exit_code == 0, stderr
+        assert summary_path.read_text().count(message) == 1
+
+        exit_code, stdout, stderr = integration_env.run_bloon(
+            "session", "check", "--task", task_id, "--json"
+        )
+        assert exit_code == 0, stderr
+        recovery = next(
+            row for row in json.loads(stdout)["sessions"] if row["session_id"] == session_id
+        )
+        assert [
+            row["note"] for row in recovery["work_log"] if row["event_type"] == "checkpoint"
+        ] == [message]
+
+        exit_code, stdout, stderr = integration_env.run_bloon("session", "check", "--task", task_id)
+        assert exit_code == 0, stderr
+        assert stdout.count(message) == 1
+
+    def test_checkpoint_refuses_unknown_explicit_session(self, integration_env):
+        task_id = integration_env.create_task("Checkpoint task")
+        integration_env.create_session(integration_env.env["CLAUDE_SESSION_ID"], task_id)
+
+        exit_code, stdout, stderr = integration_env.run_bloon(
+            "checkpoint", task_id, "Completed phase 1", "--session-id", "unknown-session", "--json"
         )
 
-        assert exit_code == 0, f"Command should exist: {stderr}"
+        assert exit_code != 0
+        assert stdout == ""
+        assert json.loads(stderr)["error"] == "Session unknown-session not found"
+        assert _checkpoints(integration_env, task_id) == []
 
-        # Verify activity entry
-        logs = integration_env.get_activity(task_id)
-        checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
-        assert len(checkpoint_logs) >= 1, "Should create checkpoint entry"
-        assert "phase 1" in checkpoint_logs[0]["note"].lower()
+    def test_checkpoint_accepts_startup_session_environment(self, integration_env, monkeypatch):
+        task_id = integration_env.create_task("Checkpoint task")
+        integration_env.env["BLOON_SESSION_ID"] = integration_env.env.pop("CLAUDE_SESSION_ID")
+        for name in (
+            "CLAUDE_SESSION_ID",
+            "CODEX_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "GEMINI_SESSION_ID",
+            "CURSOR_SESSION_ID",
+            "COPILOT_SESSION_ID",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        session_id = integration_env.env["BLOON_SESSION_ID"]
+        integration_env.create_session(session_id, task_id)
 
-    def test_comment_as_checkpoint_workaround(self, integration_env):
-        """
-        Current workaround: bloon comment works as checkpoint.
-
-        This should PASS - it's the existing mechanism.
-        """
-        task_id = integration_env.create_task("Comment checkpoint")
-
-        # Use comment command
         exit_code, stdout, stderr = integration_env.run_bloon(
-            "comment", task_id, "[Checkpoint] Completed phase 1"
+            "checkpoint", task_id, "Completed phase 1", "--json"
         )
 
-        assert exit_code == 0
+        assert exit_code == 0, stderr
+        assert json.loads(stdout)["session_id"] == session_id
 
-        # Verify comment exists
-        comments = integration_env.get_comments(task_id)
-        assert len(comments) >= 1
-        assert "Checkpoint" in comments[0]["body"]
+    def test_checkpoint_allows_unregistered_inherited_session(self, integration_env):
+        task_id = integration_env.create_task("Checkpoint task")
+
+        exit_code, stdout, stderr = integration_env.run_bloon(
+            "checkpoint", task_id, "Completed phase 1", "--json"
+        )
+
+        assert exit_code == 0, stderr
+        output = json.loads(stdout)
+        assert output["session_missing"] is True
+        assert output["session_id"] is None
+        assert [row["note"] for row in _checkpoints(integration_env, task_id)] == [
+            "Completed phase 1"
+        ]
 
 
 class TestGitCommitLogging:
@@ -196,31 +253,72 @@ def test_completing_task_does_not_comment_on_either_task(integration_env):
     assert integration_env.get_comments("pd-4") == []
 
 
-class TestPreCompactCheckpointing:
-    """Test context compaction checkpointing."""
+def _checkpoints(integration_env, task_id):
+    return [
+        row for row in integration_env.get_activity(task_id) if row["event_type"] == "checkpoint"
+    ]
 
-    @pytest.mark.xfail(reason="bl-121: PreCompact hook doesn't exist")
-    def test_precompact_hook_checkpoints(self, integration_env):
-        """
-        RED TEST: PreCompact hook should force checkpoint.
-        """
-        task_id = integration_env.create_task("PreCompact task")
-        integration_env.focus_task(task_id)
 
-        hook_input = {
-            "session_id": integration_env.env["CLAUDE_SESSION_ID"],
-            "context_used_pct": 95.0,
+def _run_precompact(integration_env, event):
+    env = {**os.environ, **integration_env.env}
+    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        ["bash", str(integration_env.hooks_dir / "bloon-precompact.sh")],
+        cwd=integration_env.tmp_path,
+        env=env,
+        input=json.dumps(event),
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("trigger", "note"),
+    [
+        ("manual", "Context compaction: manual /compact"),
+        ("auto", "Context compaction: auto (context full)"),
+    ],
+)
+def test_precompact_checkpoints_session_task_after_focus_moves(integration_env, trigger, note):
+    linked_task = integration_env.create_task("Session task")
+    other_task = integration_env.create_task("New focus")
+    event_session_id = "event-session"
+    integration_env.focus_task(linked_task)
+    exit_code, _, stderr = integration_env.run_bloon(
+        "session", "start", "--session-id", event_session_id
+    )
+    assert exit_code == 0, stderr
+    integration_env.focus_task(other_task)
+    integration_env.create_session(integration_env.env["CLAUDE_SESSION_ID"], other_task)
+
+    _run_precompact(
+        integration_env,
+        {
+            "session_id": event_session_id,
+            "trigger": trigger,
             "cwd": str(integration_env.tmp_path),
-        }
+        },
+    )
 
-        exit_code, stdout, stderr = integration_env.run_hook(
-            "bloon-precompact.sh",
-            hook_input,
-        )
+    checkpoints = _checkpoints(integration_env, linked_task)
+    assert [(row["session_id"], row["note"]) for row in checkpoints] == [(event_session_id, note)]
+    assert _checkpoints(integration_env, other_task) == []
+    assert integration_env.read_current_task() == other_task
 
-        assert exit_code == 0, "Hook should exist"
 
-        # Should create checkpoint entry
-        logs = integration_env.get_activity(task_id)
-        checkpoint_logs = [entry for entry in logs if entry["event_type"] == "checkpoint"]
-        assert len(checkpoint_logs) >= 1, "Should checkpoint before compaction"
+@pytest.mark.parametrize("event_session_id", ["unlinked-session", "unknown-session", None])
+def test_precompact_skips_events_without_a_linked_task(integration_env, event_session_id):
+    task_id = integration_env.create_task("Current focus")
+    integration_env.focus_task(task_id)
+    integration_env.create_session("unlinked-session")
+    integration_env.create_session(integration_env.env["CLAUDE_SESSION_ID"], task_id)
+
+    _run_precompact(
+        integration_env,
+        {"session_id": event_session_id, "cwd": str(integration_env.tmp_path)},
+    )
+
+    assert _checkpoints(integration_env, task_id) == []

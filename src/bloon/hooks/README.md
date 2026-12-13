@@ -84,7 +84,8 @@ Runs at session end (best effort).
 
 ### bloon-precompact.sh
 
-Runs on the PreCompact event.
+Records a checkpoint on the task linked to the event's session, even if the
+worktree focus has moved. Sessions without a linked task are skipped.
 
 ### bloon-git-post-commit.sh
 
