@@ -8,14 +8,13 @@ import re
 import shlex
 import shutil
 import stat
-import sys
 from pathlib import Path
 
 import click
 from rich.markup import escape
 
 from bloon import __version__ as BLOON_VERSION
-from bloon.cli.common import console, error_console
+from bloon.cli.common import console, fail
 from bloon.cli.main import main
 from bloon.identity import CLAIM_FIELDS
 
@@ -495,7 +494,6 @@ def install_git_hook(source_dir: Path, force: bool = False) -> dict:
             return result
 
     hooks_dir = git_dir / "hooks"
-    hooks_dir.mkdir(parents=True, exist_ok=True)
 
     source_path = source_dir / "bloon-git-post-commit.sh"
     target_path = hooks_dir / "post-commit"
@@ -510,6 +508,7 @@ def install_git_hook(source_dir: Path, force: bool = False) -> dict:
         return result
 
     try:
+        hooks_dir.mkdir(parents=True, exist_ok=True)
         # The packaged script sources a sibling library. Keep that relationship
         # intact when Git calls the hook from its own hooks directory.
         target_path.write_text(
@@ -650,6 +649,8 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
 
     A backup of settings.json is created before any modifications.
 
+    In JSON mode, installation failures are reported on stderr with a nonzero exit.
+
     \b
     Examples:
         bloon hooks install                    # Install globally (recommended)
@@ -680,7 +681,10 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
     backup_path = None
 
     # Ensure target directory exists
-    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        fail(f"Failed to create settings directory: {exc}", json_output=json_output)
 
     # Generate settings with source paths
     new_settings = generate_settings_for_source_hooks(source_dir)
@@ -697,20 +701,13 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
             # Check for existing non-bloon statusLine
             if has_non_bloon_statusline(existing_settings) and not replace_statusline:
                 existing_cmd = existing_settings.get("statusLine", {}).get("command", "")
-                if json_output:
-                    result = {
-                        "error": "existing_statusline",
-                        "message": "Existing statusLine found. Use --replace-statusline.",
-                        "existing_statusline": existing_cmd,
-                    }
-                    click.echo(json.dumps(result, indent=2))
-                else:
-                    error_console.print("[red]Error:[/red] Existing statusLine found:")
-                    error_console.print(f"  [dim]{existing_cmd}[/dim]")
-                    error_console.print()
-                    error_console.print("To replace it with bloon's statusLine, run:")
-                    error_console.print("  [bold]bloon hooks install --replace-statusline[/bold]")
-                sys.exit(1)
+                message = "Existing statusLine found. Use --replace-statusline."
+                fail(
+                    "existing_statusline" if json_output else message,
+                    json_output=json_output,
+                    hint=existing_cmd,
+                    extra={"message": message, "existing_statusline": existing_cmd},
+                )
 
             # Create backup before modifying
             backup_path = backup_settings(settings_file)
@@ -752,6 +749,9 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
         "errors": errors,
     }
 
+    if errors:
+        fail("\n".join(errors), json_output=json_output, extra=result)
+
     if json_output:
         click.echo(json.dumps(result, indent=2))
         return
@@ -780,11 +780,6 @@ def hooks_install(use_project, use_global, use_git, force, replace_statusline, j
             console.print("[yellow]Git hook already exists[/yellow] (use --force to overwrite)")
         elif git_hook_result.get("not_git"):
             console.print("[yellow]Not a git repository[/yellow] - skipping git hook")
-
-    if errors:
-        for err in errors:
-            error_console.print(f"[red]Error:[/red] {err}")
-        sys.exit(1)
 
     if hooks_updated or git_hook_result.get("installed"):
         console.print()

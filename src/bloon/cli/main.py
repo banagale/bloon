@@ -1,7 +1,6 @@
 """Bloon CLI main group definition."""
 
 import importlib.util
-import json
 import os
 import sys
 import warnings
@@ -13,14 +12,14 @@ import click
 from bloon import __version__
 
 
-def _warn_if_cloud_degraded() -> None:
-    """Warn loudly if cloud is configured but the valt package is missing.
+def _check_cloud_available(*, json_output: bool) -> None:
+    """Report a configured cloud with a missing Valt package before dispatch.
 
     Catches the silent-degradation case where a manual tool reinstall omits
     the local Valt SDK, leaving cloud config in place but no sync client.
     Without this warning, writes accumulate locally and never reach the server.
 
-    Suppressed when BLOON_SUPPRESS_CLOUD_WARN=1 or during --help/--version.
+    BLOON_SUPPRESS_CLOUD_WARN=1 bypasses this check.
     """
     if os.environ.get("BLOON_SUPPRESS_CLOUD_WARN") == "1":
         return
@@ -30,18 +29,23 @@ def _warn_if_cloud_degraded() -> None:
             return
         if importlib.util.find_spec("valt") is not None:
             return
-        click.secho(
-            "WARNING: bloon cloud is configured at "
-            f"{cloud_config} but the 'valt' package is not installed. "
-            "Writes are going to the local DB only and are NOT syncing "
-            "to your server. Reinstall with:\n"
-            "  uv tool install bloon --with valt --force\n"
-            "Suppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
-            fg="red",
-            err=True,
-        )
     except Exception:
-        pass
+        return
+
+    message = (
+        f"Bloon cloud is configured at {cloud_config} but the 'valt' package is not installed."
+    )
+    hint = "Install Valt with: uv tool install bloon --with valt --force"
+    if json_output:
+        from bloon.cli.common import fail
+
+        fail(message, json_output=True, extra={"hint": hint})
+    click.secho(
+        f"WARNING: {message} Writes are going to the local DB only.\n"
+        f"{hint}\nSuppress this warning with BLOON_SUPPRESS_CLOUD_WARN=1.",
+        fg="red",
+        err=True,
+    )
 
 
 def _log_cli_error(
@@ -69,18 +73,18 @@ def _log_cli_error(
         pass  # Never let error logging break the CLI
 
 
-def _raise_json_error_if_requested(args: list[str], exc: click.ClickException) -> None:
+def _raise_json_error_if_requested(json_output: bool, exc: click.ClickException) -> None:
     """Under --json, report a Click error as the shared JSON error shape on stderr.
 
     Usage errors (bad values, missing arguments) are raised by Click itself, so
     they bypass ``fail()``. Re-emit them here so a ``--json`` caller always gets
     one JSON document on stderr and nothing on stdout.
     """
-    if "--json" not in args:
+    if not json_output:
         return
-    doc = {"error": exc.format_message()}
-    click.echo(json.dumps(doc), err=True)
-    sys.exit(exc.exit_code)
+    from bloon.cli.common import fail
+
+    fail(exc.format_message(), json_output=True, exit_code=exc.exit_code)
 
 
 class UniqueGroup(click.Group):
@@ -273,8 +277,11 @@ class AliasedGroup(UniqueGroup):
         """
         args = self._get_cli_args(ctx)
         invoked_args = list(args)
+        options = invoked_args[: invoked_args.index("--")] if "--" in invoked_args else invoked_args
+        json_output = "--json" in options
         # Argument types (TASK_ID) read this to keep notes off --json output.
         ctx.meta["bloon.argv"] = invoked_args
+        ctx.meta["bloon.json_output"] = json_output
         command = args[0] if args else "unknown"
         # Rename reconciles and drains explicitly because it stamps many task rows.
         # An init preview must not pull or push, so it is excluded before dispatch.
@@ -285,6 +292,8 @@ class AliasedGroup(UniqueGroup):
         )
         try:
             if auto_sync:
+                if "--help" not in options:
+                    _check_cloud_available(json_output=json_output)
                 # Import lazily: cloud registers this root group and importing
                 # it at module load time would create a circular import.
                 try:
@@ -305,7 +314,7 @@ class AliasedGroup(UniqueGroup):
         except click.UsageError as e:
             args = self._get_cli_args(ctx)
             _log_cli_error(args, str(e.format_message()), exit_code=2, exception_type="UsageError")
-            _raise_json_error_if_requested(invoked_args, e)
+            _raise_json_error_if_requested(json_output, e)
             raise
         except (click.Abort, click.exceptions.Exit, KeyboardInterrupt, BrokenPipeError):
             raise  # Normal control flow, not errors
@@ -317,7 +326,7 @@ class AliasedGroup(UniqueGroup):
                 exit_code=e.exit_code,
                 exception_type=type(e).__name__,
             )
-            _raise_json_error_if_requested(invoked_args, e)
+            _raise_json_error_if_requested(json_output, e)
             raise
         except SystemExit as e:
             if e.code and e.code != 0:
@@ -344,4 +353,3 @@ class AliasedGroup(UniqueGroup):
 @click.version_option(version=__version__)
 def main():
     """Bloon - Cross-project task management CLI."""
-    _warn_if_cloud_degraded()
