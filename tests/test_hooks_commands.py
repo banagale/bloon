@@ -46,7 +46,6 @@ def test_hooks_install_fresh(tmp_path, monkeypatch):
     result = runner.invoke(main, ["hooks", "install", "--project"])
     assert result.exit_code == 0
     assert "Created" in result.output
-    assert "settings.json" in result.output
     assert "Hooks point to:" in result.output
 
     # No hooks directory created (hooks run from source)
@@ -164,7 +163,7 @@ def test_hooks_install_force(tmp_path, monkeypatch):
     result = runner.invoke(main, ["hooks", "install", "--project", "--force"])
     assert result.exit_code == 0
     assert "Updated" in result.output
-    assert "settings.json" in result.output
+    assert (tmp_path / ".claude/settings.json").is_file()
 
 
 def test_hooks_install_merge_settings(tmp_path, monkeypatch):

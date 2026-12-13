@@ -1,7 +1,6 @@
 """Tests for bloon error logging and logs command."""
 
 import json
-import os
 import tempfile
 from pathlib import Path
 
@@ -32,173 +31,97 @@ def _make_env(tmpdir: str) -> dict:
 
 def test_log_error_writes_entry():
     """Test that log_error writes a JSON Lines entry to the log file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            log_error(
-                command="show bl-999",
-                error_message="Task bl-999 not found",
-                exit_code=1,
-            )
+    log_error(command="show pd-1", error_message="Task pd-1 not found", exit_code=1)
 
-            assert log_path.exists()
-            lines = log_path.read_text().strip().split("\n")
-            assert len(lines) == 1
-
-            entry = json.loads(lines[0])
-            assert entry["command"] == "show bl-999"
-            assert entry["error"] == "Task bl-999 not found"
-            assert entry["exit_code"] == 1
-            assert "timestamp" in entry
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    lines = get_log_path().read_text().splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["command"] == "show pd-1"
+    assert entry["error"] == "Task pd-1 not found"
+    assert entry["exit_code"] == 1
+    assert "timestamp" in entry
 
 
 def test_log_error_appends():
     """Test that multiple log_error calls append entries."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            log_error(command="first", error_message="error 1", exit_code=1)
-            log_error(command="second", error_message="error 2", exit_code=2)
+    log_error(command="first", error_message="error 1", exit_code=1)
+    log_error(command="second", error_message="error 2", exit_code=2)
 
-            entries = read_log_entries()
-            assert len(entries) == 2
-            assert entries[0]["command"] == "first"
-            assert entries[1]["command"] == "second"
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    entries = read_log_entries()
+    assert [entry["command"] for entry in entries] == ["first", "second"]
 
 
 def test_log_error_with_extra():
     """Test that extra context is included in log entries."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            log_error(
-                command="add",
-                error_message="Project not found",
-                exit_code=1,
-                extra={"project": "nonexistent"},
-            )
+    log_error(
+        command="add",
+        error_message="Project not found",
+        exit_code=1,
+        extra={"project": "nonexistent"},
+    )
 
-            entries = read_log_entries()
-            assert len(entries) == 1
-            assert entries[0]["extra"] == {"project": "nonexistent"}
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    entries = read_log_entries()
+    assert len(entries) == 1
+    assert entries[0]["extra"] == {"project": "nonexistent"}
 
 
 def test_read_log_entries_with_limit():
     """Test that read_log_entries respects the limit parameter."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            for i in range(10):
-                log_error(command=f"cmd-{i}", error_message=f"error {i}", exit_code=1)
+    for i in range(10):
+        log_error(command=f"cmd-{i}", error_message=f"error {i}", exit_code=1)
 
-            # Default: all entries
-            all_entries = read_log_entries()
-            assert len(all_entries) == 10
-
-            # Limited to last 3
-            limited = read_log_entries(limit=3)
-            assert len(limited) == 3
-            assert limited[0]["command"] == "cmd-7"
-            assert limited[2]["command"] == "cmd-9"
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    assert len(read_log_entries()) == 10
+    assert [entry["command"] for entry in read_log_entries(limit=3)] == [
+        "cmd-7",
+        "cmd-8",
+        "cmd-9",
+    ]
 
 
 def test_read_log_entries_empty():
-    """Test that read_log_entries returns empty list for nonexistent file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        os.environ["BLOON_LOG_PATH"] = str(Path(tmpdir) / "nonexistent.log")
-        try:
-            entries = read_log_entries()
-            assert entries == []
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    """Test that read_log_entries returns empty list for a fresh log path."""
+    assert read_log_entries() == []
 
 
 def test_clear_log():
     """Test that clear_log clears the log file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            log_error(command="test", error_message="test error", exit_code=1)
-            assert read_log_entries() != []
+    log_error(command="test", error_message="test error", exit_code=1)
 
-            result = clear_log()
-            assert result is True
-            assert read_log_entries() == []
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    assert read_log_entries()
+    assert clear_log() is True
+    assert read_log_entries() == []
 
 
 def test_clear_log_nonexistent():
-    """Test that clear_log returns False for nonexistent file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        os.environ["BLOON_LOG_PATH"] = str(Path(tmpdir) / "nonexistent.log")
-        try:
-            result = clear_log()
-            assert result is False
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    """Test that clear_log returns False for a fresh log path."""
+    assert clear_log() is False
 
 
 def test_log_rotation():
     """Test that log file is capped at MAX_LOG_ENTRIES."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        log_path = Path(tmpdir) / "errors.log"
-        os.environ["BLOON_LOG_PATH"] = str(log_path)
-        try:
-            # Write more than MAX_LOG_ENTRIES
-            overflow = 50
-            total = MAX_LOG_ENTRIES + overflow
-            for i in range(total):
-                log_error(command=f"cmd-{i}", error_message=f"error {i}", exit_code=1)
+    overflow = 50
+    total = MAX_LOG_ENTRIES + overflow
+    for i in range(total):
+        log_error(command=f"cmd-{i}", error_message=f"error {i}", exit_code=1)
 
-            # Should be capped at MAX_LOG_ENTRIES
-            entries = read_log_entries()
-            assert len(entries) == MAX_LOG_ENTRIES
-
-            # Oldest entries should be trimmed, newest should remain
-            assert entries[0]["command"] == f"cmd-{overflow}"
-            assert entries[-1]["command"] == f"cmd-{total - 1}"
-        finally:
-            os.environ.pop("BLOON_LOG_PATH", None)
+    entries = read_log_entries()
+    assert len(entries) == MAX_LOG_ENTRIES
+    assert entries[0]["command"] == f"cmd-{overflow}"
+    assert entries[-1]["command"] == f"cmd-{total - 1}"
 
 
-def test_get_log_path_default():
-    """Test that get_log_path returns default path when no env var set."""
-    # Temporarily clear any env override
-    old_val = os.environ.pop("BLOON_LOG_PATH", None)
-    old_db = os.environ.pop("BLOON_DB_PATH", None)
-    try:
-        path = get_log_path()
-        assert path.name == "errors.log"
-        assert "bloon" in str(path)
-    finally:
-        if old_val:
-            os.environ["BLOON_LOG_PATH"] = old_val
-        if old_db:
-            os.environ["BLOON_DB_PATH"] = old_db
+def test_get_log_path_default(monkeypatch):
+    """Test that get_log_path returns the default path under the isolated home."""
+    monkeypatch.delenv("BLOON_LOG_PATH")
+    monkeypatch.delenv("BLOON_DB_PATH")
+    assert get_log_path() == Path.home() / ".local/share/bloon/errors.log"
 
 
-def test_get_log_path_env_override():
-    """Test that BLOON_LOG_PATH env var overrides default."""
-    os.environ["BLOON_LOG_PATH"] = "/tmp/custom-errors.log"
-    try:
-        path = get_log_path()
-        assert str(path) == "/tmp/custom-errors.log"
-    finally:
-        os.environ.pop("BLOON_LOG_PATH", None)
+def test_get_log_path_env_override(monkeypatch, tmp_path):
+    """Test that BLOON_LOG_PATH overrides the default."""
+    log_path = tmp_path / "custom-errors.log"
+    monkeypatch.setenv("BLOON_LOG_PATH", str(log_path))
+    assert get_log_path() == log_path
 
 
 # =============================================================================
@@ -227,7 +150,7 @@ def test_logs_command_with_entries():
         entries = [
             {
                 "timestamp": "2026-02-14T10:00:00",
-                "command": "show bl-1",
+                "command": "show pd-1",
                 "error": "Not found",
                 "exit_code": 1,
             },
@@ -244,7 +167,7 @@ def test_logs_command_with_entries():
 
         result = runner.invoke(main, ["logs"], env=env)
         assert result.exit_code == 0
-        assert "show bl-1" in result.output
+        assert "show pd-1" in result.output
         assert "Not found" in result.output
         assert "xyzfoo" in result.output
 

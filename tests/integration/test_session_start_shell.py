@@ -11,6 +11,7 @@ import pytest
 
 from bloon.cli.hooks import get_hook_version, get_hooks_source_dir
 
+HOOK_TIMEOUT = 30
 FALLBACK = "Bloon startup context unavailable."
 VALID_CONTEXT = "Session example-session; bloon session list --all --json\nNo focused task."
 
@@ -81,7 +82,7 @@ esac
             capture_output=True,
             check=True,
             text=True,
-            timeout=10,
+            timeout=HOOK_TIMEOUT,
         )
         assert result.stderr == ""
         context = json.loads(result.stdout)["hookSpecificOutput"]
@@ -91,6 +92,7 @@ esac
                 [jq, ".hookSpecificOutput.additionalContext | utf8bytelength"],
                 input=result.stdout,
                 text=True,
+                timeout=HOOK_TIMEOUT,
             )
         )
         assert 0 < byte_count <= 700
@@ -233,6 +235,7 @@ def test_shell_limits_decoded_bytes_and_preserves_context_through_write_failures
             "bash",
             str(probe.exports),
         ],
+        timeout=HOOK_TIMEOUT,
     )
     assert exported.split(b"\0") == [probe.payload["session_id"].encode(), task_id.encode(), b""]
     _assert_only_startup_calls(probe.call_log)

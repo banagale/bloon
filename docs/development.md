@@ -1,25 +1,38 @@
 # Development
 
-Use Python 3.13 or newer and uv. From a checkout of the repository, run
-`uv sync`, then `uv run bloon --help` to check the CLI entry point.
+Use Python 3.13 or newer and uv. The hook integration tests and wheel smoke
+check also need Bash, Git, and `jq` on `PATH`. From a checkout of the repository,
+run `uv sync`, then `uv run bloon --help` to check the CLI entry point.
 
 ## Development checks
 
 Run the same lint, format, build and test commands that CI runs.
 
 ```bash
-uv run --frozen ruff check src/ tests/
-uv run --frozen ruff format --check src/ tests/
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
 uv build
 uv run --frozen pytest
 uv run pytest -x                    # Stop at the first failure
 uv run pytest -k test_add           # Run a targeted subset
 ```
 
-CI installs the built wheel into a throwaway virtual environment and runs
-`bloon doctor`, `bloon hooks list` and `bloon skills list` from that
-installation with disposable database and configuration paths. This checks
-that hooks and skills resolve from an installed wheel.
+CI installs the built wheel in a disposable virtual environment. The smoke
+check runs from a temporary workspace, installs the packaged hooks, runs the
+configured SessionStart and SessionEnd commands, and verifies an explicit
+checkpoint in session recovery. It also checks that the installed CLI can
+list its hooks and skills. To reproduce after building the wheel, run this
+from the checkout with a single wheel in `dist/`.
+
+```bash
+(
+    smoke_env=$(mktemp -d)
+    trap 'rm -rf "$smoke_env"' EXIT
+    uv venv "$smoke_env/venv"
+    uv pip install --python "$smoke_env/venv/bin/python" dist/*.whl
+    TMPDIR="$smoke_env" "$smoke_env/venv/bin/python" -I tests/smoke_installed_wheel.py
+)
+```
 
 To enable the checkout's Git hooks, run `git config core.hooksPath .githooks`.
 The pre-push hook runs the Python syntax, Ruff lint and Ruff format checks
@@ -32,10 +45,12 @@ For local CLI experiments, use a fresh temporary directory. Point
 file path there, and set `BLOON_AUTO_SYNC=0` before running Bloon. Keep these
 environment settings in the shell or subprocess used for the experiment.
 
-Every test must use an isolated temporary database. In a Click test, create
-a directory with `tempfile.TemporaryDirectory()` and set `BLOON_DB_PATH` in
-`runner.env` to a file inside it. Set `BLOON_CONFIG_PATH` to a temporary
-config path and disable auto-sync for fixtures that exercise the CLI. Use
+The shared pytest configuration isolates home, database, configuration,
+logs and state before test modules are imported. Each test gets fresh paths,
+a `launchctl` stub and automatic sync disabled. A Click test can use the
+fixture defaults or supply its own paths when it needs multiple isolated
+environments. Integration tests run the CLI entry point from the same virtual
+environment as pytest and apply subprocess timeouts. Use
 `-p` for an explicit project and `--prefix` for a new project. Pass
 `--global` to `list`, `ready`, `blocked` and `search` when testing across
 projects from a project checkout.

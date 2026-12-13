@@ -3,9 +3,12 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+SUBPROCESS_TIMEOUT = 30
 
 
 class IntegrationEnv:
@@ -16,6 +19,29 @@ class IntegrationEnv:
         self.env = env
         self.conn = conn
         self._hooks_dir = None
+        # The Python running pytest and the entry point share a uv environment.
+        self.bloon = Path(sys.executable).with_name("bloon")
+        if not self.bloon.is_file():
+            pytest.fail(f"Expected {self.bloon}; run integration tests with uv run pytest")
+
+    @property
+    def process_env(self) -> dict:
+        env = {**os.environ, **self.env}
+        env["PATH"] = f"{self.bloon.parent}{os.pathsep}{env['PATH']}"
+        return env
+
+    def run_command(self, command, *, input_data=None, check=False):
+        return subprocess.run(
+            command,
+            env=self.process_env,
+            input=json.dumps(input_data) if input_data is not None else None,
+            stdin=subprocess.DEVNULL if input_data is None else None,
+            capture_output=True,
+            text=True,
+            cwd=self.tmp_path,
+            check=check,
+            timeout=SUBPROCESS_TIMEOUT,
+        )
 
     @property
     def hooks_dir(self) -> Path:
@@ -42,30 +68,12 @@ class IntegrationEnv:
         if not hook_path.exists():
             raise FileNotFoundError(f"Hook not found: {hook_name} at {hook_path}")
 
-        # Merge test env with current env (test env takes precedence)
-        merged_env = {**os.environ, **self.env}
-
-        result = subprocess.run(
-            ["bash", str(hook_path)],
-            env=merged_env,
-            input=json.dumps(input_data) if input_data else None,
-            capture_output=True,
-            text=True,
-            cwd=str(self.tmp_path),
-        )
+        result = self.run_command(["/bin/bash", hook_path], input_data=input_data)
         return result.returncode, result.stdout, result.stderr
 
     def run_bloon(self, *args) -> tuple[int, str, str]:
-        """Run a bloon CLI command."""
-        merged_env = {**os.environ, **self.env}
-
-        result = subprocess.run(
-            ["uv", "run", "bloon", *args],
-            env=merged_env,
-            capture_output=True,
-            text=True,
-            cwd=str(self.tmp_path),
-        )
+        """Run the entry point from the same environment as pytest."""
+        result = self.run_command([self.bloon, *args])
         return result.returncode, result.stdout, result.stderr
 
     def create_task(self, title: str, project: str = "test", prefix: str = "te") -> str:
@@ -144,32 +152,17 @@ def integration_env(tmp_path):
     - Isolated temp directory
     - Fresh bloon database
     - Mock Claude Code environment variables
-    - Clean .claude/ directory structure
+    - Per-test home, configuration and state from the shared fixture
     """
     import uuid
 
     session_id = str(uuid.uuid4())
 
-    # Environment variables for isolation
     env = {
         "BLOON_DB_PATH": str(tmp_path / "test.db"),
-        "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
-        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
-        "BLOON_AUTO_SYNC": "0",
         "CLAUDE_SESSION_ID": session_id,
         "CLAUDE_PROJECT_DIR": str(tmp_path),
-        # Use test tmp for HOME to isolate .bloon/
-        "HOME": str(tmp_path),
     }
-
-    # Create .claude directory structure
-    claude_dir = tmp_path / ".claude"
-    claude_dir.mkdir()
-    (claude_dir / "hooks").mkdir()
-
-    # Create .bloon directory for logs
-    bloon_dir = tmp_path / ".bloon"
-    bloon_dir.mkdir()
 
     # Initialize bloon DB
     from bloon.db import get_connection, init_db

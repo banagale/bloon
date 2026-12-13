@@ -1,52 +1,52 @@
 """Shared pytest fixtures for the bloon test suite."""
 
 import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def _isolate_local_state(monkeypatch, tmp_path):
-    """Point the database, config and focus cache at per-test temp storage.
-
-    Without this, a test that sets focus or starts a session would write the
-    operator's real database and ``$XDG_STATE_HOME/bloon/focus`` cache.
-    """
-    monkeypatch.setenv("BLOON_DB_PATH", str(tmp_path / "default.db"))
-    monkeypatch.setenv("BLOON_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+def _isolate_environment(monkeypatch, root):
+    home = root / ".test-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("BLOON_DB_PATH", str(root / "default.db"))
+    monkeypatch.setenv("BLOON_CONFIG_PATH", str(root / "config.yaml"))
+    monkeypatch.setenv("BLOON_LOG_PATH", str(root / "errors.log"))
+    for directory in ("CONFIG", "STATE", "DATA", "CACHE"):
+        monkeypatch.setenv(f"XDG_{directory}_HOME", str(root / directory.lower()))
     monkeypatch.setenv("BLOON_AUTO_SYNC", "0")
+    monkeypatch.delenv("BLOON_SUPPRESS_CLOUD_WARN", raising=False)
 
-
-@pytest.fixture(autouse=True)
-def _suppress_cloud_warning(monkeypatch):
-    """Silence the cloud-not-installed warning for every test.
-
-    ``main.py`` prints a warning to stderr on any machine that has
-    ``~/.config/bloon/cloud.json`` but no ``valt`` installed. Under
-    ``CliRunner`` that warning contaminates captured output and breaks
-    assertions in hundreds of tests. Suppress it globally for the suite.
-    """
-    monkeypatch.setenv("BLOON_SUPPRESS_CLOUD_WARN", "1")
-
-
-@pytest.fixture(autouse=True)
-def _block_real_launchctl(monkeypatch, tmp_path):
-    """Shadow ``launchctl`` on PATH with a stub that refuses to act.
-
-    The stub sits first on PATH and blocks calls from both the test process
-    and child processes. It records each call to ``launchctl-calls.log``
-    beside it and exits nonzero.
-    """
-    fake_bin = tmp_path / "launchctl-stub-bin"
+    # Refuse to act in either the test process or its subprocesses.
+    fake_bin = root / "launchctl-stub-bin"
     fake_bin.mkdir()
     stub = fake_bin / "launchctl"
-    log = fake_bin / "launchctl-calls.log"
     stub.write_text(
         "#!/bin/sh\n"
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        'echo "launchctl is blocked in the bloon test suite" >&2\n'
+        'printf "%s\\n" "$*" >> "${0%/*}/launchctl-calls.log"\n'
+        'echo "launchctl is blocked in the test suite" >&2\n'
         "exit 1\n"
     )
     stub.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PATH", str(fake_bin), prepend=os.pathsep)
+
+
+def pytest_configure(config):
+    """Isolate paths before test modules are imported during collection."""
+    directory = tempfile.TemporaryDirectory(prefix="test-collection-")
+    config.add_cleanup(directory.cleanup)
+    monkeypatch = pytest.MonkeyPatch()
+    config.add_cleanup(monkeypatch.undo)
+    _isolate_environment(monkeypatch, Path(directory.name))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_local_state(monkeypatch, tmp_path):
+    """Give each test fresh paths, including the cloud path resolved at import."""
+    _isolate_environment(monkeypatch, tmp_path)
+
+    from bloon.cli import cloud
+
+    monkeypatch.setattr(cloud, "CLOUD_CONFIG_PATH", Path.home() / ".config/bloon/cloud.json")

@@ -23,36 +23,30 @@ jobs:
           python-version: "3.13"
 
       - name: Lint (ruff check)
-        run: uv run --frozen ruff check src/ tests/
+        run: uv run --frozen ruff check .
 
       - name: Format check (ruff format)
-        run: uv run --frozen ruff format --check src/ tests/
+        run: uv run --frozen ruff format --check .
 
       - name: Build wheel and sdist
         run: uv build
 
-      - name: Install the built wheel into a throwaway environment
-        run: |
-          python -m venv /tmp/bloon-wheel-env
-          /tmp/bloon-wheel-env/bin/pip install dist/*.whl
-
       - name: Smoke-test the installed wheel
-        env:
-          # Isolate from any real bloon config/database on the runner.
-          BLOON_CONFIG_PATH: /tmp/bloon-ci/config.yaml
-          BLOON_DB_PATH: /tmp/bloon-ci/bloon.db
-          BLOON_SUPPRESS_CLOUD_WARN: "1"
         run: |
-          # Verifies hooks and skills resolve from site-packages in a
-          # non-editable install (regression guard for the wheel build).
-          /tmp/bloon-wheel-env/bin/bloon doctor
-          /tmp/bloon-wheel-env/bin/bloon hooks list
-          /tmp/bloon-wheel-env/bin/bloon skills list
+          smoke_env=$(mktemp -d)
+          trap 'rm -rf "$smoke_env"' EXIT
+          uv venv "$smoke_env/venv"
+          uv pip install --python "$smoke_env/venv/bin/python" dist/*.whl
+          TMPDIR="$smoke_env" "$smoke_env/venv/bin/python" -I tests/smoke_installed_wheel.py
 
       - name: Run test suite
-        env:
-          BLOON_SUPPRESS_CLOUD_WARN: "1"
         # --frozen installs from the lockfile without re-locking. The
         # valt-dependent test uses pytest.importorskip, so it skips (not
         # fails) when the optional valt client is absent.
-        run: uv run --frozen pytest
+        run: |
+          test_root=$(mktemp -d)
+          trap 'rm -rf "$test_root"' EXIT
+          mkdir "$test_root/home"
+          uv sync --frozen
+          export HOME="$test_root/home" TMPDIR="$test_root" BLOON_DB_PATH="$test_root/test.db"
+          .venv/bin/python -m pytest
