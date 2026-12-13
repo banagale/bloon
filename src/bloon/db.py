@@ -4459,12 +4459,12 @@ def immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
+        if conn.in_transaction:
+            conn.commit()
     except BaseException:
         if conn.in_transaction:
             conn.rollback()
         raise
-    if conn.in_transaction:
-        conn.commit()
 
 
 def _inline_content_is_valid(row: dict, file_hash: str) -> bool:
@@ -4673,27 +4673,24 @@ def link_attachment(
     """Link an attachment to a task.
 
     Uses upsert behavior - if the link already exists, updates the metadata.
-    Also updates the task's updated_at timestamp.
+    Also updates the task's updated_at timestamp. An existing transaction
+    belongs to the caller.
     """
     now = datetime.now().isoformat()
 
-    # Upsert: INSERT OR REPLACE
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO task_attachments
-        (task_id, hash, label, filename, mime_type, added_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (task_id, file_hash, label, filename, mime_type, now),
-    )
-
-    # Update task's updated_at
-    conn.execute(
-        "UPDATE tasks SET updated_at = ? WHERE id = ?",
-        (now, task_id),
-    )
-
-    conn.commit()
+    with immediate_transaction(conn):
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO task_attachments
+            (task_id, hash, label, filename, mime_type, added_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (task_id, file_hash, label, filename, mime_type, now),
+        )
+        conn.execute(
+            "UPDATE tasks SET updated_at = ? WHERE id = ?",
+            (now, task_id),
+        )
 
 
 def link_primary_attachment(
@@ -4931,7 +4928,9 @@ def _delete_orphaned_attachment(conn: sqlite3.Connection, file_hash: str, db_pat
                 quarantine = (aside, blob_path)
             except FileNotFoundError:
                 pass
-        conn.execute("DELETE FROM attachments WHERE hash = ?", (file_hash,))
+        result = conn.execute("DELETE FROM attachments WHERE hash = ?", (file_hash,))
+        if result.rowcount != 1:
+            raise RuntimeError("Attachment row deletion was rejected")
         conn.commit()
     except BaseException:
         try:
@@ -4945,8 +4944,10 @@ def _delete_orphaned_attachment(conn: sqlite3.Connection, file_hash: str, db_pat
     if quarantine is not None:
         try:
             os.unlink(quarantine[0])
-        except OSError:
-            logger.warning("Could not remove collected attachment file %s", quarantine[0])
+        except OSError as exc:
+            raise OSError(
+                f"Attachment row was deleted, but cleanup of {quarantine[0]} failed: {exc}"
+            ) from exc
     return True
 
 
@@ -5138,7 +5139,7 @@ def gc_attachments(
     conn: sqlite3.Connection,
     db_path: Path,
     dry_run: bool = False,
-) -> list[dict]:
+) -> tuple[list[dict], list[dict]]:
     """Garbage collect orphaned attachments.
 
     Removes attachments with no task references. Each deletion rechecks
@@ -5151,24 +5152,24 @@ def gc_attachments(
         dry_run: If True, report what would be deleted without deleting
 
     Returns:
-        List of deleted (or would-be-deleted) attachments.
+        Deleted (or would-be-deleted) attachments and failed attachments.
+        Failed entries include an error message.
     """
     orphaned = get_orphaned_attachments(conn)
 
     if dry_run:
-        return orphaned
+        return orphaned, []
 
     deleted = []
+    failed = []
     for attachment in orphaned:
         try:
             if _delete_orphaned_attachment(conn, attachment["hash"], db_path):
                 deleted.append(attachment)
-        except Exception as e:
-            # Log but continue with other attachments
-            attachment["error"] = str(e)
-            deleted.append(attachment)
+        except Exception as exc:
+            failed.append({**attachment, "error": str(exc)})
 
-    return deleted
+    return deleted, failed
 
 
 # =============================================================================

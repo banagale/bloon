@@ -4,9 +4,12 @@ import json
 import sys
 
 import click
+from rich.markup import escape
 
 from bloon.cli.common import (
     console,
+    error_console,
+    fail,
     format_size,
     get_db,
 )
@@ -27,37 +30,66 @@ from bloon.db import (
     help="Garbage collect orphaned attachments",
 )
 @click.option("--dry-run", is_flag=True, help="Show what would be deleted without deleting")
-def gc(gc_attachments_flag, dry_run):
+@click.option("--json", "json_output", is_flag=True, help="Output deletion results as JSON")
+def gc(gc_attachments_flag, dry_run, json_output):
     """Garbage collect orphaned data.
 
     Use --attachments to remove attachments with no task references.
+    Reports successful deletions and individual failures. Exits nonzero if
+    any deletion fails.
     """
     if not gc_attachments_flag:
-        console.print(
-            "[yellow]No action specified. "
-            "Use --attachments to garbage collect attachments.[/yellow]"
-        )
+        hint = "Use --attachments to garbage collect attachments."
+        if json_output:
+            click.echo(json.dumps({"status": "no_action", "hint": hint}, indent=2))
+        else:
+            console.print(f"[yellow]No action specified. {hint}[/yellow]")
         return
 
     conn = get_db()
     db_path = get_db_path()
 
-    deleted = gc_attachments(conn, db_path, dry_run=dry_run)
+    deleted, failed = gc_attachments(conn, db_path, dry_run=dry_run)
 
-    if not deleted:
+    if json_output:
+
+        def entry(att):
+            return {
+                "hash": att["hash"],
+                "size": att["size"],
+                "storage": "external" if att["external_path"] else "database",
+            }
+
+        action = "would_delete" if dry_run else "deleted"
+        report = {
+            f"{action}_count": len(deleted),
+            action: [entry(att) for att in deleted],
+            "failed_count": len(failed),
+            "failed": [{**entry(att), "error": att["error"]} for att in failed],
+        }
+        if failed:
+            fail(f"Failed to delete {len(failed)} attachment(s)", extra=report)
+        click.echo(json.dumps(report, indent=2))
+        return
+
+    if not deleted and not failed:
         console.print("[dim]No orphaned attachments found[/dim]")
         return
 
     if dry_run:
         console.print(f"[yellow]Would delete {len(deleted)} orphaned attachment(s):[/yellow]")
-    else:
+    elif deleted:
         console.print(f"[green]Deleted {len(deleted)} orphaned attachment(s):[/green]")
 
     for att in deleted:
         storage = "external" if att.get("external_path") else "database"
-        error = att.get("error", "")
-        error_str = f" [red]({error})[/red]" if error else ""
-        console.print(f"  {att['hash'][:8]} ({format_size(att['size'])}, {storage}){error_str}")
+        console.print(f"  {att['hash'][:8]} ({format_size(att['size'])}, {storage})")
+
+    if failed:
+        error_console.print(f"[red]Failed to delete {len(failed)} attachment(s):[/red]")
+        for att in failed:
+            error_console.print(f"  {att['hash'][:8]}: {escape(att['error'])}")
+        sys.exit(1)
 
 
 @main.command()

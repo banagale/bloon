@@ -67,9 +67,11 @@ To dispose of the source, Bloon first renames it aside in its own directory,
 then checks that the renamed file is the one it read, by device, inode, size
 and modification time before and after hashing it again. Only that verified
 file is deleted, so a file swapped into the source path meanwhile is never
-touched. If Bloon detects a source change, the captured bytes stay attached,
-the source is returned to its path and the command exits nonzero. If its path
-was recreated meanwhile, the source stays beside it under a hidden
+touched. If Bloon detects a source change, it keeps the captured bytes,
+returns the source to its path and exits nonzero. For a primary move, Bloon
+rolls back the attempted link change in the same transaction, preserving the
+previous primary. Other moves keep the link to the captured bytes. If the
+source path was recreated meanwhile, the source stays beside it under a hidden
 `.NAME.bloon-move-*` name, which the error reports. See
 [Backup considerations](#backup-considerations).
 
@@ -85,7 +87,10 @@ links its content in one transaction. Collection deletes each candidate in its
 own transaction, rechecking that it is still unlinked, so content linked after
 the preview or orphan list is kept. An external file is renamed aside before
 its row is deleted and is unlinked only after that deletion commits. If the
-deletion fails, the file is renamed back.
+row deletion fails, the file is renamed back. A cleanup failure after commit
+reports the path of the remaining file. GC continues processing the other
+candidates, reports each failure separately from successful deletions and
+exits nonzero if any failed.
 
 ### Task deletion behavior
 

@@ -164,6 +164,7 @@ bloon attachment recommend-budget TASK  # Look-ahead helper: returns the
 bloon attachment recommend-budget TASK --json  # JSON: {budget, reason, signals}
 bloon gc --attachments --dry-run        # Preview orphan cleanup
 bloon gc --attachments                  # Clean orphaned attachments
+bloon gc --attachments --json           # Report deleted attachments and failures
 bloon verify --attachments              # Report missing external files
 bloon attachment migrate-compress      # Compress eligible legacy inline blobs
 ```
@@ -174,8 +175,14 @@ them, and fails without linking if it cannot restore them. With `--move`,
 Bloon keeps the source if storing or linking fails or if it detects a source
 change, and refuses a source inside its managed `files/` storage. A source
 path replaced during the move keeps the replacement. A failed primary link
-preserves the preceding primary. `bloon gc --attachments` keeps content that
-is linked while it runs.
+or source verification preserves the preceding primary.
+
+`bloon gc --attachments` keeps content that is linked while it runs. GC
+reports successful deletions and individual failures and exits nonzero if
+any deletion fails. With `--json`, the report includes `deleted_count`,
+`deleted`, `failed_count`, and `failed`. Dry runs report
+`would_delete_count` and `would_delete` in place of deletion results. A
+failed run sends the JSON report to stderr with an additional `error` field.
 
 A hash prefix must select a single attachment. For directory export, Bloon
 uses the linked filename if it is unambiguous. Pass `--task TASK` to choose
@@ -498,4 +505,4 @@ this check. Automatic sync failures during a command remain available in
 ## Commands without --json
 
 Use the command's help to check for `--json`. `start-gather` always produces
-JSON on success. The following commands have no `--json` option. <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `gc`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.
+JSON on success. The following commands have no `--json` option. <!-- no-json:start -->`archive`, `attachment dump`, `attachment export`, `attachment remove`, `attachment show`, `block`, `cloud backfill`, `cloud conflicts`, `cloud pull`, `cloud push`, `cloud setup`, `cloud status`, `delete`, `link`, `project add`, `project delete`, `project detect-path`, `project migrate`, `project set-path`, `read`, `ref`, `reopen`, `serve`, `start-gather`, `unblock`, `unlink`, `view`<!-- no-json:end -->.

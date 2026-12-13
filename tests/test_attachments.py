@@ -280,8 +280,9 @@ def test_detach_last_reference_keeps_blob():
         assert attachment_exists(conn, file_hash)
 
         # Run gc
-        deleted = gc_attachments(conn, db_path)
+        deleted, failed = gc_attachments(conn, db_path)
         assert len(deleted) == 1
+        assert failed == []
 
         # Now it's gone
         assert not attachment_exists(conn, file_hash)
@@ -306,8 +307,9 @@ def test_gc_removes_orphaned_blobs():
         assert len(orphaned) == 1
 
         # Run gc
-        deleted = gc_attachments(conn, db_path)
+        deleted, failed = gc_attachments(conn, db_path)
         assert len(deleted) == 1
+        assert failed == []
 
         # Verify deleted
         assert not attachment_exists(conn, "abc123" + "0" * 58)
@@ -332,8 +334,9 @@ def test_gc_removes_external_file():
         assert external_file.exists()
 
         # GC should remove it
-        deleted = gc_attachments(conn, db_path)
+        deleted, failed = gc_attachments(conn, db_path)
         assert len(deleted) == 1
+        assert failed == []
         assert not external_file.exists()
 
 
@@ -769,6 +772,7 @@ def test_cli_attachment_migrate_compress_json():
             (file_hash, data, len(data)),
         )
         link_attachment(conn, "te-1", file_hash, filename="legacy.md")
+        conn.commit()
 
         result = runner.invoke(main, ["attachment", "migrate-compress", "--json"])
         assert result.exit_code == 0, result.output
