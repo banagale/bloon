@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 from pathlib import Path
 
 import click
@@ -471,29 +472,48 @@ def inspect_hook_settings(
     return result
 
 
+def _git_hooks_dir() -> tuple[Path | None, str | None]:
+    """Resolve the current repository's hooks directory through Git.
+
+    Git resolves linked worktrees (whose ``.git`` is a file) and a configured
+    ``core.hooksPath``. Returns ``(path, None)``, ``(None, None)`` outside a
+    repository, or ``(None, message)`` when Git fails inside one.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"could not run git: {exc}"
+    hooks_dir = completed.stdout.strip()
+    if completed.returncode == 0 and hooks_dir:
+        return Path(hooks_dir), None
+    current = Path.cwd()
+    if not any((path / ".git").exists() for path in (current, *current.parents)):
+        return None, None
+    message = completed.stderr.strip() or f"git exited with status {completed.returncode}"
+    return None, message
+
+
 def install_git_hook(source_dir: Path, force: bool = False) -> dict:
     """Install git post-commit hook to current repo.
 
-    Installs bloon-git-post-commit.sh to .git/hooks/post-commit.
+    Installs a post-commit wrapper for bloon-git-post-commit.sh in the hooks
+    directory Git reports, which covers linked worktrees and core.hooksPath.
     The hook logs commits to the currently focused task.
     """
     result = {"installed": False, "skipped": False, "not_git": False}
 
-    # Check if we're in a git repo
-    git_dir = Path.cwd() / ".git"
-    if not git_dir.exists():
-        # Try to find .git in parent directories
-        current = Path.cwd()
-        while current != current.parent:
-            if (current / ".git").exists():
-                git_dir = current / ".git"
-                break
-            current = current.parent
-        else:
-            result["not_git"] = True
-            return result
-
-    hooks_dir = git_dir / "hooks"
+    hooks_dir, git_error = _git_hooks_dir()
+    if git_error:
+        result["error"] = git_error
+        return result
+    if hooks_dir is None:
+        result["not_git"] = True
+        return result
 
     source_path = source_dir / "bloon-git-post-commit.sh"
     target_path = hooks_dir / "post-commit"

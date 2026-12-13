@@ -102,6 +102,9 @@ registered, checkpointed or ended.
 
 Install with `bloon hooks install --git` to record the commit's abbreviated
 hash and subject as a checkpoint on the task in the worktree's focus cache.
+The installer writes `post-commit` to the hooks directory Git reports, so a
+linked worktree uses the repository's shared hooks and a configured
+`core.hooksPath` is respected.
 
 ## Commands
 
