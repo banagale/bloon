@@ -3,6 +3,7 @@
 ## Reuse gathered data
 
 The JSON structure has these top-level keys (reference only - do NOT run these as shell commands):
+- `project` (object): `requested` and `used` project names and the `resolution` (`registered`, `focus`, `unregistered` or `unverified`)
 - `queue` (array): Queue items for decision tree
 - `focus.task_id` (string|null): Currently focused task ID
 - `focus.task_json` (object|null): Full task data for focused task
@@ -11,10 +12,11 @@ The JSON structure has these top-level keys (reference only - do NOT run these a
 - `recent_created` (array): Recently created tasks
 - `worktree_context` (object|null): Worktree name, path, branches, siblings
 - `worktree_status` (string|null): Multi-line sync status table
-- `p0_alerts` (array): P0 priority tasks across all projects
+- `p0_alerts` (array): P0 priority tasks across all projects, deliberately unscoped
 - `continuation_docs` (string|null): Newline-separated paths to continuation docs
+- `errors` (array): `{field, message}` for each failed or malformed query; that field is `null`
 
-Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. Treat individual null or empty fields as absent. The packaged script needs `jq` and can emit empty JSON fields for failed subcommands. Check that task rows used for selection belong to the verified project, including when an empty project causes gather to consult focus for scope.
+Use a file reader or a single JSON parse. Do not run one shell command per field or repeat successful gather calls. The packaged script needs `jq`. An empty array is a successful empty result. A field named in `errors` is unknown, not empty: report it and use the scoped fallback read for that field before concluding there is no work. A registered project stays selected even when it is empty. Only an unregistered name uses the focused task's project (`resolution: "focus"`); check that task rows used for selection belong to the verified project.
 
 ## Scoped fallback
 

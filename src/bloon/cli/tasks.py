@@ -105,7 +105,7 @@ from bloon.db import (
     list_tasks,
     move_task,
     preview_next_task_ids,
-    queue_list,
+    queue_ready_tasks,
     queue_remove,
     remove_link,
     remove_ref,
@@ -1116,14 +1116,10 @@ def ready(
 
     # Filter out tasks focused in other worktrees (unless --all-worktrees)
     if not all_worktrees:
-        try:
-            from bloon.cli.status import get_tasks_focused_elsewhere
+        from bloon.cli.status import get_tasks_focused_elsewhere
 
-            focused_elsewhere = get_tasks_focused_elsewhere()
-            if focused_elsewhere:
-                tasks = [t for t in tasks if t["id"] not in focused_elsewhere]
-        except Exception:
-            pass  # Fail silently if worktree detection fails
+        focused_elsewhere = get_tasks_focused_elsewhere(conn)
+        tasks = [t for t in tasks if t["id"] not in focused_elsewhere]
 
     # Apply limit if specified
     if limit > 0:
@@ -1202,76 +1198,37 @@ def suggest(project_arg, project, show_global, limit, json_output):
     if not project and not show_global:
         project = get_project_from_cwd()
 
-    # Get focused-elsewhere set once for filtering
-    focused_elsewhere = set()
-    try:
-        from bloon.cli.status import get_tasks_focused_elsewhere
+    from bloon.cli.status import get_tasks_focused_elsewhere
+    from bloon.config import get_worktree_from_cwd
 
-        focused_elsewhere = get_tasks_focused_elsewhere() or set()
-    except Exception:
-        pass
-
-    def _is_actionable(t):
-        """Check if a task is actionable (not blocked, deferred, or focused elsewhere)."""
-        if is_blocked_by_task(conn, t["id"]):
-            return False
-        if t.get("defer") and t["defer"] > datetime.now().strftime("%Y-%m-%d"):
-            return False
-        if t["id"] in focused_elsewhere:
-            return False
-        # Skip non-leaf tasks (have open children)
-        children = get_subtasks(conn, t["id"])
-        if any(c["status"] == "open" for c in children):
-            return False
-        return True
+    # Same eligibility as `queue next`, `ready` and status `next`: the shared
+    # ready set minus tasks focused in other worktrees, with queued umbrellas
+    # resolved recursively to their first ready descendant.
+    focused_elsewhere = get_tasks_focused_elsewhere(conn)
+    worktree_id = get_worktree_from_cwd() if project and project == get_project_from_cwd() else None
 
     candidates = []
     candidate_ids = set()
 
-    # 1. Check queue first - queue items are highest priority
-    queue_items = queue_list(conn, project=project)
-    for item in queue_items:
-        if item.get("status") != "open":
-            continue
-
-        task_id = item["task_id"]
-
-        # For umbrella tasks, suggest first actionable subtask
-        subtasks = get_subtasks(conn, task_id)
-        open_subtasks = [s for s in subtasks if s["status"] == "open"]
-
-        if open_subtasks:
-            open_subtasks.sort(
-                key=lambda s: (s["priority"], s["created_at"]),
-            )
-            # Find first actionable subtask
-            candidate_task = None
-            for st in open_subtasks:
-                if _is_actionable(st):
-                    candidate_task = st
-                    break
-            if candidate_task:
-                reason = f"next in queue (subtask of {task_id})"
-            else:
-                continue  # No actionable subtask
-        else:
-            candidate_task = get_task(conn, task_id)
-            reason = "next in queue"
-
-        if candidate_task and _is_actionable(candidate_task):
-            candidates.append({"task": candidate_task, "reason": reason})
-            candidate_ids.add(candidate_task["id"])
-
+    # 1. Queue first - queue items are highest priority
+    for entry in queue_ready_tasks(
+        conn, project=project, worktree_id=worktree_id, exclude=focused_elsewhere
+    ):
         if len(candidates) >= limit:
             break
+        task = entry["task"]
+        queued_id = entry["queue_task_id"]
+        reason = "next in queue"
+        if task["id"] != queued_id:
+            reason = f"next in queue (subtask of {queued_id})"
+        candidates.append({"task": task, "reason": reason})
+        candidate_ids.add(task["id"])
 
     # 2. Fill remaining slots with ready tasks by priority
     if len(candidates) < limit:
-        ready = get_ready_tasks(conn, project=project)
-
-        # Filter out tasks focused in other worktrees
-        if focused_elsewhere:
-            ready = [t for t in ready if t["id"] not in focused_elsewhere]
+        ready = [
+            t for t in get_ready_tasks(conn, project=project) if t["id"] not in focused_elsewhere
+        ]
 
         for task in ready:
             if task["id"] in candidate_ids:

@@ -37,6 +37,7 @@ from bloon.db import (
     list_projects,
     list_tasks,
     queue_list,
+    queue_next,
 )
 from bloon.identity import CLAIM_FIELDS, format_claim
 
@@ -184,19 +185,21 @@ def _build_status_data(
         for item in queue_items[:5]  # Top 5 items
     ]
 
-    # Get next task from filtered queue items (first element)
-    # This ensures "next" is always consistent with the filtered queue
-    if queue_items:
-        first_item = queue_items[0]
-        # Need to fetch full task details for next task
-        next_task = get_task(conn, first_item["task_id"])
-        if next_task:
-            data["queue"]["next"] = {
-                "id": next_task["id"],
-                "title": next_task["title"],
-                "priority": next_task["priority"],
-                "parent_id": next_task.get("parent_id"),
-            }
+    # "next" is the first actionable queue task under the shared selection rule
+    # (`queue next`, `suggest`), not merely the first queue row.
+    next_task = queue_next(
+        conn,
+        project=project,
+        worktree_id=worktree_id,
+        exclude=get_tasks_focused_elsewhere(conn),
+    )
+    if next_task:
+        data["queue"]["next"] = {
+            "id": next_task["id"],
+            "title": next_task["title"],
+            "priority": next_task["priority"],
+            "parent_id": next_task.get("parent_id"),
+        }
 
     # Priority tasks (P0 and P1) - filtered by project if specified
     p0_tasks = list_tasks(conn, priority=0, status="open", project=project)
@@ -525,16 +528,18 @@ def _get_worktree_focus(worktree_path: str, conn: sqlite3.Connection | None = No
     return row["task_id"] if row else None
 
 
-def get_tasks_focused_elsewhere() -> set[str]:
+def get_tasks_focused_elsewhere(conn: sqlite3.Connection | None = None) -> set[str]:
     """Get task IDs focused in worktrees other than the current one.
 
-    Returns set of task IDs that are focused in other worktrees,
-    useful for filtering 'ready' tasks to avoid showing work in progress elsewhere.
+    Covers every project's focus on this machine, so an explicit ``-p`` for a
+    project other than the cwd's still skips work in progress elsewhere. Work
+    selection (``ready``, ``suggest``, ``queue next`` and status ``next``)
+    treats these tasks as not eligible.
     """
     current_root = focus_root()
     return {
         row["task_id"]
-        for row in list_focus(get_db(), get_project_from_cwd())
+        for row in list_focus(conn if conn is not None else get_db())
         if row["worktree_root"] != str(current_root) and Path(row["worktree_root"]).is_dir()
     }
 
