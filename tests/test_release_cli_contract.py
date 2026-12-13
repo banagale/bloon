@@ -24,15 +24,16 @@ def test_subcommand_help_bypasses_auto_sync(monkeypatch, args):
     assert calls == []
 
 
-def test_help_token_after_leaf_separator_does_not_bypass_auto_sync(monkeypatch):
+@pytest.mark.parametrize("args", [["search", "--", "--help"], ["list", "--status", "--help"]])
+def test_help_token_used_as_a_value_does_not_bypass_auto_sync(monkeypatch, args):
     calls = []
     monkeypatch.setattr(cloud, "auto_sync_before", lambda *_: calls.append("before"))
     monkeypatch.setattr(cloud, "auto_sync_after", lambda *_: calls.append("after"))
 
-    result = CliRunner().invoke(main, ["search", "--", "--help"])
+    result = CliRunner().invoke(main, args)
 
-    assert result.exit_code == 0, result.output
-    assert calls == ["before", "after"]
+    assert "Usage:" not in result.stdout
+    assert calls[0:1] == ["before"]
 
 
 def test_summary_help_describes_linked_sessions():

@@ -263,6 +263,30 @@ class AliasedGroup(UniqueGroup):
 
         return ["unknown"]
 
+    def _requests_subcommand_help(self, ctx, args):
+        """Detect Click's help option before dispatch without running callbacks."""
+        if "--help" not in args:
+            return False
+
+        name, *remaining = args
+        group = self
+        if name not in group.commands and name in self.ALIASES:
+            # Resolve aliases without adding their help epilog during this probe.
+            name, *target = self.ALIASES[name].split()
+            remaining = target + remaining
+
+        while command := group.get_command(ctx, name):
+            settings = {**command.context_settings, "resilient_parsing": True}
+            ctx = command.context_class(command, parent=ctx, **settings)
+            _, remaining, parsed = command.make_parser(ctx).parse_args(remaining)
+            if command.get_help_option(ctx) in parsed:
+                return True
+            if not isinstance(command, click.Group) or not remaining:
+                break
+            group = command
+            name, *remaining = remaining
+        return False
+
     def invoke(self, ctx):
         """Override invoke to catch and log errors during command execution.
 
@@ -283,17 +307,11 @@ class AliasedGroup(UniqueGroup):
         ctx.meta["bloon.argv"] = invoked_args
         ctx.meta["bloon.json_output"] = json_output
         command = args[0] if args else "unknown"
-        help_args = args[1:]
-        # A group can consume its own separator before handing off to a subcommand.
-        if help_args[:1] == ["--"] and isinstance(self.commands.get(command), click.Group):
-            help_args = help_args[1:]
-        if "--" in help_args:
-            help_args = help_args[: help_args.index("--")]
         # Rename reconciles and drains explicitly because it stamps many task rows.
         # An init preview must not pull or push, so it is excluded before dispatch.
         auto_sync = (
             command not in self._AUTO_SYNC_EXCLUDED
-            and "--help" not in help_args
+            and not self._requests_subcommand_help(ctx, args)
             and args[:2] != ["project", "rename"]
             and not (command == "init" and "--dry-run" in args[1:])
         )
