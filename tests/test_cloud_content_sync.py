@@ -175,7 +175,6 @@ class FakeValtServer:
             total_entries=len(live),
             entries_by_producer={"bloon": len(live)},
             highest_change_seq=self.seq,
-            devices=[],
         )
 
     def live(self, kind: str) -> list[dict]:

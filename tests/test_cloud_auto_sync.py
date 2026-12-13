@@ -66,7 +66,6 @@ class FakeSync:
             entries_by_producer={"bloon": 0},
             total_entries=0,
             highest_change_seq=self.next_cursor,
-            devices=[],
         )
 
 
