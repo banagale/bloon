@@ -1,30 +1,26 @@
 #!/bin/bash
 # Bloon PreCompact hook
-# Forces a checkpoint before context compaction to preserve progress
+# Records compaction on the task linked to the session.
 #
 # Input (JSON on stdin):
-#   session_id, transcript_path, cwd, trigger (manual|auto)
+#   session_id, trigger (manual|auto)
 #
 # Install via: bloon hooks install
 
 # Version marker - synced with bloon Python package
 BLOON_HOOKS_VERSION="0.1.0"
 
-set -e
-
-source "$(dirname "${BASH_SOURCE[0]}")/bloon-focus-lib.sh"
-
-# Read JSON input
-INPUT=$(cat)
-
-# Extract fields
-SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty')
-TRIGGER=$(echo "$INPUT" | jq -r '.trigger // "auto"')
-
-CWD=$(echo "$INPUT" | jq -r '.cwd // empty')
-TASK_ID=$(bloon_focus_read "$CWD")
-if [ -z "$TASK_ID" ]; then
-    # No task focused, nothing to log
+# Read exactly one event and require a session ID that can be passed as an argument.
+if ! {
+    IFS= read -r -d '' SESSION_ID &&
+    IFS= read -r -d '' TRIGGER
+} < <(jq -jse '
+    if length == 1 and (.[0] | type == "object" and
+        (.session_id | type == "string" and length > 0 and index("\u0000") == null))
+    then .[0] | .session_id, "\u0000", (if .trigger == "manual" then "manual" else "auto" end), "\u0000"
+    else error("invalid PreCompact input")
+    end
+' 2>/dev/null); then
     exit 0
 fi
 
@@ -35,13 +31,7 @@ else
     NOTE="Context compaction: auto (context full)"
 fi
 
-# Log to bloon as a checkpoint
-if ! command -v bloon &> /dev/null; then
-    if command -v uv &> /dev/null; then
-        uv run bloon checkpoint "$TASK_ID" "$NOTE" --session-id "$SESSION_ID" --json 2>/dev/null || true
-    fi
-else
-    bloon checkpoint "$TASK_ID" "$NOTE" --session-id "$SESSION_ID" --json 2>/dev/null || true
-fi
+# Resolve and write locally, without waiting for automatic cloud sync.
+BLOON_AUTO_SYNC=0 bloon checkpoint --session-id="$SESSION_ID" --message="$NOTE" >/dev/null 2>&1 || true
 
 exit 0

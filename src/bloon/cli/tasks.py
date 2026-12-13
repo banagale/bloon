@@ -2876,48 +2876,69 @@ def comment(task_id, message, list_comments, json_output, edit, delete):
 
 
 @main.command()
-@click.argument("task_id", type=TASK_ID)
-@click.argument("message")
+@click.argument("task_id", type=TASK_ID, required=False)
+@click.argument("message", required=False)
+@click.option("--session-id", help="Use this registered session instead of inherited identity")
+@click.option("--message", "linked_message", help="Checkpoint text for the session's linked task")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def checkpoint(task_id, message, json_output):
+def checkpoint(task_id, message, session_id, linked_message, json_output):
     """Log a progress checkpoint for a task.
 
     Checkpoints are explicit progress markers, useful for tracking work
     through context compaction. They're stored in the work log and visible
     in session recovery.
 
-    Example:
-        bloon checkpoint bl-123 "Completed API implementation, starting tests"
+    Use --session-id with --message and omit TASK_ID to target the session's
+    linked task. If the session has no task, this form skips the checkpoint.
+
+    \b
+    Examples:
+        bloon checkpoint pd-1 "Completed implementation"
+        bloon checkpoint --session-id SESSION_ID --message "Before compaction"
     """
+    if linked_message is not None:
+        if task_id is not None or session_id is None:
+            raise click.UsageError("--message requires --session-id and no positional arguments.")
+        message = linked_message
+    elif task_id is None or message is None:
+        raise click.UsageError("Provide TASK_ID and MESSAGE, or use --session-id with --message.")
+
     if not message.strip():
         raise click.UsageError("Checkpoint text cannot be empty or whitespace-only.")
 
     conn = get_db()
 
-    task = get_task(conn, task_id)
-    if not task:
+    explicit_session = session_id is not None
+    if not explicit_session:
+        session_id, _ = detect_session_info()
+    session = get_session(conn, session_id) if session_id is not None else None
+    if explicit_session and session is None:
+        fail(f"Session {session_id} not found")
+
+    if task_id is None:
+        task_id = session["task_id"]
+        if task_id is None:
+            if json_output:
+                click.echo("null")
+            else:
+                console.print("Session has no linked task. Checkpoint skipped.")
+            return
+
+    if not get_task(conn, task_id):
         fail(f"Task {task_id} not found")
 
-    # Get session ID from environment (set by Claude Code)
-    # Only use it if the session exists in DB (FK constraint)
-    session_id = os.environ.get("CLAUDE_SESSION_ID")
-    session_missing = False
-    if session_id:
-        existing_session = get_session(conn, session_id)
-        if not existing_session:
-            session_missing = True
-            session_id = None  # Session not tracked, skip FK
-
-    log_id = add_activity(conn, task_id, "checkpoint", session_id=session_id, note=message)
+    linked_session_id = session_id if session else None
+    log_id = add_activity(conn, task_id, "checkpoint", session_id=linked_session_id, note=message)
     conn.commit()
 
+    session_missing = session_id is not None and session is None
     if json_output:
         output = {
             "id": log_id,
             "task_id": task_id,
             "event_type": "checkpoint",
             "message": message,
-            "session_id": session_id,
+            "session_id": linked_session_id,
         }
         if session_missing:
             output["session_missing"] = True
@@ -2925,9 +2946,8 @@ def checkpoint(task_id, message, json_output):
     else:
         console.print(f"Checkpoint logged for [green]{task_id}[/green]: {escape(message)}")
         if session_missing:
-            env_session = os.environ.get("CLAUDE_SESSION_ID")
             console.print(
-                f"[yellow]Warning: Session {env_session} not found in DB "
+                f"[yellow]Warning: Session {escape(session_id)} not found in DB "
                 "(checkpoint not linked to session)[/yellow]"
             )
 

@@ -73,8 +73,16 @@ bloon comment TASK_ID --list        # View comments
 bloon log TASK_ID                   # Activity history
 bloon log TASK_ID --limit 10        # Last 10 events
 bloon checkpoint TASK_ID "message"  # Log a progress checkpoint
+bloon checkpoint TASK_ID "message" --session-id SESSION_ID
+bloon checkpoint --session-id SESSION_ID --message "message"  # Use the session's linked task
 bloon commits TASK_ID               # Commits recorded against the task
 ```
+
+A checkpoint records one activity entry. It appears in the task log and summary,
+and in recovery for the linked session when applicable. An explicit
+`--session-id` overrides inherited session identity and must identify a
+registered session. The `--message` form uses that session's task and skips
+the checkpoint if the session has no task.
 
 ## Decompose
 
@@ -330,7 +338,7 @@ bloon hooks status              # Check installation status
 Hooks provide:
 - **SessionStart** - Start tracking, report interrupted sessions from the same worktree, inject recovery context
 - **SessionEnd** - End session (best effort, may not fire on context exhaustion)
-- **PreCompact** - Hook for context compaction
+- **PreCompact** - Record one checkpoint on the session's linked task before context compaction, even if worktree focus has moved. A session without a linked task is skipped.
 - **Status line** - Display `[task-id] Title | 45%` from the worktree's focus cache and the supplied context percentage, without running any Bloon command
 
 Re-run `bloon hooks install` to remove retired Bloon handlers from the selected settings file.
