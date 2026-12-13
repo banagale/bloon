@@ -191,7 +191,7 @@ PRIORITY = PriorityType()
 
 
 TASK_REDIRECTS_META = "bloon.task_redirects"
-CLI_ARGV_META = "bloon.argv"
+JSON_OUTPUT_META = "bloon.json_output"
 
 
 def _lookup_task_redirect(task_id: str) -> tuple[str, str] | None:
@@ -273,10 +273,7 @@ class TaskIdType(click.ParamType):
         new_id, reason = redirect
         if ctx is not None:
             ctx.meta.setdefault(TASK_REDIRECTS_META, []).append((task_id, new_id))
-            argv = ctx.meta.get(CLI_ARGV_META, [])
-        else:
-            argv = []
-        if "--json" not in argv:
+        if not (ctx is not None and ctx.meta.get(JSON_OUTPUT_META)):
             note = escape(redirect_note(task_id, new_id, reason))
             error_console.print(f"[yellow]Note: {note}[/yellow]")
         return new_id
