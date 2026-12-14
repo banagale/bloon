@@ -21,7 +21,6 @@ from bloon.db import (
     create_task_with_next_id,
     delete_task,
     get_connection,
-    get_task,
     init_db,
 )
 
