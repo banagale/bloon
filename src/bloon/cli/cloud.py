@@ -27,6 +27,7 @@ from bloon.cli.common import (
     error_console,
     fail,
     get_db,
+    refresh_focus_cache,
     task_to_dict,
 )
 from bloon.cli.main import main
@@ -959,29 +960,9 @@ def _apply_remote_tombstone(
 
 
 def _refresh_focus_caches(conn: sqlite3.Connection, roots: Iterable[str]) -> None:
-    """Reflect focus a pull changed into the shell caches, after commit.
-
-    The cache is best effort. A failure is recorded in the error log and, for
-    human output only, warned about; it never precedes a JSON document.
-    """
-    from bloon.cli import common
-    from bloon.db import get_focus
-
+    """Reflect focus a pull changed into the shell caches, after commit."""
     for root in dict.fromkeys(roots):
-        try:
-            row = get_focus(conn, root)
-            if row and row["title"] is not None:
-                common.write_focus_cache(root, row["task_id"], row["title"])
-            else:
-                common.remove_focus_cache(root)
-        except OSError as exc:
-            message = f"Bloon focus cache update failed: {exc}"
-            try:
-                common.log_error("cloud sync", message, exit_code=0)
-            except Exception:
-                pass  # diagnostics must never break the command
-            if not _sync_json_output():
-                click.secho(f"Warning: {message}", fg="yellow", err=True)
+        refresh_focus_cache(conn, root)
 
 
 @contextmanager

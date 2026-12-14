@@ -1041,7 +1041,11 @@ def remove_focus_cache(root: Path | str) -> None:
 
 
 def refresh_focus_cache(conn: sqlite3.Connection, root: Path | str) -> None:
-    """Reflect committed DB focus into the best-effort shell cache."""
+    """Reflect committed DB focus into the best-effort shell cache.
+
+    A failure is recorded in the error log and, for human output only, warned
+    about, so it never adds prose to a JSON command's stderr.
+    """
     try:
         row = get_focus(conn, root)
         if row and row["title"] is not None:
@@ -1049,7 +1053,14 @@ def refresh_focus_cache(conn: sqlite3.Connection, root: Path | str) -> None:
         else:
             remove_focus_cache(root)
     except OSError as exc:
-        print(f"Bloon focus cache update failed: {exc}", file=sys.stderr)
+        message = f"Bloon focus cache update failed: {exc}"
+        try:
+            log_error("focus cache", message, exit_code=0)
+        except Exception:
+            pass  # diagnostics must never break the command
+        ctx = click.get_current_context(silent=True)
+        if not (ctx and ctx.meta.get(JSON_OUTPUT_META)):
+            click.secho(f"Warning: {message}", fg="yellow", err=True)
 
 
 def focused_task_id(conn: sqlite3.Connection, cwd: Path | str | None = None) -> str | None:
