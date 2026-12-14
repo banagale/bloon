@@ -460,8 +460,8 @@ structure must be safe as well: a task cannot be its own parent, numeric ID
 sequences stay within the range local allocation uses (up to 2^62; a project
 that reaches it creates no further IDs, since peers would reject them), and
 `tags` and `blocked_by` items must read back unchanged from local storage (no
-commas, no empty items). Timestamps must have a UTC equivalent, which the first
-and last day of the calendar may not.
+commas, no empty items). Timestamps in the first and last year of the
+calendar are refused, because some time zones cannot convert them.
 
 Parent links are checked once the batch is applied, just before it commits. If
 the resulting hierarchy has a new cycle, the whole batch is undone. A link in an
@@ -482,21 +482,35 @@ A valid batch is applied in one transaction, together with replayed stored
 changes and the cursor and bootstrap state it advances. If applying any row fails, none of the batch
 remains, and the failure is recorded only after the rollback.
 
+Each database stores local time without an offset, so task and content
+timestamps are sent as UTC instants with an explicit offset and converted to the
+receiving machine's local time when they are stored. Edits made in different
+time zones therefore compare correctly. `claimed_at` is the exception: it is
+stored with its offset everywhere. The push watermark is an instant with an
+offset too.
+
 Pull ordering and push selection compare `updated_at` values as instants. A
-value with `Z` or a UTC offset names that instant. A value without one is read
-the way Bloon wrote it: with a `T` separator it is this machine's local time
-(the `updated_at` trigger), and with a space separator it is UTC (SQLite's
-`CURRENT_TIMESTAMP` column default).
+value with `Z` or a UTC offset names that instant. A value without one, stored
+or received, is read the way Bloon wrote it: with a `T` separator it is this
+machine's local time (the `updated_at` trigger), and with a space separator it
+is UTC (SQLite's `CURRENT_TIMESTAMP` column default). Local time cannot tell
+apart the two passes through the hour that repeats when daylight saving ends. A
+stored `updated_at` that cannot be read is replaced with the current time when
+the machine pushes.
 
 A remote tombstone deletes the task and its descendants that have their own
 tombstone in the same batch. A descendant without one (created or moved here,
-unseen by the sender) is detached to the top level with its comments,
-references and attachments. The child keeps its `updated_at`, so a newer remote
-version of it still wins, in the same batch or a later one. Once the pull has
-read every page, the detachment counts as a pending change; a successful push
-sends the child with a new timestamp and stores that timestamp locally. A newer
-remote version that still names the deleted parent is applied and then
-detached the same way.
+unseen by the sender) moves to the top level with its comments, references and
+attachments. It keeps its `updated_at` and is not a pending change. The link to
+its parent is deferred in `cloud_pending_parents`, the same way as for a child
+that arrives naming a parent this machine does not have. Every machine reaches
+the same result from the same rows, so nothing is published.
+
+If the parent comes back, because another machine edited it without having seen
+the deletion, the child returns to it. Until then, an edit to another field of
+the child still sends the deferred parent. Setting the child's parent, or
+making it a top-level task with `--parent ""`, is an ordinary edit that clears
+the deferred link, so a parent that comes back later does not undo it.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and
