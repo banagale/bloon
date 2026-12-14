@@ -92,6 +92,31 @@ def _before_separator(tokens: list[str]) -> list[str]:
     return tokens[: tokens.index("--")] if "--" in tokens else tokens
 
 
+def _probe_command_args(command, ctx, args):
+    """Parse without callbacks and recover option flags after a syntax error."""
+    parser = command.make_parser(ctx)
+    malformed = False
+    tokens = args
+    while True:
+        unparsed = list(tokens)
+        try:
+            options, remaining, order = parser.parse_args(unparsed)
+            return options, remaining, order, malformed
+        except (click.NoSuchOption, click.BadOptionUsage) as exc:
+            malformed = True
+            if isinstance(exc, click.NoSuchOption) and not isinstance(command, click.Group):
+                # The recovery parse can skip unknown options while still
+                # consuming known option values, including in short bundles.
+                parser.ignore_unknown_options = True
+                continue
+            # Click consumes the offending token before raising. Omit it
+            # from the probe only. Dispatch still receives the original argv.
+            rejected = len(tokens) - len(unparsed) - 1
+            tokens = tokens[:rejected] + tokens[rejected + 1 :]
+        except click.UsageError:
+            return {}, [], [], True
+
+
 class UniqueGroup(click.Group):
     """Reject a second registration under an existing command name."""
 
@@ -281,12 +306,13 @@ class AliasedGroup(UniqueGroup):
         Returns:
             The canonical command path, its leaf command's parsed option values
             keyed by parameter name, whether that command was given ``--json``,
-            and whether help was requested anywhere on the path.
+            whether help was requested, and whether the syntax was malformed.
         """
         path: list[str] = []
         options: dict = {}
         json_output = False
         help_requested = False
+        malformed = False
         group, parent, remaining = self, ctx, list(args)
         while remaining:
             name, *rest = remaining
@@ -298,26 +324,36 @@ class AliasedGroup(UniqueGroup):
             if command is None:
                 # Click reports the unknown command; choose its error format
                 # from the tokens it would otherwise have parsed as options.
-                json_output = "--json" in _before_separator(rest)
+                json_output = json_output or "--json" in _before_separator(rest)
+                malformed = True
                 break
             path.append(name)
-            settings = {**command.context_settings, "resilient_parsing": True}
+            settings = {**command.context_settings, "resilient_parsing": False}
             parent = command.context_class(command, info_name=name, parent=parent, **settings)
             json_params = [p.name for p in command.params if "--json" in getattr(p, "opts", ())]
-            try:
-                options, remaining, order = command.make_parser(parent).parse_args(rest)
-            except click.UsageError:
-                # Click reports the malformed invocation itself.
-                options = {}
-                json_output = bool(json_params) and "--json" in _before_separator(rest)
-                break
-            json_output = any(options.get(param) for param in json_params)
+            options, remaining, order, invalid_options = _probe_command_args(command, parent, rest)
+            malformed = (
+                malformed or invalid_options or bool(remaining and not parent.allow_extra_args)
+            )
+            json_output = json_output or any(options.get(param) for param in json_params)
             if command.get_help_option(parent) in order:
                 help_requested = True
             if not isinstance(command, click.Group):
                 break
             group = command
-        return path, options, json_output, help_requested
+        return path, options, json_output, help_requested, malformed
+
+    def parse_args(self, ctx, args):
+        # Errors in root options occur before invoke(). Recover the format
+        # from the original arguments, since Click consumes its input list.
+        original = list(args)
+        try:
+            return super().parse_args(ctx, args)
+        except click.UsageError as exc:
+            _, remaining, _, _ = _probe_command_args(self, ctx, original)
+            _, _, json_output, _, _ = self._parse_invocation(ctx, remaining)
+            _raise_json_error_if_requested(json_output, exc)
+            raise
 
     def invoke(self, ctx):
         """Override invoke to catch and log errors during command execution.
@@ -332,7 +368,7 @@ class AliasedGroup(UniqueGroup):
         - Keyboard interrupts (click.Abort)
         """
         args = self._get_cli_args(ctx)
-        path, options, json_output, help_requested = self._parse_invocation(ctx, args)
+        path, options, json_output, help_requested, malformed = self._parse_invocation(ctx, args)
         # Argument types (TASK_ID) read this to keep notes off --json output.
         ctx.meta["bloon.json_output"] = json_output
         command = path[0] if path else (args[0] if args else "unknown")
@@ -343,6 +379,7 @@ class AliasedGroup(UniqueGroup):
             command not in self._AUTO_SYNC_EXCLUDED
             and typed not in self._AUTO_SYNC_EXCLUDED
             and not help_requested
+            and not malformed
             and path[:2] != ["project", "rename"]
             and not (path == ["init"] and options.get("dry_run"))
         )
@@ -367,14 +404,12 @@ class AliasedGroup(UniqueGroup):
                     pass
             return result
         except click.UsageError as e:
-            args = self._get_cli_args(ctx)
             _log_cli_error(args, str(e.format_message()), exit_code=2, exception_type="UsageError")
             _raise_json_error_if_requested(json_output, e)
             raise
         except (click.Abort, click.exceptions.Exit, KeyboardInterrupt, BrokenPipeError):
             raise  # Normal control flow, not errors
         except click.ClickException as e:
-            args = self._get_cli_args(ctx)
             _log_cli_error(
                 args,
                 str(e.format_message()),
@@ -385,7 +420,6 @@ class AliasedGroup(UniqueGroup):
             raise
         except SystemExit as e:
             if e.code and e.code != 0:
-                args = self._get_cli_args(ctx)
                 _log_cli_error(
                     args,
                     f"Command exited with code {e.code}",
@@ -394,7 +428,6 @@ class AliasedGroup(UniqueGroup):
                 )
             raise
         except Exception as e:
-            args = self._get_cli_args(ctx)
             _log_cli_error(
                 args,
                 f"{type(e).__name__}: {e}",
