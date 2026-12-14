@@ -1076,6 +1076,52 @@ def test_effective_cycle_from_skipped_entry_is_rejected(
     assert get_task(conn, below["id"])["parent_id"] == top["id"]
     assert _state(conn, "sync_cursor") == "7"
     assert _state(conn, "pull_required") == "true"
+    assert _state(conn, "auto_sync_push_blocked") == "false"
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["manual", "automatic"])
+def test_cycle_rejection_also_undoes_replayed_changes(
+    peer: Peer, mode: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    top, below = _hierarchy_at(conn, "2026-01-10T09:00:00.000")
+    conn.execute("UPDATE tasks SET title = 'Edited A' WHERE id = ?", (top["id"],))
+    conn.commit()
+    record = {
+        "id": "pd-40",
+        "incoming_uuid": FIRST_UUID,
+        "local_uuid": None,
+        "incoming_title": "Skipped earlier",
+        "incoming_task": {"id": "pd-40", "title": "Skipped earlier", "project": "project"},
+    }
+    cloud._set_cloud_state(conn, "id_collisions", json.dumps([record]))
+    sync.entries = [
+        _entry(
+            top["uuid"],
+            {
+                "id": top["id"],
+                "title": "A",
+                "project": "project",
+                "parent_uuid": below["uuid"],
+                "updated_at": LATER,
+            },
+        )
+    ]
+
+    with pytest.raises(Exception, match="cycle"):
+        _pull(conn, mode)
+
+    assert get_task(conn, "pd-40") is None
+    assert len(cloud._load_id_collision_records(conn)) == 1
+    assert get_task(conn, top["id"])["title"] == "Edited A"
+    assert conn.execute("SELECT COUNT(*) FROM cloud_conflicts").fetchone()[0] == 0
+    assert "server version wins" not in capsys.readouterr().err
+
+    sync.entries = []
+    _pull(conn, mode)
+    assert get_task(conn, "pd-40")["title"] == "Skipped earlier"
     conn.close()
 
 
