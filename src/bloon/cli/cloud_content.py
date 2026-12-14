@@ -565,7 +565,7 @@ def apply_entry(
     """Apply one pulled content entry inside the caller's guarded transaction."""
     try:
         payload = json.loads(content) if content else {}
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return INVALID
     if not isinstance(payload, dict):
         return INVALID

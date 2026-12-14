@@ -625,7 +625,7 @@ def _entry_to_task_dict(entry) -> dict | None:
         return None
     try:
         return json.loads(entry.content)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
 
 
@@ -653,7 +653,9 @@ def _decode_remote_tasks(entries: list) -> list[dict | None]:
             continue
         try:
             task_dict = json.loads(entry.content)
-        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, RecursionError) as e:
+        except (ValueError, TypeError, RecursionError) as e:
+            # ValueError covers the decoder's refusal of an oversized integer,
+            # which is not a JSONDecodeError.
             raise InvalidRemoteTaskError(
                 f"remote task {entry.source_id} has invalid task content: not valid JSON"
             ) from e
