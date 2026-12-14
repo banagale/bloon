@@ -101,6 +101,7 @@ from bloon.db import (
     get_task_attachments,
     get_task_depth,
     get_tasks_with_children,
+    has_deferred_parent,
     is_blocked_by_task,
     list_descendants,
     list_projects,
@@ -1894,10 +1895,12 @@ def edit(
 
     # Skip fields already at the requested value, so a no-op edit does not
     # bump updated_at and push an unchanged row through sync.
+    keep_root = "parent_id" in updates and has_deferred_parent(conn, task["uuid"])
     updates = {
         k: v
         for k, v in updates.items()
-        if not (task.get(k) == v or (task.get(k) in (None, "") and v in (None, "")))
+        if (k == "parent_id" and keep_root)
+        or not (task.get(k) == v or (task.get(k) in (None, "") and v in (None, "")))
     }
 
     if updates:

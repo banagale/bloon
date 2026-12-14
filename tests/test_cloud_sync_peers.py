@@ -13,14 +13,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import pytest
+from click.testing import CliRunner
 
-from bloon.cli import cloud
+from bloon.cli import cloud, main
 from bloon.db import (
     create_project,
     create_task_with_next_id,
     delete_task,
     get_connection,
+    has_deferred_parent,
     init_db,
 )
 
@@ -129,6 +132,34 @@ class Peer:
                 )
             }
 
+    def state(self) -> dict[str, tuple]:
+        """What every peer must agree on, and what is left to push."""
+        with self.active() as conn:
+            watermark = cloud._get_cloud_state(conn, "push_watermark")
+            return {
+                row["uuid"]: tuple(row)[1:]
+                for row in conn.execute(
+                    f"""SELECT uuid, title,
+                               (SELECT p.uuid FROM tasks p WHERE p.id = tasks.parent_id),
+                               {cloud._LOCALLY_CHANGED}
+                          FROM tasks ORDER BY uuid""",
+                    (watermark,),
+                )
+            }
+
+    def run(self, *args: str) -> None:
+        with self.active():
+            result = CliRunner().invoke(main, list(args))
+        assert result.exit_code == 0, result.output
+
+    def id_of(self, task: str) -> str:
+        with self.active() as conn:
+            return self._row(conn, task)["id"]
+
+    def stamp(self, task: str) -> str:
+        with self.active() as conn:
+            return self._row(conn, task)["updated_at"]
+
     def pending(self) -> set[str]:
         with self.active() as conn:
             watermark = cloud._get_cloud_state(conn, "push_watermark")
@@ -207,3 +238,197 @@ def test_own_earlier_upload_does_not_revert_a_later_local_edit(
     west.push()
     east.pull()
     assert east.titles() == {"Edited in the west": None}
+
+
+def _assert_converged(tmp_path: Path, *peers: Peer, expected: dict[str, str | None]) -> None:
+    """Every peer, and one that joins last, holds the same tasks and has nothing to push."""
+    for _ in range(3):
+        for peer in peers:
+            peer.pull()
+            peer.push()
+    fresh = Peer(tmp_path / "fresh.db", "UTC", 900)
+    fresh.pull()
+    assert peers[0].titles() == expected
+    state = peers[0].state()
+    assert all(not pending for _title, _parent, pending in state.values())
+    for peer in (*peers[1:], fresh):
+        assert peer.state() == state
+
+
+Trio = tuple[Peer, Peer, Peer, str, str]
+
+
+@pytest.fixture
+def trio(server: Server, tmp_path: Path) -> Trio:
+    """Three peers sharing a parent; only the first has its child so far."""
+    first, second, third = (
+        Peer(tmp_path / f"{name}.db", "UTC", first_id)
+        for name, first_id in (("first", 100), ("second", 200), ("third", 300))
+    )
+    parent = first.add("Parent")
+    first.push()
+    second.pull()
+    third.pull()
+    return first, second, third, parent, first.add("Child", parent)
+
+
+def _delete_unseen_child_parent(trio: Trio) -> None:
+    """The second peer deletes the parent; the third holds the child and applies that."""
+    first, second, third, parent, _child = trio
+    first.push()
+    third.pull()
+    second.delete(parent)
+    second.push()
+    third.pull()
+
+
+def test_child_then_parent_deletion_converges(trio: Trio, tmp_path: Path) -> None:
+    first, second, third, _parent, child = trio
+    first.push()
+    third.pull()
+    stamp = third.stamp(child)
+    _delete_unseen_child_parent(trio)
+
+    assert third.titles() == {"Child": None}
+    assert third.stamp(child) == stamp
+    assert third.pending() == set()
+    _assert_converged(tmp_path, first, second, third, expected={"Child": None})
+
+
+def test_parent_deletion_then_child_converges(trio: Trio, tmp_path: Path) -> None:
+    first, second, third, parent, _child = trio
+    second.delete(parent)
+    second.push()
+    third.pull()
+    first.push()
+    third.pull()
+
+    assert third.titles() == {"Child": None}
+    assert third.pending() == set()
+    _assert_converged(tmp_path, first, second, third, expected={"Child": None})
+
+
+def test_parent_revived_before_every_peer_saw_its_deletion_converges(
+    trio: Trio, tmp_path: Path
+) -> None:
+    """The first peer's push replaces the tombstone, so it never reads the deletion."""
+    first, second, third, parent, child = trio
+    _delete_unseen_child_parent(trio)
+    stamp = third.stamp(child)
+    first.edit(parent, title="Parent edited")
+    first.push()
+    third.pull()
+
+    assert third.titles() == {"Parent edited": None, "Child": "Parent edited"}
+    assert third.stamp(child) == stamp
+    assert third.pending() == set()
+    expected = {"Parent edited": None, "Child": "Parent edited"}
+    _assert_converged(tmp_path, first, second, third, expected=expected)
+
+
+@pytest.mark.parametrize("revived", [True, False])
+def test_title_edit_of_a_detached_child_keeps_its_parent_link(
+    trio: Trio, tmp_path: Path, revived: bool
+) -> None:
+    first, second, third, parent, child = trio
+    _delete_unseen_child_parent(trio)
+    third.run("update", third.id_of(child), "--title", "Child edited")
+    third.push()
+    if revived:
+        first.edit(parent, title="Parent edited")
+        first.push()
+
+    expected = (
+        {"Parent edited": None, "Child edited": "Parent edited"}
+        if revived
+        else {"Child edited": None}
+    )
+    _assert_converged(tmp_path, first, second, third, expected=expected)
+
+
+@pytest.mark.parametrize("path", ["update", "update-to-root", "revert", "revert-to-root"])
+def test_user_move_of_a_detached_child_outlives_the_returning_parent(
+    trio: Trio, tmp_path: Path, path: str
+) -> None:
+    first, second, third, parent, child = trio
+    other = first.add("Other")
+    first.push()
+    third.pull()
+    child_id = third.id_of(child)
+    if path.startswith("revert"):
+        # Leaves a recorded move away from the place that revert restores.
+        third.run("update", child_id, "--parent", "" if "root" in path else third.id_of(other))
+        third.run("update", child_id, "--parent", third.id_of(parent))
+        third.push()
+    _delete_unseen_child_parent(trio)
+    before = third.stamp(child)
+    assert third.titles()["Child"] is None
+
+    if path.startswith("revert"):
+        third.run("revert", child_id, "--field", "parent", "--force")
+    else:
+        third.run("update", child_id, "--parent", "" if "root" in path else third.id_of(other))
+    assert third.stamp(child) > before
+    assert third.pending() == {"Child"}
+    third.push()
+    first.edit(parent, title="Parent edited")
+    first.push()
+
+    expected = {
+        "Parent edited": None,
+        "Other": None,
+        "Child": None if "root" in path else "Other",
+    }
+    _assert_converged(tmp_path, first, second, third, expected=expected)
+
+
+def test_any_local_write_of_the_parent_clears_the_deferred_link(trio: Trio) -> None:
+    """The database does it, so no write path has to remember to."""
+    _first, _second, third, _parent, child = trio
+    _delete_unseen_child_parent(trio)
+    third.edit(child, title="Still deferred")
+    with third.active() as conn:
+        assert has_deferred_parent(conn, child)
+    third.edit(child, parent_id=None)
+    with third.active() as conn:
+        assert not has_deferred_parent(conn, child)
+
+
+def test_returning_parent_that_closes_a_cycle_is_refused(server: Server, trio: Trio) -> None:
+    first, _second, third, parent, child = trio
+    _delete_unseen_child_parent(trio)
+    first.edit(parent, title="Parent edited")
+    first.push()
+    revived = server.rows[parent]
+    revived.content = json.dumps({**json.loads(revived.content), "parent_uuid": child})
+
+    with pytest.raises(click.ClickException, match="cycle"):
+        third.pull()
+
+    assert third.titles() == {"Child": None}
+    with third.active() as conn:
+        assert has_deferred_parent(conn, child)
+
+
+def test_child_waits_for_a_revived_parent_held_back_by_an_id_collision(
+    trio: Trio, tmp_path: Path
+) -> None:
+    first, second, third, parent, child = trio
+    _delete_unseen_child_parent(trio)
+    with third.active() as conn:
+        # Another task takes the deleted parent's ID here before it comes back.
+        task = create_task_with_next_id(conn, "Unrelated", "project")
+        conn.execute("UPDATE tasks SET id = 'pd-100' WHERE uuid = ?", (task["uuid"],))
+        conn.commit()
+    first.edit(parent, title="Parent edited")
+    first.push()
+    third.pull()
+    assert third.titles() == {"Unrelated": None, "Child": None}
+
+    third.run("cloud", "reconcile", "--apply", "--yes")
+    third.pull()
+
+    expected = {"Unrelated": None, "Parent edited": None, "Child": "Parent edited"}
+    assert third.titles() == expected
+    assert "Child" not in third.pending()
+    _assert_converged(tmp_path, first, second, third, expected=expected)
