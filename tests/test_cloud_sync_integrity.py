@@ -654,7 +654,10 @@ def test_pushed_versions_are_pruned_by_instant(
 ) -> None:
     db_path, _sync = peer
     conn = get_connection(db_path)
-    cloud._mark_rows_pushed(conn, [{"uuid": FIRST_UUID, "updated_at": version}])
+    task = create_task_with_next_id(conn, "Sent", "project")
+    conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (version, task["id"]))
+    conn.commit()
+    cloud._mark_rows_pushed(conn, [get_task(conn, task["id"])])
     cloud._mark_pushed(conn, WATERMARK)
     rows = conn.execute("SELECT updated_at FROM cloud_pushed_versions").fetchall()
     assert ([row["updated_at"] for row in rows] == [version]) is kept[zone]

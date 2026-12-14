@@ -399,16 +399,16 @@ def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
 _LATE_COMMIT_WINDOW = timedelta(minutes=10)
 
 
-def _finish_push(conn: sqlite3.Connection, rows: list, started: datetime) -> None:
+def _finish_push(conn: sqlite3.Connection, started: datetime) -> None:
     """Settle a push that covered every pending row selected after ``started``.
 
     An edit is stamped before it commits, so another command's edit can appear
     after the selection with a stamp from before it. The watermark therefore
-    trails the push, and the versions sent are recorded so they are not sent
-    again. It never moves back while in the past: versions sent before it have
-    no record, and sending one again could overwrite a newer remote edit.
+    trails the push, and each batch records the versions it sent
+    (_mark_rows_pushed) so they are not sent again. It never moves back while
+    in the past: versions sent before it may have no record, and sending one
+    again could overwrite a newer remote edit.
     """
-    _mark_rows_pushed(conn, rows)
     trailing = started - _LATE_COMMIT_WINDOW
     current = _sync_instant(_get_cloud_state(conn, "push_watermark"))
     if current is not None and trailing.astimezone(UTC) < current <= started.astimezone(UTC):
@@ -417,17 +417,23 @@ def _finish_push(conn: sqlite3.Connection, rows: list, started: datetime) -> Non
 
 
 def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
-    """Record the exact versions a push sent.
+    """Record the exact versions an accepted push batch sent.
 
     Versions below the watermark need no record. A project-scoped push selects
     only some pending rows, so it cannot advance the watermark at all without
     hiding other projects' edits. A later edit restamps updated_at and is
-    pending again.
+    pending again. A version the task no longer holds is not recorded: an
+    overlapping push may already have recorded the newer one.
     """
     _ensure_remote_applied(conn)
     conn.executemany(
-        "INSERT OR REPLACE INTO cloud_pushed_versions (task_uuid, updated_at) VALUES (?, ?)",
-        [(row["uuid"], row["updated_at"]) for row in rows if row["updated_at"] is not None],
+        """INSERT OR REPLACE INTO cloud_pushed_versions (task_uuid, updated_at)
+           SELECT uuid, updated_at FROM tasks WHERE uuid = ? AND updated_at = ?""",
+        [(row["uuid"], row["updated_at"]) for row in rows],
+    )
+    conn.execute(
+        """DELETE FROM cloud_pushed_versions WHERE NOT EXISTS (
+               SELECT 1 FROM tasks WHERE tasks.uuid = cloud_pushed_versions.task_uuid)"""
     )
     _commit(conn)
 
@@ -1622,9 +1628,10 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     with client:
         for offset in range(0, len(entries), 100):
             client.sync.push(entries=[Entry(**e) for e in entries[offset : offset + 100]])
+            _mark_rows_pushed(conn, tasks[offset : offset + 100])
 
     _clear_deletes(conn, pending_deletes)
-    _finish_push(conn, tasks, now)
+    _finish_push(conn, now)
     _set_cloud_state(conn, "last_push_at", _auto_now().isoformat())
     return len(entries)
 
@@ -2061,6 +2068,8 @@ def _push(
                             f"retrying in {backoff:.0f}s[/dim]"
                         )
                         time.sleep(backoff)
+                # Entries list the tasks first, then the deletes.
+                _mark_rows_pushed(conn, tasks[n * batch_size : (n + 1) * batch_size])
                 total_created += result.created
                 total_updated += result.updated
                 total_skipped += result.skipped
@@ -2073,11 +2082,9 @@ def _push(
         # never wall-clock-now on completion: a large push is many round trips,
         # and anything edited while it ran would otherwise land before the
         # completion stamp and never be selected again. A project-scoped push
-        # did not send every pending row, so it records only what it sent.
-        if project:
-            _mark_rows_pushed(conn, tasks)
-        else:
-            _finish_push(conn, tasks, now)
+        # did not send every pending row, so only its batch records apply.
+        if not project:
+            _finish_push(conn, now)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         # The paced manual push is the documented recovery for a backlog the
         # automatic path refused, so it also clears that path's error and backoff.
