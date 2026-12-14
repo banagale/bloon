@@ -3727,12 +3727,15 @@ def move_task(
     # 1. Collect all tasks to move (parent + all descendants)
     tasks_to_move = [task_id]
 
-    # Iteratively find all descendants (BFS to avoid recursion limits)
+    # Iteratively find all descendants (BFS to avoid recursion limits). Each
+    # task is visited once, so a parent cycle terminates.
     queue = [task_id]
+    seen = {task_id}
     while queue:
         parent = queue.pop(0)
         cursor = conn.execute("SELECT id FROM tasks WHERE parent_id = ?", (parent,))
-        children = [row["id"] for row in cursor.fetchall()]
+        children = [row["id"] for row in cursor.fetchall() if row["id"] not in seen]
+        seen.update(children)
         tasks_to_move.extend(children)
         queue.extend(children)
 

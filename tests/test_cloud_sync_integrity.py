@@ -23,11 +23,13 @@ from bloon.cli import cloud, main
 from bloon.cli.common import focus_cache_path, read_log_entries, refresh_focus_cache
 from bloon.db import (
     add_comment,
+    blocks_path_exists,
     create_project,
     create_task_with_next_id,
     get_connection,
     get_task,
     init_db,
+    move_task,
     preview_next_task_ids,
     set_focus,
 )
@@ -1265,6 +1267,68 @@ def test_descendants_of_a_cycle_terminate() -> None:
     assert [task["id"] for task in found] == ["pd-2"]
 
 
+def _parent_cycle(conn) -> tuple[dict, dict]:
+    first = create_task_with_next_id(conn, "First", "project")
+    second = create_task_with_next_id(conn, "Second", "project", parent_id=first["id"])
+    conn.execute("UPDATE tasks SET parent_id = ? WHERE id = ?", (second["id"], first["id"]))
+    conn.commit()
+    return first, second
+
+
+def test_moving_a_task_in_a_parent_cycle_terminates(peer: Peer) -> None:
+    conn = get_connection(peer[0])
+    first, second = _parent_cycle(conn)
+    moved = move_task(conn, first["id"], "other", "ot")
+    assert [old for old, _new in moved] == [first["id"], second["id"]]
+    assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["manual", "automatic"])
+def test_tombstone_inside_a_parent_cycle_terminates(peer: Peer, mode: str) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    first, second = _parent_cycle(conn)
+    sync.entries = [_entry(first["uuid"])]
+    _pull(conn, mode)
+    assert get_task(conn, first["id"]) is None
+    assert get_task(conn, second["id"])["parent_id"] is None
+    conn.close()
+
+
+def test_completing_a_task_in_a_parent_cycle_terminates(peer: Peer) -> None:
+    conn = get_connection(peer[0])
+    first, _second = _parent_cycle(conn)
+    conn.close()
+    result = CliRunner().invoke(main, ["done", first["id"], "--force"])
+    assert result.exit_code == 0, result.output
+    assert "Updated roadmap" in result.output
+
+
+def test_blocker_cycle_walks_terminate(peer: Peer) -> None:
+    conn = get_connection(peer[0])
+    first = create_task_with_next_id(conn, "First", "project")
+    second = create_task_with_next_id(conn, "Second", "project")
+    lone = create_task_with_next_id(conn, "Lone", "project")
+    conn.executemany(
+        "INSERT INTO task_links (source_task_id, target_task_id, link_type) "
+        "VALUES (?, ?, 'blocks')",
+        [(first["id"], second["id"]), (second["id"], first["id"])],
+    )
+    conn.commit()
+    assert blocks_path_exists(conn, first["id"], second["id"])
+    assert not blocks_path_exists(conn, first["id"], lone["id"])
+    conn.close()
+
+
+def test_plan_graph_walks_terminate_on_a_cycle() -> None:
+    from bloon.decompose_plan import _reachable, compute_waves
+
+    edges = {"a": {"b"}, "b": {"a"}}
+    assert _reachable("a", edges) == {"a", "b"}
+    assert compute_waves(["a", "b", "c"], edges) == [["c"]]
+
+
 def test_allocator_refuses_sequences_the_decoder_rejects(peer: Peer, tmp_path: Path) -> None:
     from bloon.db import MAX_TASK_SEQUENCE
 
@@ -1345,7 +1409,8 @@ def test_out_of_range_remote_timestamp_is_rejected(peer: Peer, mode: str, value:
     conn = get_connection(db_path)
     sync.entries = [
         _entry(
-            FIRST_UUID, {"id": "pd-30", "title": "Remote", "project": "project", "updated_at": value}
+            FIRST_UUID,
+            {"id": "pd-30", "title": "Remote", "project": "project", "updated_at": value},
         )
     ]
     with pytest.raises(Exception, match="updated_at"):
