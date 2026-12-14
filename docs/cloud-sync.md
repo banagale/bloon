@@ -433,7 +433,9 @@ Push selection uses a watermark captured before rows are selected, so an
 edit made while a push runs stays pending. `bloon cloud push -p PROJECT`
 sends only that project's rows and leaves the watermark alone; it records the
 exact versions it sent, so other projects' edits stay pending and the next
-unscoped push sends them.
+unscoped push sends them. Those records apply before any unscoped push has
+set a watermark too: a version the remote already has, whether sent by a scoped
+push or applied by a pull, is never sent back over a peer's newer one.
 
 Rows a pull applies are not local changes. Bloon records each pulled row with
 the timestamp it was written at, in `cloud_remote_applied`, and push selection
@@ -454,11 +456,16 @@ Both pull paths check every fetched task row before applying the batch or
 replaying stored changes. The checks cover task IDs, project and title,
 status, priority, dates, and the other recognized task fields. A task may omit
 optional fields, including `updated_at`, but may not send it as null. The
-structure must be safe as well: a task cannot be its own parent, the batch's
-parent links may not form a cycle with local tasks, numeric ID sequences stay
-within the range the local allocator can continue from, and `tags` and
-`blocked_by` items must read back unchanged from local storage (no commas, no
-empty items). If a batch contains an invalid row, local tasks, the cursor,
+structure must be safe as well: a task cannot be its own parent, numeric ID
+sequences stay within the range local allocation uses (up to 2^62; a project
+that reaches it creates no further IDs, since peers would reject them), and
+`tags` and `blocked_by` items must read back unchanged from local storage (no
+commas, no empty items). Timestamps must have a UTC equivalent, which the first
+and last day of the calendar may not.
+
+Parent links are checked once the batch is applied, just before it commits. If
+the resulting hierarchy has a new cycle, the whole batch is undone. A link in an
+older version that the pull skipped does not count. If a batch contains an invalid row, local tasks, the cursor,
 bootstrap state and the push guard stay as they were before the batch.
 This applies to `--full` as well. `bloon cloud pull` exits 1 and identifies
 the invalid row by its source ID. Automatic sync records the failure in
@@ -471,8 +478,8 @@ records that a pull is required. Until a pull succeeds, every push is refused:
 automatic pushes, `bloon cloud push` and `bloon cloud push --all`. `bloon cloud
 status` shows the requirement under Automatic Push Safety.
 
-A valid batch is applied in one transaction, together with the cursor and
-bootstrap state it advances. If applying any row fails, none of the batch
+A valid batch is applied in one transaction, together with replayed stored
+changes and the cursor and bootstrap state it advances. If applying any row fails, none of the batch
 remains, and the failure is recorded only after the rollback.
 
 Pull ordering and push selection compare `updated_at` values as instants. A
@@ -484,7 +491,12 @@ the way Bloon wrote it: with a `T` separator it is this machine's local time
 A remote tombstone deletes the task and its descendants that have their own
 tombstone in the same batch. A descendant without one (created or moved here,
 unseen by the sender) is detached to the top level with its comments,
-references and attachments, and the detachment is pushed as a local edit.
+references and attachments. The child keeps its `updated_at`, so a newer remote
+version of it still wins, in the same batch or a later one. Once the pull has
+read every page, the detachment counts as a pending change; a successful push
+sends the child with a new timestamp and stores that timestamp locally. A newer
+remote version that still names the deleted parent is applied and then
+detached the same way.
 
 Use `bloon cloud status` to see whether automatic sync is enabled, the last
 attempt/success/failure, the next retry time, pending rows and deletes, and

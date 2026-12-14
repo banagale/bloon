@@ -477,7 +477,8 @@ def parse_ref(ref_str: str) -> tuple[str, str]:
 def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dict]:
     """Get all descendant tasks of a parent (recursive).
 
-    Uses the all_tasks list to find descendants efficiently.
+    Uses the all_tasks list to find descendants efficiently. Each task is visited
+    once, so a parent cycle terminates and never lists parent_id itself.
     """
     # Build a lookup by parent_id
     children_by_parent = {}
@@ -491,11 +492,15 @@ def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dic
     # Recursively collect all descendants
     result = []
     to_process = [parent_id]
+    seen = {parent_id}
 
     while to_process:
         current_parent = to_process.pop()
         children = children_by_parent.get(current_parent, [])
         for child in children:
+            if child["id"] in seen:
+                continue
+            seen.add(child["id"])
             result.append(child)
             to_process.append(child["id"])
 
@@ -1036,7 +1041,11 @@ def remove_focus_cache(root: Path | str) -> None:
 
 
 def refresh_focus_cache(conn: sqlite3.Connection, root: Path | str) -> None:
-    """Reflect committed DB focus into the best-effort shell cache."""
+    """Reflect committed DB focus into the best-effort shell cache.
+
+    A failure is recorded in the error log and, for human output only, warned
+    about, so it never adds prose to a JSON command's stderr.
+    """
     try:
         row = get_focus(conn, root)
         if row and row["title"] is not None:
@@ -1044,7 +1053,14 @@ def refresh_focus_cache(conn: sqlite3.Connection, root: Path | str) -> None:
         else:
             remove_focus_cache(root)
     except OSError as exc:
-        print(f"Bloon focus cache update failed: {exc}", file=sys.stderr)
+        message = f"Bloon focus cache update failed: {exc}"
+        try:
+            log_error("focus cache", message, exit_code=0)
+        except Exception:
+            pass  # diagnostics must never break the command
+        ctx = click.get_current_context(silent=True)
+        if not (ctx and ctx.meta.get(JSON_OUTPUT_META)):
+            click.secho(f"Warning: {message}", fg="yellow", err=True)
 
 
 def focused_task_id(conn: sqlite3.Connection, cwd: Path | str | None = None) -> str | None:

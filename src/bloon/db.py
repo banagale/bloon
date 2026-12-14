@@ -2691,11 +2691,19 @@ def infer_project_prefix(conn: sqlite3.Connection, name: str) -> str | None:
     return prefixes.pop()
 
 
-# Highest numeric task sequence accepted from a peer. The allocator stores
-# ``seq + 1`` in an SQLite INTEGER (signed 64-bit), so a synced id near that
-# limit would make every later local allocation overflow. This bound leaves
-# room for 2**62 further local ids.
+# Highest numeric task sequence, for both allocation and sync decoding. Peers
+# reject an id above it, so the allocator never mints one. Storing ``seq + 1``
+# stays well inside SQLite's signed 64-bit INTEGER.
 MAX_TASK_SEQUENCE = 2**62
+
+
+def check_task_sequence(prefix: str, seq: int) -> None:
+    """Refuse to mint an id that no peer would accept."""
+    if seq > MAX_TASK_SEQUENCE:
+        raise ValueError(
+            f"Task IDs for prefix '{prefix}' are exhausted: the highest supported "
+            f"ID is {prefix}-{MAX_TASK_SEQUENCE}"
+        )
 
 
 def _max_task_sequence(conn: sqlite3.Connection, prefix: str) -> int:
@@ -2761,6 +2769,7 @@ def _next_task_sequence(conn: sqlite3.Connection, project_name: str) -> tuple[st
 def preview_next_task_ids(conn: sqlite3.Connection, project_name: str, count: int) -> list[str]:
     """Predict task IDs from the current database state without reserving them."""
     prefix, seq = _next_task_sequence(conn, project_name)
+    check_task_sequence(prefix, seq + count - 1)
     return [f"{prefix}-{number}" for number in range(seq, seq + count)]
 
 
@@ -2775,6 +2784,7 @@ def _allocate_next_task_id(conn: sqlite3.Connection, project_name: str) -> str:
     healed by ``bloon cloud reconcile``.
     """
     prefix, seq = _next_task_sequence(conn, project_name)
+    check_task_sequence(prefix, seq)
 
     # Set counter to seq + 1
     conn.execute(
@@ -3717,12 +3727,15 @@ def move_task(
     # 1. Collect all tasks to move (parent + all descendants)
     tasks_to_move = [task_id]
 
-    # Iteratively find all descendants (BFS to avoid recursion limits)
+    # Iteratively find all descendants (BFS to avoid recursion limits). Each
+    # task is visited once, so a parent cycle terminates.
     queue = [task_id]
+    seen = {task_id}
     while queue:
         parent = queue.pop(0)
         cursor = conn.execute("SELECT id FROM tasks WHERE parent_id = ?", (parent,))
-        children = [row["id"] for row in cursor.fetchall()]
+        children = [row["id"] for row in cursor.fetchall() if row["id"] not in seen]
+        seen.update(children)
         tasks_to_move.extend(children)
         queue.extend(children)
 

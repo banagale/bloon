@@ -27,6 +27,7 @@ from bloon.cli.common import (
     error_console,
     fail,
     get_db,
+    refresh_focus_cache,
     task_to_dict,
 )
 from bloon.cli.main import main
@@ -34,6 +35,7 @@ from bloon.db import (
     MAX_TASK_SEQUENCE,
     KeepReferences,
     ProjectRenameRoutes,
+    check_task_sequence,
     get_prefix_reservation,
     get_project_renames,
     get_task,
@@ -310,8 +312,8 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str, de
 def _ensure_remote_applied(conn: sqlite3.Connection) -> None:
     """Prepare what push selection consults besides the watermark itself.
 
-    That is the per-row pull and scoped-push records, and the SQL function
-    that compares row timestamps with the watermark as instants.
+    That is the per-row pull, scoped-push and detachment records, and the SQL
+    function that compares row timestamps with the watermark as instants.
     """
     conn.create_function("bloon_at_or_after", 2, _at_or_after)
     conn.execute(
@@ -326,6 +328,13 @@ def _ensure_remote_applied(conn: sqlite3.Connection) -> None:
         """CREATE TABLE IF NOT EXISTS cloud_pushed_versions (
             task_uuid TEXT PRIMARY KEY,
             updated_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS cloud_detachments (
+            task_uuid TEXT PRIMARY KEY,
+            updated_at TEXT,
+            published INTEGER NOT NULL DEFAULT 0
         )"""
     )
 
@@ -353,15 +362,22 @@ def _record_remote_applied(
     )
 
 
-# Rows changed here since the last successful push: touched after the
+# Rows edited here since the last successful push: touched after the
 # watermark, not exactly as a pull left them, and not exactly as a
-# project-scoped push already sent them.
-_LOCALLY_CHANGED = """bloon_at_or_after(updated_at, ?) AND NOT EXISTS (
+# project-scoped push already sent them. Takes the push watermark, or None when
+# no push has covered every row yet: every row then counts as touched, and the
+# per-row records alone say which versions the remote already has.
+_LOCALLY_EDITED = """bloon_at_or_after(updated_at, ?) AND NOT EXISTS (
     SELECT 1 FROM cloud_remote_applied a
      WHERE a.task_uuid = tasks.uuid AND a.updated_at = tasks.updated_at)
     AND NOT EXISTS (
     SELECT 1 FROM cloud_pushed_versions p
      WHERE p.task_uuid = tasks.uuid AND p.updated_at = tasks.updated_at)"""
+
+# Rows to push: edited here, or detached from a deleted parent by a pull that
+# has since read every remote change (see _record_detachment).
+_LOCALLY_CHANGED = f"""(({_LOCALLY_EDITED}) OR EXISTS (
+    SELECT 1 FROM cloud_detachments d WHERE d.task_uuid = tasks.uuid AND d.published))"""
 
 
 def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
@@ -380,8 +396,8 @@ def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
     _set_cloud_state(conn, "push_watermark", watermark)
 
 
-def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
-    """Record the exact versions a project-scoped push sent.
+def _mark_rows_pushed(conn: sqlite3.Connection, rows: Iterable) -> None:
+    """Record exact versions a push sent that the watermark does not cover.
 
     A scoped push selects only some pending rows, so advancing the global
     watermark would hide every other project's edits. Each sent version is
@@ -395,20 +411,117 @@ def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
     _commit(conn)
 
 
-def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Whether a task changed locally since the last successful push.
+def _record_detachment(conn: sqlite3.Connection, task_uuid: str) -> None:
+    """Remember that a pull moved this task to the root, at its current version.
 
+    The row keeps its updated_at, so a newer remote version still wins however
+    it is ordered or paged. The change is selected for push only once a pull
+    has read everything (_publish_detachments), and gets its own timestamp
+    only when that push succeeds (_outgoing_rows).
+    """
+    conn.execute(
+        """INSERT OR REPLACE INTO cloud_detachments (task_uuid, updated_at, published)
+           SELECT uuid, updated_at, 0 FROM tasks WHERE uuid = ?""",
+        (task_uuid,),
+    )
+
+
+def _publish_detachments(conn: sqlite3.Connection) -> None:
+    """Make detachments pushable, once a pull has applied every remote version.
+
+    A child that still names a deleted parent, because its sender had not seen
+    the deletion, is detached here too: its deferred link can never resolve.
+    """
+    orphaned = conn.execute(
+        """SELECT pending.task_uuid FROM cloud_pending_parents pending
+             JOIN cloud_task_tombstones gone ON gone.task_uuid = pending.parent_uuid"""
+    ).fetchall()
+    for row in orphaned:
+        _set_pending_parent(conn, row["task_uuid"], None)
+        _record_detachment(conn, row["task_uuid"])
+    conn.execute(
+        """DELETE FROM cloud_detachments WHERE NOT EXISTS (
+               SELECT 1 FROM tasks WHERE tasks.uuid = cloud_detachments.task_uuid)"""
+    )
+    conn.execute("UPDATE cloud_detachments SET published = 1")
+
+
+class StampedRow(TypedDict):
+    """A row pushed under a timestamp it does not hold locally yet."""
+
+    uuid: str
+    stored_at: str | None  # updated_at when the row was selected
+    updated_at: str  # updated_at as sent
+
+
+def _outgoing_rows(
+    conn: sqlite3.Connection, tasks: Iterable, now: str
+) -> tuple[list[dict], list[StampedRow]]:
+    """The rows to send, timestamped so that peers accept them.
+
+    Peers ignore a version that is not newer than theirs, and refuse a batch
+    holding an unreadable updated_at. A detached row still at the version it
+    was detached from, and a row whose timestamp cannot be read, are therefore
+    sent with a new one. The stored row keeps its own until the push succeeds:
+    a failed push must not make it beat a newer remote version.
+    """
+    detached = {
+        row["task_uuid"]: row["updated_at"]
+        for row in conn.execute("SELECT task_uuid, updated_at FROM cloud_detachments")
+    }
+    rows: list[dict] = []
+    stamped: list[StampedRow] = []
+    for task in tasks:
+        row = dict(task)
+        rows.append(row)
+        task_uuid, stored = row["uuid"], row["updated_at"]
+        instant = _sync_instant(stored)
+        if instant is not None and (task_uuid not in detached or detached[task_uuid] != stored):
+            continue
+        sent = now
+        boundary = _sync_instant(now)
+        if instant is not None and boundary is not None and instant >= boundary:
+            # Stored ahead of this clock; go just past it.
+            try:
+                later = instant + timedelta(milliseconds=1)
+            except OverflowError:
+                continue
+            sent = later.isoformat(timespec="milliseconds")
+        row["updated_at"] = sent
+        stamped.append({"uuid": task_uuid, "stored_at": stored, "updated_at": sent})
+    return rows, stamped
+
+
+def _settle_pushed_rows(
+    conn: sqlite3.Connection, rows: list[dict], stamped: list[StampedRow]
+) -> None:
+    """After a successful push, adopt the timestamps sent and end detachments.
+
+    A row edited while the push ran keeps its newer timestamp and is pending.
+    """
+    conn.executemany(
+        "UPDATE tasks SET updated_at = ? WHERE uuid = ? AND updated_at IS ?",
+        [(row["updated_at"], row["uuid"], row["stored_at"]) for row in stamped],
+    )
+    conn.executemany(
+        "DELETE FROM cloud_detachments WHERE task_uuid = ?", [(row["uuid"],) for row in rows]
+    )
+    _mark_rows_pushed(conn, stamped)
+
+
+def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Whether a task was edited locally since the last successful push.
+
+    A detachment alone is not an edit a newer remote version could discard.
     Derived from updated_at, which every write path already maintains. The
     previous design kept a cloud_dirty table that nothing ever wrote to, so
     this check silently returned False forever and took conflict detection
     and pull --full's orphan guard down with it.
     """
-    watermark = _get_cloud_state(conn, "push_watermark")
-    if not watermark:
-        return True
     _ensure_remote_applied(conn)
+    watermark = _get_cloud_state(conn, "push_watermark")
     row = conn.execute(
-        f"SELECT 1 FROM tasks WHERE id = ? AND {_LOCALLY_CHANGED}",
+        f"SELECT 1 FROM tasks WHERE id = ? AND {_LOCALLY_EDITED}",
         (task_id, watermark),
     ).fetchone()
     return row is not None
@@ -420,20 +533,20 @@ def _sync_instant(value: object) -> datetime | None:
     A Z or UTC offset names its instant. Naive values follow how they were
     written: the updated_at trigger and Python's isoformat write local time
     with a 'T' separator, while the column default CURRENT_TIMESTAMP writes
-    UTC with a space separator. Returns None for anything unreadable.
+    UTC with a space separator. Returns None for anything unreadable, and
+    for a time at either end of the calendar that has no UTC equivalent. It
+    never raises: SQLite aborts the whole query when bloon_at_or_after does.
     """
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        if not parsed.tzinfo and len(text) > 10 and text[10] == " ":
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo:
-        return parsed
-    if len(text) > 10 and text[10] == " ":
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone()
 
 
 def _at_or_after(value: object, boundary: object) -> int | None:
@@ -441,8 +554,11 @@ def _at_or_after(value: object, boundary: object) -> int | None:
 
     Compares normalized instants, so stored rows in any accepted format order
     correctly against the watermark. Unreadable values fall back to the text
-    comparison push selection used before; a NULL stays NULL.
+    comparison push selection used before; a NULL stays NULL. With no
+    watermark there is no boundary, so every row is after it.
     """
+    if not boundary:
+        return 1
     instant, limit = _sync_instant(value), _sync_instant(boundary)
     if instant is not None and limit is not None:
         return int(instant >= limit)
@@ -625,7 +741,7 @@ def _entry_to_task_dict(entry) -> dict | None:
         return None
     try:
         return json.loads(entry.content)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
 
 
@@ -653,7 +769,9 @@ def _decode_remote_tasks(entries: list) -> list[dict | None]:
             continue
         try:
             task_dict = json.loads(entry.content)
-        except (json.JSONDecodeError, UnicodeDecodeError, TypeError, RecursionError) as e:
+        except (ValueError, TypeError, RecursionError) as e:
+            # ValueError covers the decoder's refusal of an oversized integer,
+            # which is not a JSONDecodeError.
             raise InvalidRemoteTaskError(
                 f"remote task {entry.source_id} has invalid task content: not valid JSON"
             ) from e
@@ -671,53 +789,32 @@ def _decode_remote_tasks(entries: list) -> list[dict | None]:
     return decoded
 
 
-def _validate_remote_parent_graph(
-    conn: sqlite3.Connection, entries: list, decoded: list[dict | None]
-) -> None:
-    """Refuse a batch whose parent links would form a cycle with local tasks.
+def _parent_links(conn: sqlite3.Connection) -> dict[str, str]:
+    """The stored hierarchy, as child uuid to parent uuid."""
+    return {
+        row["uuid"]: row["parent_uuid"]
+        for row in conn.execute(
+            """SELECT t.uuid, p.uuid AS parent_uuid
+                 FROM tasks t JOIN tasks p ON p.id = t.parent_id"""
+        )
+    }
 
-    The graph is the local hierarchy (including deferred links) with the
-    batch's links and tombstones laid over it in order. Parents named only by
-    friendly id resolve to the local task holding that id, else a task the
-    batch creates under it. Only a cycle through a batch row is refused; a
+
+def _reject_new_parent_cycles(conn: sqlite3.Connection, before: dict[str, str]) -> None:
+    """Refuse an applied batch whose parent links close a cycle.
+
+    Reads the rows the open transaction is about to commit, so skipped older
+    versions, display-id collisions and deferred links count exactly as they
+    were applied. Only a cycle through a link that changed is refused; a
     pre-existing local cycle is not this batch's doing.
     """
-    parents: dict[str, str | None] = {}
-    id_to_uuid: dict[str, str] = {}
-    for row in conn.execute(
-        """SELECT t.uuid, t.id, p.uuid AS parent_uuid
-             FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id"""
-    ):
-        if row["uuid"]:
-            parents[row["uuid"]] = row["parent_uuid"]
-            id_to_uuid[row["id"]] = row["uuid"]
-    for row in conn.execute("SELECT task_uuid, parent_id, parent_uuid FROM cloud_pending_parents"):
-        parents[row["task_uuid"]] = row["parent_uuid"] or id_to_uuid.get(row["parent_id"])
-
-    batch_ids: dict[str, str] = {}
-    for entry, task in zip(entries, decoded, strict=True):
-        if task is not None:
-            batch_ids.setdefault(task["id"], entry.source_id)
-    tombstoned: set[str] = set()
-    upserted: list[str] = []
-    for entry, task in zip(entries, decoded, strict=True):
-        uuid = entry.source_id
-        if task is None:
-            tombstoned.add(uuid)
-            parents.pop(uuid, None)
+    parents = _parent_links(conn)
+    for start, parent in parents.items():
+        if before.get(start) == parent:
             continue
-        tombstoned.discard(uuid)
-        parent_uuid = task.get("parent_uuid") or None
-        parent_id = task.get("parent_id") or None
-        if not parent_uuid and parent_id:
-            parent_uuid = id_to_uuid.get(parent_id) or batch_ids.get(parent_id)
-        parents[uuid] = parent_uuid
-        upserted.append(uuid)
-
-    for start in dict.fromkeys(upserted):
         seen: set[str] = set()
-        node = parents.get(start)
-        while node and node not in tombstoned and node not in seen:
+        node: str | None = parent
+        while node and node not in seen:
             if node == start:
                 raise InvalidRemoteTaskError(
                     f"remote task {start} has invalid task content: its parent links form a cycle"
@@ -730,7 +827,7 @@ _PULL_REQUIRED = "pull_required"
 
 
 def _decode_remote_batch(conn: sqlite3.Connection, entries: list) -> list[dict | None]:
-    """Decode and structurally validate a fetched batch before it is applied.
+    """Decode and validate a fetched batch before it is applied.
 
     A rejected batch persists a pull requirement. Validation leaves the push
     guard as it was, so this is what keeps a manual or automatic push from
@@ -738,12 +835,32 @@ def _decode_remote_batch(conn: sqlite3.Connection, entries: list) -> list[dict |
     read. Only a successful pull clears it.
     """
     try:
-        decoded = _decode_remote_tasks(entries)
-        _validate_remote_parent_graph(conn, entries, decoded)
+        return _decode_remote_tasks(entries)
     except InvalidRemoteTaskError:
         _set_cloud_state(conn, _PULL_REQUIRED, "true")
         raise
-    return decoded
+
+
+@contextmanager
+def _pull_batch(conn: sqlite3.Connection) -> Iterator[None]:
+    """Apply a decoded batch under the push guard, then check its hierarchy.
+
+    Pushes stay blocked until the caller records a completed pull. The parent
+    links are checked under the writer lock, before commit. A refused batch
+    ends like one refused by _decode_remote_batch: nothing applied, the guard
+    as it was and a pull required.
+    """
+    blocked = _get_cloud_state(conn, "auto_sync_push_blocked")
+    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
+    try:
+        with _task_batch(conn):
+            before = _parent_links(conn)
+            yield
+            _reject_new_parent_cycles(conn, before)
+    except InvalidRemoteTaskError:
+        _set_cloud_state(conn, _PULL_REQUIRED, "true")
+        _set_cloud_state(conn, "auto_sync_push_blocked", blocked or "false")
+        raise
 
 
 def _pull_required(conn: sqlite3.Connection) -> bool:
@@ -849,6 +966,20 @@ def _set_pending_parent(
         )
 
 
+def _set_parent(conn: sqlite3.Connection, task_uuid: str, parent_id: str | None) -> None:
+    """Change only a pulled row's parent link, keeping its timestamp.
+
+    The database trigger stamps ordinary edits. This is remote replay, so the
+    timestamp is restored; otherwise the row is mistaken for a local edit.
+    """
+    row = conn.execute("SELECT updated_at FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
+    conn.execute("UPDATE tasks SET parent_id = ? WHERE uuid = ?", (parent_id, task_uuid))
+    conn.execute(
+        "UPDATE tasks SET updated_at = ? WHERE uuid = ? AND updated_at IS NOT ?",
+        (row["updated_at"], task_uuid, row["updated_at"]),
+    )
+
+
 def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = True) -> int:
     """Restore deferred links whose parent rows have reached this machine.
 
@@ -857,7 +988,7 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = Tr
     live recorded collision: the label then names the wrong task.
     """
     by_uuid = conn.execute(
-        """SELECT pending.task_uuid, parent.id AS parent_id, child.updated_at
+        """SELECT pending.task_uuid, parent.id AS parent_id
              FROM cloud_pending_parents pending
              JOIN tasks child ON child.uuid = pending.task_uuid
              JOIN tasks parent ON parent.uuid = pending.parent_uuid
@@ -866,7 +997,7 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = Tr
     by_id = [
         row
         for row in conn.execute(
-            """SELECT pending.task_uuid, pending.parent_id, child.updated_at
+            """SELECT pending.task_uuid, pending.parent_id
                  FROM cloud_pending_parents pending
                  JOIN tasks child ON child.uuid = pending.task_uuid
                  JOIN tasks parent ON parent.id = pending.parent_id
@@ -876,17 +1007,7 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = Tr
     ]
     rows = [*by_uuid, *by_id]
     for row in rows:
-        conn.execute(
-            "UPDATE tasks SET parent_id = ? WHERE uuid = ?",
-            (row["parent_id"], row["task_uuid"]),
-        )
-        # The database trigger stamps ordinary edits. This is remote replay,
-        # so restore the remote timestamp after changing only the deferred
-        # relationship; otherwise the row is mistaken for a new local edit.
-        conn.execute(
-            "UPDATE tasks SET updated_at = ? WHERE uuid = ? AND updated_at IS NOT ?",
-            (row["updated_at"], row["task_uuid"], row["updated_at"]),
-        )
+        _set_parent(conn, row["task_uuid"], row["parent_id"])
         conn.execute(
             "DELETE FROM cloud_pending_parents WHERE task_uuid = ?",
             (row["task_uuid"],),
@@ -903,10 +1024,6 @@ def _resolve_pending_parent_links(conn: sqlite3.Connection, *, commit: bool = Tr
     return len(rows)
 
 
-# Matches the updated_at trigger, for local edits a pull makes on purpose.
-_LOCAL_STAMP_SQL = "strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime')"
-
-
 def _apply_remote_tombstone(
     conn: sqlite3.Connection, local: sqlite3.Row, tombstoned: set[str]
 ) -> list[str]:
@@ -915,10 +1032,9 @@ def _apply_remote_tombstone(
     Deleting the row cascades to its subtree, comments and attachment links.
     The sender journals a tombstone for every descendant it deleted, so a
     descendant without one in this batch is work the sender never saw (created
-    or moved here). It is detached to the root, and the detachment is stamped
-    as a local edit so peers learn of it on the next push. Deferred links
-    waiting for this parent are dropped the same way. Returns the worktree
-    roots whose focus pointed into the deleted subtree.
+    or moved here). It is detached to the root, and the detachment is recorded
+    for a later push (see _record_detachment). Returns the worktree roots
+    whose focus pointed into the deleted subtree.
     """
     deleted_ids = {local["id"]}
     frontier = [local["id"]]
@@ -934,20 +1050,10 @@ def _apply_remote_tombstone(
                 deleted_ids.add(child["id"])
                 frontier.append(child["id"])
             else:
-                detached.append(child["id"])
-    conn.executemany(
-        f"UPDATE tasks SET parent_id = NULL, updated_at = {_LOCAL_STAMP_SQL} WHERE id = ?",
-        [(task_id,) for task_id in detached],
-    )
-    waiting = conn.execute(
-        "SELECT task_uuid FROM cloud_pending_parents WHERE parent_uuid = ?", (local["uuid"],)
-    ).fetchall()
-    for row in waiting:
-        _set_pending_parent(conn, row["task_uuid"], None)
-        conn.execute(
-            f"UPDATE tasks SET updated_at = {_LOCAL_STAMP_SQL} WHERE uuid = ?",
-            (row["task_uuid"],),
-        )
+                detached.append(child["uuid"])
+    for task_uuid in detached:
+        _set_parent(conn, task_uuid, None)
+        _record_detachment(conn, task_uuid)
     roots = [row["worktree_root"] for row in list_focus(conn) if row["task_id"] in deleted_ids]
     conn.executemany("DELETE FROM focus WHERE task_id = ?", [(i,) for i in deleted_ids])
     conn.execute("DELETE FROM tasks WHERE uuid = ?", (local["uuid"],))
@@ -956,29 +1062,9 @@ def _apply_remote_tombstone(
 
 
 def _refresh_focus_caches(conn: sqlite3.Connection, roots: Iterable[str]) -> None:
-    """Reflect focus a pull changed into the shell caches, after commit.
-
-    The cache is best effort. A failure is recorded in the error log and, for
-    human output only, warned about; it never precedes a JSON document.
-    """
-    from bloon.cli import common
-    from bloon.db import get_focus
-
+    """Reflect focus a pull changed into the shell caches, after commit."""
     for root in dict.fromkeys(roots):
-        try:
-            row = get_focus(conn, root)
-            if row and row["title"] is not None:
-                common.write_focus_cache(root, row["task_id"], row["title"])
-            else:
-                common.remove_focus_cache(root)
-        except OSError as exc:
-            message = f"Bloon focus cache update failed: {exc}"
-            try:
-                common.log_error("cloud sync", message, exit_code=0)
-            except Exception:
-                pass  # diagnostics must never break the command
-            if not _sync_json_output():
-                click.secho(f"Warning: {message}", fg="yellow", err=True)
+        refresh_focus_cache(conn, root)
 
 
 @contextmanager
@@ -1409,6 +1495,8 @@ def _replay_project_renames(conn: sqlite3.Connection) -> set[str]:
             if moves:
                 conn.execute("PRAGMA defer_foreign_keys = ON")
                 rekey_task_ids(conn, moves)
+                # The rest of the pull shares this transaction.
+                conn.execute("PRAGMA defer_foreign_keys = OFF")
                 conn.executemany(
                     """UPDATE cloud_pending_parents SET parent_id = ?
                          WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
@@ -1432,13 +1520,15 @@ def _replay_project_renames(conn: sqlite3.Connection) -> set[str]:
     return roots
 
 
-def _replay_stored_project_renames(conn: sqlite3.Connection) -> None:
-    """Heal records stored by an older version, and retry any refused task IDs."""
+def _replay_stored_project_renames(conn: sqlite3.Connection) -> set[str]:
+    """Heal records stored by an older version, and retry any refused task IDs.
+
+    Returns the worktree roots whose focus cache to refresh after commit.
+    """
     if not conn.execute("SELECT 1 FROM project_renames LIMIT 1").fetchone():
-        return
-    with cloud_content.applying_remote(conn):
-        roots = _replay_project_renames(conn)
-    _refresh_focus_caches(conn, roots)
+        return set()
+    with _remote_write(conn):
+        return _replay_project_renames(conn)
 
 
 def _replay_resolved_id_collisions(conn: sqlite3.Connection) -> int:
@@ -1499,17 +1589,14 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
     final_cursor = page.next_cursor
 
     decoded = _decode_remote_batch(conn, entries)
-    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
     conn.execute("PRAGMA foreign_keys = ON")
-    # Replay stored changes only after the incoming page has passed validation.
-    _replay_resolved_id_collisions(conn)
-    _replay_stored_project_renames(conn)
-    routes = _active_project_rename_routes(conn, get_project_renames(conn))
     tombstoned = {entry.source_id for entry in entries if entry.is_deleted}
     applied = 0
-    roots: list[str] = []
     complete = not page.has_more
-    with _task_batch(conn):
+    with _pull_batch(conn):
+        _replay_resolved_id_collisions(conn)
+        roots = list(_replay_stored_project_renames(conn))
+        routes = _active_project_rename_routes(conn, get_project_renames(conn))
         for entry, task_dict in zip(entries, decoded, strict=True):
             task_uuid = entry.source_id
             local = conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task_uuid,)).fetchone()
@@ -1551,6 +1638,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
         _set_cloud_state(conn, "last_pull_at", now)
         _set_cloud_state(conn, "bootstrapped", "true")
         if complete:
+            _publish_detachments(conn)
             _set_cloud_state(conn, "auto_sync_last_pull_at", now)
             _set_cloud_state(conn, "auto_sync_push_blocked", "false")
             _set_cloud_state(conn, _PULL_REQUIRED, "false")
@@ -1564,21 +1652,18 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     # stamp would otherwise sit below the new watermark without being sent.
     push_started_at = _push_watermark_boundary(_auto_now())
     watermark = _get_cloud_state(conn, "push_watermark")
-    if watermark:
-        _ensure_remote_applied(conn)
-        tasks = conn.execute(
-            f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
-            (watermark,),
-        ).fetchall()
-    else:
-        tasks = conn.execute("SELECT * FROM tasks ORDER BY updated_at").fetchall()
+    _ensure_remote_applied(conn)
+    tasks = conn.execute(
+        f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at", (watermark,)
+    ).fetchall()
     pending_deletes = _get_pending_deletes(conn)
     delete_set = set(pending_deletes)
     tasks = [task for task in tasks if task["uuid"] not in delete_set]
     if not tasks and not pending_deletes:
         return 0
 
-    entries = [_task_to_entry(dict(task), conn) for task in tasks]
+    rows, stamped = _outgoing_rows(conn, tasks, push_started_at)
+    entries = [_task_to_entry(row, conn) for row in rows]
     entries.extend(
         {
             "producer": PRODUCER,
@@ -1606,6 +1691,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
 
     _clear_deletes(conn, pending_deletes)
     _mark_pushed(conn, push_started_at)
+    _settle_pushed_rows(conn, rows, stamped)
     _set_cloud_state(conn, "last_push_at", _auto_now().isoformat())
     return len(entries)
 
@@ -1615,8 +1701,6 @@ def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
     if _get_pending_deletes(conn):
         return True
     watermark = _get_cloud_state(conn, "push_watermark")
-    if not watermark:
-        return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     _ensure_remote_applied(conn)
     row = conn.execute(f"SELECT 1 FROM tasks WHERE {_LOCALLY_CHANGED} LIMIT 1", (watermark,))
     return row.fetchone() is not None
@@ -1958,13 +2042,9 @@ def _push(
         # list_tasks() and the dirty set that was supposed to carry it was
         # never populated.
         watermark = _get_cloud_state(conn, "push_watermark")
-        if watermark:
-            rows = conn.execute(
-                f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
-                (watermark,),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM tasks").fetchall()
+        rows = conn.execute(
+            f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at", (watermark,)
+        ).fetchall()
         tasks = [r for r in rows if not project or r["project"] == project]
 
     # Tombstones are independent work. A delete-only database still needs a
@@ -1981,7 +2061,8 @@ def _push(
 
     # Exclude deleted tasks from regular entries
     tasks = [t for t in tasks if t["uuid"] not in delete_set]
-    entries = [_task_to_entry(dict(t), conn) for t in tasks]
+    outgoing, stamped = _outgoing_rows(conn, tasks, push_started_at)
+    entries = [_task_to_entry(row, conn) for row in outgoing]
     delete_entries = [
         {
             "producer": PRODUCER,
@@ -2060,9 +2141,10 @@ def _push(
         # completion stamp and never be selected again. A project-scoped push
         # did not send every pending row, so it records only what it sent.
         if project:
-            _mark_rows_pushed(conn, tasks)
+            _mark_rows_pushed(conn, outgoing)
         else:
             _mark_pushed(conn, push_started_at)
+        _settle_pushed_rows(conn, outgoing, stamped)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         # The paced manual push is the documented recovery for a backlog the
         # automatic path refused, so it also clears that path's error and backoff.
@@ -2228,6 +2310,16 @@ def _fetch_remote_tasks(cursor: int) -> tuple[list, int]:
 
 
 def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
+    try:
+        _pull_tasks_and_content(conn, full=full)
+    except InvalidRemoteTaskError as e:
+        raise click.ClickException(
+            f"Pull stopped: {e}. No task rows were applied. "
+            "Pull again once the remote entry is corrected."
+        ) from e
+
+
+def _pull_tasks_and_content(conn: sqlite3.Connection, *, full: bool) -> None:
     _ensure_cloud_tables(conn)
     quiet = _sync_json_output()
     # Python's sqlite3 leaves foreign keys OFF, so the ON DELETE CASCADE on
@@ -2255,38 +2347,26 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
             _set_cloud_state(conn, "push_watermark", watermark)
         _set_cloud_state(conn, "auto_sync_push_blocked", "true")
         raise
-    try:
-        decoded = _decode_remote_batch(conn, entries)
-    except InvalidRemoteTaskError as e:
-        raise click.ClickException(
-            f"Pull stopped: {e}. No task rows were applied. "
-            "Pull again once the remote entry is corrected."
-        ) from e
-    if watermark is not None:
-        _set_cloud_state(conn, "push_watermark", watermark)
-    # Replayed snapshots must wait for any newer remote version before push.
-    _set_cloud_state(conn, "auto_sync_push_blocked", "true")
-    _replay_resolved_id_collisions(conn)
-    _replay_stored_project_renames(conn)
-    if not entries:
-        if not quiet:
-            console.print("[dim]No new changes.[/dim]")
-        _complete_manual_task_pull(conn, final_cursor)
-        _manual_content_pull(conn, full, cursor)
-        return
+    decoded = _decode_remote_batch(conn, entries)
 
     applied = 0
     deleted = 0
     skipped = 0
     conflicts = 0
+    # Printed after commit: a refused batch must not claim it changed anything.
+    warnings: list[str] = []
+    removed = None
     remote_uuids: set[str] = set()
-    routes = _active_project_rename_routes(conn, get_project_renames(conn))
     tombstoned = {entry.source_id for entry in entries if entry.is_deleted}
-    roots: list[str] = []
 
     # One transaction from the first row to the advanced cursor: a failure
     # anywhere leaves none of this batch applied.
-    with _task_batch(conn):
+    with _pull_batch(conn):
+        if watermark is not None:
+            _set_cloud_state(conn, "push_watermark", watermark)
+        _replay_resolved_id_collisions(conn)
+        roots = list(_replay_stored_project_renames(conn))
+        routes = _active_project_rename_routes(conn, get_project_renames(conn))
         for entry, task_dict in zip(entries, decoded, strict=True):
             # source_id is a UUID. Resolve identity by UUID only: the friendly id
             # carried in the payload belongs to the machine that wrote it and may
@@ -2325,7 +2405,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                     conflicts += 1
                     _log_conflict(conn, task_id, dict(local), task_dict)
                     if not quiet:
-                        error_console.print(
+                        warnings.append(
                             f"[yellow]Conflict on {task_id}: "
                             f"server version wins (local saved to conflicts, "
                             f"see 'bloon cloud conflicts')[/yellow]"
@@ -2343,6 +2423,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                 skipped += 1
 
         _resolve_pending_parent_links(conn)
+        _publish_detachments(conn)
 
         # Full rebuild: remove local tasks absent from remote. Locally-changed
         # orphans are preserved to the conflict log first. This guard was inert
@@ -2352,7 +2433,14 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
             local_rows = conn.execute("SELECT * FROM tasks").fetchall()
             orphans = [r["id"] for r in local_rows if r["uuid"] not in remote_uuids]
             if orphans:
-                changed_orphans = [oid for oid in orphans if _has_local_changes(conn, oid)]
+                boundary = _get_cloud_state(conn, "push_watermark")
+                changed = {
+                    row["id"]
+                    for row in conn.execute(
+                        f"SELECT id FROM tasks WHERE {_LOCALLY_CHANGED}", (boundary,)
+                    )
+                }
+                changed_orphans = [oid for oid in orphans if oid in changed]
                 for oid in changed_orphans:
                     task = get_task(conn, oid)
                     if task:
@@ -2362,7 +2450,7 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                             dict(task),
                             {"_reason": "local-only task removed by --full"},
                         )
-                        error_console.print(
+                        warnings.append(
                             f"[yellow]Preserving locally-changed task {oid} "
                             "to conflict log[/yellow]"
                         )
@@ -2378,12 +2466,21 @@ def _pull(conn: sqlite3.Connection, *, full: bool) -> None:
                     msg_parts.append(f"{safe} unchanged")
                 if changed_orphans:
                     msg_parts.append(f"{len(changed_orphans)} changed (saved to conflicts)")
-                console.print(
+                removed = (
                     f"[dim]Removed {len(orphans)} local-only tasks: {', '.join(msg_parts)}[/dim]"
                 )
 
         _complete_manual_task_pull(conn, final_cursor)
     _refresh_focus_caches(conn, roots)
+    for warning in warnings:
+        error_console.print(warning)
+    if removed:
+        console.print(removed)
+    if not entries:
+        if not quiet:
+            console.print("[dim]No new changes.[/dim]")
+        _manual_content_pull(conn, full, cursor)
+        return
 
     parts = [f"{applied} applied"]
     if deleted:
@@ -2504,7 +2601,7 @@ def _insert_collision_task(conn: sqlite3.Connection, record: CollisionRecord) ->
     """Recover a skipped payload and restore its reserved redirect on insertion."""
     task = record["incoming_task"]
     assert task is not None  # replay and reconcile validate the payload first
-    with cloud_content.applying_remote(conn):
+    with _remote_write(conn):
         if not _insert_remote_task(conn, task, record["incoming_uuid"], commit=False):
             return False
         _remember_late_rename_alias(
@@ -2550,6 +2647,7 @@ def _apply_remote_task(conn: sqlite3.Connection, task_id: str, task_dict: dict) 
     values = list(fields.values()) + [task_id]
     conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", values)
     _set_pending_parent(conn, task_uuid, link["pending_id"], link["pending_uuid"])
+    conn.execute("DELETE FROM cloud_detachments WHERE task_uuid = ?", (task_uuid,))
     _record_remote_applied(conn, task_uuid, task_dict.get("parent_uuid") or None)
     _commit(conn)
 
@@ -2617,7 +2715,7 @@ def _validate_remote_task_payload(task_dict: object) -> None:
                 parsed = parse_friendly_id(value)
             except ValueError as e:
                 raise ValueError(f"field {field!r} has an invalid task sequence") from e
-            # A sequence near SQLite's integer limit breaks later local allocation.
+            # The allocator shares this bound, so no peer can mint an id refused here.
             if parsed and parsed[1] > MAX_TASK_SEQUENCE:
                 raise ValueError(
                     f"field {field!r} has a task sequence above the supported "
@@ -2663,6 +2761,8 @@ def _validate_remote_task_payload(task_dict: object) -> None:
                 datetime.strptime(value, "%Y-%m-%d")
             else:
                 datetime.fromisoformat(value)
+                if _sync_instant(value) is None:
+                    raise ValueError("outside the supported range")
         except (TypeError, ValueError) as e:
             kind = "date" if field in ("due", "defer") else "timestamp"
             raise ValueError(f"field {field!r} must be an ISO {kind}") from e
@@ -2910,6 +3010,10 @@ def _next_free_id(conn: sqlite3.Connection, prefix: str, reserved: set[str]) -> 
     seq = max(max_existing + 1, stored_seq)
 
     while True:
+        try:
+            check_task_sequence(prefix, seq)
+        except ValueError as e:
+            raise click.ClickException(str(e)) from e
         candidate = f"{prefix}-{seq}"
         if candidate not in reserved and (
             conn.execute("SELECT 1 FROM tasks WHERE id = ?", (candidate,)).fetchone() is None
@@ -3045,16 +3149,9 @@ def _detach_parent_links(
     for item in items:
         if item["field"] != "parent_id":
             continue
-        row = conn.execute(
-            "SELECT updated_at FROM tasks WHERE uuid = ?", (item["task_uuid"],)
-        ).fetchone()
-        if row is None:
+        if not conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (item["task_uuid"],)).fetchone():
             continue
-        conn.execute("UPDATE tasks SET parent_id = NULL WHERE uuid = ?", (item["task_uuid"],))
-        conn.execute(
-            "UPDATE tasks SET updated_at = ? WHERE uuid = ?",
-            (row["updated_at"], item["task_uuid"]),
-        )
+        _set_parent(conn, item["task_uuid"], None)
         _set_pending_parent(conn, item["task_uuid"], contested_id, incoming_uuid)
     conn.commit()
 
@@ -3332,7 +3429,7 @@ def reconcile(apply_changes: bool, yes: bool, as_json: bool, rescan: bool) -> No
         #    converges immediately, instead of hoping a later pull replays a row
         #    that is already behind the cursor.
         if item.get("rename_source_id"):
-            _replay_stored_project_renames(conn)
+            _refresh_focus_caches(conn, _replay_stored_project_renames(conn))
             row = conn.execute("SELECT uuid FROM tasks WHERE id = ?", (item["id"],)).fetchone()
             inserted = bool(row and row["uuid"] == item["incoming_uuid"])
         else:
@@ -3466,14 +3563,10 @@ def status():
     ).fetchone()["cnt"]
 
     watermark = _get_cloud_state(conn, "push_watermark")
-    if watermark:
-        _ensure_remote_applied(conn)
-        pending_count = conn.execute(
-            f"SELECT COUNT(*) as cnt FROM tasks WHERE {_LOCALLY_CHANGED}",
-            (watermark,),
-        ).fetchone()["cnt"]
-    else:
-        pending_count = local_count
+    _ensure_remote_applied(conn)
+    pending_count = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM tasks WHERE {_LOCALLY_CHANGED}", (watermark,)
+    ).fetchone()["cnt"]
 
     pending_deletes = len(_get_pending_deletes(conn))
     pending_total = pending_count + pending_deletes
