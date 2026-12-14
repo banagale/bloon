@@ -934,12 +934,114 @@ def test_detachment_is_published_when_no_newer_version_arrives(peer: Peer) -> No
     pushed = CliRunner().invoke(main, ["cloud", "push"])
 
     assert pushed.exit_code == 0, pushed.output
-    sent = [json.loads(e.content) for batch in sync.pushed for e in batch]
-    assert [(e["title"], e["parent_id"]) for e in sent] == [("Old title", None)]
+    [sent] = [json.loads(e.content) for batch in sync.pushed for e in batch]
+    assert (sent["title"], sent["parent_id"]) == ("Old title", None)
+    # Peers holding the same version accept it, and it is not sent again.
+    assert cloud._remote_is_newer({"updated_at": "2001-01-01T00:00:00.000"}, sent)
     conn = get_connection(db_path)
-    assert conn.execute("SELECT value FROM cloud_state WHERE key = 'detachments'").fetchone()[
-        0
-    ] in ("{}", None)
+    assert get_task(conn, child["id"])["updated_at"] == sent["updated_at"]
+    assert _pending_ids(conn) == set()
+    assert conn.execute("SELECT COUNT(*) FROM cloud_detachments").fetchone()[0] == 0
+    conn.close()
+
+
+@pytest.mark.parametrize("project", [None, "project"])
+def test_failed_push_of_a_detachment_still_yields_to_a_newer_edit(
+    peer: Peer, monkeypatch: pytest.MonkeyPatch, project: str | None
+) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    parent, child, other, newer_child = _detached_child_setup(conn)
+    sync.entries = [_entry(parent["uuid"])]
+    cloud._pull(conn, full=False)
+
+    def refused(**_kwargs: object) -> None:
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(sync, "push", refused)
+    with pytest.raises(SystemExit):
+        cloud._push(conn, project=project)
+    assert child["id"] in _pending_ids(conn)
+    sync.entries = [newer_child]
+    cloud._pull(conn, full=False)
+
+    _assert_remote_child_won(conn, child, other)
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["manual", "automatic"])
+def test_newer_child_still_naming_the_deleted_parent_keeps_its_edit_at_the_root(
+    peer: Peer, mode: str
+) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    parent, child, _other, _newer = _detached_child_setup(conn)
+    sync.entries = [
+        _entry(parent["uuid"]),
+        _entry(
+            child["uuid"],
+            {
+                "id": child["id"],
+                "title": "New title",
+                "project": "project",
+                "parent_id": parent["id"],
+                "parent_uuid": parent["uuid"],
+                "updated_at": REMOTE_EDIT,
+            },
+        ),
+    ]
+
+    _pull(conn, mode)
+
+    kept = get_task(conn, child["id"])
+    assert (kept["title"], kept["parent_id"]) == ("New title", None)
+    assert child["id"] in _pending_ids(conn)
+    assert conn.execute("SELECT COUNT(*) FROM cloud_pending_parents").fetchone()[0] == 0
+    cloud._push(conn)
+    [sent] = [json.loads(e.content) for batch in sync.pushed for e in batch]
+    assert (sent["title"], sent["parent_uuid"]) == ("New title", None)
+    assert cloud._remote_is_newer({"updated_at": REMOTE_EDIT}, sent)
+    conn.close()
+
+
+def test_detachment_of_a_future_dated_child_is_accepted_by_peers(peer: Peer) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    parent, child, _other, _newer = _detached_child_setup(conn)
+    conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (LATER, child["id"]))
+    conn.commit()
+    sync.entries = [_entry(parent["uuid"])]
+    cloud._pull(conn, full=False)
+
+    cloud._push(conn)
+
+    [sent] = [json.loads(e.content) for batch in sync.pushed for e in batch]
+    assert cloud._remote_is_newer({"updated_at": LATER}, sent)
+    assert _pending_ids(conn) == set()
+    conn.close()
+
+
+def test_edit_during_the_push_of_a_detachment_stays_pending(
+    peer: Peer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    parent, child, _other, _newer = _detached_child_setup(conn)
+    sync.entries = [_entry(parent["uuid"])]
+    cloud._pull(conn, full=False)
+    send = sync.push
+
+    def push(entries: list[FakeEntry]) -> SimpleNamespace:
+        time.sleep(0.002)  # updated_at has millisecond precision
+        conn.execute("UPDATE tasks SET title = 'Edited' WHERE id = ?", (child["id"],))
+        conn.commit()
+        return send(entries)
+
+    monkeypatch.setattr(sync, "push", push)
+    cloud._push(conn)
+
+    assert _pushed_titles(sync) == ["Old title"]
+    assert _pending_ids(conn) == {child["id"]}
     conn.close()
 
 
@@ -1273,6 +1375,13 @@ def test_stored_extreme_timestamp_keeps_push_and_status_working(
     assert status.exit_code == 0, status.output
     assert pushed.exit_code == 0, pushed.output
     assert "Unrelated edit" in _pushed_titles(sync)
+    # Peers refuse an unreadable updated_at, so it is never sent as stored.
+    for batch in sync.pushed:
+        for entry in batch:
+            assert cloud._sync_instant(json.loads(entry.content)["updated_at"]) is not None
+    conn = get_connection(db_path)
+    assert _pending_ids(conn) == set()
+    conn.close()
 
 
 @pytest.mark.parametrize("mode", ["manual", "automatic"])
