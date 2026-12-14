@@ -54,7 +54,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import MAXYEAR, MINYEAR, UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -340,6 +340,88 @@ def _preserve_overwrite(
 
 
 # ---------------------------------------------------------------------------
+# Timestamps
+#
+# The database stores local time without an offset, which names a different
+# instant on a computer in another time zone. Entries therefore carry UTC
+# instants, converted on the way out and back to local time on the way in.
+# ---------------------------------------------------------------------------
+
+_TIME_FIELDS = ("created_at", "updated_at", "added_at", "moved_at", "renamed_at", "reserved_at")
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def sync_instant(value: object) -> datetime | None:
+    """Read a stored or remote timestamp as a UTC instant.
+
+    A Z or UTC offset names its instant. Naive values follow how they were
+    written: the updated_at trigger and Python's isoformat write local time
+    with a 'T' separator, while the column default CURRENT_TIMESTAMP writes
+    UTC with a space separator. Returns None for anything unreadable, and for
+    the first and last year of the calendar, which some time zones cannot
+    convert. It never raises: SQLite aborts the whole query when
+    bloon_at_or_after does.
+    """
+    parsed = _parse_time(value)
+    if parsed is None:
+        return None
+    if not parsed.tzinfo and str(value).strip()[10:11] == " ":
+        parsed = parsed.replace(tzinfo=UTC)
+    try:
+        instant = parsed.astimezone(UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return instant if MINYEAR < instant.year < MAXYEAR else None
+
+
+def _precision(value: object) -> str:
+    """The isoformat timespec that keeps as many fraction digits as the text has."""
+    fraction = re.search(r"\.(\d+)", str(value))
+    if fraction is None:
+        return "seconds"
+    return "milliseconds" if len(fraction[1]) <= 3 else "microseconds"
+
+
+def wire_time(value: object) -> str | None:
+    """A stored timestamp as the UTC instant to send, or None if unreadable."""
+    instant = sync_instant(value)
+    return instant.isoformat(timespec=_precision(value)) if instant else None
+
+
+def local_time(value: Any, *, utc: bool = False) -> Any:
+    """A received timestamp in stored form; one without an offset is unchanged.
+
+    That is local time with a 'T', or with ``utc`` the CURRENT_TIMESTAMP form
+    of the columns that use that default.
+    """
+    parsed, instant = _parse_time(value), sync_instant(value)
+    if instant is None or parsed is None or not parsed.tzinfo:
+        return value
+    if utc:
+        return instant.replace(tzinfo=None).isoformat(" ", _precision(value))
+    return instant.astimezone().replace(tzinfo=None).isoformat(timespec=_precision(value))
+
+
+def _same_row(current: tuple | None, remote: tuple | None, *times: int) -> bool:
+    """Whether two rows match, reading the columns at ``times`` as instants."""
+    if current is None or remote is None:
+        return current is remote
+    return all(
+        a == b
+        or (i in times and sync_instant(a) is not None and sync_instant(a) == sync_instant(b))
+        for i, (a, b) in enumerate(zip(current, remote, strict=True))
+    )
+
+
+# ---------------------------------------------------------------------------
 # Serialization (local row -> Valt entries)
 # ---------------------------------------------------------------------------
 
@@ -352,6 +434,7 @@ def _entry(
     deleted: bool = False,
     metadata: dict | None = None,
 ) -> dict:
+    times = {key: wire_time(content[key]) or content[key] for key in _TIME_FIELDS if key in content}
     return {
         "producer": PRODUCER,
         "kind": kind,
@@ -359,7 +442,7 @@ def _entry(
         "schema_version": CONTENT_SCHEMA_VERSION,
         # Sorted keys keep identical rows byte-identical, so Valt's
         # content-hash check skips re-pushes and backfills of unchanged rows.
-        "content": json.dumps(content, sort_keys=True, default=str),
+        "content": json.dumps({**content, **times}, sort_keys=True, default=str),
         "metadata": metadata,
         "is_deleted": deleted,
     }
@@ -570,6 +653,9 @@ def apply_entry(
         return INVALID
     if not isinstance(payload, dict):
         return INVALID
+    for key in _TIME_FIELDS:
+        if key in payload:
+            payload[key] = local_time(payload[key], utc=kind in (LINK, ALIAS))
     try:
         if kind == ALIAS:
             return _apply_alias(conn, payload, bool(is_deleted), move_focus_roots)
@@ -605,18 +691,14 @@ def _apply_comment(
             (task_id, body, created_at, sync_id, updated_at),
         )
         return APPLIED
-    if (local["task_id"], local["body"], local["created_at"], local["updated_at"]) == (
-        task_id,
-        body,
-        created_at,
-        updated_at,
-    ):
+    current = (local["task_id"], local["body"], local["created_at"], local["updated_at"])
+    if _same_row(current, (task_id, body, created_at, updated_at), 2, 3):
         return SKIPPED
     if _is_dirty(conn, COMMENT, sync_id):
-        local_ts = str(local["updated_at"] or local["created_at"] or "")
-        remote_ts = str(updated_at or created_at or "")
+        local_ts = sync_instant(local["updated_at"] or local["created_at"])
+        remote_ts = sync_instant(updated_at or created_at)
         snapshot = {"sync_id": sync_id, "body": local["body"], "updated_at": local["updated_at"]}
-        if local_ts > remote_ts:
+        if local_ts and (remote_ts is None or local_ts > remote_ts):
             _log_conflict(conn, task_id, COMMENT, snapshot, c, "local_wins")
             return SKIPPED
         _log_conflict(conn, task_id, COMMENT, snapshot, c, "server_wins")
@@ -705,7 +787,8 @@ def _apply_link(conn: sqlite3.Connection, _sid: str, c: dict, deleted: bool, _db
             (source_id, target_id, link_type, created_at),
         )
         return APPLIED
-    if local["created_at"] == created_at or created_at is None or _is_dirty(conn, LINK, key):
+    unchanged = _same_row((local["created_at"],), (created_at,), 0)
+    if unchanged or created_at is None or _is_dirty(conn, LINK, key):
         return SKIPPED
     conn.execute("UPDATE task_links SET created_at = ? WHERE id = ?", (created_at, local["id"]))
     return APPLIED
@@ -732,7 +815,7 @@ def _apply_task_attachment(
         else (c.get("label"), c.get("filename"), c.get("mime_type"), c.get("added_at"))
     )
     current = None if local is None else tuple(local)
-    if remote == current:
+    if _same_row(current, remote, 3):
         return SKIPPED
     if _is_dirty(conn, TASK_ATTACHMENT, key):
         _log_conflict(
@@ -830,7 +913,8 @@ def _apply_alias(
             new_id = advertised_id
         remote = (new_id, c.get("moved_at"), c.get("session_id"))
     current = None if local is None else tuple(local)
-    if remote == current and move_project is None:
+    unchanged = _same_row(current, remote, 1)
+    if unchanged and move_project is None:
         return SKIPPED
     if _is_dirty(conn, ALIAS, old_id):
         _log_conflict(
@@ -851,7 +935,7 @@ def _apply_alias(
                    WHERE parent_id = ? AND (parent_uuid IS NULL OR parent_uuid = ?)""",
                 (new_id, old_id, task_uuid),
             )
-    if current is not None and remote != current:
+    if current is not None and not unchanged:
         _preserve_overwrite(conn, old_id, ALIAS, {"row": current, **c}, {"row": remote, **c})
     if remote is None:
         conn.execute("DELETE FROM task_aliases WHERE old_id = ?", (old_id,))
@@ -906,7 +990,8 @@ def _apply_project_rename(
         )
         if int(c.get("max_seq") or 0) > MAX_TASK_SEQUENCE:
             raise ValueError("project rename max_seq is above the supported task sequence")
-    if remote == current:
+    times = [PROJECT_RENAME_COLUMNS.index(col) for col in ("renamed_at", "reserved_at")]
+    if _same_row(current, remote, *times):
         return SKIPPED
     if _is_dirty(conn, PROJECT_RENAME, sync_id):
         _log_conflict(

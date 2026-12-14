@@ -31,7 +31,13 @@ from bloon.cli.common import (
     task_to_dict,
 )
 from bloon.cli.main import main
-from bloon.db import HISTORY_FIELDS, get_field_history, get_task, update_task
+from bloon.db import (
+    HISTORY_FIELDS,
+    get_field_history,
+    get_task,
+    has_deferred_parent,
+    update_task,
+)
 
 # Fields shown in an edit diff, in display order, with their text labels.
 DIFF_FIELDS: tuple[tuple[str, str], ...] = (
@@ -417,7 +423,8 @@ def revert(task_id, field_name, event_id, force, json_output):
         )
 
     target = entry["from"]
-    if _same(current, target):
+    keep_root = field == "parent_id" and has_deferred_parent(conn, task["uuid"])
+    if _same(current, target) and not keep_root:
         changes: list[dict] = []
         updated = task
     else:

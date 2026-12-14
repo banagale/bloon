@@ -4099,6 +4099,21 @@ def blocks_path_exists(conn: sqlite3.Connection, source: str, target: str) -> bo
     return False
 
 
+def has_deferred_parent(conn: sqlite3.Connection, task_uuid: str) -> bool:
+    """Whether a root task still belongs under a parent that sync has not got.
+
+    Making such a task a root on purpose is a change, though parent_id is NULL already.
+    """
+    if not conn.execute("PRAGMA table_info(cloud_pending_parents)").fetchone():
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM cloud_pending_parents WHERE task_uuid = ?", (task_uuid,)
+        ).fetchone()
+        is not None
+    )
+
+
 def get_task_depth(conn: sqlite3.Connection, task_id: str) -> int:
     """Compute hierarchy depth of a task by walking parent_id chain.
 

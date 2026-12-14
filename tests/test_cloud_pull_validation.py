@@ -412,7 +412,10 @@ def test_decoder_accepts_local_wire_shapes_and_unknown_fields() -> None:
         "future_field": {"shape": []},
     }
 
-    assert cloud._decode_remote_tasks([_entry(GOOD_UUID, payload)]) == [payload]
+    local = datetime.fromisoformat(payload["updated_at"]).astimezone().replace(tzinfo=None)
+    assert cloud._decode_remote_tasks([_entry(GOOD_UUID, payload)]) == [
+        {**payload, "updated_at": local.isoformat()}
+    ]
 
 
 @pytest.mark.parametrize(
