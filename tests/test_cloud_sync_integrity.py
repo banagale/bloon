@@ -8,6 +8,7 @@ Every client here is an in-process fake; no Valt server is contacted.
 
 import json
 import os
+import re
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -992,8 +993,26 @@ def test_status_pending_count_honours_scoped_push_without_watermark(peer: Peer) 
     _scoped_push_without_watermark(peer)
     result = CliRunner().invoke(main, ["cloud", "status"])
     assert result.exit_code == 0, result.output
-    line = next(row for row in result.output.splitlines() if "Pending" in row)
-    assert "1" in line
+    line = next(row for row in result.output.splitlines() if "Pending Rows" in row)
+    assert re.findall(r"\d+", line) == ["1"]
+
+
+def test_pulled_version_without_watermark_is_not_sent_back(peer: Peer) -> None:
+    db_path, sync = peer
+    conn = get_connection(db_path)
+    create_task_with_next_id(conn, "Local task", "project")
+    conn.execute("DELETE FROM cloud_state WHERE key = 'push_watermark'")
+    conn.commit()
+    sync.entries = [
+        _entry(FIRST_UUID, {"id": "pd-30", "title": "Remote task", "project": "project"})
+    ]
+    cloud._pull(conn, full=False)
+    conn.close()
+
+    pushed = CliRunner().invoke(main, ["cloud", "push"])
+
+    assert pushed.exit_code == 0, pushed.output
+    assert _pushed_titles(sync) == ["Local task"]
 
 
 @pytest.fixture

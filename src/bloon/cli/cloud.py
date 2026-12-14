@@ -357,7 +357,9 @@ def _record_remote_applied(
 
 # Rows changed here since the last successful push: touched after the
 # watermark, not exactly as a pull left them, and not exactly as a
-# project-scoped push already sent them.
+# project-scoped push already sent them. Takes the push watermark, or None when
+# no push has covered every row yet: every row then counts as touched, and the
+# per-row records alone say which versions the remote already has.
 _LOCALLY_CHANGED = """bloon_at_or_after(updated_at, ?) AND NOT EXISTS (
     SELECT 1 FROM cloud_remote_applied a
      WHERE a.task_uuid = tasks.uuid AND a.updated_at = tasks.updated_at)
@@ -405,10 +407,8 @@ def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
     this check silently returned False forever and took conflict detection
     and pull --full's orphan guard down with it.
     """
-    watermark = _get_cloud_state(conn, "push_watermark")
-    if not watermark:
-        return True
     _ensure_remote_applied(conn)
+    watermark = _get_cloud_state(conn, "push_watermark")
     row = conn.execute(
         f"SELECT 1 FROM tasks WHERE id = ? AND {_LOCALLY_CHANGED}",
         (task_id, watermark),
@@ -443,8 +443,11 @@ def _at_or_after(value: object, boundary: object) -> int | None:
 
     Compares normalized instants, so stored rows in any accepted format order
     correctly against the watermark. Unreadable values fall back to the text
-    comparison push selection used before; a NULL stays NULL.
+    comparison push selection used before; a NULL stays NULL. With no
+    watermark there is no boundary, so every row is after it.
     """
+    if not boundary:
+        return 1
     instant, limit = _sync_instant(value), _sync_instant(boundary)
     if instant is not None and limit is not None:
         return int(instant >= limit)
@@ -1548,14 +1551,10 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     # stamp would otherwise sit below the new watermark without being sent.
     push_started_at = _push_watermark_boundary(_auto_now())
     watermark = _get_cloud_state(conn, "push_watermark")
-    if watermark:
-        _ensure_remote_applied(conn)
-        tasks = conn.execute(
-            f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
-            (watermark,),
-        ).fetchall()
-    else:
-        tasks = conn.execute("SELECT * FROM tasks ORDER BY updated_at").fetchall()
+    _ensure_remote_applied(conn)
+    tasks = conn.execute(
+        f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at", (watermark,)
+    ).fetchall()
     pending_deletes = _get_pending_deletes(conn)
     delete_set = set(pending_deletes)
     tasks = [task for task in tasks if task["uuid"] not in delete_set]
@@ -1599,8 +1598,6 @@ def _has_pending_auto_push(conn: sqlite3.Connection) -> bool:
     if _get_pending_deletes(conn):
         return True
     watermark = _get_cloud_state(conn, "push_watermark")
-    if not watermark:
-        return conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     _ensure_remote_applied(conn)
     row = conn.execute(f"SELECT 1 FROM tasks WHERE {_LOCALLY_CHANGED} LIMIT 1", (watermark,))
     return row.fetchone() is not None
@@ -1942,13 +1939,9 @@ def _push(
         # list_tasks() and the dirty set that was supposed to carry it was
         # never populated.
         watermark = _get_cloud_state(conn, "push_watermark")
-        if watermark:
-            rows = conn.execute(
-                f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at",
-                (watermark,),
-            ).fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM tasks").fetchall()
+        rows = conn.execute(
+            f"SELECT * FROM tasks WHERE {_LOCALLY_CHANGED} ORDER BY updated_at", (watermark,)
+        ).fetchall()
         tasks = [r for r in rows if not project or r["project"] == project]
 
     # Tombstones are independent work. A delete-only database still needs a
@@ -3456,14 +3449,10 @@ def status():
     ).fetchone()["cnt"]
 
     watermark = _get_cloud_state(conn, "push_watermark")
-    if watermark:
-        _ensure_remote_applied(conn)
-        pending_count = conn.execute(
-            f"SELECT COUNT(*) as cnt FROM tasks WHERE {_LOCALLY_CHANGED}",
-            (watermark,),
-        ).fetchone()["cnt"]
-    else:
-        pending_count = local_count
+    _ensure_remote_applied(conn)
+    pending_count = conn.execute(
+        f"SELECT COUNT(*) as cnt FROM tasks WHERE {_LOCALLY_CHANGED}", (watermark,)
+    ).fetchone()["cnt"]
 
     pending_deletes = len(_get_pending_deletes(conn))
     pending_total = pending_count + pending_deletes
