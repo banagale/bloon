@@ -604,3 +604,77 @@ def test_push_watermark_is_stored_as_an_instant_and_old_ones_are_read(
         watermark = cloud._get_cloud_state(conn, "push_watermark")
     assert datetime.fromisoformat(watermark).utcoffset() == timedelta(0)
     assert peer.pending() == set()
+
+
+def _assert_detached_child_syncs(peers: list[Peer], fresh: Peer) -> None:
+    """Every peer, and a fresh one, reads the child back and can still push."""
+    for _ in range(2):
+        for peer in (*peers, fresh):
+            peer.pull()
+            peer.push()
+    for peer in (*peers, fresh):
+        assert peer.titles()["Child"] is None
+        assert peer.pending() == set()
+
+
+def test_child_moved_onto_its_deleted_parents_id_still_syncs(
+    server: Server, tmp_path: Path
+) -> None:
+    """The deferred label is the child's own ID; sending it would stop every pull."""
+    a, b = (Peer(tmp_path / f"{name}.db", "UTC", 1) for name in "ab")
+    for peer in (a, b):
+        peer.pull()
+        with peer.active() as conn:
+            create_project(conn, "other", "ot")
+    parent = a.add("Parent")
+    a.push()
+    b.pull()
+    with a.active() as conn:
+        child = create_task_with_next_id(
+            conn, "Child", "other", parent_id=a._row(conn, parent)["id"]
+        )["uuid"]
+    a.push()
+    b.delete(parent)
+    b.push()
+    b.pull()
+    b.run("move", "ot-1", "project", "--yes")
+    assert b.id_of(child) == "pd-1"
+    b.push()
+
+    sent = json.loads(server.rows[child].content)
+    assert (sent["id"], sent["parent_id"], sent["parent_uuid"]) == ("pd-1", None, parent)
+    _assert_detached_child_syncs([a, b], Peer(tmp_path / "fresh.db", "UTC", 1000))
+    # The peer that received no label forwards the link without inventing one.
+    a.edit(child, description="later")
+    a.push()
+    assert json.loads(server.rows[child].content)["parent_id"] is None
+    _assert_detached_child_syncs([a, b], Peer(tmp_path / "later.db", "UTC", 2000))
+
+
+def test_child_renumbered_onto_its_deleted_parents_id_still_syncs(
+    server: Server, tmp_path: Path
+) -> None:
+    a, b, c = (Peer(tmp_path / f"{name}.db", "UTC", 1) for name in "abc")
+    for peer in (a, b, c):
+        peer.pull()
+    c.add("Other")
+    child, parent = a.add("Child"), a.add("Parent")
+    a.push()
+    b.pull()
+    a.move(child, parent)
+    a.push()
+    b.delete(parent)
+    b.push()
+    b.pull()
+    c.push()
+    b.pull()
+    b.run("cloud", "reconcile", "--apply", "--yes")
+    b.pull()
+    b.push()
+
+    sent = json.loads(server.rows[child].content)
+    assert sent["parent_id"] != sent["id"]
+    assert sent["parent_uuid"] == parent
+    a.pull()
+    b.pull()
+    assert a.titles()["Child"] is None

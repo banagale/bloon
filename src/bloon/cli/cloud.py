@@ -614,6 +614,8 @@ def _outgoing_parent(conn: sqlite3.Connection, task: dict) -> tuple[str | None, 
     A child whose link is still deferred here (``cloud_pending_parents``) has
     no local parent_id, but it does have a parent. Publishing NULL would erase
     that link for every peer on the next edit, so the deferred link is sent.
+    The uuid travels alone when the parent's old friendly id is unknown or now
+    belongs to the child itself, which receivers would refuse.
     """
     parent_id = task.get("parent_id")
     if parent_id:
@@ -628,7 +630,10 @@ def _outgoing_parent(conn: sqlite3.Connection, task: dict) -> tuple[str | None, 
             (task["uuid"],),
         ).fetchone()
         if row:
-            return row["parent_id"], row["parent_uuid"]
+            label = row["parent_id"]
+            if label == task["id"] or not is_valid_id(label):
+                label = None
+            return label, row["parent_uuid"]
     return None, None
 
 
