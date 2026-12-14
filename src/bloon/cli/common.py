@@ -477,7 +477,8 @@ def parse_ref(ref_str: str) -> tuple[str, str]:
 def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dict]:
     """Get all descendant tasks of a parent (recursive).
 
-    Uses the all_tasks list to find descendants efficiently.
+    Uses the all_tasks list to find descendants efficiently. Each task is visited
+    once, so a parent cycle terminates and never lists parent_id itself.
     """
     # Build a lookup by parent_id
     children_by_parent = {}
@@ -491,11 +492,15 @@ def get_all_descendants(conn, parent_id: str, all_tasks: list[dict]) -> list[dic
     # Recursively collect all descendants
     result = []
     to_process = [parent_id]
+    seen = {parent_id}
 
     while to_process:
         current_parent = to_process.pop()
         children = children_by_parent.get(current_parent, [])
         for child in children:
+            if child["id"] in seen:
+                continue
+            seen.add(child["id"])
             result.append(child)
             to_process.append(child["id"])
 

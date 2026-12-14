@@ -1109,7 +1109,7 @@ def test_descendants_of_a_cycle_terminate() -> None:
 
     tasks = [{"id": "pd-1", "parent_id": "pd-2"}, {"id": "pd-2", "parent_id": "pd-1"}]
     found = get_all_descendants(None, "pd-1", tasks)
-    assert sorted(task["id"] for task in found) == ["pd-1", "pd-2"]
+    assert [task["id"] for task in found] == ["pd-2"]
 
 
 def test_allocator_refuses_sequences_the_decoder_rejects(peer: Peer, tmp_path: Path) -> None:
