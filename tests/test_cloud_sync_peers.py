@@ -726,7 +726,7 @@ def test_finished_push_never_reaches_back_over_unrecorded_versions(
     def finish(watermark: str) -> str | None:
         with peer.active() as conn:
             cloud._set_cloud_state(conn, "push_watermark", watermark)
-            cloud._finish_push(conn, [], now)
+            cloud._finish_push(conn, now)
             return cloud._get_cloud_state(conn, "push_watermark")
 
     trailing = "2026-01-10T08:50:00.000+00:00"
@@ -734,3 +734,70 @@ def test_finished_push_never_reaches_back_over_unrecorded_versions(
     assert finish("2026-01-10T08:59:00.000") == "2026-01-10T08:59:00.000"
     # A watermark left by a clock that ran ahead would hide every edit.
     assert finish("2026-01-11T09:00:00.000+00:00") == trailing
+
+
+def test_overlapping_push_keeps_the_record_of_the_newer_version(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = Peer(tmp_path / "first.db", "UTC", 1)
+    second = Peer(tmp_path / "second.db", "UTC", 100)
+    first.pull()
+    task = first.add("Old")
+    send = server.push
+
+    def overlap(entries: list[SimpleNamespace]) -> SimpleNamespace:
+        monkeypatch.setattr(server, "push", send)
+        result = send(entries)
+        first.edit(task, title="New")
+        first.push()
+        return result
+
+    monkeypatch.setattr(server, "push", overlap)
+    first.push()
+    assert first.pending() == set()
+    second.pull()
+    second.edit(task, title="Newer elsewhere")
+    second.push()
+    first.push()
+    second.pull()
+    first.pull()
+    assert first.titles() == second.titles() == {"Newer elsewhere": None}
+
+
+def test_batches_accepted_before_a_failed_push_are_not_sent_again(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    peer = Peer(tmp_path / "peer.db", "UTC", 1)
+    peer.pull()
+    with peer.active() as conn:
+        for number in range(101):
+            create_task_with_next_id(conn, f"Task {number}", "project")
+    send = server.push
+    accepted: list[int] = []
+
+    def fail_second(entries: list[SimpleNamespace]) -> SimpleNamespace:
+        if accepted:
+            raise ConnectionError("offline")
+        accepted.append(len(entries))
+        return send(entries)
+
+    monkeypatch.setattr(server, "push", fail_second)
+    with pytest.raises(SystemExit):
+        peer.push()
+    monkeypatch.setattr(server, "push", send)
+    assert accepted == [100]
+    assert len(peer.pending()) == 1
+
+
+def test_pushed_version_records_do_not_outlive_their_tasks(server: Server, tmp_path: Path) -> None:
+    peer = Peer(tmp_path / "peer.db", "UTC", 1)
+    peer.pull()
+    for _ in range(3):
+        task = peer.add("Short-lived")
+        peer.run("cloud", "push", "-p", "project")
+        peer.delete(task)
+        peer.run("cloud", "push", "-p", "project")
+    peer.add("Kept")
+    peer.run("cloud", "push", "-p", "project")
+    with peer.active() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM cloud_pushed_versions").fetchone()[0] == 1
