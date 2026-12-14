@@ -174,8 +174,11 @@ again. Bloon verifies the stored bytes, inline or external, before reusing
 them, and fails without linking if it cannot restore them. With `--move`,
 Bloon keeps the source if storing or linking fails or if it detects a source
 change, and refuses a source inside its managed `files/` storage. A source
-path replaced during the move keeps the replacement. A failed primary link
-or source verification preserves the preceding primary.
+path replaced during the move keeps the replacement. For a primary move,
+Bloon rechecks the source's identity and hash after the database commits.
+If that check fails, Bloon keeps the source, reports its location, and
+restores the preceding primary if the affected links and primary selection
+still match the move's commit.
 
 `bloon gc --attachments` keeps content that is linked while it runs. GC
 reports successful deletions and individual failures and exits nonzero if

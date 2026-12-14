@@ -3,9 +3,10 @@
 import json
 import os
 import secrets
+import sqlite3
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TypedDict
@@ -35,12 +36,14 @@ from bloon.db import (
     get_comments,
     get_files_dir,
     get_task,
+    get_task_attachment_links,
     get_task_attachments,
     link_attachment,
     link_primary_attachment,
     lookup_attachment_by_prefix,
     lookup_attachment_by_task_and_filename,
     migrate_compress_attachments,
+    restore_primary_attachment_links,
     unlink_attachment,
 )
 
@@ -155,9 +158,24 @@ def _restore_moved_source(aside: Path, path: Path) -> Path:
     return path
 
 
+def _matches_moved_source(aside: Path, before: tuple[int, int, int, int], file_hash: str) -> bool:
+    try:
+        return (
+            _source_identity(aside) == before
+            and compute_file_hash(aside) == file_hash
+            and _source_identity(aside) == before
+        )
+    except OSError:
+        return False
+
+
 @contextmanager
 def _stage_moved_source(
-    path: Path, before: tuple[int, int, int, int] | None, file_hash: str
+    path: Path,
+    before: tuple[int, int, int, int] | None,
+    file_hash: str,
+    *,
+    on_commit_change: Callable[[Path], None] | None = None,
 ) -> Iterator[Path | None]:
     """Remove a moved source only if it is still the file whose bytes were stored.
 
@@ -169,6 +187,8 @@ def _stage_moved_source(
 
     Yields the retained path on verification failure. A verified file stays
     aside until the body succeeds, so a database failure can restore it.
+    For a primary move staged before commit, check again after the commit
+    and report the retained path if an open descriptor changed the file.
     """
     if before is None:
         yield path
@@ -179,15 +199,7 @@ def _stage_moved_source(
     except OSError:
         yield path
         return
-    try:
-        verified = (
-            _source_identity(aside) == before
-            and compute_file_hash(aside) == file_hash
-            and _source_identity(aside) == before
-        )
-    except OSError:
-        verified = False
-    if not verified:
+    if not _matches_moved_source(aside, before, file_hash):
         yield _restore_moved_source(aside, path)
         return
 
@@ -199,7 +211,10 @@ def _stage_moved_source(
             raise OSError(f"{exc}; the source was kept at {kept_at}") from exc
         raise
     else:
-        aside.unlink()
+        if on_commit_change is not None and not _matches_moved_source(aside, before, file_hash):
+            on_commit_change(_restore_moved_source(aside, path))
+        else:
+            aside.unlink()
 
 
 @main.group()
@@ -296,27 +311,38 @@ def attachment_add(
     previous_primaries: list[str] = []
     move_path = Path(file) if move and file else None
     kept_at = None
+    links_before = links_after = None
+
+    def keep_source(path: Path) -> None:
+        nonlocal kept_at
+        kept_at = path
 
     def link(file_hash: str) -> None:
-        nonlocal demoted, previous_primaries, kept_at
+        nonlocal demoted, previous_primaries, kept_at, links_before, links_after
         if not primary_requested:
             link_attachment(conn, task_id, file_hash, label, filename, mime_type)
             return
 
+        links = get_task_attachment_links(conn, task_id)
         previous_primaries = [
-            a["hash"] for a in get_task_attachments(conn, task_id) if a["label"] == "primary"
+            file_hash for file_hash, row in links.items() if row["label"] == "primary"
         ]
         if move_path is not None:
+            links_before = links
             conn.execute("SAVEPOINT move_primary")
         demoted = link_primary_attachment(conn, task_id, file_hash, filename, mime_type)
         if move_path is not None:
             kept_at = source_disposal.enter_context(
-                _stage_moved_source(move_path, source_before, file_hash)
+                _stage_moved_source(
+                    move_path, source_before, file_hash, on_commit_change=keep_source
+                )
             )
             if kept_at is not None:
                 # Keep the captured content but undo the link changes while
                 # the storage transaction still holds the write lock.
                 conn.execute("ROLLBACK TO move_primary")
+            else:
+                links_after = get_task_attachment_links(conn, task_id)
             conn.execute("RELEASE move_primary")
 
     try:
@@ -343,6 +369,15 @@ def attachment_add(
                     )
 
         if kept_at is not None:
+            recovery_note = ""
+            if links_after is not None and links_before is not None:
+                try:
+                    if not restore_primary_attachment_links(
+                        conn, task_id, links_before, links_after
+                    ):
+                        recovery_note = "; attachment links changed again after commit"
+                except sqlite3.Error as exc:
+                    recovery_note = f"; could not restore the previous attachment links: {exc}"
             summary = (
                 f"Could not set {file_hash[:12]} as primary on {task_id}"
                 if primary_requested
@@ -350,7 +385,7 @@ def attachment_add(
             )
             fail(
                 f"{summary}: {file} changed while it was being attached; "
-                f"the source was kept at {kept_at}",
+                f"the source was kept at {kept_at}{recovery_note}",
                 json_output=json_output,
                 extra={
                     "task_id": task_id,

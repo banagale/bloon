@@ -4768,6 +4768,51 @@ def link_primary_attachment(
     return cursor.rowcount
 
 
+def get_task_attachment_links(conn: sqlite3.Connection, task_id: str) -> dict[str, sqlite3.Row]:
+    """Snapshot the link rows independently of stored attachment content."""
+    rows = conn.execute("SELECT * FROM task_attachments WHERE task_id = ?", (task_id,))
+    return {row["hash"]: row for row in rows}
+
+
+def restore_primary_attachment_links(
+    conn: sqlite3.Connection,
+    task_id: str,
+    before: dict[str, sqlite3.Row],
+    committed: dict[str, sqlite3.Row],
+) -> bool:
+    """Undo a primary move only while its changed links and primary selection match."""
+    changed = {file_hash for file_hash, row in committed.items() if before.get(file_hash) != row}
+    with immediate_transaction(conn):
+        current = get_task_attachment_links(conn, task_id)
+        for file_hash in changed:
+            if current.get(file_hash) != committed[file_hash]:
+                return False
+        if {h for h, row in current.items() if row["label"] == "primary"} != {
+            h for h, row in committed.items() if row["label"] == "primary"
+        }:
+            return False
+
+        for file_hash in changed:
+            previous = before.get(file_hash)
+            if previous is None:
+                conn.execute(
+                    "DELETE FROM task_attachments WHERE task_id = ? AND hash = ?",
+                    (task_id, file_hash),
+                )
+            else:
+                conn.execute(
+                    "UPDATE task_attachments "
+                    "SET label = ?, filename = ?, mime_type = ?, added_at = ? "
+                    "WHERE task_id = ? AND hash = ?",
+                    (
+                        *[previous[key] for key in ("label", "filename", "mime_type", "added_at")],
+                        task_id,
+                        file_hash,
+                    ),
+                )
+    return True
+
+
 def unlink_attachment(
     conn: sqlite3.Connection,
     task_id: str,

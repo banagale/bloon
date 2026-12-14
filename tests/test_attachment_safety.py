@@ -505,6 +505,65 @@ def test_cli_primary_move_keeps_source_until_commit(tmp_path, monkeypatch, commi
         assert primaries == ["draft.md"]
 
 
+@pytest.mark.parametrize("later_change", [None, "new_primary", "previous_link"])
+def test_cli_primary_move_keeps_inode_edited_during_commit(tmp_path, monkeypatch, later_change):
+    class EditDuringCommit(sqlite3.Connection):
+        after_write = None
+
+        def commit(self):
+            callback, self.after_write = self.after_write, None
+            if callback is not None:
+                callback()
+            super().commit()
+            if callback is not None and later_change == "new_primary":
+                db_module.link_primary_attachment(self, task_id, later_hash)
+            if callback is not None and later_change == "previous_link":
+                link_attachment(self, task_id, previous_hash, "edited")
+
+    conn = sqlite3.connect(":memory:", factory=EditDuringCommit)
+    conn.row_factory = sqlite3.Row
+    init_db(conn)
+    task_id = "ex-1"
+    create_project(conn, "example", "ex")
+    create_task(conn, task_id, "First", "example")
+    db_path = tmp_path / "test.db"
+    previous_hash, _, _ = add_attachment_from_bytes(conn, b"previous", db_path)
+    later_hash, _, _ = add_attachment_from_bytes(conn, b"later", db_path)
+    db_module.link_primary_attachment(conn, task_id, previous_hash)
+    source = tmp_path / "draft.md"
+    source.write_bytes(b"initial")
+    monkeypatch.setattr(attachments_module, "get_db", lambda: conn)
+    monkeypatch.setattr(attachments_module, "get_db_path", lambda: db_path)
+    file_hash = compute_bytes_hash(b"initial")
+
+    with source.open("ab", buffering=0) as writer:
+
+        def append_to_quarantined_inode():
+            assert not source.exists()
+            writer.write(b"-more")
+
+        conn.after_write = append_to_quarantined_inode
+        result = CliRunner().invoke(
+            main, ["attachment", "add", task_id, str(source), "--primary", "--move", "--json"]
+        )
+
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    error = json.loads(result.stderr)
+    assert error["source_kept"] is True
+    assert error["source_path"] == str(source)
+    assert error["hash"] == file_hash
+    assert source.read_bytes() == b"initial-more"
+    assert get_attachment_content(conn, file_hash, db_path) == b"initial"
+    links = {link["hash"]: link["label"] for link in get_task_attachments(conn, task_id)}
+    if later_change == "new_primary":
+        assert links == {previous_hash: None, file_hash: None, later_hash: "primary"}
+    elif later_change == "previous_link":
+        assert links == {previous_hash: "edited", file_hash: "primary"}
+    else:
+        assert links == {previous_hash: "primary"}
+
+
 def test_cli_move_keeps_replacement_made_during_final_hash(tmp_path, monkeypatch):
     """A path replaced while the source is hashed keeps the replacement."""
     runner, db_path = _cli(tmp_path)
