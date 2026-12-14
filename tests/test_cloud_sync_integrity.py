@@ -1339,11 +1339,10 @@ def test_stored_extreme_timestamp_keeps_push_and_status_working(
     for batch in sync.pushed:
         for entry in batch:
             assert cloud._sync_instant(json.loads(entry.content)["updated_at"]) is not None
-    # Once readable it is an ordinary row and is not sent on every push.
-    time.sleep(0.002)
-    assert CliRunner().invoke(main, ["cloud", "push"]).exit_code == 0
     conn = get_connection(db_path)
     assert _pending_ids(conn) == set()
+    repaired = get_task(conn, stored["id"])["updated_at"]
+    assert datetime.fromisoformat(repaired).tzinfo is None
     conn.close()
 
 

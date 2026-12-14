@@ -67,8 +67,9 @@ def test_initial_pull_only_baselines_empty_peer(
         assert watermark is None
         assert conn.execute("SELECT 1 FROM tasks WHERE uuid = ?", (local["uuid"],)).fetchone()
     else:
+        cloud._ensure_remote_applied(conn)
         pending = conn.execute(
-            "SELECT title FROM tasks WHERE updated_at >= ?", (watermark,)
+            "SELECT title FROM tasks WHERE bloon_at_or_after(updated_at, ?)", (watermark,)
         ).fetchall()
         assert [row["title"] for row in pending] == ["Concurrent work"]
         assert cloud._get_cloud_state(conn, "last_push_at") is None

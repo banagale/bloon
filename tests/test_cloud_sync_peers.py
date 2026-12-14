@@ -10,6 +10,7 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,13 +19,18 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import cloud, main
+from bloon.cli.cloud_content import local_time, wire_time
 from bloon.db import (
+    add_comment,
+    add_link,
     create_project,
     create_task_with_next_id,
     delete_task,
     get_connection,
+    get_task,
     has_deferred_parent,
     init_db,
+    update_comment,
 )
 
 
@@ -432,3 +438,169 @@ def test_child_waits_for_a_revived_parent_held_back_by_an_id_collision(
     assert third.titles() == expected
     assert "Child" not in third.pending()
     _assert_converged(tmp_path, first, second, third, expected=expected)
+
+
+ZONES = ("America/New_York", "America/Los_Angeles", "Asia/Tokyo")
+
+
+@pytest.fixture
+def zoned(server: Server, tmp_path: Path) -> list[Peer]:
+    return [
+        Peer(tmp_path / f"{number}.db", zone, number * 100)
+        for number, zone in enumerate(ZONES, start=1)
+    ]
+
+
+def _comments(peer: Peer) -> list[tuple]:
+    with peer.active() as conn:
+        return [
+            (row["body"], cloud._sync_instant(row["created_at"]))
+            for row in conn.execute("SELECT body, created_at FROM task_comments ORDER BY sync_id")
+        ]
+
+
+@pytest.mark.parametrize("last", range(3))
+@pytest.mark.parametrize("earlier", range(3))
+def test_later_edit_wins_between_time_zones(
+    zoned: list[Peer], tmp_path: Path, earlier: int, last: int
+) -> None:
+    task = zoned[0].add("Original")
+    zoned[0].push()
+    zoned[1].pull()
+    zoned[2].pull()
+    zoned[earlier].edit(task, title="Earlier edit")
+    zoned[last].edit(task, title="Later edit")
+    zoned[earlier].push()
+    zoned[last].pull()  # must not lose to the earlier edit it now reads
+    assert zoned[last].titles() == {"Later edit": None}
+
+    zoned[last].push()
+    _assert_converged(tmp_path, *zoned, expected={"Later edit": None})
+
+
+@pytest.mark.parametrize("later_first", [True, False])
+def test_later_comment_edit_wins_between_time_zones(zoned: list[Peer], later_first: bool) -> None:
+    tokyo, west = zoned[2], zoned[1]
+    later, earlier = (tokyo, west) if later_first else (west, tokyo)
+    task = later.add("Task")
+    with later.active() as conn:
+        add_comment(conn, get_task(conn, later.id_of(task))["id"], "Original")
+    later.pull()
+    later.push()
+    earlier.pull()
+
+    def edit(peer: Peer, body: str) -> None:
+        with peer.active() as conn:
+            comment = conn.execute("SELECT id FROM task_comments").fetchone()["id"]
+            update_comment(conn, comment, body)
+
+    edit(earlier, "Earlier edit")
+    edit(later, "Later edit")
+    earlier.push()
+    later.pull()
+    later.push()
+    earlier.pull()
+
+    assert [body for body, _at in _comments(later)] == ["Later edit"]
+    assert _comments(earlier) == _comments(later)
+
+
+def test_round_trip_between_time_zones_leaves_nothing_to_do(
+    server: Server, zoned: list[Peer]
+) -> None:
+    east, _west, tokyo = zoned
+    east.pull()
+    tokyo.pull()
+    task = east.add("Task")
+    other = east.add("Other")
+    with east.active() as conn:
+        ids = east.id_of(task), east.id_of(other)
+    with east.active() as conn:
+        add_comment(conn, ids[0], "New comment")
+        add_link(conn, ids[0], "relates_to", ids[1])
+        # A comment from before comments stored local time.
+        conn.execute(
+            "INSERT INTO task_comments (task_id, body, sync_id) VALUES (?, 'Old comment', 'old')",
+            (ids[0],),
+        )
+        conn.commit()
+    east.run("update", ids[0], "--status", "in_progress")
+    east.push()
+
+    task_times = ("created_at", "updated_at", "started_at", "claimed_at")
+    for row in server.rows.values():
+        content = json.loads(row.content)
+        for field in (*task_times, "completed_at"):
+            if content.get(field):
+                assert datetime.fromisoformat(content[field]).utcoffset() == timedelta(0), field
+
+    def dump(peer: Peer) -> list[tuple]:
+        with peer.active() as conn:
+            return [
+                tuple(row)
+                for table in ("tasks", "task_comments", "task_links", "cloud_conflicts")
+                for row in conn.execute(f"SELECT * FROM {table} ORDER BY 1")
+            ]
+
+    sent, sequence = dump(east), server.sequence
+    with east.active() as conn:
+        for key in ("sync_cursor", "content_cursor_rows"):
+            cloud._set_cloud_state(conn, key, "0")
+    east.pull()  # reads its own upload back
+    assert dump(east) == sent
+    tokyo.pull()
+    time.sleep(0.002)
+    for peer in (east, tokyo):
+        assert peer.pending() == set()
+        peer.push()
+        with peer.active() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0] == 0
+    assert server.sequence == sequence
+
+    with east.active() as conn:
+        stored_east = dict(conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task,)).fetchone())
+    with tokyo.active() as conn:
+        stored = dict(conn.execute("SELECT * FROM tasks WHERE uuid = ?", (task,)).fetchone())
+        for field in ("created_at", "updated_at", "started_at"):
+            assert datetime.fromisoformat(stored[field]).tzinfo is None
+            assert "T" in stored[field]
+            ahead = datetime.fromisoformat(stored[field]) - datetime.fromisoformat(
+                stored_east[field]
+            )
+            assert ahead in (timedelta(hours=13), timedelta(hours=14)), field
+        assert stored["claimed_at"] == stored_east["claimed_at"]
+        link = conn.execute("SELECT created_at FROM task_links").fetchone()["created_at"]
+        assert "T" not in link  # as CURRENT_TIMESTAMP writes it
+    assert _comments(tokyo) == _comments(east)
+
+
+@pytest.mark.parametrize("zone", ZONES)
+def test_trigger_timestamp_text_survives_a_round_trip(zone: str, tmp_path: Path) -> None:
+    with Peer(tmp_path / "peer.db", zone, 1).active():
+        for value in ("2026-07-10T09:00:00.120", "2026-01-10T09:00:00.120000"):
+            assert local_time(wire_time(value)) == value
+        assert local_time(wire_time("2026-01-10 09:00:00"), utc=True) == "2026-01-10 09:00:00"
+        assert local_time("2026-01-10T09:00:00") == "2026-01-10T09:00:00"
+
+
+def test_push_watermark_is_stored_as_an_instant_and_old_ones_are_read(
+    server: Server, tmp_path: Path
+) -> None:
+    peer = Peer(tmp_path / "peer.db", "Asia/Tokyo", 1)
+    task = peer.add("Task")
+    with peer.active() as conn:
+        conn.execute("UPDATE tasks SET updated_at = '2026-01-10T09:00:00.000'")
+        conn.commit()
+        cloud._set_cloud_state(conn, "push_watermark", "2026-01-10T08:59:59.999")
+    assert peer.pending() == {"Task"}
+    with peer.active() as conn:
+        cloud._set_cloud_state(conn, "push_watermark", "2026-01-10T09:00:00.001")
+    assert peer.pending() == set()
+
+    peer.pull()
+    peer.edit(task, title="Edited")
+    peer.push()
+    with peer.active() as conn:
+        watermark = cloud._get_cloud_state(conn, "push_watermark")
+    assert datetime.fromisoformat(watermark).utcoffset() == timedelta(0)
+    assert peer.pending() == set()

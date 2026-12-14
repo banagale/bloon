@@ -21,6 +21,8 @@ import click
 from rich.table import Table
 
 from bloon.cli import cloud_content
+from bloon.cli.cloud_content import local_time, wire_time
+from bloon.cli.cloud_content import sync_instant as _sync_instant
 from bloon.cli.common import (
     confirm_or_fail,
     console,
@@ -407,10 +409,14 @@ def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
     _commit(conn)
 
 
-def _repair_updated_at(conn: sqlite3.Connection, now: str) -> None:
-    """Restamp rows whose updated_at cannot be read; peers refuse such a batch."""
+def _repair_updated_at(conn: sqlite3.Connection, now: datetime) -> None:
+    """Restamp rows whose updated_at cannot be read; peers refuse such a batch.
+
+    The stamp is just before the push that starts at ``now``, which covers it.
+    """
+    stamp = (now - timedelta(milliseconds=1)).isoformat(timespec="milliseconds")
     unreadable = [
-        (now, row["uuid"])
+        (stamp, row["uuid"])
         for row in conn.execute("SELECT uuid, updated_at FROM tasks")
         if _sync_instant(row["updated_at"]) is None
     ]
@@ -433,28 +439,6 @@ def _has_local_changes(conn: sqlite3.Connection, task_id: str) -> bool:
         (task_id, watermark),
     ).fetchone()
     return row is not None
-
-
-def _sync_instant(value: object) -> datetime | None:
-    """Read a stored or remote timestamp as an aware instant.
-
-    A Z or UTC offset names its instant. Naive values follow how they were
-    written: the updated_at trigger and Python's isoformat write local time
-    with a 'T' separator, while the column default CURRENT_TIMESTAMP writes
-    UTC with a space separator. Returns None for anything unreadable, and
-    for a time at either end of the calendar that has no UTC equivalent. It
-    never raises: SQLite aborts the whole query when bloon_at_or_after does.
-    """
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if not parsed.tzinfo and len(text) > 10 and text[10] == " ":
-            return parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
-    except (ValueError, OverflowError, OSError):
-        return None
 
 
 def _at_or_after(value: object, boundary: object) -> int | None:
@@ -582,6 +566,9 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     and so per-machine: two machines offline mint the same id for unrelated
     tasks, and Valt upserts by source_id last-writer-wins. Keying on the UUID
     is what stops one machine's task silently overwriting the other's.
+
+    Timestamps travel as UTC instants (see wire_time). One that cannot be read
+    is left out, because receivers refuse the whole batch over it.
     """
     task_dict = task_to_dict(task)
     task_dict.update({key: task.get(key) for key in _TASK_ROW_SYNC_EXTRAS})
@@ -590,6 +577,11 @@ def _task_to_entry(task: dict, conn: sqlite3.Connection) -> dict:
     parent_id, parent_uuid = _outgoing_parent(conn, task)
     task_dict["parent_id"] = parent_id
     task_dict["parent_uuid"] = parent_uuid
+    for field in _REMOTE_TIMESTAMP_FIELDS:
+        if task_dict.get(field) is not None:
+            task_dict[field] = wire_time(task_dict[field])
+            if task_dict[field] is None:
+                del task_dict[field]
     content = json.dumps(task_dict, default=str)
 
     metadata = {
@@ -638,6 +630,15 @@ def _outgoing_parent(conn: sqlite3.Connection, task: dict) -> tuple[str | None, 
         if row:
             return row["parent_id"], row["parent_uuid"]
     return None, None
+
+
+def _with_local_times(task_dict: dict) -> dict:
+    """A remote payload with its timestamps as this database stores them.
+
+    claimed_at is the one column stored with its UTC offset, so it stays as sent.
+    """
+    fields = [f for f in _REMOTE_TIMESTAMP_FIELDS if f in task_dict and f != "claimed_at"]
+    return {**task_dict, **{field: local_time(task_dict[field]) for field in fields}}
 
 
 def _entry_to_task_dict(entry) -> dict | None:
@@ -693,7 +694,7 @@ def _decode_remote_tasks(entries: list) -> list[dict | None]:
             raise InvalidRemoteTaskError(
                 f"remote task {entry.source_id} has invalid task content: {e}"
             ) from e
-        decoded.append(task_dict)
+        decoded.append(_with_local_times(task_dict))
     return decoded
 
 
@@ -1003,8 +1004,8 @@ def _auto_now() -> datetime:
 
 
 def _push_watermark_boundary(now: datetime) -> str:
-    """Match the millisecond precision of the updated_at database trigger."""
-    return now.isoformat(timespec="milliseconds")
+    """The instant, at the millisecond precision of the updated_at database trigger."""
+    return now.astimezone(UTC).isoformat(timespec="milliseconds")
 
 
 def _format_relative_datetime(value: str, now: datetime | None = None) -> str:
@@ -1557,8 +1558,9 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
     """Push all pending task rows/tombstones once, without sleeps or retries."""
     # Captured before selection: an edit landing between the query and this
     # stamp would otherwise sit below the new watermark without being sent.
-    push_started_at = _push_watermark_boundary(_auto_now())
-    _repair_updated_at(conn, push_started_at)
+    now = _auto_now()
+    push_started_at = _push_watermark_boundary(now)
+    _repair_updated_at(conn, now)
     watermark = _get_cloud_state(conn, "push_watermark")
     _ensure_remote_applied(conn)
     tasks = conn.execute(
@@ -1906,9 +1908,10 @@ def _push(
 
     # Recorded before selection so a concurrent edit cannot slip between the
     # query and the completion stamp. See where it is committed below.
-    push_started_at = _push_watermark_boundary(datetime.now())
+    now = datetime.now()
+    push_started_at = _push_watermark_boundary(now)
     if not dry_run:
-        _repair_updated_at(conn, push_started_at)
+        _repair_updated_at(conn, now)
 
     has_bootstrapped = _get_cloud_state(conn, "bootstrapped") == "true"
 
@@ -2851,7 +2854,7 @@ def _rescan_id_collisions(conn: sqlite3.Connection) -> list[CollisionRecord]:
         if not task_dict:
             continue
         original_id = task_dict.get("id")
-        task_dict = _normalize_renamed_task(conn, task_dict, routes)
+        task_dict = _normalize_renamed_task(conn, _with_local_times(task_dict), routes)
         incoming_id = task_dict.get("id")
         incoming_uuid = entry.source_id
         if not incoming_id or not incoming_uuid:
