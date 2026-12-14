@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -26,6 +27,7 @@ from bloon.db import (
     get_connection,
     get_task,
     init_db,
+    preview_next_task_ids,
     set_focus,
 )
 
@@ -399,22 +401,6 @@ def test_decoder_accepts_sequence_at_the_allocator_bound() -> None:
 
     payload = {"id": f"pd-{MAX_TASK_SEQUENCE}", "title": "Remote", "project": "project"}
     assert cloud._decode_remote_tasks([_entry(FIRST_UUID, payload)]) == [payload]
-
-
-def test_allocator_still_works_after_highest_accepted_sequence(peer: Peer) -> None:
-    from bloon.db import MAX_TASK_SEQUENCE
-
-    db_path, sync = peer
-    conn = get_connection(db_path)
-    sync.entries = [
-        _entry(
-            FIRST_UUID, {"id": f"pd-{MAX_TASK_SEQUENCE}", "title": "Remote", "project": "project"}
-        )
-    ]
-    cloud._pull(conn, full=False)
-    created = create_task_with_next_id(conn, "Next local", "project")
-    assert created["id"] == f"pd-{MAX_TASK_SEQUENCE + 1}"
-    conn.close()
 
 
 @pytest.mark.parametrize("mode", ["manual", "automatic"])
@@ -1128,6 +1114,10 @@ def test_allocator_refuses_sequences_the_decoder_rejects(peer: Peer, tmp_path: P
     assert last["id"] == f"pd-{MAX_TASK_SEQUENCE}"
     with pytest.raises(ValueError, match="exhausted"):
         create_task_with_next_id(conn, "One too many", "project")
+    with pytest.raises(ValueError, match="exhausted"):
+        preview_next_task_ids(conn, "project", 1)
+    with pytest.raises(click.ClickException, match="exhausted"):
+        cloud._next_free_id(conn, "pd", set())
     assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 2
 
     # The highest allocated task reaches a second peer intact.
@@ -1142,6 +1132,33 @@ def test_allocator_refuses_sequences_the_decoder_rejects(peer: Peer, tmp_path: P
     cloud._pull(second, full=False)
     assert get_task(second, f"pd-{MAX_TASK_SEQUENCE}")["title"] == "Last local"
     second.close()
+
+
+def test_project_rename_with_unsupported_sequence_is_invalid(tmp_path: Path) -> None:
+    from bloon.cli import cloud_content
+
+    conn = get_connection(tmp_path / "content.db")
+    init_db(conn)
+    record = {
+        "sync_id": "rename",
+        "project": "renamed",
+        "old_name": "project",
+        "new_name": "renamed",
+        "old_prefix": "pd",
+        "new_prefix": "rn",
+        "renamed_at": "2026-01-10T09:00:00",
+        "max_seq": 2**63,
+    }
+    status = cloud_content.apply_entry(
+        conn,
+        cloud_content.PROJECT_RENAME,
+        "project_rename:rename",
+        json.dumps(record),
+        False,
+        tmp_path,
+    )
+    assert status == cloud_content.INVALID
+    conn.close()
 
 
 EXTREME_TIMES = ["0001-01-01T00:00:00", "9999-12-31T23:59:59", "0001-01-01T00:00:00+05:00"]
@@ -1250,8 +1267,6 @@ def test_project_rename_cache_refresh_uses_json_aware_diagnostics(
     capsys: pytest.CaptureFixture[str],
     json_output: bool,
 ) -> None:
-    import click
-
     from bloon.cli import cloud_content
     from bloon.cli.common import JSON_OUTPUT_META
 

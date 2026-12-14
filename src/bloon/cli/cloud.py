@@ -34,6 +34,7 @@ from bloon.db import (
     MAX_TASK_SEQUENCE,
     KeepReferences,
     ProjectRenameRoutes,
+    check_task_sequence,
     get_prefix_reservation,
     get_project_renames,
     get_task,
@@ -2619,7 +2620,7 @@ def _validate_remote_task_payload(task_dict: object) -> None:
                 parsed = parse_friendly_id(value)
             except ValueError as e:
                 raise ValueError(f"field {field!r} has an invalid task sequence") from e
-            # A sequence near SQLite's integer limit breaks later local allocation.
+            # The allocator shares this bound, so no peer can mint an id refused here.
             if parsed and parsed[1] > MAX_TASK_SEQUENCE:
                 raise ValueError(
                     f"field {field!r} has a task sequence above the supported "
@@ -2914,6 +2915,10 @@ def _next_free_id(conn: sqlite3.Connection, prefix: str, reserved: set[str]) -> 
     seq = max(max_existing + 1, stored_seq)
 
     while True:
+        try:
+            check_task_sequence(prefix, seq)
+        except ValueError as e:
+            raise click.ClickException(str(e)) from e
         candidate = f"{prefix}-{seq}"
         if candidate not in reserved and (
             conn.execute("SELECT 1 FROM tasks WHERE id = ?", (candidate,)).fetchone() is None

@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 from bloon.db import (
+    MAX_TASK_SEQUENCE,
     _decompress_attachment_content,
     alias_reason,
     get_files_dir,
@@ -903,6 +904,8 @@ def _apply_project_rename(
             int(c.get(col) or 0) if col in ("max_seq", "reserved") else c.get(col)
             for col in PROJECT_RENAME_COLUMNS
         )
+        if int(c.get("max_seq") or 0) > MAX_TASK_SEQUENCE:
+            raise ValueError("project rename max_seq is above the supported task sequence")
     if remote == current:
         return SKIPPED
     if _is_dirty(conn, PROJECT_RENAME, sync_id):
