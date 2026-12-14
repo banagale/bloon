@@ -429,11 +429,12 @@ rows). A larger accumulated outbound backlog is left intact with an actionable
 status error; use the paced manual push once to drain it, after which normal
 command-boundary pushes keep up with new work.
 
-Push selection uses a watermark captured before rows are selected, so an
-edit made while a push runs stays pending. `bloon cloud push -p PROJECT`
-sends only that project's rows and leaves the watermark alone; it records the
-exact versions it sent, so other projects' edits stay pending and the next
-unscoped push sends them. Those records apply before any unscoped push has
+Push selection uses a watermark that trails the start of the last push by ten
+minutes, and every push records the exact versions it sent. An edit another
+command stamped before a push but saved during it therefore stays pending, and
+nothing is sent twice. `bloon cloud push -p PROJECT` sends only that project's
+rows and leaves the watermark alone, so other projects' edits stay pending and
+the next unscoped push sends them. Those records apply before any unscoped push has
 set a watermark too: a version the remote already has, whether sent by a scoped
 push or applied by a pull, is never sent back over a peer's newer one.
 

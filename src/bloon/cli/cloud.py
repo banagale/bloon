@@ -394,12 +394,35 @@ def _mark_pushed(conn: sqlite3.Connection, watermark: str) -> None:
     _set_cloud_state(conn, "push_watermark", watermark)
 
 
-def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
-    """Record the exact versions a project-scoped push sent.
+# How long before a push starts an edit may be stamped and still commit after
+# the push selected its rows: well past the lock wait and any one command.
+_LATE_COMMIT_WINDOW = timedelta(minutes=10)
 
-    A scoped push selects only some pending rows, so advancing the global
-    watermark would hide every other project's edits. Each sent version is
-    remembered instead; a later edit restamps updated_at and is pending again.
+
+def _finish_push(conn: sqlite3.Connection, rows: list, started: datetime) -> None:
+    """Settle a push that covered every pending row selected after ``started``.
+
+    An edit is stamped before it commits, so another command's edit can appear
+    after the selection with a stamp from before it. The watermark therefore
+    trails the push, and the versions sent are recorded so they are not sent
+    again. It never moves back while in the past: versions sent before it have
+    no record, and sending one again could overwrite a newer remote edit.
+    """
+    _mark_rows_pushed(conn, rows)
+    trailing = started - _LATE_COMMIT_WINDOW
+    current = _sync_instant(_get_cloud_state(conn, "push_watermark"))
+    if current is not None and trailing.astimezone(UTC) < current <= started.astimezone(UTC):
+        return
+    _mark_pushed(conn, _push_watermark_boundary(trailing))
+
+
+def _mark_rows_pushed(conn: sqlite3.Connection, rows: list) -> None:
+    """Record the exact versions a push sent.
+
+    Versions below the watermark need no record. A project-scoped push selects
+    only some pending rows, so it cannot advance the watermark at all without
+    hiding other projects' edits. A later edit restamps updated_at and is
+    pending again.
     """
     _ensure_remote_applied(conn)
     conn.executemany(
@@ -1561,10 +1584,7 @@ def _automatic_pull_once(conn: sqlite3.Connection) -> tuple[int, bool]:
 
 def _automatic_push_once(conn: sqlite3.Connection) -> int:
     """Push all pending task rows/tombstones once, without sleeps or retries."""
-    # Captured before selection: an edit landing between the query and this
-    # stamp would otherwise sit below the new watermark without being sent.
-    now = _auto_now()
-    push_started_at = _push_watermark_boundary(now)
+    now = _auto_now()  # before selection; see _finish_push
     _repair_updated_at(conn, now)
     watermark = _get_cloud_state(conn, "push_watermark")
     _ensure_remote_applied(conn)
@@ -1604,7 +1624,7 @@ def _automatic_push_once(conn: sqlite3.Connection) -> int:
             client.sync.push(entries=[Entry(**e) for e in entries[offset : offset + 100]])
 
     _clear_deletes(conn, pending_deletes)
-    _mark_pushed(conn, push_started_at)
+    _finish_push(conn, tasks, now)
     _set_cloud_state(conn, "last_push_at", _auto_now().isoformat())
     return len(entries)
 
@@ -1914,7 +1934,6 @@ def _push(
     # Recorded before selection so a concurrent edit cannot slip between the
     # query and the completion stamp. See where it is committed below.
     now = datetime.now()
-    push_started_at = _push_watermark_boundary(now)
     if not dry_run:
         _repair_updated_at(conn, now)
 
@@ -2058,7 +2077,7 @@ def _push(
         if project:
             _mark_rows_pushed(conn, tasks)
         else:
-            _mark_pushed(conn, push_started_at)
+            _finish_push(conn, tasks, now)
         _set_cloud_state(conn, "last_push_at", datetime.now().isoformat())
         # The paced manual push is the documented recovery for a backlog the
         # automatic path refused, so it also clears that path's error and backoff.
@@ -2251,7 +2270,7 @@ def _pull_tasks_and_content(conn: sqlite3.Connection, *, full: bool) -> None:
         and conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is None
         and not _get_pending_deletes(conn)
     ):
-        watermark = _push_watermark_boundary(_auto_now())
+        watermark = _push_watermark_boundary(_auto_now() - _LATE_COMMIT_WINDOW)
 
     cursor = 0 if full else int(_get_cloud_state(conn, "sync_cursor") or "0")
     try:

@@ -10,7 +10,7 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -678,3 +678,59 @@ def test_child_renumbered_onto_its_deleted_parents_id_still_syncs(
     a.pull()
     b.pull()
     assert a.titles()["Child"] is None
+
+
+@pytest.mark.parametrize("mode", ["manual", "automatic"])
+def test_edit_stamped_before_a_push_but_saved_during_it_is_still_sent(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Two commands at once: one closes a task while the other is pushing."""
+    monkeypatch.setattr(cloud, "_get_automatic_valt_client", lambda: server)
+    first = Peer(tmp_path / "first.db", "UTC", 1)
+    second = Peer(tmp_path / "second.db", "Asia/Tokyo", 100)
+    first.pull()
+    late = first.add("Late")
+    first.push()
+    second.pull()
+    other = first.add("Other")
+    stamp = datetime.now(UTC).replace(tzinfo=None).isoformat()
+    time.sleep(0.005)  # the push starts after the edit is stamped, before it is saved
+    send = server.push
+
+    def save_during_push(entries: list[SimpleNamespace]) -> SimpleNamespace:
+        with get_connection(first.path) as conn:
+            conn.execute(
+                "UPDATE tasks SET title = 'Closed', updated_at = ? WHERE uuid = ?", (stamp, late)
+            )
+        return send(entries)
+
+    monkeypatch.setattr(server, "push", save_during_push)
+    with first.active() as conn:
+        cloud._push(conn) if mode == "manual" else cloud._automatic_push_once(conn)
+    monkeypatch.setattr(server, "push", send)
+
+    assert first.pending() == {"Closed"}  # and not "Other", which was sent
+    first.push()
+    second.pull()
+    assert second.titles() == {"Closed": None, "Other": None}
+    assert first.pending() == second.pending() == set()
+    assert second.id_of(other) == first.id_of(other)
+
+
+def test_finished_push_never_reaches_back_over_unrecorded_versions(
+    server: Server, tmp_path: Path
+) -> None:
+    peer = Peer(tmp_path / "peer.db", "UTC", 1)
+    now = datetime(2026, 1, 10, 9, 0)
+
+    def finish(watermark: str) -> str | None:
+        with peer.active() as conn:
+            cloud._set_cloud_state(conn, "push_watermark", watermark)
+            cloud._finish_push(conn, [], now)
+            return cloud._get_cloud_state(conn, "push_watermark")
+
+    trailing = "2026-01-10T08:50:00.000+00:00"
+    assert finish("2026-01-10T08:30:00.000+00:00") == trailing
+    assert finish("2026-01-10T08:59:00.000") == "2026-01-10T08:59:00.000"
+    # A watermark left by a clock that ran ahead would hide every edit.
+    assert finish("2026-01-11T09:00:00.000+00:00") == trailing
