@@ -100,3 +100,44 @@ def test_unknown_commands_keep_the_json_error_shape(sync_calls, args):
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "No such command 'bogus'" in json.loads(result.stderr)["error"]
+    assert sync_calls == []
+
+
+@pytest.mark.parametrize(
+    ("args", "option"),
+    [
+        (["add", "--bad-flag", "--json"], "--bad-flag"),
+        (["session", "update", "--unknown", "--json"], "--unknown"),
+        (["init", "--typo", "--dry-run", "--json"], "--typo"),
+        (["add", "--json", "--bad-flag"], "--bad-flag"),
+        (["--typo", "add", "--json"], "--typo"),
+        (["session", "--typo", "--", "update", "--json"], "--typo"),
+        (["add", "--bad-flag", "--title", "--json", "--json"], "--bad-flag"),
+        (["init", "--dry-run=unexpected", "--json"], "--dry-run"),
+    ],
+)
+def test_malformed_options_keep_json_usage_errors_and_skip_sync(sync_calls, args, option):
+    result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert option in json.loads(result.stderr)["error"]
+    assert sync_calls == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["add", "--typo", "--title", "--json"],
+        ["add", "--typo", "--", "--json"],
+        ["session", "--typo", "update", "--", "--json"],
+    ],
+)
+def test_malformed_options_respect_option_values_and_separators(sync_calls, args):
+    result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "No such option '--typo'" in result.stderr
+    assert not result.stderr.lstrip().startswith("{")
+    assert sync_calls == []

@@ -501,7 +501,9 @@ Ordinary command failures under `--json` produce a single object with an
 `error` key on stderr, empty stdout and a nonzero exit. Usage errors exit 2.
 `--json` counts only where the command parses it as its own option, including
 after an alias or a group's `--`. As another option's value, or after the
-command's own `--`, it is ordinary text.
+command's own `--`, it is ordinary text. A real `--json` flag selects a
+JSON usage error even when it follows an invalid option. Invocations with
+invalid options skip automatic sync.
 Errors from `sync`, `hooks install` and `init` can include context such as a
 partial installation or query failure. Project registration follows the same
 contract: `add` validates its parent, dates, references and done-when text
