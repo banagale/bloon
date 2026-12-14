@@ -420,20 +420,20 @@ def _sync_instant(value: object) -> datetime | None:
     A Z or UTC offset names its instant. Naive values follow how they were
     written: the updated_at trigger and Python's isoformat write local time
     with a 'T' separator, while the column default CURRENT_TIMESTAMP writes
-    UTC with a space separator. Returns None for anything unreadable.
+    UTC with a space separator. Returns None for anything unreadable, and
+    for a time at either end of the calendar that has no UTC equivalent. It
+    never raises: SQLite aborts the whole query when bloon_at_or_after does.
     """
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        if not parsed.tzinfo and len(text) > 10 and text[10] == " ":
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError, OSError):
         return None
-    if parsed.tzinfo:
-        return parsed
-    if len(text) > 10 and text[10] == " ":
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone()
 
 
 def _at_or_after(value: object, boundary: object) -> int | None:
@@ -2663,6 +2663,8 @@ def _validate_remote_task_payload(task_dict: object) -> None:
                 datetime.strptime(value, "%Y-%m-%d")
             else:
                 datetime.fromisoformat(value)
+                if _sync_instant(value) is None:
+                    raise ValueError("outside the supported range")
         except (TypeError, ValueError) as e:
             kind = "date" if field in ("due", "defer") else "timestamp"
             raise ValueError(f"field {field!r} must be an ISO {kind}") from e
