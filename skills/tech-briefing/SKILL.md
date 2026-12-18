@@ -7,26 +7,26 @@ description: 'Use for "write a technical brief" or "scope this engineering work"
 
 Resolve the subject from the request or its exact tracker issue. Start with one sentence naming who benefits, what they do or see, and how they notice the result. Record the requested outcome, breadth, constraints and a reason to avoid or limit the work before considering a solution.
 
-Use this skill for an implementation or diagnostic brief, either standalone or when [Ready](../ready/SKILL.md) needs a brief. Produce one artifact. Do not create or edit a Bloon task, write implementation code, run implementation tests, or mutate the tracker. Read a referenced issue and relevant comments or state through read-only lookup. Explicitly requested tracker writes are separate from briefing.
+Use this skill for an implementation or diagnostic brief, either standalone or when [Ready](../ready/SKILL.md) needs a brief. Produce one brief. Do not create or edit a Bloon task, write implementation code, run implementation tests, or mutate the tracker. Read a referenced issue and relevant comments or state through read-only lookup. Explicitly requested tracker writes are separate from briefing.
 
 ## Inspect the slice
 
 Verify the subject and codebase are available and derive a short kebab-case slug. Read the decisive code, contracts, callers, configuration and verification seams before making a claim. Record the inspected revision and material differences in the dirty tree or deployed state. Cite repo-relative paths and line numbers. Explain which claims are observed, inferred or still unknown.
 
-Choose implementation steps only when the evidence supports a direction. If cause or approach is unresolved, bound the diagnostic work and stop the plan at the decision those observations enable. Read [scope and evidence](references/scope-and-evidence.md) for traceability, stateful scenarios, parent work, evidence gaps, or a focused code or history investigation. For materially useful delegation use the [shared model policy](../ready/references/model-policy.md).
+With a configured design seat (below), the seat does this inspection and the caller only gathers the subject, constraints and pointers for it. Choose implementation steps only when the evidence supports a direction. If cause or approach is unresolved, bound the diagnostic work and stop the plan at the decision those observations enable. Read [scope and evidence](references/scope-and-evidence.md) for traceability, stateful scenarios, parent work, evidence gaps, or a focused code or history investigation. For materially useful delegation use the [shared model policy](../ready/references/model-policy.md).
 
 ## Route the design
 
 A new brief needs design work, as does a revision that changes the direction, slice or plan. Editorial fixes and in-scope review fold-ins that keep the direction do not. Before drafting that design, run `bloon execute-settings --json` from the owning checkout, surface any warnings and read `design` and its `source`. This is the single design resolution point for standalone and Ready-driven briefs, whether or not review follows. If the settings cannot be read, report the failure and stop rather than assuming the default.
 
-- With `source: default`, the main author designs inline.
-- With `source: project` or `user`, follow the [design seat procedure](references/design-seat.md) for the selected `model` or `workflow`, even when the alias matches the default. If the selection is unavailable or refused, pause and report the setting and its source. Never fall back to inline design.
+- With `source: default`, the main author designs and writes the brief inline.
+- With `source: project` or `user`, the selected `model` or `workflow` writes the whole brief, implementation plan included, its done_when and the proposed work units, even when the alias matches the default. Follow the [design seat procedure](references/design-seat.md). If the selection is unavailable or refused, pause and report the setting and its source. Never fall back to inline design.
 
-A design seat or workflow only designs. The main author verifies its consequential claims against the owning checkout, resolves discrepancies, writes the single canonical brief and owns the final behavior list.
+With a design seat, the main session only orchestrates. It hands over the inputs, spot-checks a few consequential claims and sends factual errors back to the seat. It never rewrites or re-synthesizes the brief.
 
 ## Write the brief
 
-Write `/tmp/<slug>-briefing.md` with these eight level-two sections in order:
+The author, inline or the design seat, writes `/tmp/<slug>-briefing.md` with these eight level-two sections in order:
 
 1. **Executive Summary**. In two to four sentences describe the user-visible problem, the bounded direction or diagnostic objective, expected impact, and what can proceed.
 2. **Problem Statement**. State the user story, observed behavior, constraints and evidence. Give the established cause or the bounded unknowns and observations needed.
@@ -41,4 +41,4 @@ Use the [canonical verification modes](../ready/references/verification-modes.md
 
 ## Return the handoff
 
-Check that the brief covers the requested scope, includes the literal plan and final behavior headings, and has one tag per outcome. Recheck affected evidence before reusing a brief after material source or assumption changes. Return the file path and the exact behavior-list bullets verbatim, followed by a concise summary of readiness, scope, file count, the design route and its source, material choices or unknowns, blocking dependencies and any history finding that changed the result. Do not paste the full brief or duplicate the bullet block.
+Check that the brief covers the requested scope, includes the literal plan and final behavior headings, and has one tag per outcome. Recheck affected evidence before reusing a brief after material source or assumption changes. Return the file path (and, from a design seat, its done_when and plan paths) and the exact behavior-list bullets verbatim, followed by a concise summary of readiness, scope, file count, the design route and its source, material choices or unknowns, blocking dependencies and any history finding that changed the result. Do not paste the full brief or duplicate the bullet block.

@@ -119,13 +119,15 @@ and every fresh design retry.
 | Effective setting | `/tech-briefing` | `/execute` |
 |---|---|---|
 | Default (`source: default`) | The main author designs inline | Bundled design agent with `opus` |
-| `model: <alias>` from project or user config | A design seat with that alias drafts the design | Bundled design agent with that alias |
-| `workflow: <skill name or document path>` from project or user config | The workflow drafts the design | The workflow writes the design specification |
+| `model: <alias>` from project or user config | A design seat with that alias writes the brief | Bundled design agent with that alias |
+| `workflow: <skill name or document path>` from project or user config | The workflow writes the brief | The workflow writes the design specification |
 
 An explicit `model` requests a design seat even when it names the default alias.
-A design seat or workflow only designs. It does not implement, change tracker
-state, approve its own design or invoke `/ready`, `/tech-briefing` or
-`/execute`. The main author verifies its claims and writes the single brief.
+A design seat or workflow writes the whole brief, its done_when and proposed
+work units, or the Execute design specification. It does not implement, change
+tracker state, approve its own work or invoke `/ready`, `/tech-briefing` or
+`/execute`. The main session spot-checks its claims, sends errors back to it
+and never rewrites the brief.
 `/execute` checks the returned specification before attaching it.
 
 Design workflow paths depend on the config that set them:

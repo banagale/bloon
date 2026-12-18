@@ -1,6 +1,6 @@
 # Design seat for an engineering brief
 
-Use this procedure when [Tech Briefing](../SKILL.md#route-the-design) resolves a `design` setting from the project or user configuration. That setting takes precedence over the writer guidance and split caveat in the [shared model policy](../../ready/references/model-policy.md#configured-design-seat).
+Use this procedure when [Tech Briefing](../SKILL.md#route-the-design) resolves a `design` setting from the project or user configuration. That setting takes precedence over the writer guidance and split caveat in the [shared model policy](../../ready/references/model-policy.md#configured-design-seat). The seat writes the complete brief. The main session orchestrates and never rewrites it.
 
 ## Select the seat
 
@@ -9,23 +9,29 @@ Use this procedure when [Tech Briefing](../SKILL.md#route-the-design) resolves a
 
 If the runtime cannot provide the selected model or workflow, pause the design and report the setting and its source. Do not substitute inline design or another seat. See [execution workflow settings](../../../docs/configuration.md#execution-workflows).
 
-## Hand off the evidence
+## Hand off the inputs
 
 Give the seat or workflow:
 
-1. The resolved subject, requested outcome, breadth, constraints and any reason to avoid or limit the work.
-2. The owning checkout, the inspected revision and material differences in the dirty tree or deployed state.
-3. The relevant source paths and the evidence gathered so far, marked observed, inferred or unknown.
-4. For a revision, the current brief and what changed.
+1. The resolved subject, requested outcome, breadth, constraints, any reason to avoid or limit the work, and the operator's recorded decisions.
+2. The owning checkout, the task ID or tracker ref to read, and pointers to the relevant code and docs. Do not pre-design.
+3. The paths of [Tech Briefing](../SKILL.md), the [verification modes](../../ready/references/verification-modes.md) and the [plan schema](../../../docs/decompose.md#plan-schema).
+4. For a revision or correction, the current brief and what changed or what to correct.
 
-Require a proposed design or bounded diagnostic direction, material alternatives, risks, a file inventory and proposed acceptance criteria. If the seat or workflow is read-only, save its returned proposal at `/tmp/<slug>-design.md`. The proposal is working input. Never attach it or return it as a second brief.
+Require three files in the seat's output folder:
+
+- `brief.md`: the complete brief as [Tech Briefing](../SKILL.md#write-the-brief) specifies, with the current code cited by `path:line`, the design, the literal plan heading, decisions for the operator with a recommendation each, risks and the final tagged `## Behavior list`.
+- `done_when.md`: the behavior-list bullets verbatim.
+- `plan.json`: the proposed work units in the plan schema, with `items` as 1-based behavior-list numbers and `basis.items_hash` left for the caller. A small, step-shaped task may omit it and say why.
+
+The output folder sits under `/tmp/<slug>/`.
 
 ## Limit its authority
 
-The seat or workflow may read the checkout and the supplied evidence. It must not write implementation code, mutate the tracker or Bloon, write the canonical brief, approve its own design, or invoke Ready, Tech Briefing or Execute. Any review Ready requires stays with the resolved review workflow.
+The seat or workflow may read the checkout and the supplied inputs and write only its output folder. It must not write implementation code, change the repository, mutate the tracker or Bloon, approve its own brief, or invoke Ready, Tech Briefing or Execute. Any review Ready requires stays with the resolved review workflow.
 
-## Verify and synthesize
+## Check and return
 
-Treat the proposal as claims to check. Verify each consequential path, line, caller, contract and premise against the owning checkout at the inspected revision. Correct or drop a claim that fails and record what remains open as unknown. Commission a fresh seat only when verification invalidates the direction itself.
+Spot-check a few consequential paths, lines, callers and premises against the owning checkout. Send each factual error back to the seat to correct in a fresh run that lists it. Never edit the brief yourself.
 
-Write the canonical brief at `/tmp/<slug>-briefing.md` as [Tech Briefing](../SKILL.md#write-the-brief) specifies. Derive the behavior list from the verified direction and the user story. Proposed criteria are suggestions, not accepted bullets.
+Copy the files unchanged to `/tmp/<slug>-briefing.md`, `/tmp/<slug>-done-when.md` and `/tmp/<slug>-plan.json`. Surface the brief's operator decisions in the return.

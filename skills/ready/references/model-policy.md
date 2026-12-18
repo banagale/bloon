@@ -28,18 +28,21 @@ even when it runs as a native subagent on a costly model. If the runtime cannot 
 selection, pause that design route and report the setting and its source. Never substitute another
 model or inline design.
 
-A design seat or workflow only designs. It must not implement, mutate the tracker, approve its
-own design, or invoke `/ready`, `/tech-briefing` or `/execute`. The main author or orchestrator
-verifies its output and persists anything a read-only workflow returns. With source `default`,
-`/tech-briefing` designs inline and `/execute` uses its bundled design agent with `opus`.
+For `/tech-briefing` the configured seat or workflow writes the whole brief, its done_when and the
+proposed work units. For `/execute` it writes the design specification. It must not implement,
+change the repository, mutate the tracker, approve its own work, or invoke `/ready`,
+`/tech-briefing` or `/execute`. The orchestrator hands over the inputs, spot-checks claims, sends
+factual errors back to the seat and persists what it returns without rewriting it. With source
+`default`, `/tech-briefing` designs and writes inline and `/execute` uses its bundled design agent
+with `opus`.
 
 ## Per-skill assignment (skills 1-4)
 
 | Skill | opus seats (writers) | cheaper seats (readers/verifiers) |
 |---|---|---|
-| `/tech-briefing` | none by default; the main author designs and writes the brief. A configured design setting adds one design seat or workflow, and the main author still writes the brief | optional codebase recon; optional history research when prior decisions can materially affect the result |
+| `/tech-briefing` | none by default; the main author designs and writes the brief. A configured design setting makes that seat or workflow the brief's author, and the main session only orchestrates | optional codebase recon; optional history research when prior decisions can materially affect the result |
 | `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
-| `/ready` | orchestrator (main thread); delegates brief writing and design routing to `/tech-briefing` | recon reads; no separate writer or design seat of its own |
+| `/ready` | orchestrator (main thread); delegates the brief to `/tech-briefing` and never rewrites it | recon reads; no separate writer or design seat of its own |
 | `/execute` | impl-agent per the `implementation` setting and design-agent per the `design` setting (both default `opus`); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
 
 Skills that delegate use this file as their shared routing rationale. A skill may impose stronger
