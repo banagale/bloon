@@ -21,7 +21,7 @@ Use only if the repo permits merging and no repo-specific procedure applies.
 
    Resolve the base first and inspect the dry-run result for conflicts. Report conflicts and seek
    guidance before the merge.
-2. Summarize the audit, branch, commit count and diff size. Where landing is authorized, present
+2. Summarize the review and any audit, branch, commit count and diff size. Where landing is authorized, present
    merge as the default and offer another review. If insertions exceed 550 and only one review
    pass ran, recommend that extra pass. This is a landing option. The built-in review threshold
    from Step 3c-review counts additions plus deletions and applies during review.

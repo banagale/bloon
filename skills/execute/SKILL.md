@@ -32,10 +32,10 @@ that benefits from specialized roles. A simple task can use one implementation d
    [Recover artifacts and refresh approved scope](references/artifacts-and-recovery.md) on resume,
    interruption, failure or a changed decision. Use the [worked route](references/walkthrough.md)
    when you need an example spanning these branches.
-6. **Step 3c-review.** [Run the resolved review route and separate blind audit](references/review-and-audit.md).
+6. **Step 3c-review.** [Run the resolved review route and, for complex or high-risk work, the separate blind audit](references/review-and-audit.md).
    Unresolved prerequisite work prevents final audit. The blind audit has its own restricted inputs.
-7. [Apply and verify landing](references/landing.md) after audit. If an open parent has a completed
-   audit, resume here once preflight succeeds and confirm there is no reopened or unaudited work.
+7. [Apply and verify landing](references/landing.md) after review and any audit. If an open parent has a completed
+   audit, resume here once preflight succeeds and confirm there is no reopened work or required audit still pending.
    Close the parent only after the owning repo's landing procedure succeeds. Record a blocker and
    leave it open when landing is pending.
 

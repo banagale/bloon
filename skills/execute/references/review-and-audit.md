@@ -53,7 +53,12 @@ Use the hook's exit code, leaving its reasoning and output format to the hook. `
 
 ## Step 4a. Blind audit
 
-Run automatically with a fresh audit seat. Create or reuse an `Audit implementation` child
+Audit only a complex or high-risk change: auth, sign-in or authorization; a security or privacy
+exposure; a schema or migration; data deletion or loss; changes spanning several surfaces or
+clients; or a brief marked complex. Otherwise record on the parent that the audit was skipped and
+why, run project pre-push checks where configured, then route to landing.
+
+Run the audit automatically with a fresh audit seat. Create or reuse an `Audit implementation` child
 (`bloon add "Audit implementation" -p <project> --parent <parent-id> --priority 1`).
 Assemble its inputs independently of the worker context:
 
