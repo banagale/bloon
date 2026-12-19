@@ -34,8 +34,8 @@ The basics you'd expect:
 
 Features for AI-assisted workflows:
 
-- **Session tracking** - Link conversations to tasks, detect interrupted sessions
-- **Work alignment** - Focus tracking, time logging, status line integration
+- **Session tracking** - Link conversations to tasks with start and end times, detect interrupted sessions
+- **Focus** - Mark the task each worktree is working on; an optional Claude Code status line shows it
 - **Git integration** - Auto-capture commit and branch when completing tasks
 - **Comments & activity log** - Append-only history for context across sessions
 - **Task relationships** - Link related, blocking, or duplicate tasks
