@@ -35,7 +35,7 @@ def _check_cloud_available(*, json_output: bool) -> None:
     message = (
         f"Bloon cloud is configured at {cloud_config} but the 'valt' package is not installed."
     )
-    hint = "Install Valt with: uv tool install bloon --with valt --force"
+    hint = "Install Valt with: uv tool install bloon --with valt-sync --force"
     if json_output:
         from bloon.cli.common import fail
 

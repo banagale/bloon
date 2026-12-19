@@ -29,15 +29,15 @@ Valt's README covers running one. Install Bloon with the Valt client, configure
 the server URL and API key, then perform the initial pull explicitly:
 
 ```bash
-uv tool install bloon --with valt
+uv tool install bloon --with valt-sync
 bloon cloud setup
 bloon cloud pull
 bloon cloud status
 ```
 
 Bloon's package metadata does not depend on Valt, so cloud sync stays
-optional; install the Valt client alongside with `--with valt`, and repeat
-`--with valt` when you reinstall or upgrade with `--force`. For an editable setup from local
+optional. Valt's PyPI package is named `valt-sync`; install the Valt client alongside with `--with valt-sync`, and repeat
+`--with valt-sync` when you reinstall or upgrade with `--force`. For an editable setup from local
 checkouts, use `uv tool install -e . --with-editable /path/to/valt --python 3.13`.
 Repeat the `--with-editable` option whenever you reinstall Bloon, or the
 reinstalled tool loses cloud sync.
