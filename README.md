@@ -117,7 +117,7 @@ Optional multi-machine task sync runs through [Valt](https://github.com/banagale
 a sync server you host yourself. Install bloon with the Valt client alongside it:
 
 ```bash
-uv tool install bloon --with valt
+uv tool install bloon --with valt-sync
 ```
 
 After `bloon cloud setup` (your server URL and API key) and the safety-gated

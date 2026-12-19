@@ -65,7 +65,7 @@ def _require_valt(symbol: str = "Valt"):
     except ImportError:
         raise SystemExit(
             "The 'valt' package is required for cloud commands.\n"
-            "Reinstall Bloon with the Valt client: uv tool install bloon --with valt --force\n"
+            "Reinstall Bloon with the Valt client: uv tool install bloon --with valt-sync --force\n"
             "From local checkouts: uv tool install -e /path/to/bloon "
             "--with-editable /path/to/valt --force"
         )
