@@ -20,26 +20,6 @@ Cross-project task management for humans and AIs. Manage a handful or a hundred 
 
 Bloon fixes these by providing a lightweight SQLite database with CLI access, designed for both human and AI operation.
 
-## How is Bloon different from Beads?
-
-[Beads](https://github.com/gastownhall/beads) (`bd`) is another CLI task tracker built for coding agents. Both offer dependencies and a "what is ready" view. They differ in where the data lives.
-
-- **One global store.** Bloon keeps every project in a single SQLite database, so "what matters most across everything" is one query. Beads keeps a database inside each repository and can aggregate several of them.
-- **Not in Git.** Bloon's state is never committed to the repositories it tracks, so there are no task-file merge conflicts and no task churn in your history. Beads stores its data with the repository and syncs it between machines through a Git remote.
-- **Minimal in comparison.** Bloon is a Python CLI over one SQLite file: no Dolt, no database server, no workflow engine of gates and formulas.
-
-Other tools in this space include [Task Master](https://github.com/eyaltoledano/claude-task-master) and [Backlog.md](https://github.com/MrLesk/Backlog.md), which keep tasks as files in each repository, and hosted trackers such as Linear, GitHub Issues and Jira, which now expose agent interfaces of their own. These descriptions reflect each project's public documentation in November 2026.
-
-## The name and the crew
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/banagale/bloon/main/assets/hero.png" width="360" alt="First Mate Tally holding up the ledger, Captain Dunn cheering, and Rally the parrot beside a checkmark flag">
-</p>
-
-A bloon is a doubloon: the gold coin with a checkmark on the logo. Every finished task earns one for the chest.
-
-The crew sails the Backlog Seas. **Captain Dunn** is weathered and impulsive, and cares about one question: is it done? **First Mate Tally** keeps the ledger, knows the ship's business better than the captain, and is the one who actually keeps it running. **Rally**, the scarlet macaw, lost an eye to a nasty merge conflict and squawks whenever something is blocked.
-
 ## Features
 
 The basics you'd expect:
@@ -62,6 +42,16 @@ Features for AI-assisted workflows:
 - **JSON output** - Script against structured results, ordinary errors and batch outcomes. See the [JSON contract](docs/commands.md#json-results-and-errors).
 - **Shadow tickets** - Private notes layer for external issue trackers
 - **Multi-machine sync** - Optional, via a self-hosted [Valt](https://github.com/banagale/valt) server: automatic offline-first sync of tasks, comments, refs, links and attachments during ordinary CLI use
+
+## Lore
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/banagale/bloon/main/assets/hero.png" width="360" alt="First Mate Tally holding up the ledger, Captain Dunn cheering, and Rally the parrot beside a checkmark flag">
+</p>
+
+A bloon is a doubloon: the gold coin with a checkmark on the logo. Every finished task earns one for the chest.
+
+The crew sails the Backlog Seas. **Captain Dunn** is weathered and impulsive, and cares about one question: is it done? **First Mate Tally** keeps the ledger, knows the ship's business better than the captain, and is the one who actually keeps it running. **Rally**, the scarlet macaw, lost an eye to a nasty merge conflict and squawks whenever something is blocked.
 
 ## Task Lifecycle
 
