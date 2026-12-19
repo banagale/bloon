@@ -274,12 +274,12 @@ bloon project detect-path NAME      # Auto-detect project path
 bloon project detect-path NAME --set  # Record the detected path
 ```
 
-## Work Alignment
+## Focus and Sessions
 
-Track focus and time across sessions. Detect interrupted sessions for crash recovery.
+Set the task each worktree is working on, record when sessions start and end, and find interrupted sessions to recover.
 
 ```bash
-bloon init                      # Initialize work alignment for current project
+bloon init                      # Set up the current project: config, issue shadows or focus
 bloon init --yes                # Skip confirmation prompts
 bloon init --no-focus           # Don't auto-set focus
 bloon init --dry-run --json     # Read-only preview: no writes, sync or tracker request
