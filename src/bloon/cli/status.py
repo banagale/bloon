@@ -17,7 +17,6 @@ from rich.markup import escape
 
 from bloon.cli.common import (
     console,
-    error_console,
     focus_root,
     focused_task_id,
     format_duration,
@@ -27,7 +26,6 @@ from bloon.cli.main import main
 from bloon.config import get_project_from_cwd
 from bloon.db import (
     get_activity,
-    get_focus,
     get_interrupted_sessions,
     get_recent_activity,
     get_subtask_progress,
@@ -518,16 +516,6 @@ def _get_project_config() -> tuple[dict | None, str | None]:
     return config, None
 
 
-def _get_worktree_focus(worktree_path: str, conn: sqlite3.Connection | None = None) -> str | None:
-    """Get a configured worktree's focus from the local database."""
-    path = Path(worktree_path).expanduser()
-    if not path.is_dir():
-        return None
-    db = conn if conn is not None else get_db()
-    row = get_focus(db, focus_root(path))
-    return row["task_id"] if row else None
-
-
 def get_tasks_focused_elsewhere(
     conn: sqlite3.Connection | None = None, cwd: Path | str | None = None
 ) -> set[str]:
@@ -637,121 +625,3 @@ def _format_worktree_time_ago(last_activity: datetime | None) -> tuple[str, bool
     else:
         days = int(total_hours / 24)
         return f"{days}d", stale
-
-
-@main.command()
-@click.option("--json", "json_output", is_flag=True, help="Output as JSON")
-def worktrees(json_output):
-    """Show worktree status with focused tasks.
-
-    Reads worktree configuration from project-config.yaml and shows:
-    - Worktree name
-    - Currently focused task
-    - Time since last activity
-    - Staleness warning if inactive for a workday (8h)
-
-    \b
-    Example output:
-        Worktrees:
-          feature  pd-17   9h stale
-          review   pd-12   active
-          primary  -       no focus
-    """
-    config, config_error = _get_project_config()
-
-    if config is None:
-        # Differentiate error types
-        if config_error == "missing":
-            error_msg = "No project-config.yaml found in current directory"
-        elif config_error.startswith("parse_error:"):
-            error_msg = f"Invalid YAML in project-config.yaml: {config_error[12:]}"
-        elif config_error.startswith("schema_error:"):
-            error_msg = f"Invalid project-config.yaml: {config_error[13:]}"
-        elif config_error.startswith("read_error:"):
-            error_msg = f"Cannot read project-config.yaml: {config_error[11:]}"
-        else:
-            error_msg = f"Error loading project-config.yaml: {config_error}"
-
-        if json_output:
-            error_type = config_error.split(":")[0] if ":" in config_error else config_error
-            click.echo(json.dumps({"error": error_msg, "error_type": error_type}), err=True)
-        else:
-            error_console.print(f"[red]{error_msg}[/red]")
-        return
-
-    wt_list = config.get("worktrees", [])
-    if not wt_list:
-        if json_output:
-            click.echo(json.dumps({"error": "No worktrees configured"}), err=True)
-        else:
-            console.print("[dim]No worktrees configured in project-config.yaml[/dim]")
-        return
-
-    conn = get_db()
-    results = []
-
-    for wt in wt_list:
-        name = wt.get("name", "unknown")
-        path = wt.get("path", "")
-
-        # Check if path exists (treat empty/whitespace-only as missing)
-        if not path or not str(path).strip():
-            path_exists = False
-            expanded_path = None
-        else:
-            expanded_path = Path(path).expanduser()
-            path_exists = expanded_path.exists() and expanded_path.is_dir()
-
-        if path_exists:
-            focus = _get_worktree_focus(path, conn)
-        else:
-            focus = None
-
-        if focus:
-            last_activity = _get_last_activity_time(conn, focus)
-            time_str, is_stale = _format_worktree_time_ago(last_activity)
-        else:
-            last_activity = None
-            time_str = None
-            is_stale = False
-
-        results.append(
-            {
-                "name": name,
-                "path": path,
-                "path_exists": path_exists,
-                "focus": focus,
-                "last_activity": last_activity.isoformat() if last_activity else None,
-                "time_ago": time_str,
-                "stale": is_stale,
-            }
-        )
-
-    if json_output:
-        click.echo(json.dumps({"worktrees": results}, indent=2))
-        return
-
-    # Console output
-    console.print("[bold]Worktrees:[/bold]")
-
-    # Find max name length for alignment
-    max_name = max(len(r["name"]) for r in results)
-    max_focus = max((len(r["focus"]) if r["focus"] else 1) for r in results)
-
-    for r in results:
-        name = r["name"].ljust(max_name)
-
-        if not r["path_exists"]:
-            # Path doesn't exist - show error
-            focus = "-".ljust(max_focus)
-            console.print(f"  {name}  {focus}  [red]missing path[/red]")
-        elif r["focus"]:
-            focus = r["focus"].ljust(max_focus)
-            if r["stale"]:
-                status_str = f"[yellow]{r['time_ago']} stale[/yellow]"
-            else:
-                status_str = "[green]active[/green]"
-            console.print(f"  {name}  {focus}  {status_str}")
-        else:
-            focus = "-".ljust(max_focus)
-            console.print(f"  {name}  {focus}  [dim]no focus[/dim]")

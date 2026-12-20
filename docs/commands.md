@@ -293,7 +293,6 @@ bloon session list              # List active sessions (--all also includes ende
 bloon session list TASK_ID      # Active sessions for a task
 bloon session check             # Interrupted sessions from this worktree (--global: every worktree)
 bloon summary TASK_ID           # Session summary, written to /tmp/session-summary-*.md unless --output PATH (--attach also links it to the task)
-bloon worktrees                 # Worktrees and the task each one is focused on
 bloon start-gather REPO_ROOT [--bloon] [--worktree] [--project NAME]  # One JSON snapshot (queue, focus, suggestions, P0s) for the /start skill
 ```
 
