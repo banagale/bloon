@@ -81,9 +81,9 @@ separate approval and the tracker tool.
 
 Use [Quick Start](#quick-start) for preview and creation. `--status` accepts
 `in_progress` (default), `todo` or `all`. `--json` reports the preview in
-machine-readable form, even if `--create` is supplied. Run the authorized
-creation command without `--json`. Assigned-issue sync is implemented for
-Linear.
+machine-readable form. With `--create`, it also creates the shadows and lists
+them under `created`, so run it only when creation is authorized.
+Assigned-issue sync is implemented for Linear.
 
 ### bloon shadow
 
