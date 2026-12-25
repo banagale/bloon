@@ -14,7 +14,26 @@ Bloon keeps your projects in a local SQLite database. You can ask what's ready t
 
 The CLI works on its own. Agent skills and multi-machine sync are optional.
 
-## Install
+## Set up with your coding agent
+
+Paste this into Claude Code, Codex, Gemini CLI or the agent you use:
+
+```text
+Help me set up Bloon on this computer. Read
+https://raw.githubusercontent.com/banagale/bloon/main/docs/agent-setup.md
+and follow it with me.
+```
+
+Your agent looks at how you work, suggests a setup, and changes things only after you agree:
+
+1. **Install** the `bloon` command.
+2. **[Projects](https://github.com/banagale/bloon/blob/main/docs/agent-setup-projects.md).** It suggests your most active projects to start with, and shows what their task IDs will look like, such as `web-1`.
+3. **[Skills](https://github.com/banagale/bloon/blob/main/docs/agent-setup-skills.md).** You pick the ones you want. They go where your agent reads skills, next to the ones you have.
+4. **[Sync](https://github.com/banagale/bloon/blob/main/docs/agent-setup-sync.md).** If you work on the same projects from more than one computer, it suggests where to run a small sync server.
+
+**If you are the agent,** follow the [setup guide](https://github.com/banagale/bloon/blob/main/docs/agent-setup.md) instead of the manual steps below.
+
+## Install it yourself
 
 Requires Python 3.13 or newer. With [uv](https://docs.astral.sh/uv/):
 
@@ -61,11 +80,14 @@ Once configured, Bloon detects the project from that directory or its subdirecto
 
 ## Coding agents
 
-Install the bundled skills to let your coding agent look up tasks, prepare work, and resume an investigation. They are standard Agent Skills, so any harness that reads `~/.claude/skills` or `~/.agents/skills` can use them.
+Bloon comes with skills that let your coding agent look up tasks, prepare work, and resume an investigation. They are standard Agent Skills. Install the ones you want:
 
 ```bash
-bloon skills install
+bloon skills list
+bloon skills install bloon start bloon-resume
 ```
+
+They go in `~/.agents/skills`, and in `~/.claude/skills` if you have Claude Code. Use `--dir` for another folder. Skills you already have are left alone.
 
 Ask your agent to run the `start` skill (`/start` in Claude Code, `$start` in Codex). The skill checks your work queue and current focus, then suggests available work if there's nothing to resume.
 

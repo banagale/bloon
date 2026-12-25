@@ -84,7 +84,7 @@ and then `bloon cloud backfill`, to send their comments, links and attachments.
 
 ## Connect the next computer
 
-First check that `bloon cloud status` on this computer shows nothing waiting.
+First check that `bloon cloud status` on this computer shows 0 pending rows.
 Then give the user this prompt for the agent on their other computer, with the
 server address and their own projects filled in:
 
