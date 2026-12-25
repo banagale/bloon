@@ -107,7 +107,7 @@ MARKER = ".bloon-skill.json"
 DOCS_URL = "https://github.com/banagale/bloon/blob"
 
 # Entry states, as reported by `bloon skills status`.
-MISSING = "missing"  # nothing there
+NOT_INSTALLED = "not-installed"  # nothing there
 LINKED = "linked"  # resolves to this install's skill
 STALE_LINK = "stale-link"  # a bloon link that is broken or points at another bloon
 COPIED = "copied"  # bloon's copy, current and unedited
@@ -203,7 +203,7 @@ def entry_state(target: Path, source: Path | None) -> str:
         ours = any(map(_is_bloon_skill_path, (_link_target(target), target.resolve())))
         return STALE_LINK if ours else OTHER
     if not target.exists():
-        return MISSING
+        return NOT_INSTALLED
     marker = _read_marker(target) if target.is_dir() else None
     if marker is None:
         return OTHER
@@ -305,7 +305,7 @@ def install_entry(
         if marker.get("files") == {name: _digest(data) for name, data in files.items()}:
             return action
 
-    action.status = "created" if state == MISSING else "updated"
+    action.status = "created" if state == NOT_INSTALLED else "updated"
     if copy:
         action.note = "copy"
     if dry_run:
@@ -327,7 +327,7 @@ def uninstall_entry(target: Path, source: Path | None, *, dry_run: bool = False)
     """Remove one skill entry if bloon put it there and nobody edited it."""
     action = SkillAction(target.name, str(target), "removed", str(source or ""))
     state = entry_state(target, source)
-    if state == MISSING:
+    if state == NOT_INSTALLED:
         action.status = "missing"
     elif state == EDITED_COPY:
         action.status, action.note = "skipped", "edited since bloon copied it"
@@ -562,6 +562,15 @@ def skills_uninstall(names, dirs, dry_run, json_output):
         raise SystemExit(1)
 
 
+def skill_is_installed(name: str) -> bool:
+    """Whether bloon's own ``name`` skill is in one of the default folders."""
+    source = get_skills_source_dir() / name
+    return any(
+        entry_state(folder / name, source) in {LINKED, COPIED, STALE_COPY, EDITED_COPY}
+        for folder in default_skill_dirs()
+    )
+
+
 def skill_states(folder: Path, discovered: list[dict]) -> list[dict]:
     """State of every bundled skill, and any retired one, in ``folder``."""
     rows = []
@@ -594,14 +603,14 @@ def skills_status(dirs, json_output):
     """Show which bloon skills are installed, and where.
 
     \b
-    linked       points at this bloon install
-    copied       a current copy
-    missing      not installed here
-    stale-link   an old bloon link; run install again
-    stale-copy   a copy from another version; run install again
-    edited-copy  a copy you changed
-    not-bloon    something of yours has this name
-    retired      bloon no longer ships it; the next install removes it
+    linked         points at this bloon install
+    copied         a current copy
+    not-installed  nothing here
+    not-bloon      something of yours has this name
+    stale-link     an old bloon link; run install again
+    stale-copy     a copy from another version; run install again
+    edited-copy    a copy you changed
+    retired        bloon no longer ships it; the next install removes it
     """
     source_dir = get_skills_source_dir()
     discovered = discover_skills(source_dir)
@@ -612,14 +621,14 @@ def skills_status(dirs, json_output):
         click.echo(json.dumps({"source_dir": str(source_dir), "dirs": report}, indent=2))
         return
 
-    colors = {LINKED: "green", COPIED: "green", MISSING: "dim"}
+    colors = {LINKED: "green", COPIED: "green", NOT_INSTALLED: "dim"}
     _print(f"[bold]Installed from:[/bold] {_short(source_dir)}")
     for entry in report:
         _print()
         _print(f"[bold]{_short(entry['dir'])}[/bold]")
         for row in entry["skills"]:
             color = colors.get(row["state"], "yellow")
-            _print(f"  [{color}]{row['state']:<12}[/{color}] {row['name']}")
+            _print(f"  [{color}]{row['state']:<13}[/{color}] {row['name']}")
 
 
 @skills.command("list")

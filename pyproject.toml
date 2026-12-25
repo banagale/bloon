@@ -54,6 +54,10 @@ packages = ["src/bloon"]
 # skills/ lives outside the package tree, so it still needs a force-include.
 "skills" = "bloon/skills"
 # Installed skills link to these guides relative to their physical package paths.
+"docs/agent-setup.md" = "bloon/docs/agent-setup.md"
+"docs/agent-setup-projects.md" = "bloon/docs/agent-setup-projects.md"
+"docs/agent-setup-skills.md" = "bloon/docs/agent-setup-skills.md"
+"docs/agent-setup-sync.md" = "bloon/docs/agent-setup-sync.md"
 "docs/ai-integration.md" = "bloon/docs/ai-integration.md"
 "docs/cloud-sync.md" = "bloon/docs/cloud-sync.md"
 "docs/commands.md" = "bloon/docs/commands.md"

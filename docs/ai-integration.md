@@ -16,7 +16,8 @@ Code, `CLAUDE_SESSION_ID` also supplies creation provenance.
 
 ## Agent setup and capture
 
-Install the [bundled skills](commands.md#skills) with `bloon skills install`.
+To set up Bloon with a user, follow the [agent setup guide](agent-setup.md).
+Install [bundled skills](commands.md#skills) with `bloon skills install`.
 For optional Claude Code session tracking, interrupted-session recovery,
 compaction and commit checkpoints, and a status line, follow [Hooks](commands.md#hooks).
 For automation, use the [JSON result and error contract](commands.md#json-results-and-errors).
@@ -55,13 +56,10 @@ snapshot and include the topic next to the link.
 
 ## For AI agents setting up bloon
 
-When a user asks to set up bloon in a repo:
+When a user asks you to install or set up Bloon, follow
+[Set up Bloon with your user](agent-setup.md).
 
-1. Check for the CLI with `command -v bloon`. To install it, use Python 3.13
-   or newer and run `uv tool install bloon`.
-2. Run `bloon doctor --json` to confirm the install is healthy end-to-end (Python version, source dir, installed skills, AI tools). The stable `checks[].name` keys (`python`, `worktree`, `installed_skills`, `agents_md`, ...) let you key off specific failures without parsing prose. Add `--strict` to treat warnings as failures before bootstrapping.
-3. Check the project type and follow [authorized initialization](project-setup.md#project-types).
-   Use `bloon init --dry-run --json` to preview setup without writes or
-   network requests. For an external project, the assigned-issue preview
-   is a separate tracker read.
-4. Tell the user to run `/start` in their AI editor (or run it yourself if you are that editor).
+To check an existing setup, run `bloon doctor --json`. The `checks[].name` keys
+(`python`, `worktree`, `installed_skills`, `agents_md`, ...) are stable, so you
+can look for a specific problem without parsing prose. Add `--strict` to treat
+warnings as failures.

@@ -17,6 +17,10 @@
 
 ### Set up and integrate Bloon
 
+- [Set up Bloon with your user, if you are a coding agent](agent-setup.md)
+  - [Choose the first projects and their task IDs](agent-setup-projects.md)
+  - [Choose the skills and where they go](agent-setup-skills.md)
+  - [Decide on sync and where to run its server](agent-setup-sync.md)
 - [Set up a project and its task IDs](project-setup.md)
 - [Configure Bloon and project workflows](configuration.md)
 - [Set up agents, cite tasks and hand off context](ai-integration.md)

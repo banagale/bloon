@@ -203,6 +203,10 @@ def test_built_wheel_contains_skill_resources(tmp_path):
         } <= names
         # The offline skill routes carry the canonical guides into the package.
         guides = {
+            "agent-setup.md",
+            "agent-setup-projects.md",
+            "agent-setup-skills.md",
+            "agent-setup-sync.md",
             "ai-integration.md",
             "cloud-sync.md",
             "commands.md",
