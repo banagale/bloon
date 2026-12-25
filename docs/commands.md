@@ -339,8 +339,7 @@ to choose a task explicitly. `--global` widens the worktree scope and keeps
 the task filter. Recovery suggestions never change focus. The
 summary adds up the durations of ended sessions linked to the task.
 
-See [work alignment](work-alignment-guide.md#quick-start) for scoped roadmap
-queries and authorized initialization. For assigned issues, follow the
+See [project setup](project-setup.md) to initialize a project. For assigned issues, follow the
 [external PM Quick Start](external-pm-integration.md#quick-start).
 
 ## Skills
@@ -391,7 +390,6 @@ The bundled skills and their roles:
 | `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
 | `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/ready` for a tracker ref with no shadow; TDD is opt-in. |
 | `/triage` | Review and clean stale tasks; rebalance priorities. |
-| `/work-alignment` | Synthesize bloon state, git history, and Contextify into a workflow roadmap. |
 
 ```bash
 bloon execute-settings          # Show resolved design, implementation, review and landing settings

@@ -18,6 +18,7 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 ### Removed
 
 - `bloon skills install --claude-only` and `--codex-legacy`, and `bloon skills uninstall --keep-umbrella`. Use `--dir` to choose the folder.
+- The `work-alignment` skill. The next `bloon skills install` removes its link. Its setup guide is now `docs/project-setup.md`.
 - The `bloon worktrees` command. `bloon focus` still marks each worktree's task, and `bloon ready` still skips tasks focused in other worktrees.
 
 ## [0.2.0] - 2026-12-19

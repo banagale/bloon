@@ -64,9 +64,9 @@ packages = ["src/bloon"]
 "docs/edit-safety.md" = "bloon/docs/edit-safety.md"
 "docs/external-pm-integration.md" = "bloon/docs/external-pm-integration.md"
 "docs/focus-continuity.md" = "bloon/docs/focus-continuity.md"
+"docs/project-setup.md" = "bloon/docs/project-setup.md"
 "docs/reading-surface.md" = "bloon/docs/reading-surface.md"
 "docs/task-lifecycle.md" = "bloon/docs/task-lifecycle.md"
-"docs/work-alignment-guide.md" = "bloon/docs/work-alignment-guide.md"
 
 [tool.hatch.build.targets.sdist]
 exclude = [

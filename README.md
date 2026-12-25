@@ -117,7 +117,7 @@ See the [sync guide](https://github.com/banagale/bloon/blob/main/docs/cloud-sync
 ## Documentation
 
 - [Command reference](https://github.com/banagale/bloon/blob/main/docs/commands.md)
-- [Project setup](https://github.com/banagale/bloon/blob/main/docs/work-alignment-guide.md#project-types)
+- [Project setup](https://github.com/banagale/bloon/blob/main/docs/project-setup.md)
 - [Task lifecycle and completion criteria](https://github.com/banagale/bloon/blob/main/docs/task-lifecycle.md)
 - [Development and testing](https://github.com/banagale/bloon/blob/main/docs/development.md)
 - [All documentation](https://github.com/banagale/bloon/blob/main/docs/README.md)

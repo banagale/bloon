@@ -13,11 +13,11 @@
 
 - [Understand task phases](task-lifecycle.md)
 - [Plan and apply work units](decompose.md)
-- [Orient in a project or initialize Bloon](work-alignment-guide.md)
 - [Follow focus after completing a task](focus-continuity.md#focus-after-completion)
 
 ### Set up and integrate Bloon
 
+- [Set up a project and its task IDs](project-setup.md)
 - [Configure Bloon and project workflows](configuration.md)
 - [Set up agents, cite tasks and hand off context](ai-integration.md)
 - [Preview assigned issues and create shadows](external-pm-integration.md#quick-start)
@@ -44,4 +44,3 @@
 | `tdd` | [Run an explicitly requested red, green and refactor loop](../skills/tdd/SKILL.md) |
 | `tech-briefing` | [Write an implementation or diagnostic brief](../skills/tech-briefing/SKILL.md) |
 | `triage` | [Review stale tasks and adjust priorities](../skills/triage/SKILL.md) |
-| `work-alignment` | [Build a project roadmap from current work](../skills/work-alignment/SKILL.md) |

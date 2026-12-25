@@ -28,7 +28,7 @@ def test_init_help(runner):
     """Test help text displays correctly."""
     result = runner.invoke(main, ["init", "--help"])
     assert result.exit_code == 0
-    assert "Initialize work alignment" in result.output
+    assert "Set up the current project" in result.output
 
 
 def test_init_new_project_json(runner, tmp_path, monkeypatch):

@@ -50,7 +50,7 @@ def test_get_skills_source_dir_returns_real_skills():
     skills = discover_skills(src)
     names = {s["name"] for s in skills}
     # Every shipped bloon skill should be discoverable.
-    assert {"bloon", "start", "execute", "triage", "work-alignment", "bloon-resume"} <= names
+    assert {"bloon", "start", "execute", "triage", "bloon-resume"} <= names
 
 
 def test_ready_skill_replaced_shadow_everywhere():

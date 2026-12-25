@@ -34,4 +34,4 @@ and present the top suggestion with its reason and up to three alternatives.
 Wait for the user's choice before setting focus.
 
 For initialization and optional autofocus, see the
-[work alignment guide](work-alignment-guide.md#focus-selection-logic).
+[project setup guide](project-setup.md#focus-selection-logic).

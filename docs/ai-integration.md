@@ -60,7 +60,7 @@ When a user asks to set up bloon in a repo:
 1. Check for the CLI with `command -v bloon`. To install it, use Python 3.13
    or newer and run `uv tool install bloon`.
 2. Run `bloon doctor --json` to confirm the install is healthy end-to-end (Python version, source dir, installed skills, AI tools). The stable `checks[].name` keys (`python`, `worktree`, `installed_skills`, `agents_md`, ...) let you key off specific failures without parsing prose. Add `--strict` to treat warnings as failures before bootstrapping.
-3. Check the project type and follow [authorized initialization](work-alignment-guide.md#project-types).
+3. Check the project type and follow [authorized initialization](project-setup.md#project-types).
    Use `bloon init --dry-run --json` to preview setup without writes or
    network requests. For an external project, the assigned-issue preview
    is a separate tracker read.
