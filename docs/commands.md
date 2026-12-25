@@ -345,24 +345,39 @@ queries and authorized initialization. For assigned issues, follow the
 
 ## Skills
 
-Install bloon's bundled skills (`/bloon`, `/start`, `/execute`, `/ready`, `/tech-briefing`, `/tdd`, `/triage`, `/bloon-resume`, `/work-alignment`) so Claude Code, Codex, and Cursor can discover them:
+Bloon ships skills that coding agents can load. They are optional, and you can
+install all of them or only the ones you want:
 
 ```bash
-bloon skills install            # Per-skill links into ~/.claude/skills/ + ~/.agents/skills umbrella
-bloon skills install --codex-legacy   # Also create ~/.codex/skills (older Codex builds)
-bloon skills install --claude-only    # Skip the ~/.agents umbrella
-bloon skills install --force          # Replace existing non-symlink files (real dirs are never deleted)
-bloon skills uninstall          # Remove bloon-owned symlinks (skips non-bloon symlinks and real dirs)
-bloon skills uninstall --keep-umbrella   # Remove per-skill links but leave ~/.agents/skills in place
-bloon skills status             # Show installed state, dangling links, umbrella status
-bloon skills list               # List available skills with descriptions
+bloon skills list               # What each skill does, and its folder in the package
+bloon skills install --dry-run  # Show where they would go, without changing anything
+bloon skills install bloon start bloon-resume   # Install these three
+bloon skills install            # Install all of them
+bloon skills install bloon --dir ~/.config/agent/skills   # Use another folder (repeatable)
+bloon skills install bloon --dir .claude/skills --copy    # Copy files instead of linking
+bloon skills status             # What is installed, and what is out of date
+bloon skills uninstall tdd      # Remove one skill, or all of bloon's with no name
 ```
 
-Edit a bundled skill's `skills/<name>/SKILL.md` and its references in the
-source checkout. The installed links point to the editable checkout or to
-the wheel's packaged copy. Rebuild and reinstall the wheel to ship source
-changes to a wheel installation. Use `bloon skills status` to check the
-active links.
+**Where they go.** Without `--dir`, skills go in `~/.agents/skills`, which
+Codex and other agents read, and also in `~/.claude/skills` if you have Claude
+Code. If one folder is a link to the other, Bloon uses it once. Your agent's
+documentation says which folder it reads; pass that one with `--dir`.
+
+**What Bloon touches.** Each skill is one entry in the folder. Bloon creates,
+updates and removes only its own entries. If you already have a skill with the
+same name, Bloon leaves yours in place, installs the others and exits 1.
+`--force` replaces a link that points somewhere else, or a Bloon copy you
+edited. It never replaces your own files or folders.
+
+**Links or copies.** A link points into the installed package, so a Bloon
+upgrade updates the skill. Use `--copy` where links do not work, such as a
+folder you commit, sync or mount in a container. After an upgrade, run the same
+install command again to refresh the copies. In a copy, a link to a page outside
+the skill opens that page on GitHub.
+
+To place a skill by hand, copy the folder that `bloon skills list --json` gives
+as its `path`.
 
 The bundled skills and their roles:
 
@@ -387,15 +402,6 @@ Run the command in the worktree for the task. It reads config files without
 opening the database or running sync. In JSON, `review.closing_titles` may list
 configured review titles that select a workflow for their matching closing
 subtasks. See [execution workflows](configuration.md#execution-workflows).
-
-The canonical install layout is:
-
-```
-~/.claude/skills/<name>  -> <bloon-source>/skills/<name>
-~/.agents/skills         -> ~/.claude/skills          (Codex / Cursor)
-```
-
-Idempotent: re-run after `git pull` to pick up new skills.
 
 ## Hooks
 
@@ -454,7 +460,7 @@ bloon audit -p PROJECT          # Task quality issues (missing done_when, stale,
 bloon logs --tail 20            # Recent bloon error log entries
 ```
 
-Covers Python version, source dir, worktree-rooted installs, skills links, umbrella, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
+Covers Python version, source dir, worktree-rooted installs, installed skills, AI-tool detection, database access, and (if cwd is inside a project) `project-config.yaml` / AGENTS.md / hooks state. Exit codes: 0 healthy, 1 on any failed check (or warning under `--strict`), 2 if doctor itself errors.
 
 ## Bulk Operations
 

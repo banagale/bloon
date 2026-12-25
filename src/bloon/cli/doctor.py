@@ -5,8 +5,8 @@ A read-only health check for a bloon install. Reports:
   * Environment: Python version, ``uv``, ``bloon`` binary, ``bloon`` import.
   * Source: editable-checkout location, worktree-vs-primary detection,
     database accessibility.
-  * Skills: discovered skills, ``~/.claude/skills/`` link state, the
-    ``~/.agents/skills`` umbrella, the legacy ``~/.codex/skills`` umbrella.
+  * Skills: bundled skills, and which of them are installed in
+    ``~/.claude/skills`` and ``~/.agents/skills``.
   * AI tools: Claude Code, Codex, and Cursor presence markers.
   * Project: ``project-config.yaml``, registration in ``bloon.db``,
     ``AGENTS.md`` task-management section, hooks installation.
@@ -39,7 +39,17 @@ import click
 
 from bloon.cli.common import console
 from bloon.cli.main import main
-from bloon.cli.skills import discover_skills, get_skills_source_dir
+from bloon.cli.skills import (
+    COPIED,
+    EDITED_COPY,
+    LINKED,
+    STALE_COPY,
+    STALE_LINK,
+    default_skill_dirs,
+    discover_skills,
+    get_skills_source_dir,
+    skill_states,
+)
 
 # =============================================================================
 # CheckResult
@@ -71,7 +81,7 @@ SECTIONS: list[tuple[str, str]] = [
 ]
 
 # Maximum width of the "Name:" column when rendering human output.
-_NAME_WIDTH = 16
+_NAME_WIDTH = 18
 
 
 # =============================================================================
@@ -385,145 +395,44 @@ def _check_discovered_count() -> CheckResult:
     )
 
 
-def _check_skills_links() -> CheckResult:
-    source = get_skills_source_dir()
-    skills = discover_skills(source)
-    claude_skills = Path.home() / ".claude" / "skills"
-
-    matched: list[str] = []
-    missing: list[str] = []
-    wrong: list[dict[str, str]] = []
-
-    for skill in skills:
-        target = claude_skills / skill["name"]
-        if not target.is_symlink():
-            missing.append(skill["name"])
-            continue
-        try:
-            current = (target.parent / target.readlink()).resolve()
-        except OSError:
-            wrong.append({"name": skill["name"], "current": ""})
-            continue
-        if str(current) == skill["path"]:
-            matched.append(skill["name"])
-        else:
-            wrong.append({"name": skill["name"], "current": str(current)})
-
-    total = len(skills)
-    data = {
-        "claude_skills_dir": str(claude_skills),
-        "matched": matched,
-        "missing": missing,
-        "wrong_target": wrong,
-        "total": total,
-    }
-
-    if total > 0 and len(matched) == total:
+def _check_installed_skills() -> CheckResult:
+    """Skills are optional and may be a subset, so only broken or old ones warn."""
+    discovered = discover_skills(get_skills_source_dir())
+    dirs = [
+        {"dir": str(folder), "skills": skill_states(folder, discovered)}
+        for folder in default_skill_dirs()
+    ]
+    rows = [row for entry in dirs for row in entry["skills"]]
+    old = sorted({r["name"] for r in rows if r["state"] in {STALE_LINK, STALE_COPY}})
+    retired = sorted({r["name"] for r in rows if r["state"] == "retired"})
+    if old or retired:
+        parts = []
+        if old:
+            parts.append(f"from another bloon install: {', '.join(old)}")
+        if retired:
+            parts.append(f"no longer part of bloon: {', '.join(retired)}")
+        # Name the skills, so the fix does not add ones the user left out.
+        keep = old or sorted({r["name"] for r in rows if r["state"] in {LINKED, COPIED}})
+        fix = f"bloon skills install {' '.join(keep)}" if keep else "bloon skills uninstall"
         return CheckResult(
             section="skills",
-            name="claude_links",
-            status="ok",
-            detail=f"{total} of {total} skills linked",
-            data=data,
-        )
-    if not matched:
-        return CheckResult(
-            section="skills",
-            name="claude_links",
+            name="installed_skills",
             status="warning",
-            detail=f"~/.claude/skills missing {total} of {total} bloon symlinks",
-            data=data,
-            fix="bloon skills install",
+            detail="; ".join(parts),
+            data={"dirs": dirs},
+            fix=fix,
         )
+    counts = [
+        f"{n} in {entry['dir']}"
+        for entry in dirs
+        if (n := sum(r["state"] in {LINKED, COPIED, EDITED_COPY} for r in entry["skills"]))
+    ]
     return CheckResult(
         section="skills",
-        name="claude_links",
-        status="warning",
-        detail=(f"~/.claude/skills missing {total - len(matched)} of {total} bloon symlinks"),
-        data=data,
-        fix="bloon skills install",
-    )
-
-
-def _umbrella_state(path: Path, expected: Path) -> tuple[bool, Path | None]:
-    """Return ``(ok, current_target)`` for an umbrella symlink."""
-    if not path.is_symlink():
-        return False, None
-    try:
-        resolved = (path.parent / path.readlink()).resolve()
-    except OSError:
-        return False, None
-    return resolved == expected.resolve(), resolved
-
-
-def _check_umbrella() -> CheckResult:
-    claude_skills = Path.home() / ".claude" / "skills"
-    umbrella = Path.home() / ".agents" / "skills"
-    ok, current = _umbrella_state(umbrella, claude_skills)
-    data = {
-        "path": str(umbrella),
-        "expected_target": str(claude_skills),
-        "current_target": str(current) if current else None,
-        "exists": umbrella.exists() or umbrella.is_symlink(),
-        "is_symlink": umbrella.is_symlink(),
-    }
-    if ok:
-        return CheckResult(
-            section="skills",
-            name="umbrella",
-            status="ok",
-            detail=f"{umbrella} -> {claude_skills}",
-            data=data,
-        )
-    if not umbrella.exists() and not umbrella.is_symlink():
-        detail = f"{umbrella} missing"
-    elif not umbrella.is_symlink():
-        detail = f"{umbrella} is not a symlink"
-    else:
-        detail = f"{umbrella} points at {current}, expected {claude_skills}"
-    return CheckResult(
-        section="skills",
-        name="umbrella",
-        status="warning",
-        detail=detail,
-        data=data,
-        fix="bloon skills install",
-    )
-
-
-def _check_legacy_umbrella() -> CheckResult:
-    claude_skills = Path.home() / ".claude" / "skills"
-    legacy = Path.home() / ".codex" / "skills"
-    if not legacy.exists() and not legacy.is_symlink():
-        return CheckResult(
-            section="skills",
-            name="legacy_umbrella",
-            status="ok",
-            detail="not present (skipped)",
-            data={"path": str(legacy), "exists": False},
-        )
-    ok, current = _umbrella_state(legacy, claude_skills)
-    data = {
-        "path": str(legacy),
-        "expected_target": str(claude_skills),
-        "current_target": str(current) if current else None,
-        "is_symlink": legacy.is_symlink(),
-    }
-    if ok:
-        return CheckResult(
-            section="skills",
-            name="legacy_umbrella",
-            status="ok",
-            detail=f"{legacy} -> {claude_skills}",
-            data=data,
-        )
-    return CheckResult(
-        section="skills",
-        name="legacy_umbrella",
-        status="warning",
-        detail=f"{legacy} is present but does not point at {claude_skills}",
-        data=data,
-        fix="bloon skills install --codex-legacy",
+        name="installed_skills",
+        status="ok" if counts else "skipped",
+        detail=", ".join(counts) or "none installed (optional: bloon skills install)",
+        data={"dirs": dirs},
     )
 
 
@@ -560,8 +469,8 @@ def _check_one_ai_tool(name: str, binary: str, marker_dir: Path) -> CheckResult:
     return CheckResult(
         section="ai_tools",
         name=name,
-        status="warning",
-        detail=f"{marker_dir} not present",
+        status="skipped",
+        detail="not found",
         data=data,
     )
 
@@ -878,9 +787,7 @@ SINGLE_CHECKS: list[tuple[str, str, str]] = [
     ("source", "worktree", "_check_worktree"),
     ("source", "db_accessible", "_check_db_accessible"),
     ("skills", "discovered_count", "_check_discovered_count"),
-    ("skills", "claude_links", "_check_skills_links"),
-    ("skills", "umbrella", "_check_umbrella"),
-    ("skills", "legacy_umbrella", "_check_legacy_umbrella"),
+    ("skills", "installed_skills", "_check_installed_skills"),
 ]
 
 

@@ -4,8 +4,20 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- `bloon skills install` takes skill names, so you can install only the ones you want.
+- `bloon skills install --dir` puts skills in any folder, and `--copy` writes files instead of links.
+
+### Fixed
+
+- `bloon skills install` works when `~/.agents/skills` already exists. It adds its own entries and leaves the rest of the folder alone.
+- `bloon skills install` no longer replaces a link of yours that has the same name as a Bloon skill, unless you pass `--force`.
+- `bloon doctor` no longer warns about a skills folder that is set up correctly, or about coding agents you do not have. One `installed_skills` check replaces `claude_links`, `umbrella` and `legacy_umbrella`.
+
 ### Removed
 
+- `bloon skills install --claude-only` and `--codex-legacy`, and `bloon skills uninstall --keep-umbrella`. Use `--dir` to choose the folder.
 - The `bloon worktrees` command. `bloon focus` still marks each worktree's task, and `bloon ready` still skips tasks focused in other worktrees.
 
 ## [0.2.0] - 2026-12-19

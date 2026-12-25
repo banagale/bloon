@@ -66,7 +66,7 @@ def test_doctor_runs_clean_in_isolated_home(tmp_path, monkeypatch) -> None:
     workdir.mkdir()
     monkeypatch.chdir(workdir)
 
-    # Install skills first so claude_links / umbrella pass.
+    # Install skills first so installed_skills reports them.
     install_result = runner.invoke(main, ["skills", "install"])
     assert install_result.exit_code == 0, install_result.output
 
@@ -147,25 +147,45 @@ def test_doctor_detects_worktree(tmp_path, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# (d) missing umbrella warns
+# (d) skills are optional; only old bloon entries warn
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_detects_missing_umbrella(tmp_path, monkeypatch) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    # ~/.agents/skills is absent on a fresh HOME.
-    runner = _isolated_runner(home, tmp_path / "bloon.db")
-    workdir = tmp_path / "work"
-    workdir.mkdir()
-    monkeypatch.chdir(workdir)
+def _installed_skills(runner) -> dict:
+    data = json.loads(runner.invoke(main, ["doctor", "--json"]).output)
+    return next(c for c in data["checks"] if c["name"] == "installed_skills")
 
-    result = runner.invoke(main, ["doctor", "--json"])
-    data = json.loads(result.output)
-    umbrella = next(c for c in data["checks"] if c["name"] == "umbrella")
-    assert umbrella["status"] == "warning"
-    assert "missing" in umbrella["detail"]
-    assert umbrella["fix"] == "bloon skills install"
+
+def test_doctor_accepts_none_or_some_skills(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    (home / ".agents" / "skills" / "my-skill").mkdir(parents=True)
+    runner = _isolated_runner(home, tmp_path / "bloon.db")
+    monkeypatch.chdir(tmp_path)
+
+    assert _installed_skills(runner)["status"] == "skipped"
+    assert runner.invoke(main, ["skills", "install", "bloon", "start"]).exit_code == 0
+    check = _installed_skills(runner)
+    assert check["status"] == "ok"
+    assert check["detail"].startswith("2 in ")
+
+
+def test_doctor_names_only_the_skills_to_repair(tmp_path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    folder = home / ".agents" / "skills"
+    folder.mkdir(parents=True)
+    gone = tmp_path / "old" / "bloon" / "skills"
+    for name in ("start", "retired"):
+        (folder / name).symlink_to(gone / name)
+    runner = _isolated_runner(home, tmp_path / "bloon.db")
+    monkeypatch.chdir(tmp_path)
+
+    check = _installed_skills(runner)
+    assert check["status"] == "warning"
+    assert "start" in check["detail"] and "retired" in check["detail"]
+    assert check["fix"] == "bloon skills install start"
+    assert runner.invoke(main, check["fix"].split()[1:]).exit_code == 0
+    assert _installed_skills(runner)["status"] == "ok"
+    assert [p.name for p in folder.iterdir()] == ["start"]
 
 
 # ---------------------------------------------------------------------------
@@ -281,9 +301,7 @@ def test_doctor_json_schema_keys_are_stable(tmp_path, monkeypatch) -> None:
         "worktree",
         "db_accessible",
         "discovered_count",
-        "claude_links",
-        "umbrella",
-        "legacy_umbrella",
+        "installed_skills",
         "claude_code",
         "codex",
         "cursor",
@@ -347,7 +365,7 @@ def test_doctor_quiet_mode_suppresses_ok_lines(tmp_path, monkeypatch) -> None:
     quiet_result = runner.invoke(main, ["doctor", "--quiet"])
     # ok-detail lines (e.g. "ok      3.13") should not appear...
     # We check by ensuring the python check's "ok" line isn't there but
-    # warning lines (e.g. claude_links) still are. To make the assertion
+    # warning lines still are. To make the assertion
     # robust to color codes, look at the post-rich-render plain text output.
     output = quiet_result.output
     # Headers always print.
@@ -472,7 +490,7 @@ def test_doctor_worktree_skipped_for_non_git_source(tmp_path, monkeypatch) -> No
     monkeypatch.chdir(workdir)
 
     result = runner.invoke(main, ["doctor", "--json"])
-    # Other warnings (e.g. claude_links missing in fresh HOME) are tolerated;
+    # Other warnings are tolerated;
     # we only care that the worktree check is `skipped`, not `ok`.
     data = json.loads(result.output)
     worktree = next(c for c in data["checks"] if c["name"] == "worktree")
