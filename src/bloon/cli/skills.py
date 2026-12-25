@@ -1,23 +1,29 @@
 """Bloon CLI - Skills management commands.
 
-Installs bloon's bundled skills (e.g. /bloon, /start, /execute) into
-``~/.claude/skills/`` so Claude Code can discover them, and ensures the
-``~/.agents/skills`` umbrella exists so Codex (and Cursor v2.4+) pick them up
-through the same canonical path.
+Puts bloon's bundled skills (e.g. /bloon, /start) where coding agents look for
+them: ``~/.agents/skills`` for Codex and other agents, ``~/.claude/skills`` for
+Claude Code, or any folder given with ``--dir``. Each skill is one entry in
+that folder, a link by default or a copy with ``--copy``.
 
-Mirrors the ``bloon hooks`` command structure: install / status / list.
+The folders belong to the user. Bloon creates, updates and removes only its own
+entries, and never replaces a folder or something it did not put there.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.resources
 import json
+import os
+import re
+import shutil
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import click
 import yaml
 
+from bloon import __version__
 from bloon.cli.common import console, error_console
 from bloon.cli.main import main
 
@@ -94,417 +100,532 @@ def _parse_skill_description(skill_md: Path) -> str:
 
 
 # =============================================================================
-# Symlink primitives
+# Where skills go, and what is there now
 # =============================================================================
+
+MARKER = ".bloon-skill.json"
+DOCS_URL = "https://github.com/banagale/bloon/blob"
+
+# Entry states, as reported by `bloon skills status`.
+MISSING = "missing"  # nothing there
+LINKED = "linked"  # resolves to this install's skill
+STALE_LINK = "stale-link"  # a bloon link that is broken or points at another bloon
+COPIED = "copied"  # bloon's copy, current and unedited
+STALE_COPY = "stale-copy"  # bloon's copy from another version, unedited
+EDITED_COPY = "edited-copy"  # bloon's copy, changed since
+OTHER = "not-bloon"  # something bloon did not put there
 
 
 @dataclass
-class LinkAction:
-    """One install action and its outcome."""
+class SkillAction:
+    """One entry in a skills folder and what happened to it."""
 
-    target: str  # absolute path of the link to create
-    source: str  # absolute path it should point at
-    status: str  # "ok" | "created" | "updated" | "blocked" | "error"
+    skill: str
+    target: str
+    status: str  # ok | created | updated | removed | missing | skipped | blocked | error
+    source: str = ""
     note: str = ""
 
 
-def _ensure_symlink(target: Path, source: Path, force: bool, dry_run: bool = False) -> LinkAction:
-    """Create or update a symlink at ``target`` pointing to ``source``.
+def known_skill_dirs() -> list[Path]:
+    """The user-level folders bloon knows about, whether or not they exist."""
+    return [Path.home() / ".claude" / "skills", Path.home() / ".agents" / "skills"]
 
-    Idempotent: if the symlink already resolves to ``source``, returns "ok".
-    If a different symlink exists, retargets it. If a regular file/dir exists,
-    refuses unless ``force`` is set (in which case it's replaced).
 
-    With ``dry_run=True``, computes the action that would be taken and returns
-    the same status values without modifying the filesystem.
+def default_skill_dirs() -> list[Path]:
+    """Folders `bloon skills install` uses without ``--dir``.
+
+    ``~/.agents/skills`` always, plus ``~/.claude/skills`` when this user has
+    Claude Code. If one is a link to the other they count as one folder.
     """
-    target = target.expanduser()
-    source = source.expanduser().resolve()
-    target_str = str(target)
-    source_str = str(source)
+    claude, agents = known_skill_dirs()
+    return unique_dirs([claude, agents] if claude.parent.is_dir() else [agents])
 
-    if not dry_run:
-        target.parent.mkdir(parents=True, exist_ok=True)
 
+def unique_dirs(dirs: list[Path]) -> list[Path]:
+    """Drop folders that resolve to one already in the list."""
+    seen: set[Path] = set()
+    result = []
+    for path in dirs:
+        path = path.expanduser().absolute()
+        real = path.resolve()
+        if real not in seen:
+            seen.add(real)
+            result.append(path)
+    return result
+
+
+def _link_target(link: Path) -> Path:
+    return Path(os.path.normpath(link.parent / link.readlink()))
+
+
+def _is_bloon_skill_path(path: Path) -> bool:
+    """Whether ``path`` is ``<bloon>/skills/<name>`` in some bloon install or checkout."""
+    if path.parent.name != "skills":
+        return False
+    root = path.parent.parent
+    if (root / "cli" / "skills.py").exists() or (root / "src" / "bloon" / "cli").is_dir():
+        return True
+    # The install it pointed at is gone, so only the path can say.
+    return not path.exists() and root.name == "bloon"
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name not in {MARKER, ".DS_Store"}
+    }
+
+
+def _source_digest(source: Path) -> str:
+    return _digest("\n".join(f"{k} {_digest(v)}" for k, v in _read_tree(source).items()).encode())
+
+
+def _read_marker(target: Path) -> dict | None:
+    try:
+        marker = json.loads((target / MARKER).read_text())
+    except (OSError, ValueError):
+        return None
+    return marker if isinstance(marker, dict) and isinstance(marker.get("files"), dict) else None
+
+
+def entry_state(target: Path, source: Path | None) -> str:
+    """Classify what is at ``target``. ``source`` is None for a skill bloon no longer ships."""
+    if source is not None and target.exists() and target.resolve() == source.resolve():
+        return LINKED
     if target.is_symlink():
-        try:
-            current = (target.parent / target.readlink()).resolve()
-        except OSError:
-            current = None
-        if current == source:
-            return LinkAction(target_str, source_str, "ok")
-        if not dry_run:
-            try:
-                target.unlink()
-                target.symlink_to(source)
-            except OSError as exc:
-                return LinkAction(target_str, source_str, "error", note=str(exc))
-        return LinkAction(target_str, source_str, "updated", note=f"was -> {current}")
+        # The link may reach bloon directly or through another skills folder.
+        ours = any(map(_is_bloon_skill_path, (_link_target(target), target.resolve())))
+        return STALE_LINK if ours else OTHER
+    if not target.exists():
+        return MISSING
+    marker = _read_marker(target) if target.is_dir() else None
+    if marker is None:
+        return OTHER
+    if {name: _digest(data) for name, data in _read_tree(target).items()} != marker["files"]:
+        return EDITED_COPY
+    if source is None or marker.get("source") != _source_digest(source):
+        return STALE_COPY
+    return COPIED
 
-    if target.exists():
-        if not force:
-            return LinkAction(
-                target_str,
-                source_str,
-                "blocked",
-                note="existing non-symlink (use --force to replace)",
-            )
-        if target.is_dir():
-            # Refuse to recursively delete a real directory even with --force;
-            # require user to remove it manually so we never destroy work.
-            return LinkAction(
-                target_str,
-                source_str,
-                "blocked",
-                note="real directory at target. --force only replaces files and "
-                "symlinks; move or delete it first, e.g. "
-                f"`mv {target_str} {target_str}.backup`",
-            )
-        if not dry_run:
-            try:
-                target.unlink()
-            except OSError as exc:
-                return LinkAction(target_str, source_str, "error", note=str(exc))
 
-    if not dry_run:
-        try:
+# =============================================================================
+# Writing and removing entries
+# =============================================================================
+
+_MD_LINK = re.compile(r"\]\((?!\w+:|#|/)([^)\s#]+)(#[^)\s]*)?\)")
+
+
+def _render_copy(source: Path, available: set[str]) -> dict[str, bytes]:
+    """Return a skill's files with the links that leave its folder made to work.
+
+    Bundled skills link to each other and to ``docs/``. A copy keeps links to
+    skills in ``available`` and sends the rest to the same page on GitHub.
+    """
+    files = _read_tree(source)
+    for name in files:
+        if not name.endswith(".md"):
+            continue
+        base = PurePosixPath("skills") / source.name / PurePosixPath(name).parent
+
+        def fix(match: re.Match[str]) -> str:
+            path = PurePosixPath(os.path.normpath(base / match[1]))
+            if path.parts[0] == "skills" and path.parts[1] in available | {source.name}:
+                return match[0]
+            return f"]({DOCS_URL}/v{__version__}/{path}{match[2] or ''})"
+
+        files[name] = _MD_LINK.sub(fix, files[name].decode()).encode()
+    return files
+
+
+def _write_copy(target: Path, source: Path, files: dict[str, bytes]) -> None:
+    """Write the copy beside ``target`` first, so a failure leaves the old one in place."""
+    staging = target.with_name(f".{target.name}.bloon-new")
+    if staging.exists():
+        shutil.rmtree(staging)
+    for name, data in files.items():
+        path = staging / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    marker = {
+        "bloon_version": __version__,
+        "source": _source_digest(source),
+        "files": {name: _digest(data) for name, data in files.items()},
+    }
+    (staging / MARKER).write_text(json.dumps(marker, indent=2) + "\n")
+    _remove_entry(target)
+    staging.rename(target)
+
+
+def _remove_entry(target: Path) -> None:
+    if target.is_symlink():
+        target.unlink()
+    elif target.exists():
+        shutil.rmtree(target)
+
+
+def install_entry(
+    target: Path,
+    source: Path,
+    *,
+    copy: bool = False,
+    force: bool = False,
+    dry_run: bool = False,
+    available: set[str] | None = None,
+) -> SkillAction:
+    """Create or update one skill entry, or say why it was left alone."""
+    source = source.resolve()
+    action = SkillAction(source.name, str(target), "ok", str(source))
+    state = entry_state(target, source)
+
+    if state == OTHER and not (target.is_symlink() and force):
+        action.status = "blocked"
+        if target.is_symlink():
+            action.note = f"your own link to {_link_target(target)}; --force replaces it"
+        else:
+            action.note = "you already have something with this name; left untouched"
+        return action
+    if state == EDITED_COPY and not force:
+        action.status = "blocked"
+        action.note = "edited since bloon copied it; --force discards those edits"
+        return action
+    if state == LINKED and (not copy or not target.is_symlink()):
+        return action
+
+    # A copy stays a copy: the user chose that, and only uninstall undoes it.
+    copy = copy or state in {COPIED, STALE_COPY, EDITED_COPY}
+    files = _render_copy(source, available or set()) if copy else {}
+    if state == COPIED:
+        marker = _read_marker(target) or {}
+        if marker.get("files") == {name: _digest(data) for name, data in files.items()}:
+            return action
+
+    action.status = "created" if state == MISSING else "updated"
+    if copy:
+        action.note = "copy"
+    if dry_run:
+        return action
+    try:
+        # A dangling link to a folder that is still to be made is fine.
+        target.parent.resolve().mkdir(parents=True, exist_ok=True)
+        if copy:
+            _write_copy(target, source, files)
+        else:
+            _remove_entry(target)
             target.symlink_to(source)
+    except OSError as exc:
+        action.status, action.note = "error", str(exc)
+    return action
+
+
+def uninstall_entry(target: Path, source: Path | None, *, dry_run: bool = False) -> SkillAction:
+    """Remove one skill entry if bloon put it there and nobody edited it."""
+    action = SkillAction(target.name, str(target), "removed", str(source or ""))
+    state = entry_state(target, source)
+    if state == MISSING:
+        action.status = "missing"
+    elif state == EDITED_COPY:
+        action.status, action.note = "skipped", "edited since bloon copied it"
+    elif state == OTHER or (state == LINKED and not target.is_symlink()):
+        action.status, action.note = "skipped", "not put there by bloon"
+    elif not dry_run:
+        try:
+            _remove_entry(target)
         except OSError as exc:
-            return LinkAction(target_str, source_str, "error", note=str(exc))
-    return LinkAction(target_str, source_str, "created")
+            action.status, action.note = "error", str(exc)
+    return action
+
+
+def retired_entries(folder: Path, shipped: set[str]) -> list[Path]:
+    """Bloon entries for skills this version no longer ships."""
+    if not folder.is_dir():
+        return []
+    return [
+        entry
+        for entry in sorted(folder.iterdir())
+        if entry.name not in shipped
+        and (
+            (entry.is_symlink() and not entry.exists() and entry_state(entry, None) == STALE_LINK)
+            or (not entry.is_symlink() and entry_state(entry, None) == STALE_COPY)
+        )
+    ]
 
 
 # =============================================================================
 # Click command group
 # =============================================================================
 
+_SYMBOLS = {
+    "ok": "[green]=[/green]",
+    "created": "[green]+[/green]",
+    "updated": "[yellow]~[/yellow]",
+    "removed": "[green]-[/green]",
+    "missing": "[dim].[/dim]",
+    "skipped": "[yellow]o[/yellow]",
+    "blocked": "[yellow]![/yellow]",
+    "error": "[red]x[/red]",
+}
+
+
+def _short(path: str | Path) -> str:
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home) :] if text.startswith(home + os.sep) else text
+
+
+def _print(line: str = "") -> None:
+    # Never wrap: these lines carry paths that people and agents copy.
+    console.print(line, soft_wrap=True, highlight=False)
+
+
+def _select(names: tuple[str, ...], discovered: list[dict]) -> list[dict]:
+    """Resolve skill names, accepting the /name and $name spellings."""
+    if not names:
+        return discovered
+    by_name = {skill["name"]: skill for skill in discovered}
+    wanted = [name.lstrip("/$").lower() for name in names]
+    unknown = [name for name in wanted if name not in by_name]
+    if unknown:
+        raise click.UsageError(
+            f"No bundled skill named {', '.join(unknown)}. Available: {', '.join(by_name)}."
+        )
+    return [by_name[name] for name in dict.fromkeys(wanted)]
+
+
+_names_argument = click.argument("names", nargs=-1, metavar="[SKILL]...")
+_dir_option = click.option(
+    "--dir",
+    "dirs",
+    multiple=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Skills folder to use instead of the defaults. Repeat for more than one.",
+)
+
 
 @main.group()
 def skills():
-    """Manage bloon skills for Claude Code, Codex, and Cursor."""
+    """Manage bloon's skills for Claude Code, Codex and other coding agents."""
 
 
 @skills.command("install")
+@_names_argument
+@_dir_option
 @click.option(
-    "--claude-only",
+    "--copy",
     is_flag=True,
-    help="Skip the ~/.agents/skills umbrella (install per-skill links only).",
-)
-@click.option(
-    "--codex-legacy",
-    is_flag=True,
-    help="Also create the legacy ~/.codex/skills umbrella for older Codex builds.",
+    help="Copy the files instead of linking to the installed bloon package.",
 )
 @click.option(
     "--force",
     is_flag=True,
-    help="Replace existing non-symlink entries that block installation.",
+    help="Also replace links that point elsewhere and bloon copies you edited. "
+    "Your own files and folders are never replaced.",
 )
 @click.option("--dry-run", is_flag=True, help="Show what would change without making changes.")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
-def skills_install(claude_only, codex_legacy, force, dry_run, json_output):
-    """Symlink bloon's skills into ~/.claude/skills (canonical) and ensure
-    the ~/.agents/skills umbrella exists for Codex.
+def skills_install(names, dirs, copy, force, dry_run, json_output):
+    """Install bloon's skills where your coding agent looks for them.
 
-    Layout produced:
+    Name the skills you want, or none for all of them. `bloon skills list`
+    describes each one.
 
-      ~/.claude/skills/<name>  -> <bloon-source>/skills/<name>   (per skill)
-      ~/.agents/skills         -> ~/.claude/skills               (umbrella)
-      ~/.codex/skills          -> ~/.claude/skills               (with --codex-legacy)
+    Without --dir they go in ~/.agents/skills (Codex and other agents), and
+    also in ~/.claude/skills if you have Claude Code. Each skill is one entry
+    in that folder. Everything else in it is left alone.
 
-    Idempotent. Re-run any time skills are added or paths move.
+    A link follows bloon upgrades by itself. Use --copy where links do not
+    work, such as a folder you commit or sync, and run the same command again
+    after an upgrade. A skill whose name you already use is skipped, the rest
+    are installed, and the command exits 1.
+
+    \b
+    Examples:
+        bloon skills install --dry-run
+        bloon skills install bloon start bloon-resume
+        bloon skills install bloon --dir ~/.config/agent/skills
+        bloon skills install bloon --dir .claude/skills --copy
     """
     source_dir = get_skills_source_dir()
     discovered = discover_skills(source_dir)
-    if not discovered:
-        raise click.ClickException(f"No skills found in {source_dir}")
+    selected = _select(names, discovered)
+    shipped = {skill["name"] for skill in discovered}
+    folders = unique_dirs(list(dirs)) if dirs else default_skill_dirs()
 
-    claude_skills = Path.home() / ".claude" / "skills"
-    actions: list[LinkAction] = []
-
-    for skill in discovered:
-        target = claude_skills / skill["name"]
-        actions.append(_ensure_symlink(target, Path(skill["path"]), force=force, dry_run=dry_run))
-    if not claude_only:
-        actions.append(
-            _ensure_symlink(
-                Path.home() / ".agents" / "skills",
-                claude_skills,
-                force=force,
-                dry_run=dry_run,
+    actions: list[SkillAction] = []
+    for folder in folders:
+        available = {skill["name"] for skill in selected} | {
+            name for name in shipped if (folder / name / "SKILL.md").exists()
+        }
+        for skill in selected:
+            actions.append(
+                install_entry(
+                    folder / skill["name"],
+                    Path(skill["path"]),
+                    copy=copy,
+                    force=force,
+                    dry_run=dry_run,
+                    available=available,
+                )
             )
-        )
-    if codex_legacy:
-        actions.append(
-            _ensure_symlink(
-                Path.home() / ".codex" / "skills",
-                claude_skills,
-                force=force,
-                dry_run=dry_run,
-            )
-        )
+        for entry in retired_entries(folder, shipped):
+            action = uninstall_entry(entry, None, dry_run=dry_run)
+            action.note = action.note or "no longer part of bloon"
+            actions.append(action)
 
     failed = [a for a in actions if a.status in {"blocked", "error"}]
-    exit_code = 1 if failed and not dry_run else 0
-
     if json_output:
         click.echo(
             json.dumps(
                 {
+                    "ok": not failed,
+                    "dry_run": dry_run,
                     "source_dir": str(source_dir),
-                    "skills": discovered,
+                    "dirs": [str(folder) for folder in folders],
+                    "skills": selected,
                     "actions": [asdict(a) for a in actions],
-                    "ok": exit_code == 0,
                 },
                 indent=2,
             )
         )
-        if exit_code:
-            raise SystemExit(exit_code)
-        return
-
-    console.print(f"[bold]Source:[/bold] {source_dir}")
-    console.print(f"[bold]Skills:[/bold] {len(discovered)}")
-    console.print()
-    for a in actions:
-        symbol = {
-            "ok": "[green]=[/green]",
-            "created": "[green]+[/green]",
-            "updated": "[yellow]~[/yellow]",
-            "blocked": "[red]![/red]",
-            "error": "[red]x[/red]",
-        }.get(a.status, "?")
-        line = f"  {symbol} {a.target} -> {a.source}"
-        if a.note:
-            line += f"  [dim]({a.note})[/dim]"
-        console.print(line)
-
+    else:
+        _print(f"[bold]Installing from:[/bold] {_short(source_dir)}")
+        if dry_run:
+            _print("[dim]Dry run: nothing was changed.[/dim]")
+        _print()
+        for a in actions:
+            note = f"  [dim]({a.note})[/dim]" if a.note else ""
+            _print(f"  {_SYMBOLS[a.status]} {_short(a.target)}{note}")
+        if failed:
+            _print()
+            error_console.print(
+                f"{len(actions) - len(failed)} done, {len(failed)} left out. The others work "
+                "without them. To include one, rename yours or choose another folder with --dir.",
+                soft_wrap=True,
+            )
     if failed and not dry_run:
-        console.print()
-        n_ok = sum(1 for a in actions if a.status in {"ok", "created", "updated"})
-        error_console.print(
-            f"[red]Partial install: {n_ok} link(s) succeeded, {len(failed)} "
-            f"failed. Address the items above and re-run `bloon skills install`.[/red]"
-        )
         raise SystemExit(1)
 
 
 @skills.command("uninstall")
-@click.option(
-    "--keep-umbrella",
-    is_flag=True,
-    help="Leave ~/.agents/skills and ~/.codex/skills in place even if they "
-    "point at ~/.claude/skills.",
-)
+@_names_argument
+@_dir_option
 @click.option("--dry-run", is_flag=True, help="Show what would change without making changes.")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
-def skills_uninstall(keep_umbrella, dry_run, json_output):
-    """Remove bloon-installed skill symlinks from the user-home skill paths.
+def skills_uninstall(names, dirs, dry_run, json_output):
+    """Remove skills that bloon installed.
 
-    Only deletes symlinks whose target resolves into bloon's bundled skills
-    directory (or, for the umbrellas, into ~/.claude/skills). Real files and
-    directories are left untouched.
+    Removes bloon's links and unedited copies from ~/.claude/skills and
+    ~/.agents/skills, or from each --dir. Anything else is left alone,
+    including the folders themselves.
     """
     source_dir = get_skills_source_dir()
     discovered = discover_skills(source_dir)
-    source_paths = {Path(s["path"]).resolve() for s in discovered}
+    selected = _select(names, discovered)
+    shipped = {skill["name"] for skill in discovered}
+    folders = unique_dirs(list(dirs) if dirs else known_skill_dirs())
 
-    claude_skills = Path.home() / ".claude" / "skills"
-    actions: list[LinkAction] = []
-
-    def _record_removal(path: Path, source_str: str, expected_target: Path | None):
-        if not path.is_symlink() and not path.exists():
-            actions.append(LinkAction(str(path), source_str, "missing"))
-            return
-        if not path.is_symlink():
+    actions: list[SkillAction] = []
+    for folder in folders:
+        for skill in selected:
             actions.append(
-                LinkAction(
-                    str(path),
-                    source_str,
-                    "skipped",
-                    note="not a symlink (left untouched)",
-                )
+                uninstall_entry(folder / skill["name"], Path(skill["path"]), dry_run=dry_run)
             )
-            return
-        try:
-            current = (path.parent / path.readlink()).resolve()
-        except OSError:
-            current = None
+        if not names:
+            for entry in retired_entries(folder, shipped):
+                actions.append(uninstall_entry(entry, None, dry_run=dry_run))
 
-        owns = False
-        if expected_target is None:
-            # Per-skill: only own it if the link target is inside bloon's source.
-            owns = current is not None and current in source_paths
-        else:
-            owns = current == expected_target.resolve()
-
-        if not owns:
-            actions.append(
-                LinkAction(
-                    str(path),
-                    source_str,
-                    "skipped",
-                    note=f"not bloon-owned (-> {current})",
-                )
-            )
-            return
-
-        if dry_run:
-            actions.append(LinkAction(str(path), source_str, "would-remove"))
-            return
-        try:
-            path.unlink()
-            actions.append(LinkAction(str(path), source_str, "removed"))
-        except OSError as exc:
-            actions.append(LinkAction(str(path), source_str, "error", note=str(exc)))
-
-    for skill in discovered:
-        target = claude_skills / skill["name"]
-        _record_removal(target, skill["path"], expected_target=None)
-
-    if not keep_umbrella:
-        for umbrella in (
-            Path.home() / ".agents" / "skills",
-            Path.home() / ".codex" / "skills",
-        ):
-            _record_removal(umbrella, str(claude_skills), expected_target=claude_skills)
-
+    ok = not any(a.status == "error" for a in actions)
     if json_output:
         click.echo(
             json.dumps(
                 {
+                    "ok": ok,
+                    "dry_run": dry_run,
                     "source_dir": str(source_dir),
+                    "dirs": [str(folder) for folder in folders],
                     "actions": [asdict(a) for a in actions],
                 },
                 indent=2,
             )
         )
-        return
+    else:
+        if dry_run:
+            _print("[dim]Dry run: nothing was changed.[/dim]")
+        for a in actions:
+            note = f"  [dim]({a.note or a.status})[/dim]" if a.status != "removed" else ""
+            _print(f"  {_SYMBOLS[a.status]} {_short(a.target)}{note}")
+    if not ok:
+        raise SystemExit(1)
 
-    console.print(f"[bold]Source:[/bold] {source_dir}")
-    console.print()
-    for a in actions:
-        symbol = {
-            "removed": "[green]-[/green]",
-            "would-remove": "[cyan]?[/cyan]",
-            "skipped": "[yellow]o[/yellow]",
-            "missing": "[dim].[/dim]",
-            "error": "[red]x[/red]",
-        }.get(a.status, "?")
-        line = f"  {symbol} {a.target}"
-        if a.note:
-            line += f"  [dim]({a.note})[/dim]"
-        console.print(line)
+
+def skill_states(folder: Path, discovered: list[dict]) -> list[dict]:
+    """State of every bundled skill, and any retired one, in ``folder``."""
+    rows = []
+    for skill in discovered:
+        target = folder / skill["name"]
+        rows.append(
+            {
+                "name": skill["name"],
+                "target": str(target),
+                "state": entry_state(target, Path(skill["path"])),
+                "points_to": str(_link_target(target)) if target.is_symlink() else None,
+            }
+        )
+    for entry in retired_entries(folder, {skill["name"] for skill in discovered}):
+        rows.append(
+            {
+                "name": entry.name,
+                "target": str(entry),
+                "state": "retired",
+                "points_to": str(_link_target(entry)) if entry.is_symlink() else None,
+            }
+        )
+    return rows
 
 
 @skills.command("status")
+@_dir_option
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
-def skills_status(json_output):
-    """Show the installed state of bloon's skills.
+def skills_status(dirs, json_output):
+    """Show which bloon skills are installed, and where.
 
-    Reports per-skill symlink targets in ~/.claude/skills/, the umbrella
-    state at ~/.agents/skills, and the legacy ~/.codex/skills path if present.
+    \b
+    linked       points at this bloon install
+    copied       a current copy
+    missing      not installed here
+    stale-link   an old bloon link; run install again
+    stale-copy   a copy from another version; run install again
+    edited-copy  a copy you changed
+    not-bloon    something of yours has this name
+    retired      bloon no longer ships it; the next install removes it
     """
     source_dir = get_skills_source_dir()
     discovered = discover_skills(source_dir)
-
-    claude_skills = Path.home() / ".claude" / "skills"
-    rows = []
-    for skill in discovered:
-        target = claude_skills / skill["name"]
-        row = {
-            "name": skill["name"],
-            "expected_source": skill["path"],
-            "target": str(target),
-            "exists": target.exists() or target.is_symlink(),
-            "is_symlink": target.is_symlink(),
-            "current_source": None,
-            "matches": False,
-            "dangling": False,
-        }
-        if target.is_symlink():
-            try:
-                current = (target.parent / target.readlink()).resolve()
-                row["current_source"] = str(current)
-                row["matches"] = str(current) == skill["path"]
-                row["dangling"] = not current.exists()
-            except OSError:
-                row["dangling"] = True
-        rows.append(row)
-
-    def umbrella_state(label: str, path: Path) -> dict:
-        info = {
-            "label": label,
-            "path": str(path),
-            "exists": path.exists() or path.is_symlink(),
-            "is_symlink": path.is_symlink(),
-            "target": None,
-            "ok": False,
-        }
-        if path.is_symlink():
-            try:
-                resolved = (path.parent / path.readlink()).resolve()
-                info["target"] = str(resolved)
-                info["ok"] = resolved == claude_skills.resolve()
-            except OSError:
-                pass
-        return info
-
-    umbrellas = [
-        umbrella_state("agents", Path.home() / ".agents" / "skills"),
-        umbrella_state("codex-legacy", Path.home() / ".codex" / "skills"),
-    ]
+    folders = unique_dirs(list(dirs)) if dirs else default_skill_dirs()
+    report = [{"dir": str(f), "skills": skill_states(f, discovered)} for f in folders]
 
     if json_output:
-        click.echo(
-            json.dumps(
-                {
-                    "source_dir": str(source_dir),
-                    "skills": rows,
-                    "umbrellas": umbrellas,
-                },
-                indent=2,
-            )
-        )
+        click.echo(json.dumps({"source_dir": str(source_dir), "dirs": report}, indent=2))
         return
 
-    console.print(f"[bold]Source:[/bold] {source_dir}")
-    console.print()
-    console.print("[bold]Per-skill links in ~/.claude/skills/:[/bold]")
-    for row in rows:
-        if row["matches"]:
-            mark = "[green]ok[/green]"
-        elif row["dangling"]:
-            mark = "[red]dangling[/red]"
-        elif not row["exists"]:
-            mark = "[yellow]missing[/yellow]"
-        elif not row["is_symlink"]:
-            mark = "[red]not a symlink[/red]"
-        else:
-            mark = "[yellow]wrong target[/yellow]"
-        console.print(f"  {mark}  {row['name']}")
-        if not row["matches"] and row["current_source"]:
-            console.print(f"      [dim]-> {row['current_source']}[/dim]")
-
-    console.print()
-    console.print("[bold]Umbrella symlinks:[/bold]")
-    for u in umbrellas:
-        if not u["exists"]:
-            mark = "[yellow]missing[/yellow]"
-        elif not u["is_symlink"]:
-            mark = "[red]not a symlink[/red]"
-        elif u["ok"]:
-            mark = "[green]ok[/green]"
-        else:
-            mark = "[yellow]wrong target[/yellow]"
-        target_note = f" -> {u['target']}" if u["target"] else ""
-        console.print(f"  {mark}  {u['path']}{target_note}")
+    colors = {LINKED: "green", COPIED: "green", MISSING: "dim"}
+    _print(f"[bold]Installed from:[/bold] {_short(source_dir)}")
+    for entry in report:
+        _print()
+        _print(f"[bold]{_short(entry['dir'])}[/bold]")
+        for row in entry["skills"]:
+            color = colors.get(row["state"], "yellow")
+            _print(f"  [{color}]{row['state']:<12}[/{color}] {row['name']}")
 
 
 @skills.command("list")
 @click.option("--json", "json_output", is_flag=True, help="Output as JSON.")
 def skills_list(json_output):
-    """List the skills bundled with this bloon install."""
+    """List the skills bundled with this bloon install, with the folder of each."""
     source_dir = get_skills_source_dir()
     discovered = discover_skills(source_dir)
 
@@ -517,9 +638,9 @@ def skills_list(json_output):
         )
         return
 
-    console.print(f"[bold]Source:[/bold] {source_dir}")
-    console.print()
+    _print(f"[bold]Source:[/bold] {_short(source_dir)}")
+    _print()
     for skill in discovered:
-        console.print(f"  [cyan]{skill['name']}[/cyan]")
+        _print(f"  [cyan]{skill['name']}[/cyan]")
         if skill["description"]:
-            console.print(f"      [dim]{skill['description']}[/dim]")
+            _print(f"      [dim]{skill['description']}[/dim]")
