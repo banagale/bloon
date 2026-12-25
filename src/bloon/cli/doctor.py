@@ -343,7 +343,7 @@ def _check_db_accessible() -> CheckResult:
             status="warning",
             detail=f"database does not exist: {path}",
             data=data,
-            fix="bloon init",
+            fix="bloon project add NAME --prefix PREFIX, or bloon init in a repository",
         )
     try:
         conn = sqlite3.connect(str(path))
@@ -579,22 +579,15 @@ def _check_agents_md(cwd: Path) -> CheckResult:
             detail="Task Management section present",
             data={"state": status},
         )
+    detail = "no AGENTS.md or CLAUDE.md"
     if status == "needs_section":
-        return CheckResult(
-            section="project",
-            name="agents_md",
-            status="warning",
-            detail="AGENTS.md missing Task Management section",
-            data={"state": status},
-            fix="run /start in your AI editor to add the section",
-        )
+        detail = "AGENTS.md has no Task Management section"
     return CheckResult(
         section="project",
         name="agents_md",
-        status="warning",
-        detail="no AGENTS.md / CLAUDE.md found",
+        status="skipped",
+        detail=f"{detail} (optional)",
         data={"state": status},
-        fix="run /start in your AI editor",
     )
 
 
@@ -629,10 +622,9 @@ def _check_hooks_installed(cwd: Path) -> CheckResult:
     return CheckResult(
         section="project",
         name="hooks",
-        status="warning",
-        detail="hooks not configured (optional)",
+        status="skipped",
+        detail="not installed (optional: bloon hooks install)",
         data={"project": False, "global": False},
-        fix="bloon hooks install",
     )
 
 

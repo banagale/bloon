@@ -14,9 +14,9 @@ initialization. It can write project settings and focus, and can create
 shadows in a configured external PM project.
 
 - **New project.** Without `project-config.yaml`, `bloon init --dry-run
-  --json` previews setup. A real initialization creates the project config,
-  registers the project and can add project instructions. Run interactively
-  to review the prompts or use `--yes` after authorization.
+  --json` previews setup. A real initialization creates the project config
+  and registers the project. It does not change `AGENTS.md` or `CLAUDE.md`.
+  Run interactively to review the prompts or use `--yes` after authorization.
 - **External PM project.** Initialization can query assigned Linear issues,
   create missing local shadows and report stale ones. Follow the
   [assigned-issue preview procedure](external-pm-integration.md#quick-start)

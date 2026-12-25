@@ -444,7 +444,7 @@ def test_doctor_missing_db_warns_without_creating_file(tmp_path, monkeypatch) ->
     db = next(c for c in data["checks"] if c["name"] == "db_accessible")
     assert db["status"] == "warning"
     assert "does not exist" in db["detail"]
-    assert db["fix"] == "bloon init"
+    assert db["fix"].startswith("bloon project add ")
 
 
 # ---------------------------------------------------------------------------
@@ -528,3 +528,22 @@ def test_doctor_inside_project_missing_db_does_not_create_it(tmp_path, monkeypat
     assert by_name["db_accessible"]["status"] == "warning"
     assert by_name["registered"]["status"] == "skipped"
     assert "database missing" in by_name["registered"]["detail"]
+
+
+def test_doctor_does_not_warn_about_optional_parts(tmp_path, monkeypatch) -> None:
+    """Declining hooks, skills or an AGENTS.md section leaves a clean report."""
+    home = tmp_path / "home"
+    home.mkdir()
+    runner = _isolated_runner(home, tmp_path / "bloon.db")
+    repo = tmp_path / "web-app"
+    repo.mkdir()
+    (repo / "AGENTS.md").write_text("# Web app\n")
+    monkeypatch.chdir(repo)
+    assert runner.invoke(main, ["init", "--yes"]).exit_code == 0
+
+    checks = {
+        c["name"]: c for c in json.loads(runner.invoke(main, ["doctor", "--json"]).output)["checks"]
+    }
+    for name in ("installed_skills", "hooks", "agents_md"):
+        assert checks[name]["status"] == "skipped", checks[name]
+        assert "optional" in checks[name]["detail"]

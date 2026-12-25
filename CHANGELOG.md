@@ -6,6 +6,7 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- A setup guide for coding agents, [docs/agent-setup.md](docs/agent-setup.md), with parts on choosing projects, skills and sync.
 - `bloon skills install` takes skill names, so you can install only the ones you want.
 - `bloon skills install --dir` puts skills in any folder, and `--copy` writes files instead of links.
 
@@ -13,7 +14,8 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 - `bloon skills install` works when `~/.agents/skills` already exists. It adds its own entries and leaves the rest of the folder alone.
 - `bloon skills install` no longer replaces a link of yours that has the same name as a Bloon skill, unless you pass `--force`.
-- `bloon doctor` no longer warns about a skills folder that is set up correctly, or about coding agents you do not have. One `installed_skills` check replaces `claude_links`, `umbrella` and `legacy_umbrella`.
+- `bloon doctor` no longer warns about a skills folder that is set up correctly, or about coding agents you do not have. One `installed_skills` check replaces `claude_links`, `umbrella` and `legacy_umbrella`. Hooks and an `AGENTS.md` section you do not use no longer count as warnings.
+- `bloon init` suggests the `start` skill only if it is installed, and no longer asks for hooks.
 
 ### Removed
 

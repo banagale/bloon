@@ -165,7 +165,7 @@ def test_install_treats_linked_folders_as_one(home, linked):
     assert link.is_symlink()
     assert {p.name for p in real.iterdir()} == {"bloon", "start"}
     assert set(_statuses(_run("install", "bloon", "start")).values()) == {"ok"}
-    assert {r["state"] for r in _run("status")["dirs"][0]["skills"]} == {"linked", "missing"}
+    assert {r["state"] for r in _run("status")["dirs"][0]["skills"]} == {"linked", "not-installed"}
 
 
 def test_install_only_the_named_skills(home):

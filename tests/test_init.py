@@ -359,6 +359,30 @@ class TestAgentsMdDetection:
         # Should NOT modify the file
         assert (tmp_path / "AGENTS.md").read_text() == "# My Project\n\nOverview.\n"
 
+    def test_suggests_the_start_skill_only_when_it_is_installed(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """A user's own /start is not bloon's, and hooks are never pushed."""
+        home = tmp_path / "home"
+        mine = home / ".claude" / "skills" / "start"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("mine")
+        monkeypatch.setenv("HOME", str(home))
+        for name in ("one", "two"):
+            (tmp_path / name).mkdir()
+
+        monkeypatch.chdir(tmp_path / "one")
+        output = runner.invoke(main, ["init", "--yes"]).output
+        assert "start skill" not in output and "/start" not in output
+        assert "ooks" not in output
+        assert "It will be on-1." in output
+
+        (mine / "SKILL.md").unlink()
+        mine.rmdir()
+        assert runner.invoke(main, ["skills", "install", "start"]).exit_code == 0
+        monkeypatch.chdir(tmp_path / "two")
+        assert "start skill" in runner.invoke(main, ["init", "--yes"]).output
+
     def test_no_signal_when_no_agents_md(self, runner, tmp_path, monkeypatch):
         """When no AGENTS.md exists, no tip is shown."""
         monkeypatch.chdir(tmp_path)

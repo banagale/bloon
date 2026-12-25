@@ -19,8 +19,8 @@ from bloon.cli.common import (
     set_focus_for_cwd,
     stdin_is_interactive,
 )
-from bloon.cli.hooks import is_bloon_hook_command
 from bloon.cli.main import main
+from bloon.cli.skills import skill_is_installed
 from bloon.config import (
     create_comprehensive_project_config,
     detect_project_settings,
@@ -43,61 +43,6 @@ from bloon.external_pm import (
     get_external_pm_config,
     get_unshadowed_issues,
 )
-
-
-def _settings_has_bloon_hooks(settings_path: Path) -> bool:
-    """Check if a settings.json file contains bloon hook configuration.
-
-    Args:
-        settings_path: Path to the settings.json file to check
-
-    Returns True if at least one bloon hook is found in the settings.
-    """
-    if not settings_path.exists():
-        return False
-
-    try:
-        with open(settings_path) as f:
-            settings = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return False
-
-    hooks = settings.get("hooks", {})
-    if not hooks:
-        return False
-
-    # Check all hook types for bloon hook commands
-    for hook_type, hook_entries in hooks.items():
-        if not isinstance(hook_entries, list):
-            continue
-        for entry in hook_entries:
-            for hook in entry.get("hooks", []):
-                command = hook.get("command", "")
-                if is_bloon_hook_command(command):
-                    return True
-
-    return False
-
-
-def _check_hooks_configured() -> bool:
-    """Check if bloon hooks are configured in settings.json.
-
-    Checks both global (~/.claude/settings.json) and project-local
-    (.claude/settings.json) settings files.
-
-    Returns True if at least one bloon hook is found in either location.
-    """
-    # Check global settings first
-    global_settings = Path.home() / ".claude" / "settings.json"
-    if _settings_has_bloon_hooks(global_settings):
-        return True
-
-    # Fall back to project-local settings
-    project_settings = Path.cwd() / ".claude" / "settings.json"
-    if _settings_has_bloon_hooks(project_settings):
-        return True
-
-    return False
 
 
 def _open_preview_db() -> sqlite3.Connection | None:
@@ -160,11 +105,6 @@ def _init_impl(
     json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: bool = False
 ) -> dict:
     """Core implementation logic."""
-    # Check if bloon hooks are configured (informational only)
-    if not json_output and not _check_hooks_configured():
-        console.print("[yellow]Hooks not configured.[/yellow] Run: bloon hooks install")
-        console.print()
-
     # Detect project type
     config_path = find_project_config(Path.cwd())
 
@@ -331,28 +271,26 @@ def _handle_new_project(json_output: bool, yes: bool, dry_run: bool = False) -> 
     conn = get_db()
     ensure_project_exists(conn, settings["repo"], suggested_prefix)
     conn.commit()
+    next_seq = get_project(conn, settings["repo"])["next_seq"]
 
     console.print(f"[green]Registered:[/green] {settings['repo']} (prefix: {suggested_prefix})")
 
     console.print()
     console.print(
-        "[bold]Next:[/bold] open this repo in Claude Code, Codex, or "
-        "Cursor and run [cyan]/start[/cyan]."
+        f'[bold]Next:[/bold] add a task with [cyan]bloon add "Your task"[/cyan]. '
+        f"It will be {suggested_prefix}-{next_seq}.",
+        soft_wrap=True,
     )
-    console.print("  [dim]/start will:[/dim]")
-    console.print("    [dim]- verify bloon can see this project[/dim]")
+    if skill_is_installed("start"):
+        console.print("Or open this repo in your coding agent and run its start skill.")
+    else:
+        console.print("[dim]Skills for your coding agent are optional: bloon skills list[/dim]")
     if agents_md_status == "needs_section":
         console.print(
-            "    [dim]- offer to add a Task Management section to AGENTS.md "
-            "in your existing doc style[/dim]"
+            "[dim]This repo's agent instructions have no Task Management section. "
+            "Your coding agent can add one.[/dim]",
+            soft_wrap=True,
         )
-    console.print("    [dim]- suggest or resume a task[/dim]")
-    console.print()
-    console.print("[dim]If /start is not visible, run:[/dim] [cyan]bloon skills status[/cyan]")
-    console.print()
-    console.print(
-        f'Or create a first task directly: [cyan]bloon add "Your task" -p {settings["repo"]}[/cyan]'
-    )
 
     return {
         "ok": True,
