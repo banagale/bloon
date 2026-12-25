@@ -213,9 +213,9 @@ def test_built_wheel_contains_skill_resources(tmp_path):
             "edit-safety.md",
             "external-pm-integration.md",
             "focus-continuity.md",
+            "project-setup.md",
             "reading-surface.md",
             "task-lifecycle.md",
-            "work-alignment-guide.md",
         }
         assert {name for name in names if name.startswith("bloon/docs/")} == {
             f"bloon/docs/{guide}" for guide in guides

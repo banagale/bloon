@@ -19,7 +19,6 @@ Resolve bundled links from the physical directory of this skill, following any i
 | Add or edit a task, record a dependency, mark it done, attach a file, or look up a tracker shadow | This skill. Use the task or project selected above. |
 | Start a session or pick up where I left off | [start](../start/SKILL.md) |
 | Switch to or load a specific task mid-session | [bloon-resume](../bloon-resume/SKILL.md) |
-| Give me a project workflow roadmap | [work-alignment](../work-alignment/SKILL.md) |
 | Review or clean up the backlog | [triage](../triage/SKILL.md) |
 | Ready, brief and decompose an issue | [ready](../ready/SKILL.md). A combined request hands the verified task to execute in the same turn. |
 | Write a technical brief only | [tech-briefing](../tech-briefing/SKILL.md) |

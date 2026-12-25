@@ -1,4 +1,4 @@
-"""Initialize work alignment for current project."""
+"""Bloon CLI - set up the current project."""
 
 import json
 import sqlite3
@@ -122,7 +122,7 @@ def _open_preview_db() -> sqlite3.Connection | None:
 @click.option("--status", default="in_progress", help="Filter external issues by status")
 @click.option("--dry-run", is_flag=True, help="Show what would be created without creating")
 def init(json_output: bool, yes: bool, no_focus: bool, status: str, dry_run: bool):
-    """Initialize work alignment for current project.
+    """Set up the current project.
 
     Auto-detects project type and performs appropriate initialization:
     - New project: Guide through project-config.yaml creation
@@ -644,7 +644,7 @@ def _show_external_pm_consent(project_name: str, pm_type: str) -> bool:
     """Show consent prompt for external PM operations."""
     console.print(f"[cyan]Project:[/cyan] {project_name} ({pm_type})")
     console.print()
-    console.print("Work alignment will:")
+    console.print("Setup will:")
     console.print(f"  - Query your assigned issues from {pm_type}")
     console.print("  - Create local shadow tasks for tracking")
     console.print(f"  - [bold]NOT[/bold] modify any {pm_type} issues")

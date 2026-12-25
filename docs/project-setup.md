@@ -1,24 +1,11 @@
-# Work alignment guide
+# Project setup
 
-## Quick Start
+A project gives its tasks a name and an ID prefix, such as `web-1` and `web-2`
+for the prefix `web`. Bloon knows which project you are in from the
+`project-config.yaml` in the checkout. Without that file, pass `-p PROJECT`.
 
-For a roadmap or a status check, gather project-scoped information with
-cloud auto-sync disabled. Use the latest task status and counts, then
-consult Git history or prior session context if the request needs it.
-
-```bash
-BLOON_AUTO_SYNC=0 bloon status -p product --json
-BLOON_AUTO_SYNC=0 bloon stats -p product --json
-```
-
-For an empty project, `stats --json` reports the project name, `total: 0`
-and zero-valued metrics. See the [JSON contract](commands.md#json-results-and-errors)
-for command failures.
-
-Use `/work-alignment` for a roadmap that summarizes the current state,
-focus and concrete next steps. For a session handoff or a task switch,
-use `/start` or `/bloon-resume`. For a requested
-setup, follow the initialization path below.
+To set up several projects at once, or a repository you share with other
+people, see [Projects without a config file](#projects-without-a-config-file).
 
 ## Project types
 
@@ -49,6 +36,24 @@ Creating external shadows needs the consent prompt or `--yes`. `--json` only
 chooses the output format: `bloon init --json` on an external PM project
 without `--yes` exits with an error and creates nothing. `--no-focus`
 suppresses autofocus.
+
+## Projects without a config file
+
+You can register a project without adding a file to its repository:
+
+```bash
+bloon project add web-app --prefix web
+bloon project set-path web-app ~/code/web-app
+bloon add "Fix the login redirect" -p web-app   # Created web-1
+```
+
+Use `-p web-app` with commands for that project. To have Bloon detect the
+project from the directory, run `bloon init` there later. It reuses the name
+and prefix registered for that path.
+
+`project-config.yaml` records the checkout's path on your machine. In a shared
+repository, agree on committing it first, or keep it out of Git for yourself
+only by adding `project-config.yaml` to `.git/info/exclude`.
 
 ## Focus selection logic
 
