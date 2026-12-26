@@ -17,8 +17,8 @@ task ID and attached primary brief. A pending review or decision can pause
 preparation. Execution follows the project's review and landing policy and
 pauses at any [operator gate](decompose.md#gate-units).
 
-Invoke `/tdd` directly or explicitly ask `/execute` to include TDD if you
-want the red, green and refactor loop.
+Ask `/execute` for test-first work if you want each failing test written before
+the code. It uses your own testing skill if you have one.
 
 ## Smaller workflows
 

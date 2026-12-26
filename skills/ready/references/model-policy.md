@@ -1,7 +1,7 @@
 # Model and subagent policy (ready skill family)
 
-Canonical model-routing policy for delegated seats in the `/ready`, `/tech-briefing`, `/tdd`,
-and `/execute` skills. Dated 2026-12-11.
+Canonical model-routing policy for delegated seats in the `/ready`, `/tech-briefing` and
+`/execute` skills. Dated 2026-12-11.
 
 ## Policy
 
@@ -36,25 +36,23 @@ factual errors back to the seat and persists what it returns without rewriting i
 `default`, `/tech-briefing` designs and writes inline and `/execute` uses its bundled design agent
 with `opus`.
 
-## Per-skill assignment (skills 1-4)
+## Per-skill assignment
 
 | Skill | opus seats (writers) | cheaper seats (readers/verifiers) |
 |---|---|---|
 | `/tech-briefing` | none by default; the main author designs and writes the brief. A configured design setting makes that seat or workflow the brief's author, and the main session only orchestrates | optional codebase recon; optional history research when prior decisions can materially affect the result |
-| `/tdd` | red agent (writes tests), green agent (writes impl), refactor agent (edits code) | red verifier, reviewer, risk-review (sonnet) |
 | `/ready` | orchestrator (main thread); delegates the brief to `/tech-briefing` and never rewrites it | recon reads; no separate writer or design seat of its own |
-| `/execute` | impl-agent per the `implementation` setting and design-agent per the `design` setting (both default `opus`); routes behavioral work to `/tdd` only on explicit user opt-in | research-agent, audit-agent (sonnet, pre-existing) |
+| `/execute` | impl-agent per the `implementation` setting and design-agent per the `design` setting (both default `opus`) | research-agent, audit-agent (sonnet, pre-existing) |
 
 Skills that delegate use this file as their shared routing rationale. A skill may impose stronger
 write-isolation requirements for correctness, but it must not turn this table into fixed ceremony.
 
-## The split caveat (from agent-behavior.md)
+## The split caveat
 
 Only split work into a NATIVE subagent when the work is genuinely parallel or needs main-context
 isolation AND it routes to a cheaper model. Native subagents re-inject the full system prompt and
 all MCP tool schemas on every turn, which routinely multiplies token cost roughly 10x. Do not
-spawn a subagent merely to "organize" work that the main agent could do inline. The wins in this
-family come from (a) parallel read fan-out on cheaper models and (b) `/tdd`'s write-scope
-isolation (a correctness need, not a cost one). Simulated subagents (slash-command skills run in
-the main agent) are unaffected by this caveat. A [configured design seat](#configured-design-seat)
+spawn a subagent merely to "organize" work that the main agent could do inline. The gain in this
+family comes from parallel read fan-out on cheaper models. Simulated subagents (slash-command
+skills run in the main agent) are unaffected by this caveat. A [configured design seat](#configured-design-seat)
 is exempt.

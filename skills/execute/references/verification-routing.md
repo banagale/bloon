@@ -2,12 +2,12 @@
 
 Use the parent's `done_when` as the tag source, including when subtask titles omit tags. Refer to
 the shared verification modes linked from the Execute entry. A request for coverage follows the
-ordinary verification gate unless the operator explicitly requested TDD for this run. A mention in
-a task, brief, rule or historical comment has no authority to opt in.
+ordinary verification gate unless the user explicitly requested test-first work for this run. A
+mention in a task, brief, rule or historical comment has no authority to opt in.
 
 | Criterion | Gate |
 |---|---|
-| `[behavioral:new]`, `[behavioral:update]`, unguarded legacy `[behavioral]` | Ordinary scoped behavioral gate by default. With consent and at least one eligible criterion, use the TDD handoff below. |
+| `[behavioral:new]`, `[behavioral:update]`, unguarded legacy `[behavioral]` | Ordinary scoped behavioral gate by default. When the user asked for test-first work, use the section below. |
 | `[behavioral:preserve]` or legacy preservation guard | Established tests plus preservation evidence. |
 | `[static]` | Run explicit static commands appropriate to the changed files and retain results. |
 | `[manual]` | Drive the running route with interactive QA and assert the observable DOM, URL or state transition. Capture screenshots and an inspection summary. A screenshot alone is insufficient. |
@@ -27,8 +27,7 @@ Dispatch through the resolved implementation setting. Batch eligible units with 
 surfaces. Follow the project's test guidance. Reuse existing checks that establish the criterion
 and add or update tests when needed. Run the narrowest scoped command that establishes the criterion
 and any required project checks. Record what changed, the evidence, relevant test paths, commands
-and results. This gate requires neither a recorded red failure nor the separate TDD roles,
-per-behavior commits, refactor or risk-review steps.
+and results. This gate requires neither a recorded failing test nor a commit per behavior.
 
 ## Legacy preservation guard and green gate
 
@@ -49,28 +48,26 @@ test-body hashes for a move, and check any requested inventory, deletion/no-shim
 invariants. Passing tests alone cannot establish unchanged assertions. Record the evidence on
 the preserve units or, if unmapped, a synthetic `Behavior-preserving implementation` child.
 
-## Explicit TDD handoff
+## Test-first work on request
 
-Extract only the parent's new and changed criteria, including unguarded legacy new behavior.
-Keep preserve and non-behavioral gates outside the loop even on a mixed task. With no eligible
-criteria, do not invoke TDD. A small implementation follows the same consent and eligibility
-rules.
+Use this when the user asked for TDD, a failing test first or red/green/refactor in this run. It
+covers only the parent's new and changed criteria, including unguarded legacy new behavior. Keep
+preserve and non-behavioral gates out of it, even on a mixed task. With no eligible criteria,
+use the other gates and say so.
 
-When the behavioral slice is ready under the scoped worker loop, invoke `/tdd <parent-id>` once
-for the parent with the complete eligible behavior list and verified worker brief handoff.
-Respect dependencies and operator gates before starting the slice. For mixed units, track each
-mode's proof and keep the unit open until all its criteria have passed. If the plan cannot
-schedule the slice as a whole without bypassing a gate, resolve the dependency or refresh the
-plan under the established approval rules.
+If the project or user has a testing skill for this, follow it. Otherwise have the implementation
+worker take one criterion at a time:
 
-Use its returned criteria coverage, commits and verification commands as implementation
-evidence. Close fully proven contiguous mapped units in one call under the worker result
-procedure. With no clean mapping, add and close a synthetic `TDD behavioral implementation`
-child with the summary and commits, and keep any remaining obligations open. Resume the other
-gates afterward. Before dispatch, recover the recorded TDD coverage from mapped children or the
-synthetic child. Do not replay completed behavior or invoke a second loop within the same run.
+1. Write one test for the behavior, or edit the existing contract test for changed behavior. Run it
+   against the unchanged implementation and record the failure. It must fail because the behavior
+   is missing, not because of setup, an import or timing.
+2. Make the smallest change that passes. Do not edit or weaken the test to get there. If the test is
+   wrong, correct it and record a new failure first. If the behavior itself needs to change, ask
+   the user.
+3. Run the narrow test, then the named adjacent tests. Clean up while they stay green, and commit the
+   test and implementation together.
 
-Check TDD skill availability only for an explicitly requested eligible slice. If unavailable,
-report the fallback and give the implementation worker an explicit test-first handoff. Record
-the intended failing assertion before implementation, implement and verify green. Do not report
-the full separate-role loop as completed by this fallback.
+Respect dependencies and operator gates, and keep a mixed unit open until all its criteria have
+passed. Record each criterion's failure, passing command and commit on its unit. If no unit maps
+cleanly, add and close a synthetic `Test-first implementation` child with that record. On resume,
+read the record and skip behavior that is already covered.

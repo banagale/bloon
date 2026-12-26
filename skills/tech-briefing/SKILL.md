@@ -37,7 +37,7 @@ The author, inline or the design seat, writes `/tmp/<slug>-briefing.md` with the
 7. **Related Documents**. Include only materially relevant decisions, issues, briefs or history findings.
 8. **Behavior list**. Finish with exactly one `## Behavior list` and one canonical tag per bullet. Leave the block in this section only.
 
-Use the [canonical verification modes](../ready/references/verification-modes.md) to classify outcomes, separate evidence from criteria, split conditional scope and route proof. Each proposed change and criterion must follow from the user story, a constraint or a demonstrated prerequisite. Cover the requested outcome and the implementation-critical preservation, static, manual, recon, hygiene and governance obligations that apply. Use a bounded recon criterion when discovery is the deliverable. Name direct verification seams and project gates without prescribing test mechanics or a test framework. Test authoring belongs to Execute or, with explicit user opt-in, TDD.
+Use the [canonical verification modes](../ready/references/verification-modes.md) to classify outcomes, separate evidence from criteria, split conditional scope and route proof. Each proposed change and criterion must follow from the user story, a constraint or a demonstrated prerequisite. Cover the requested outcome and the implementation-critical preservation, static, manual, recon, hygiene and governance obligations that apply. Use a bounded recon criterion when discovery is the deliverable. Name direct verification seams and project gates without prescribing test mechanics or a test framework. Test authoring belongs to Execute.
 
 ## Return the handoff
 

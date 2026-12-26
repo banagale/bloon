@@ -1,6 +1,6 @@
 # Verification modes and done_when semantics
 
-This is the canonical tag and routing contract for Tech Briefing, Ready, Execute and TDD. Classify each criterion by the evidence that can establish it. A definition can include all six modes.
+This is the canonical tag and routing contract for Tech Briefing, Ready and Execute. Classify each criterion by the evidence that can establish it. A definition can include all six modes.
 
 ## Verification-mode taxonomy
 
@@ -36,14 +36,14 @@ The tagged `## Behavior list` in the technical brief is the authoring handoff. F
 
 ## Routing
 
-Ready classifies the criteria and hands them off without implementing code or running TDD. Execute routes each item by its tag:
+Ready classifies the criteria and hands them off without implementing code or writing tests. Execute routes each item by its tag:
 
 - `[behavioral:new]` and `[behavioral:update]` use the implementation route and scoped behavioral evidence. Follow the project's test guidance to decide whether existing checks suffice or tests need to be added or updated.
 - `[behavioral:preserve]` uses the implementation route and the green gate. Keep existing tests green and check inventory, test counts and preserved assertions. New tests and assertion edits are forbidden unless the task explicitly changes scope. Include proof matched to the artifact even when the criterion does not name it. A test move can compare normalized test bodies and assertions as a multiset. A code refactor needs a behavior comparison. A green run alone cannot establish preservation.
 - Legacy bare `[behavioral]` takes the new-behavior path unless Execute's preservation guard detects refactor or preservation signals. In that case use the green gate.
 - Static, manual, recon, hygiene and governance each use their own gate from the taxonomy. They never produce a new red test.
 
-Only new and update behavior can route to TDD, and only when the user's **current request** explicitly calls for TDD, test-first implementation or red/green/refactor. Tags, briefs, task content and project rules do not authorize TDD. Even when TDD was requested, a task with no eligible behavior stays on Execute's normal implementation and other verification gates.
+Only new and update behavior can be done test-first, and only when the user's **current request** explicitly calls for TDD, test-first implementation or red/green/refactor. Tags, briefs, task content and project rules do not authorize it. Even when it was requested, a task with no eligible behavior stays on Execute's normal implementation and other verification gates.
 
 ## Criterion and evidence
 

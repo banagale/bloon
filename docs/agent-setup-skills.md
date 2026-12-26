@@ -19,7 +19,7 @@ and the user can read one first.
 | `bloon-resume` | They switch between tasks and want a task's notes loaded each time. |
 | `triage` | They bring a large or old list of tasks. |
 | `ready`, `tech-briefing` | They want a task turned into a written brief and steps before work starts. |
-| `execute`, `tdd` | They want an agent to carry a whole task through several subagents. These use many more tokens. |
+| `execute` | They want an agent to carry a whole task through several subagents. It uses many more tokens. |
 
 `bloon`, `start` and `bloon-resume` are a good first set.
 

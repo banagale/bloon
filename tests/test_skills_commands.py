@@ -364,14 +364,14 @@ def test_uninstall_removes_only_what_bloon_installed(home, tmp_path):
     (folder / "start").mkdir(parents=True)
     (folder / "ready").symlink_to(tmp_path)
     _run("install", "bloon", "triage")
-    _run("install", "tdd", "--copy")
+    _run("install", "execute", "--copy")
 
     dry = _run("uninstall", "--dry-run")
     assert _statuses(dry)[(".agents", "bloon")] == "removed"
     assert (folder / "bloon").exists()
 
     statuses = _statuses(_run("uninstall"))
-    assert statuses[(".agents", "tdd")] == statuses[(".claude", "bloon")] == "removed"
+    assert statuses[(".agents", "execute")] == statuses[(".claude", "bloon")] == "removed"
     assert statuses[(".agents", "start")] == statuses[(".agents", "ready")] == "skipped"
     assert {p.name for p in folder.iterdir()} == {"start", "ready"}
     assert (home / ".claude" / "skills").is_dir()
