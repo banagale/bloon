@@ -45,6 +45,5 @@
 | `execute` | [Drive a defined task through execution and review](../skills/execute/SKILL.md) |
 | `ready` | [Brief, define and decompose a task](../skills/ready/SKILL.md) |
 | `start` | [Orient a new session and pick up work](../skills/start/SKILL.md) |
-| `tdd` | [Run an explicitly requested red, green and refactor loop](../skills/tdd/SKILL.md) |
 | `tech-briefing` | [Write an implementation or diagnostic brief](../skills/tech-briefing/SKILL.md) |
 | `triage` | [Review stale tasks and adjust priorities](../skills/triage/SKILL.md) |

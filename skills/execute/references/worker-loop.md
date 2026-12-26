@@ -23,8 +23,9 @@ only the audit child remains, resume post-execution.
 
 Read the selected child with `bloon show <id> --json`. Recover required research or design
 artifacts from predecessor close notes and check that they exist. Include recorded operator
-decisions where relevant. Use the verification branch from the Execute entry for any proof or TDD gate, and Step 3c-review for reviews. Mark each
-selected active unit `in_progress` before starting it.
+decisions where relevant. Use the verification branch from the Execute entry for any proof or
+test-first gate, and Step 3c-review for reviews. Mark each selected active unit `in_progress`
+before starting it.
 
 Apply the resolved `implementation` setting to every implementation dispatch including
 batches, pre-review, review or audit fixes and retries. With a `model` setting spawn the

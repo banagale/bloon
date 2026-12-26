@@ -355,7 +355,7 @@ bloon skills install            # Install all of them
 bloon skills install bloon --dir ~/.config/agent/skills   # Use another folder (repeatable)
 bloon skills install bloon --dir .claude/skills --copy    # Copy files instead of linking
 bloon skills status             # What is installed, and what is out of date
-bloon skills uninstall tdd      # Remove one skill, or all of bloon's with no name
+bloon skills uninstall triage   # Remove one skill, or all of bloon's with no name
 ```
 
 **Where they go.** Without `--dir`, skills go in `~/.agents/skills`, which
@@ -387,8 +387,7 @@ The bundled skills and their roles:
 | `/bloon-resume` | Switch mid-session to a specific task and load its context and primary brief. |
 | `/ready` | Brief, define, and decompose a problem from the conversation, a tracker issue (`/ready PROJ-123`), or an existing bloon task (`/ready pd-12`). Append `and /execute` to continue into execution after verification. The `bloon ready` CLI command lists unblocked tasks. |
 | `/tech-briefing` | Author a bounded, code-grounded engineering brief (scoped inventory, implementation or diagnostic plan, tagged behavior list) to `/tmp/`; the authoring step `/ready` calls. |
-| `/tdd` | Run an explicitly requested multi-agent red/green/refactor loop at implementation time over the `[behavioral]` bullets. |
-| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/ready` for a tracker ref with no shadow; TDD is opt-in. |
+| `/execute` | Drive a bloon task from definition through completion via specialized agents and auto-`/ready` for a tracker ref with no shadow; test-first work is opt-in. |
 | `/triage` | Review and clean stale tasks; rebalance priorities. |
 
 ```bash

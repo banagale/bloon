@@ -24,8 +24,9 @@ that benefits from specialized roles. A simple task can use one implementation d
    coverage. Read [unit classification](references/classify-units.md) to interpret the plan,
    handle operator gates and route legacy units.
 4. [Route verification](references/verification-routing.md) from the parent's criteria. Only an
-   explicit request for TDD in the current run opts in. Route eligible new and changed behavior
-   through [TDD](../tdd/SKILL.md). Preserve work uses its green gate and other modes use their
+   explicit request in the current run opts in to
+   [test-first work](references/verification-routing.md#test-first-work-on-request) for new and
+   changed behavior. Preserve work uses its green gate and other modes use their
    respective proof. Read the shared [verification modes](../ready/references/verification-modes.md)
    and [model policy](../ready/references/model-policy.md) when selecting gates and seats.
 5. [Run the scoped worker loop](references/worker-loop.md) while eligible children remain.
