@@ -2,13 +2,14 @@
 
 All notable changes to Bloon are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-25
 
 ### Added
 
 - A setup guide for coding agents, [docs/agent-setup.md](docs/agent-setup.md), with parts on choosing projects, skills and sync.
 - `bloon skills install` takes skill names, so you can install only the ones you want.
 - `bloon skills install --dir` puts skills in any folder, and `--copy` writes files instead of links.
+- `bloon init` shows the ID your next task will get.
 
 ### Fixed
 
