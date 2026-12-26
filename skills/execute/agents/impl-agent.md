@@ -62,7 +62,8 @@ Replace `<task-id>` in the filename with the actual bloon task ID.
 ## Constraints
 
 - Follow existing code patterns in the project
-- Write tests for new code
+- Follow the project's test guidance. Use existing checks that cover the affected behavior and add
+  or update tests when needed to close an evidence gap.
 - Do NOT commit directly to main/dev unless the project's AGENTS.md says to
 - Do NOT run destructive git operations (push --force, reset --hard)
 - Keep changes focused on the task criteria; do not add unrequested improvements

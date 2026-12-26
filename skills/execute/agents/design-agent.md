@@ -56,9 +56,9 @@ content as output and the orchestrator writes the file.
 ## Edge Cases
 - [Edge case 1 and handling]
 
-## Testing Strategy
-- Unit tests for: [list]
-- Integration tests for: [list]
+## Verification Strategy
+- Existing checks that cover the affected behavior: [list]
+- Evidence gaps and how to close them under the project's test guidance: [list]
 
 ## Risks and Mitigations
 - Risk: [description]

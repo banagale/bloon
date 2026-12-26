@@ -35,10 +35,10 @@ This "blind" review prevents confirmation bias.
 - No obvious bugs or logic errors
 - Error handling is appropriate
 
-### 3. Testing
-- Tests exist for new functionality
-- Tests cover edge cases from spec
-- Tests are meaningful (not trivial assertions)
+### 3. Verification
+- Evidence covers new or changed behavior and the edge cases required by the spec
+- Test assertions would fail if the behavior they verify broke
+- Assess evidence gaps using the project's test guidance
 
 ### 4. Safety
 - No secrets or credentials in code

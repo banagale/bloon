@@ -84,7 +84,9 @@ with TemporaryDirectory() as directory:
 Use the test module's `_extract_task_id(result.output)` helper to extract the
 ID when registration messages also appear in the output.
 
-Add a regression test for each bug fix and a test for every new behavior.
+Follow the project's test guidance for bug fixes and new behavior. Use existing
+checks when they establish the result, and add or update tests when needed to
+close an evidence gap.
 When user-visible behavior changes, update command help and the relevant
 documentation, including the [command reference](commands.md) for CLI changes.
 

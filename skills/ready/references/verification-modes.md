@@ -1,12 +1,12 @@
 # Verification modes and done_when semantics
 
-This is the canonical tag and routing contract for Tech Briefing, Ready, Execute and TDD. Classify each criterion by the evidence that can establish it. A definition can include all six modes, and only the behavioral mode calls for a behavioral test.
+This is the canonical tag and routing contract for Tech Briefing, Ready, Execute and TDD. Classify each criterion by the evidence that can establish it. A definition can include all six modes.
 
 ## Verification-mode taxonomy
 
 | Mode | What it describes | Verification gate |
 |---|---|---|
-| Behavioral | Observable behavior such as a backed control, payload, persisted effect, navigation or state transition | Implementation plus a scoped runnable test for new or updated behavior, or the green preservation gate below |
+| Behavioral | Observable behavior such as a backed control, payload, persisted effect, navigation or state transition | Implementation plus scoped evidence for new or updated behavior, or the green preservation gate below |
 | Static or structural | Code shape such as a required export, type, removed stub or forbidden pattern | Static analysis over the diff or tree, such as search, lint, unused-code analysis or type checks |
 | Manual or visual | An outcome requiring inspection of the running surface, such as layout, reference fidelity or an interactive flow | Interactive QA script and model inspection of the live surface |
 | Recon or decision | Investigation, reproduction, a confirmed contract or a recorded decision | Brief, decision note or Bloon comment recording the result |
@@ -20,8 +20,8 @@ For performance and migration criteria, distinguish runtime behavior, a static b
 One observable criterion or obligation per bullet. Put exactly one bracketed mode tag at the start of the bullet:
 
 ```text
-- [behavioral:new] <new observable behavior or a newly covered bugfix path>
-- [behavioral:update] <intentional change to behavior an existing test already covers>
+- [behavioral:new] <new observable behavior or a bug fix on a newly verified path>
+- [behavioral:update] <intentional change to existing observable behavior>
 - [behavioral:preserve] <existing behavior that must survive a refactor or move>
 - [static] <structural fact>
 - [manual] <outcome requiring inspection of the running surface>
@@ -38,8 +38,7 @@ The tagged `## Behavior list` in the technical brief is the authoring handoff. F
 
 Ready classifies the criteria and hands them off without implementing code or running TDD. Execute routes each item by its tag:
 
-- `[behavioral:new]` uses the implementation route and a scoped behavioral test by default.
-- `[behavioral:update]` uses the implementation route and a scoped, updated-contract test by default.
+- `[behavioral:new]` and `[behavioral:update]` use the implementation route and scoped behavioral evidence. Follow the project's test guidance to decide whether existing checks suffice or tests need to be added or updated.
 - `[behavioral:preserve]` uses the implementation route and the green gate. Keep existing tests green and check inventory, test counts and preserved assertions. New tests and assertion edits are forbidden unless the task explicitly changes scope. Include proof matched to the artifact even when the criterion does not name it. A test move can compare normalized test bodies and assertions as a multiset. A code refactor needs a behavior comparison. A green run alone cannot establish preservation.
 - Legacy bare `[behavioral]` takes the new-behavior path unless Execute's preservation guard detects refactor or preservation signals. In that case use the green gate.
 - Static, manual, recon, hygiene and governance each use their own gate from the taxonomy. They never produce a new red test.

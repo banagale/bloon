@@ -24,9 +24,11 @@ observed result. A failed live probe blocks even if unit tests are green.
 ## Ordinary scoped behavioral gate
 
 Dispatch through the resolved implementation setting. Batch eligible units with shared edit
-surfaces. Add or update the appropriate tests and run the narrowest scoped command. Record what
-changed, test paths, commands and results. This gate requires neither a recorded red failure nor
-the separate TDD roles, per-behavior commits, refactor or risk-review steps.
+surfaces. Follow the project's test guidance. Reuse existing checks that establish the criterion
+and add or update tests when needed. Run the narrowest scoped command that establishes the criterion
+and any required project checks. Record what changed, the evidence, relevant test paths, commands
+and results. This gate requires neither a recorded red failure nor the separate TDD roles,
+per-behavior commits, refactor or risk-review steps.
 
 ## Legacy preservation guard and green gate
 
