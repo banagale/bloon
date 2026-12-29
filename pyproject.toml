@@ -71,6 +71,7 @@ packages = ["src/bloon"]
 "docs/project-setup.md" = "bloon/docs/project-setup.md"
 "docs/reading-surface.md" = "bloon/docs/reading-surface.md"
 "docs/task-lifecycle.md" = "bloon/docs/task-lifecycle.md"
+"docs/workflows.md" = "bloon/docs/workflows.md"
 "docs/writing-a-good-task.md" = "bloon/docs/writing-a-good-task.md"
 
 [tool.hatch.build.targets.sdist]

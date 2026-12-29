@@ -220,6 +220,7 @@ def test_built_wheel_contains_skill_resources(tmp_path):
             "project-setup.md",
             "reading-surface.md",
             "task-lifecycle.md",
+            "workflows.md",
             "writing-a-good-task.md",
         }
         assert {name for name in names if name.startswith("bloon/docs/")} == {
