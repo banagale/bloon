@@ -13,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from bloon.cli import main
+from bloon.config import DEFAULT_CLOSING_SUBTASKS
 
 ITEMS = [
     "[recon] The write path under concurrent writers is measured",
@@ -36,6 +37,8 @@ class Env:
         self.runner = CliRunner()
         self.runner.env = {
             "BLOON_DB_PATH": str(Path(tmpdir) / "test.db"),
+            "BLOON_CONFIG_PATH": str(Path(tmpdir) / "config.yaml"),
+            "BLOON_LOG_PATH": str(Path(tmpdir) / "errors.log"),
             "BLOON_AUTO_SYNC": "0",
         }
         self.work = Path(tmpdir) / "work"
@@ -187,6 +190,22 @@ def test_bare_decompose_prints_coaching_packet_text():
             assert heading in out
         assert "bloon decompose pd-1 --units @/tmp/pd-1-plan.json" in out
         assert "No primary attachment" in out
+
+
+@pytest.mark.parametrize("closing", [None, []], ids=["defaults", "empty"])
+def test_coaching_explains_one_unit_option(closing):
+    with env(closing=closing) as e:
+        out = e.run("decompose", "pd-1").stdout
+        packet = e.packet()
+        rule = (
+            "If the plan has one unit, consider keeping one task with its done_when criteria. "
+            "A one-unit plan adds new closing subtasks only when the project config sets "
+            "a closing list."
+        )
+        assert rule in out
+        assert rule in packet["rules"]
+        assert bool(packet["closing_subtasks"]) == (closing is None)
+        assert ("## Closing subtask candidates" in out) == (closing is None)
 
 
 def test_item_ids_are_stable_across_runs_and_formatting():
@@ -546,6 +565,56 @@ def test_duplicate_guard_without_refresh():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("source", "unit_kind", "expected_actions"),
+    [
+        ("default", "implementation", {}),
+        ("user", "implementation", {}),
+        ("invalid", "implementation", {}),
+        ("project", "implementation", {"Review": "create", "Documentation": "create"}),
+        ("disabled", "review", {"Review": "skip"}),
+        ("empty", "implementation", {}),
+    ],
+)
+def test_single_unit_advice_and_closing_actions(source, unit_kind, expected_actions):
+    project_lists = {
+        "project": DEFAULT_CLOSING_SUBTASKS,
+        "disabled": [DEFAULT_CLOSING_SUBTASKS[0], DEFAULT_CLOSING_SUBTASKS[1] | {"enabled": False}],
+        "empty": [],
+    }
+    with env(closing=project_lists.get(source)) as e:
+        if source in {"user", "invalid", "empty"}:
+            config = Path(e.runner.env["BLOON_CONFIG_PATH"])
+            config.write_text(
+                json.dumps({"task": {"decompose": {"closing_subtasks": DEFAULT_CLOSING_SUBTASKS}}})
+            )
+        if source == "invalid":
+            e.write("project-config.yaml", "task: {decompose: {closing_subtasks: invalid}}")
+        plan = _plan_from_groups(e, [list(range(len(ITEMS)))], {0: {"kind": unit_kind}})
+        args = ("decompose", "pd-1", "--units", e.plan_file(plan))
+        advice = "This plan has one unit. Consider keeping one task with its done_when criteria."
+        out = e.run(*args).stdout
+        assert f"single_unit: {advice}" in " ".join(out.split())
+        preview = e.json(*args)
+        assert preview["mode"] == "preview"
+        assert [(w["code"], w["message"]) for w in preview["warnings"]] == [("single_unit", advice)]
+        assert {c["title"].split(":")[0]: c["action"] for c in preview["closing_subtasks"]} == (
+            expected_actions
+        )
+        assert e.children() == {}
+        assert e.packet()["last_plan"] is None
+
+        applied = e.json(*args, "--execute")
+        unit_id = applied["units"][0]["subtask"]
+        closers = [c for c in applied["closing_subtasks"] if c["action"] == "create"]
+        assert {c["title"].split(":")[0] for c in closers} == {
+            name for name, action in expected_actions.items() if action == "create"
+        }
+        assert set(e.children()) == {unit_id, *(c["subtask"] for c in closers)}
+        for closer in closers:
+            assert blockers(e, closer["subtask"]) == {unit_id}
+
+
 def test_closing_subtasks_added_once_blocked_by_every_unit_and_deduped_by_kind():
     closing = [
         {"id": "review", "title": "Review: example review"},
@@ -583,6 +652,53 @@ def test_closing_subtasks_added_once_blocked_by_every_unit_and_deduped_by_kind()
 def _applied(e: Env) -> dict[str, str]:
     doc = e.json("decompose", "pd-1", "--units", e.plan_file(good_plan(e)), "--execute")
     return {u["key"]: u["subtask"] for u in doc["units"]}
+
+
+def test_refresh_grows_and_shrinks_with_inherited_closers():
+    with env(items=_numbered(4)) as e:
+        one = e.plan_file(_plan_from_groups(e, [[0, 1, 2, 3]]), "one.json")
+        two = e.plan_file(_plan_from_groups(e, [[0, 1], [2, 3]]), "two.json")
+        args = ("decompose", "pd-1", "--units")
+        initial = e.json(*args, one, "--execute")
+        unit_id = initial["units"][0]["subtask"]
+        assert initial["created"] == [unit_id]
+
+        grown = e.json(*args, two, "--refresh", "--execute")
+        assert "single_unit" not in {w["code"] for w in grown["warnings"]}
+        kept_unit, added_unit = [u["subtask"] for u in grown["units"]]
+        assert kept_unit == unit_id
+        review, docs = [c["subtask"] for c in grown["closing_subtasks"]]
+        assert set(grown["created"]) == {added_unit, review, docs}
+        for closer in (review, docs):
+            assert blockers(e, closer) == {unit_id, added_unit}
+
+        e.run("edit", review, "--status", "in_progress")
+        e.run("delete", docs, "--force")
+        shrunk = e.json(*args, one, "--refresh", "--execute")
+        assert shrunk["created"] == []
+        assert [(c["action"], c["subtask"]) for c in shrunk["closing_subtasks"]] == [
+            ("keep", review)
+        ]
+        assert set(e.children()) == {unit_id, review}
+        assert e.children()[review]["status"] == "in_progress"
+        assert blockers(e, review) == {unit_id}
+        attachment = e.run("attachment", "show", shrunk["plan_attachment"]["hash"])
+        record = json.loads(attachment.stdout)["applied"]
+        assert [c["subtask"] for c in record["closing"]] == [review]
+        assert record["links"] == [[unit_id, review]]
+
+        regrown = e.json(*args, two, "--refresh", "--execute")
+        assert regrown["units"][0]["subtask"] == unit_id
+        new_unit = regrown["units"][1]["subtask"]
+        kept_review, new_docs = regrown["closing_subtasks"]
+        assert (kept_review["action"], kept_review["subtask"]) == ("keep", review)
+        assert new_docs["action"] == "create" and new_docs["subtask"] != docs
+        assert set(regrown["created"]) == {new_unit, new_docs["subtask"]}
+        for closer in (review, new_docs["subtask"]):
+            assert blockers(e, closer) == {unit_id, new_unit}
+        repeated = e.json(*args, two, "--refresh", "--execute")
+        assert repeated["created"] == []
+        assert set(e.children()) == {unit_id, new_unit, review, new_docs["subtask"]}
 
 
 def test_refresh_packet_reports_ownership_and_changes():

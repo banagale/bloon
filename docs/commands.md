@@ -108,6 +108,9 @@ bloon decompose TASK_ID --define '- A\n- B'     # Set done_when, then decompose
 bloon done TASK_ID --operator                   # Operator closes a gate unit
 ```
 
+A one-unit plan suggests keeping one task with its `done_when` criteria. Applying it adds new
+closing subtasks only when the project config supplies a valid closing list.
+
 `add`, `edit` and `attachment add --primary` print a one-line decompose nudge when a task's
 definition changes materially.
 

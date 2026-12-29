@@ -23,7 +23,7 @@ from rich.table import Table
 
 from bloon.cli.common import console, error_console, fail
 from bloon.cli.history import join_tags, split_tags
-from bloon.config import get_closing_subtasks, get_db_path
+from bloon.config import ClosingSubtask, get_closing_subtasks, get_db_path, resolve_closing_subtasks
 from bloon.db import (
     add_attachment_from_bytes,
     add_comment,
@@ -99,6 +99,8 @@ UNIT_RULES: list[str] = [
     "'existing' or the same key, and leave the concern with the most landed work on its subtask.",
     "Small, step-shaped task (a few items that are already steps, one edit surface): use "
     "--per-item, or no subtasks at all.",
+    "If the plan has one unit, consider keeping one task with its done_when criteria. "
+    "A one-unit plan adds new closing subtasks only when the project config sets a closing list.",
 ]
 
 SCHEMA_FIELDS: dict[str, str] = {
@@ -223,13 +225,17 @@ def _closing_kind(entry: dict) -> str | None:
 
 
 def closing_specs() -> list[dict]:
+    return _closing_specs(get_closing_subtasks())
+
+
+def _closing_specs(entries: list[ClosingSubtask]) -> list[dict]:
     return [
         {
             "title": entry["title"],
             "kind": _closing_kind(entry),
             "prefix": entry["title"].split(":")[0] + ":",
         }
-        for entry in get_closing_subtasks()
+        for entry in entries
     ]
 
 
@@ -529,7 +535,7 @@ def render_packet(packet: dict) -> str:
         out.append(f"- {kind}: {text}")
     out.append("")
     if packet["closing_subtasks"]:
-        out.append("## Closing subtasks (added once at the parent, blocked by every unit)")
+        out.append("## Closing subtask candidates (blocked by every unit when used)")
         for spec in packet["closing_subtasks"]:
             skip = f"; skipped if a unit has kind {spec['kind']}" if spec["kind"] else ""
             out.append(f"- {spec['title']}{skip}")
@@ -648,7 +654,8 @@ def apply_plan(
     last = last_applied(conn, task_id)
     last_units = {u["key"]: u for u in (last or {}).get("units", [])}
     last_closing = {c["subtask"] for c in (last or {}).get("closing", [])}
-    specs = closing_specs()
+    entries, project_closing_list = resolve_closing_subtasks()
+    specs = _closing_specs(entries)
 
     closer_ids = {
         s["id"]
@@ -777,7 +784,7 @@ def apply_plan(
                     "subtask": existing["id"],
                 }
             )
-        else:
+        elif len(plan.units) != 1 or project_closing_list:
             closers.append(
                 {"title": spec["title"], "kind": spec["kind"], "action": "create", "subtask": None}
             )

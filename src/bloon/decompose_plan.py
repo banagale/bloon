@@ -842,6 +842,13 @@ def validate_plan(
     # ---- warnings -------------------------------------------------------
     n_items = len(items)
     n_units = len(plan.units)
+    if n_units == 1:
+        warnings.append(
+            Finding(
+                "single_unit",
+                "This plan has one unit. Consider keeping one task with its done_when criteria.",
+            )
+        )
     single = sum(1 for u in plan.units if len(u.items) == 1)
     if n_items >= FRAGMENTED_MIN_ITEMS and n_units / n_items > FRAGMENTED_UNITS_PER_ITEM:
         warnings.append(

@@ -3602,12 +3602,14 @@ def decompose(
     A plan is refused for an uncovered item, an item covered twice, a
     dependency cycle or dangling link, a unit without done_when, or a stale
     item set. It warns on fragmented plans, oversized units, wide fan-out,
-    unordered units sharing a file and untagged items.
+    unordered units sharing a file and untagged items. For a one-unit plan,
+    it suggests keeping one task with its done_when criteria.
 
     Closing subtasks (default: a code review and a documentation check) are
     added once at the parent. In units mode they are blocked by every unit and
-    skipped when a planned unit has the same kind. Customize or disable them
-    with task.decompose.closing_subtasks in project-config.yaml.
+    skipped when a planned unit has the same kind. A one-unit plan adds new
+    closing subtasks only if project-config.yaml sets a valid list under
+    task.decompose.closing_subtasks. An empty list disables them.
 
     \b
     Examples:
