@@ -58,18 +58,19 @@ empty output.
 
 Use a cheaper builder for localized, settled work with clear checks, such as
 the export fix. Use a strong builder for unclear, cross-cutting or security work.
-These are role examples. Replace sample aliases with ones your runtime supports.
+These setups are starting points, not tested rankings. Use the names or aliases your
+runtime supports.
 
-| Setup | Planner | Builder | Fresh reviewer |
+| Setup | Brief and units | Builder | Fresh reviewer |
 |---|---|---|---|
-| Claude | `opus` | `sonnet` | `opus` |
-| OpenAI | `strong-model` | `mid-tier-model` | `strong-model` |
-| Mixed | OpenAI `strong-model` | Claude `sonnet` | Claude `opus` |
-| Local builder | Permitted strong model | `local-coding-model` | Permitted strong model |
+| Claude | Opus | Sonnet | Opus |
+| OpenAI | Astra | Sol | Astra |
+| Mixed | Astra | Sonnet | Opus |
+| Local builder | Opus or Astra | A local coding model, such as Qwen | Opus or Astra |
 
 Give a local builder a narrow result with a mechanical check. If it fails,
-bring the failing check and evidence to a permitted strong builder. Keep
-restricted code local through planning, building and review.
+bring the failing check and evidence to a stronger builder. If the code can't
+leave your machine, plan and review with a local model too.
 
 Choose routing before dispatch. [Execution settings](configuration.md#execution-workflows)
 select the model or workflow for design and implementation, and the workflow for
