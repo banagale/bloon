@@ -4,8 +4,13 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- Guides for [writing a good task](docs/writing-a-good-task.md) and for [planning with a strong model and building with a cheaper one](docs/workflows.md#plan-with-a-strong-model-and-build-with-a-cheaper-one), linked from the `bloon` skill.
+
 ### Changed
 
+- The shared model policy treats a cheaper builder as a normal choice for clear, bounded work. Defaults are unchanged.
 - A one-unit decompose plan suggests keeping one task with its `done_when` criteria. Applying it adds new closing subtasks only when the project config supplies a valid closing list.
 
 ## [0.3.0] - 2026-12-25

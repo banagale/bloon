@@ -6,18 +6,27 @@ Canonical model-routing policy for delegated seats in the `/ready`, `/tech-brief
 ## Policy
 
 The main author handles work by default. Create a subagent seat only when parallelism, context
-isolation, or independent review can materially affect the result. When a skill does delegate, use
-the following routing policy; it is not a requirement to create each listed kind of seat.
+isolation, or independent review can materially affect the result. Use this guidance when choosing
+a route.
 
-Any delegated seat that writes code or product artifacts uses **opus**. Delegated seats that only
-read, verify, classify, or recon use a cheaper model (sonnet, or haiku for the most mechanical
-work).
-
-| Work the seat does | Model |
+| Work the seat does | Routing guidance |
 |---|---|
-| Writes code, tests, or a product artifact (impl, red tests, green code, refactor edits, brief synthesis) | **opus** |
-| Reads / verifies / classifies / recon (codebase search, test-run verification, review, risk scan, inventory formatting) | sonnet (haiku for the most mechanical) |
+| Settles a design or synthesizes a brief | Strong model |
+| Implements localized, settled work with reproducible checks | Cheaper model, such as sonnet |
+| Implements unclear, cross-cutting or security work | Strong model, such as opus |
+| Searches code, checks test results or classifies inputs | Cheaper model, such as sonnet or haiku for mechanical work |
+| Reviews a substantive diff against the criteria | Fresh strong reviewer through the applicable review route |
 | History sweep | a dedicated conversation-history research agent (its own model, plugin-managed) |
+
+## Execution routing
+
+Before dispatch, read the resolved [execution settings](../../../docs/configuration.md#execution-workflows)
+with `bloon execute-settings --json`. For design and implementation, `model`
+selects an alias for the bundled agent and `workflow` selects a skill or document.
+`review.workflow` selects the review procedure, where any reviewer model choice
+belongs. Execute uses the resolved implementation route for every dispatch,
+including fixes and retries. If that route cannot safely handle a unit, pause
+for an explicit routing decision.
 
 ## Configured design seat
 
@@ -38,21 +47,19 @@ with `opus`.
 
 ## Per-skill assignment
 
-| Skill | opus seats (writers) | cheaper seats (readers/verifiers) |
+| Skill | Brief, design and implementation | Research and verification |
 |---|---|---|
 | `/tech-briefing` | none by default; the main author designs and writes the brief. A configured design setting makes that seat or workflow the brief's author, and the main session only orchestrates | optional codebase recon; optional history research when prior decisions can materially affect the result |
 | `/ready` | orchestrator (main thread); delegates the brief to `/tech-briefing` and never rewrites it | recon reads; no separate writer or design seat of its own |
-| `/execute` | impl-agent per the `implementation` setting and design-agent per the `design` setting (both default `opus`) | research-agent, audit-agent (sonnet, pre-existing) |
+| `/execute` | Implementation and design follow their resolved settings (both default to `opus`) | Configured review (defaults to built-in). Research and separate blind audit use their assigned sonnet seats |
 
 Skills that delegate use this file as their shared routing rationale. A skill may impose stronger
 write-isolation requirements for correctness, but it must not turn this table into fixed ceremony.
 
 ## The split caveat
 
-Only split work into a NATIVE subagent when the work is genuinely parallel or needs main-context
-isolation AND it routes to a cheaper model. Native subagents re-inject the full system prompt and
-all MCP tool schemas on every turn, which routinely multiplies token cost roughly 10x. Do not
-spawn a subagent merely to "organize" work that the main agent could do inline. The gain in this
-family comes from parallel read fan-out on cheaper models. Simulated subagents (slash-command
-skills run in the main agent) are unaffected by this caveat. A [configured design seat](#configured-design-seat)
-is exempt.
+For optional native delegation, split only when work is genuinely parallel or needs main-context
+isolation and can use a cheaper model. Native subagents re-inject the system prompt and tool schemas
+on each turn. Run routine orchestration inline. Slash-command skills run in the main agent.
+Execute uses its required seats and workflows as resolved above. A [configured design seat](#configured-design-seat)
+takes precedence over this caveat.

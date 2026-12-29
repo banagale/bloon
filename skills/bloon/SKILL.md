@@ -16,11 +16,11 @@ Resolve bundled links from the physical directory of this skill, following any i
 | Request | Lead |
 |---|---|
 | Show a task, open a ticket, list tasks, show the queue, or see what is ready to work on | This skill. Use `bloon read` for terminal reading, `bloon view` to open a local snapshot, `bloon queue list` for queue order, or `bloon ready` to list actionable tasks. `ready` normally excludes tasks focused in other worktrees. |
-| Add or edit a task, record a dependency, mark it done, attach a file, or look up a tracker shadow | This skill. Use the task or project selected above. |
+| Add or edit a task, record a dependency, mark it done, attach a file, or look up a tracker shadow | This skill. Use the task or project selected above. For add or edit, see [Writing a good task](../../docs/writing-a-good-task.md). |
 | Start a session or pick up where I left off | [start](../start/SKILL.md) |
 | Switch to or load a specific task mid-session | [bloon-resume](../bloon-resume/SKILL.md) |
 | Review or clean up the backlog | [triage](../triage/SKILL.md) |
-| Ready, brief and decompose an issue | [ready](../ready/SKILL.md). A combined request hands the verified task to execute in the same turn. |
+| Ready, brief and decompose an issue | [ready](../ready/SKILL.md). A combined request hands the verified task to execute in the same turn. For builder handoffs, see [Plan with a strong model and build with a cheaper one](../../docs/workflows.md#plan-with-a-strong-model-and-build-with-a-cheaper-one). |
 | Write a technical brief only | [tech-briefing](../tech-briefing/SKILL.md) |
 | Execute a task | [execute](../execute/SKILL.md) |
 
