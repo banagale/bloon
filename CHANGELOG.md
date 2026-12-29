@@ -2,6 +2,12 @@
 
 All notable changes to Bloon are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- A one-unit decompose plan suggests keeping one task with its `done_when` criteria. Applying it adds new closing subtasks only when the project config supplies a valid closing list.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

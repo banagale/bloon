@@ -47,7 +47,7 @@ The packet holds everything the agent needs to plan, in text or `--json`:
   items each owns.
 - **The last applied plan** and, in refresh mode, the changes since: new items, removed items,
   likely rewordings with their previous owner, and items no unit covers.
-- **The unit rules**, the kinds, the closing subtasks that apply, the plan schema, a worked
+- **The unit rules**, the kinds, the closing subtask candidates, the plan schema, a worked
   example and the submit commands.
 
 ### Stable item IDs
@@ -85,6 +85,8 @@ The packet repeats these; the bloon, execute and ready skills tell agents to fol
 11. **Record reality**: landed or running work starts `done` or `in_progress` with evidence.
 12. **Re-plan without throwing out work**: keep unit keys so landed work stays on its subtask.
 13. **Small, step-shaped tasks** use `--per-item`, or no subtasks.
+14. **One-unit plans** can often stay as one task with its `done_when` criteria. Applying a
+    one-unit plan adds new closing subtasks only when the project config sets a closing list.
 
 ## Plan schema
 
@@ -165,6 +167,7 @@ about 1.0.
 
 | Code | Threshold |
 |---|---|
+| `single_unit` | The plan has exactly one unit. Consider keeping one task with its `done_when` criteria. |
 | `fragmented` | 10 or more items and more than 0.5 units per item, or more than half the units hold exactly one item. |
 | `oversized_unit` | A unit holds more than 12 items. |
 | `wide_fanout` | More than 12 units directly under the parent. |
@@ -189,7 +192,7 @@ With `--execute`, bloon:
 - wires `blocks` links from `blocked_by` and `blocks`, including to issues outside the tree;
 - records `in_progress` and `done` units with an evidence comment (a unit created done releases
   its dependents, as any completed blocker does);
-- adds the closing subtasks once at the parent, blocked by every unit;
+- adds eligible closing subtasks once at the parent, blocked by every unit;
 - attaches the submitted plan plus an `applied` record (version, item set, unit-to-subtask map,
   closers, links) as `decompose-plan-vN.json` with label `decompose-plan`;
 - adds a comment on the parent summarizing the apply.
@@ -202,12 +205,15 @@ has pending subtasks other than closing subtasks.
 
 ### Closing subtasks
 
-The closing subtasks from `task.decompose.closing_subtasks` (see
-[configuration](configuration.md)) are added once at the parent and blocked by every unit, so
-review comes after the work. Each closer has a kind: the optional `kind` field, or one inferred
-from its id or title prefix (`review`, `documentation` or `docs`). A closer is skipped when a
-planned unit has the same kind, so a planned `docs` unit replaces the documentation closer. An
-existing closer with the same title prefix is kept and linked to new units, not duplicated.
+Multi-unit plans can add closing subtasks from project settings, user settings or the built-in
+defaults. A one-unit plan adds new closing subtasks only when `project-config.yaml` supplies a
+valid `task.decompose.closing_subtasks` list. An empty list adds none. See
+[configuration](configuration.md).
+
+Every unit blocks the applicable closers. Each closer uses its optional `kind` field or a kind
+inferred from its ID or title prefix (`review`, `documentation` or `docs`). A closer is skipped
+when a planned unit has the same kind, so a planned `docs` unit replaces the documentation
+closer. The plan reuses an existing closer with the same title prefix and links it to new units.
 
 ### Gate units
 
@@ -238,6 +244,9 @@ packet (ownership and changes), update the plan, and submit it with `--units @pl
   it, an `--execute` that would touch them is refused and nothing changes. Their status is never
   moved backwards.
 - `blocks` links the previous plan created and the new plan dropped are removed.
+- Growing from one unit to several creates missing eligible closers and reuses matches.
+  Shrinking to one unit keeps applicable existing closers with their IDs, statuses and surviving
+  unit links. Missing closers are added only if the project config supplies a valid list.
 - The new plan is attached as the next version.
 
 A refresh with nothing to change previews every unit as `keep`.

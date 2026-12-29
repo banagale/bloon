@@ -46,10 +46,12 @@ task:
   # parent (the preview lists them). In `--units` mode every work unit blocks
   # them, and a closer is skipped when a planned unit has the same `kind`
   # (optional; otherwise inferred from the id or title prefix: review, docs).
-  # If this key is
-  # omitted, the same key in your user config (~/.config/bloon/config.yaml)
-  # applies to every such project; if that is unset too, two defaults are
-  # added: "Review: code review with no remaining P0/P1 issues" and
+  # A one-unit plan suggests keeping one task with its done_when criteria.
+  # Applying it adds new closers only if this project sets a valid list here.
+  # For multi-unit plans and per-item mode, an omitted or invalid project list
+  # falls back to the same key in your user config (~/.config/bloon/config.yaml).
+  # If that list is unset too, the defaults are
+  # "Review: code review with no remaining P0/P1 issues" and
   # "Documentation: check and update affected docs (ops guides, env vars, API
   # docs, architecture)".
   # Set `enabled: false` on an entry to skip it, or set `closing_subtasks: []`

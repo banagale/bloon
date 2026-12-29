@@ -221,35 +221,26 @@ def load_project_config(config_path: Path) -> dict:
 def get_closing_subtasks(
     start_path: Path | None = None,
 ) -> list[ClosingSubtask]:
-    """Resolve the closing-subtask list for `bloon decompose --execute`.
+    """Return the enabled closing subtasks in configuration order."""
+    entries, _ = resolve_closing_subtasks(start_path)
+    return entries
 
-    Looks for `project-config.yaml` (walking up from start_path, or cwd if
-    None) and reads `task.decompose.closing_subtasks`. Only entries whose
-    `enabled` field is truthy (or absent — treated as True) are returned.
-    If the config file is missing, unparseable, or the key is absent, falls
-    back to DEFAULT_CLOSING_SUBTASKS so existing projects see unchanged
-    behavior without opt-in.
 
-    Invalid individual entries (missing title, non-string title, non-dict
-    entry) are skipped with a warning to stderr; surviving valid entries
-    are still returned. Config-wide problems (YAML parse failure, non-list
-    value at the key) fall back to defaults with a warning.
+def resolve_closing_subtasks(
+    start_path: Path | None = None,
+) -> tuple[list[ClosingSubtask], bool]:
+    """Return enabled entries and whether the project supplied the list.
 
-    Args:
-        start_path: Directory to begin the walk from. Defaults to cwd.
-
-    Returns:
-        List of `{id, title}` dicts in config order, filtered to enabled
-        entries only. Empty list is a valid result (opt-out of closing
-        subtasks entirely). A missing / malformed config returns the
-        defaults list.
+    Search upward from start_path or the current directory. A project list
+    takes precedence even if empty or all entries are filtered out. When
+    the project supplies no list, use the user list or the built-in defaults.
     """
     if start_path is None:
         start_path = Path.cwd()
 
     config_path = find_project_config(start_path)
     if config_path is None:
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     try:
         with open(config_path) as f:
@@ -260,7 +251,7 @@ def get_closing_subtasks(
             f"could not parse project-config.yaml ({exc}); "
             "falling back to hardcoded closing subtasks",
         )
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     if not isinstance(data, dict):
         _warn_closing_config(
@@ -268,18 +259,18 @@ def get_closing_subtasks(
             "top-level project-config.yaml is not a mapping; "
             "falling back to hardcoded closing subtasks",
         )
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     task_section = data.get("task")
     if not isinstance(task_section, dict):
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     decompose_section = task_section.get("decompose")
     if not isinstance(decompose_section, dict):
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     if "closing_subtasks" not in decompose_section:
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
     raw_entries = decompose_section.get("closing_subtasks")
     if not isinstance(raw_entries, list):
@@ -288,9 +279,9 @@ def get_closing_subtasks(
             "task.decompose.closing_subtasks is not a list; "
             "falling back to hardcoded closing subtasks",
         )
-        return _default_closing_subtasks()
+        return _default_closing_subtasks(), False
 
-    return _resolve_closing_entries(raw_entries, config_path)
+    return _resolve_closing_entries(raw_entries, config_path), True
 
 
 def _resolve_closing_entries(raw_entries: list, source_path: Path) -> list[ClosingSubtask]:
