@@ -7,6 +7,7 @@
 - [Select a project and find a command](commands.md#project-selection)
 - [Read, open or serve a task page](reading-surface.md#process-lifetime)
 - [Review edits, history and undo](edit-safety.md)
+- [Write a good task](writing-a-good-task.md)
 - [Follow common task workflows](workflows.md)
 
 ### Plan and resume work
