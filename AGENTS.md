@@ -6,7 +6,9 @@ Edit AGENTS.md directly. CLAUDE.md is its relative symlink. If the checkout has 
 
 ## Task Management
 
-When the session permits tracker writes, run `bloon init` at the start of a work session to align with the current project. **Make task IDs clickable when you mention them.** Use `bloon view <id> --link` to get the link. See [Citing tickets to people](docs/ai-integration.md#citing-tickets-to-people) for how to describe the task.
+When the session permits tracker writes, run `bloon init` at the start of a work session to align with the current project.
+
+**Assume the operator remembers no task IDs.** Describe each task in a few words, even if you just discussed it. When an ID helps the operator act, put it in parentheses after the short description. Make every ID clickable with `bloon view <id> --link`. See [Citing tickets to people](docs/ai-integration.md#citing-tickets-to-people).
 
 ## CLI design principle
 

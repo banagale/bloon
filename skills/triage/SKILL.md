@@ -28,10 +28,10 @@ locally within the scoped set:
 
 ## Propose an approval batch
 
-Show a row for each proposed change with task ID and title, action, reason, and
-the resulting state. Include the target and which information will be retained for
-a merge. For example, `pd-12` “Review results” could move from P2 to P1 because it
-blocks a delivery. Give totals by action and state how many rows are omitted when
+Start each row with a short description and the [linked ID in parentheses](../../docs/ai-integration.md#citing-tickets-to-people).
+Give the action, reason and resulting state. For a merge, identify the target
+and what it retains. For example, “Review export results (pd-12)” could move
+from P2 to P1 because it blocks a delivery. Give totals by action and state how many rows are omitted when
 presentation is bounded. Only propose the displayed rows for approval.
 
 | Decision | Use when | Command after approval |

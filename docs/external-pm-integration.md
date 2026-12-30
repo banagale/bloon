@@ -1,5 +1,9 @@
 # External PM integration
 
+**Keep the link in Bloon.** Leave Bloon’s name, task IDs and links out
+of external issues and metadata unless the operator explicitly requests
+disclosure. Approval to update an issue alone does not grant it.
+
 Bloon shadows are tasks linked to external issues. Keep working notes on the
 shadow so they stay out of the external tracker. If Valt is configured,
 Bloon syncs eligible shadow content between your machines.

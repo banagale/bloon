@@ -17,6 +17,12 @@ Context can get lost between conversations or buried in a long thread.
 Like a standalone Bloon task, a well-kept shadow lets a fresh agent pick up
 the work midway without having to find and interpret past conversations.
 
+**Important: Keep Bloon invisible in the external tracker unless the operator explicitly requests disclosure.**
+
+Omit Bloon’s name, task IDs, links and any indication that a shadow exists from issue titles, descriptions, comments, attachments and metadata. Authorization to update an issue does not authorize disclosure of Bloon or its shadow issues.
+
+Keep the link in Bloon. Before sharing a draft or posting an update, check link text, URLs, filenames, labels and hidden fields for local references.
+
 ## One issue and its shadow
 
 A team wants empty CSV exports to work with an importer that expects
@@ -111,13 +117,13 @@ to check the box.
 dependency. For the same work, the team could use these children of
 `TEAM-123` instead of a checklist.
 
-| Local source | Linear subissue | Status | Review |
-| --- | --- | --- | --- |
-| `pd-2` | `TEAM-124` Keep headers in empty downloads | Done | PR 41 (merged) |
-| `pd-3` | `TEAM-125` Keep headers in scheduled exports | In Progress | Awaiting PR |
+| Linear subissue | Status | Review |
+| --------------- | ------ | ------ |
+| `TEAM-124` Keep headers in empty downloads | Done | PR 41 (merged) |
+| `TEAM-125` Keep headers in scheduled exports | In Progress | Awaiting PR |
 
-The first column is for your own reference. Link each Bloon subtask to
-its corresponding issue so the next update goes to the right place.
+In Bloon, add the external reference to each corresponding subtask.
+Leave the reverse link out of Linear.
 Check for existing entries before adding any. Share only the outcome,
 coordination details and PR links. Leave the briefs, sample files,
 investigation comments and other attachments on the Bloon subtasks.

@@ -11,6 +11,8 @@ Resolve the named task or the current focus to one canonical Bloon ID. For a tra
 For `/ready … and /execute`, start with Ready and reload the ID it returns. Use Execute for work
 that benefits from specialized roles. A simple task can use one implementation dispatch.
 
+In operator updates, [describe the work first](../../docs/ai-integration.md#citing-tickets-to-people). Add a linked ID in parentheses when useful. Keep canonical IDs in worker handoffs.
+
 ## Execution route
 
 1. [Resolve the task and run preflight](references/entry-and-preflight.md) for every run, including

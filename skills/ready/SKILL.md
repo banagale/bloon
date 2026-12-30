@@ -27,6 +27,8 @@ Use only tracker reads, including through other skills. Do not create, comment, 
 
 ### Finding an existing shadow
 
+**Keep the reference one-way.** Store the external ID in Bloon. Unless the operator explicitly requests disclosure, omit Bloon’s name, task IDs, links and any mention of shadows from all tracker-facing drafts and metadata.
+
 When preparing an external issue, keep the detailed plan, decisions and evidence on the linked Bloon task. See [the paired issue example](../../docs/tracker-shadows.md) for the fields and how to draft a short tracker update.
 
 For external issues only, “shadow TEAM-123”, “create a shadow for this issue” and “shadow this issue and prepare a /tech-briefing” select Mode B. Resolve the issue as above and follow the full preparation steps below. “Get it ready for execution” stops after preparation. Execute only on an explicit request to do the work.
@@ -50,4 +52,4 @@ Run `bloon decompose <task-id> --refresh --json` and verify persisted `last_plan
 
 After successful verification, a combined request immediately passes the canonical Bloon ID, verified definition and applied plan to [Execute](../execute/SKILL.md). Continue through its normal preflight and gates. If a lookup, approval or check blocks preparation, report the specific unresolved step and stop the handoff.
 
-For standalone Ready, return the task ID and project, mode and any tracker ref, primary brief, the design route Tech Briefing reported or that the primary was reused, changed criteria and plan, and whether review ran or was skipped and why. Include counts for new, update, preserve and other criteria, work units and gate units, and the ready set or saved reason for no units. If all existing inputs passed unchanged, say the task was already ready. Keep the summary short and give `/execute <task-id>` as the next command.
+For standalone Ready, lead with a short description of the work and the [linked ID in parentheses](../../docs/ai-integration.md#citing-tickets-to-people). Include the project, mode and any tracker ref, primary brief, the design route Tech Briefing reported or that the primary was reused, changed criteria and plan, and whether review ran or was skipped and why. Include counts for new, update, preserve and other criteria, work units and gate units, and the ready set or saved reason for no units. If all existing inputs passed unchanged, say the task was already ready. Keep the summary short and give `/execute <task-id>` as the next command.

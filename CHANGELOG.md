@@ -4,6 +4,11 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Changed
+
+- Agent updates describe the work first and include linked task IDs in parentheses when useful.
+- The external tracker guide and skills keep Bloon references out of shared issues unless the operator explicitly requests disclosure.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

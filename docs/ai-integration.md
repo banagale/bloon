@@ -46,13 +46,27 @@ run the retrieval command after recovery.
 
 ## Citing tickets to people
 
-When citing ticket IDs to a person in a message, report, or question, include a
-few words about each ticket's topic, unless it was the subject of the immediately
-preceding exchange. A bare list of IDs is never enough. Run
-`bloon label pd-1 pd-2` to retrieve canonical IDs and titles together;
-`--json` returns structured results. Shorten a title only when its meaning
-remains clear. Use `bloon view pd-1 --link` to generate a clickable task
-snapshot and include the topic next to the link.
+For external tracker content, [keep Bloon invisible](tracker-shadows.md).
+Omit Bloon references and task IDs unless the operator explicitly requests
+their inclusion. This applies to drafts and metadata too.
+
+**Assume the operator remembers no task IDs.** Even if you discussed a
+task in the previous message, describe the work in a few words each time
+you refer to it. Say what changed, what is blocked or what needs a decision.
+Remove every ID from the message and check that each task is still clear.
+
+Include a linked ID in parentheses when it helps the operator open,
+choose, approve or resume a task. Omit it when it adds no value.
+Focus on current work and the next step. Mention older tasks only when
+they explain a decision, dependency or remaining problem.
+
+- Progress update — “Empty downloads now keep their headers. Scheduled exports are next.”
+- Choice — “Should I fix scheduled exports (pd-2) or investigate duplicate rows (pd-3) first?”
+
+Use `bloon label pd-2 pd-3` to look up titles together. If a title is
+vague, read the task before summarizing it. Replace each example ID with
+the clickable link from `bloon view ID --link` in actual messages.
+Keep canonical IDs in commands, structured output and agent handoffs.
 
 ## For AI agents setting up bloon
 
