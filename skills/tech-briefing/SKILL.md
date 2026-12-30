@@ -29,7 +29,7 @@ With a design seat, the main session only orchestrates. It hands over the inputs
 The author, inline or the design seat, writes `/tmp/<slug>-briefing.md` with these eight level-two sections in order:
 
 1. **Executive Summary**. In two to four sentences describe the user-visible problem, the bounded direction or diagnostic objective, expected impact, and what can proceed.
-2. **Problem Statement**. State the user story, observed behavior, constraints and evidence. Give the established cause or the bounded unknowns and observations needed.
+2. **Problem Statement**. State the user story, observed behavior, constraints and evidence. For facts needed to resume or verify the work, prefer the issue itself, its attachments or versioned sources over temporary paths. Drafts and intermediate evidence can stay in /tmp. Give the established cause or the bounded unknowns and observations needed.
 3. **Proposed Slice**. Match the requested breadth with the minimum justified changes or a bounded diagnosis. Include a counter-argument, material judgment calls, alternatives still open and exclusions needed to prevent ambiguity.
 4. **File Inventory**. List every expected edit or creation and only the direct contracts, callers, configuration and verification seams. For each, give a repo-relative path and its role.
 5. **Plan**. Use exactly one literal heading, `## Implementation Plan` or `## Diagnostic Plan`, so Bloon's coaching packet can point to it. Write ordered, file-specific, session-sized deliverables with their dependencies, any operator decision required first, and what proves them. For parent work identify child boundaries and order. For diagnosis, name the decision at the end.
