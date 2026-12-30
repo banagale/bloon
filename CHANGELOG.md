@@ -8,6 +8,7 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ### Added
 
+- A [paired example](docs/tracker-shadows.md) shows which details belong in Bloon and how to summarize progress on an external issue.
 - The `bloon` skill links to guides on [writing a good task](docs/writing-a-good-task.md) and [choosing a cheaper builder](docs/workflows.md#plan-with-a-strong-model-and-build-with-a-cheaper-one).
 
 ### Changed

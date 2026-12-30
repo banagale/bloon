@@ -27,6 +27,8 @@ Use only tracker reads, including through other skills. Do not create, comment, 
 
 ### Finding an existing shadow
 
+When preparing an external issue, keep the detailed plan, decisions and evidence on the linked Bloon task. See [the paired issue example](../../docs/tracker-shadows.md) for the fields and how to draft a short tracker update.
+
 For external issues only, “shadow TEAM-123”, “create a shadow for this issue” and “shadow this issue and prepare a /tech-briefing” select Mode B. Resolve the issue as above and follow the full preparation steps below. “Get it ready for execution” stops after preparation. Execute only on an explicit request to do the work.
 
 For “find the shadow for TEAM-123” or another lookup alone, use the read-only [Bloon lookup](../bloon/SKILL.md). Stop after reporting matches or absence. Skip this section for free-text problems and native Bloon tasks.

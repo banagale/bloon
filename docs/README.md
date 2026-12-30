@@ -25,6 +25,7 @@
 - [Set up a project and its task IDs](project-setup.md)
 - [Configure Bloon and project workflows](configuration.md)
 - [Set up agents, cite tasks and hand off context](ai-integration.md)
+- [Pair an external issue with a Bloon task and draft a progress update](tracker-shadows.md)
 - [Preview assigned issues and create shadows](external-pm-integration.md#quick-start)
 
 ### Sync and recover data

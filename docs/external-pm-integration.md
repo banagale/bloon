@@ -4,6 +4,9 @@ Bloon shadows are tasks linked to external issues. Keep working notes on the
 shadow so they stay out of the external tracker. If Valt is configured,
 Bloon syncs eligible shadow content between your machines.
 
+See [one Linear issue and its Bloon shadow](tracker-shadows.md) for the fields,
+local subtasks and example progress comments.
+
 ## Quick Start
 
 ### Configure the project
