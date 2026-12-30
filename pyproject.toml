@@ -1,6 +1,6 @@
 [project]
 name = "bloon"
-version = "0.3.1"
+version = "0.3.2"
 description = "Cross-project task management CLI"
 readme = "README.md"
 requires-python = ">=3.13"

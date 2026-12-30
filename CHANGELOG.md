@@ -4,10 +4,19 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-30
+
 ### Changed
 
+- `/ready` can fill missing verification tags and canonical task references without reopening completed work. It can supply `--confirm` when every protected change is a verified correction.
+- Ready asks before changing accepted criteria or proof requirements, removing evidence, deleting tasks or reopening work. It also asks when a change is uncertain.
+- Technical briefs favor evidence the reader can retrieve when reviewing a decision.
 - Agent updates describe the work first and include linked task IDs in parentheses when useful.
 - The external tracker guide and skills keep Bloon references out of shared issues unless the operator explicitly requests disclosure.
+
+### Fixed
+
+- When a configured Claude worker is unavailable, `/execute` can use an authorized fallback that preserves the worker’s role and permissions.
 
 ## [0.3.1] - 2026-12-30
 
