@@ -14,6 +14,6 @@ With a confirmed issue, follow [Finding an existing shadow](../SKILL.md#finding-
 
 ## Existing task
 
-Use the canonical ID returned by `bloon show <id> --json`, even when the input used an alias. Preserve its project. Stop if `status` is `done`. Read the full task with `bloon read <task-id> --markdown`. Inspect relevant secondary attachments, especially when there is no primary. If the task read abbreviates the primary, use `bloon attachment show <hash>` for its complete content. Check the primary against the requested outcome, accepted criteria, and current code. Reuse a sound brief, or explain why the primary needs replacing and bring the task context to Tech Briefing.
+Use the canonical ID returned by `bloon show <id> --json`, even when the input used an alias. Preserve its project. For `done` tasks, follow [the completed-task rules](prepare-task.md#changes-to-accepted-work) and keep the task closed. Read the full task with `bloon read <task-id> --markdown`. Inspect relevant secondary attachments, especially when there is no primary. If the task read abbreviates the primary, use `bloon attachment show <hash>` for its complete content. Check the primary against the requested outcome, accepted criteria, and current code. Reuse a sound brief, or explain why the primary needs replacing and bring the task context to Tech Briefing.
 
 Keep working commentary and governance notes on the Bloon task with `bloon comment <task-id> "…"`. Do not let a reused skill or review workflow make tracker writes as part of Ready.
