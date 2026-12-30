@@ -1,13 +1,16 @@
 # Working with an external issue tracker
 
-If your team tracks work in Linear, one issue can cover several days of
-investigation, implementation and review. A **shadow** is the Bloon task
-linked to that issue. It gives you and the next agent a place to resume
-the work without asking everyone following the issue to read a work log.
+A **shadow** is a Bloon task linked to an external issue. Use it to enrich
+the issue with the technical detail you need to solve the problem. Attach
+an engineering brief, sample data and verification results. Record what you
+tried, which explanations you ruled out and why you chose a particular fix.
+Break the work into local subtasks as the investigation develops.
 
-Keep the shared outcome, owner and status in Linear. Keep the brief,
-decisions, evidence and smaller steps in Bloon. One external issue can
-have one shadow and several Bloon subtasks. Those subtasks stay in Bloon.
+Someone following the Linear
+issue may need just the outcome, a blocker or a decision. Pasting a whole
+brief, raw agent output or a stream of progress notes into that issue makes
+the important update harder to find. Keep the supporting material in Bloon,
+where you or another agent can check the evidence and build on it later.
 
 ## One issue and its shadow
 
@@ -33,8 +36,10 @@ column names. Here is the pair halfway through the fix.
 | Reference | `linear:TEAM-123` |
 | Status | `in_progress` |
 | Description | Select the columns name and id, in that order. Apply a filter that matches nothing. Download the CSV and run the same saved export on a schedule. Both files started at zero bytes. The download now contains one line, `name,id`. The scheduled file is still empty. |
-| Primary attachment | Engineering brief covering the two export paths and sample files for comparison |
-| Comment | The download uses the selected columns. The scheduler still infers them from the first row. Next, pass the saved column order to the scheduled writer. |
+| Primary attachment | Engineering brief comparing where the download and scheduler get their column names, with the proposed fix and verification plan |
+| Other attachments | A sample table, the saved filter, both CSV outputs and a populated export for comparison |
+| Investigation comment | Both paths return zero rows for the same filter. Removing the filter restores the expected columns. The saved selection still contains both names, so the filter did not erase it. |
+| Implementation comment | The download uses the selected columns. The scheduler still infers them from the first row. Next, pass the saved column order to the scheduled writer. |
 
 **Completion criteria** (`done_when`)
 
