@@ -65,6 +65,12 @@ read the brief and latest comment, see which path still fails and pick up
 
 ### What goes back to Linear
 
+Every change to the external tracker requires operator authorization.
+This includes posting a comment, editing a description, checking a box,
+adding a PR link, changing status and creating or updating a subissue.
+Preparing a shadow or publishing a PR grants no tracker permissions.
+Without authorization for the proposed change, stop at a draft.
+
 When the team needs an update, summarize the result and any remaining
 blocker or decision. Here is a progress comment for the example above.
 
@@ -77,9 +83,49 @@ After both paths pass verification, the closing comment can be just as short.
 > headers in order. Exports with data are unchanged.
 
 Keep investigation logs, local IDs, draft designs and intermediate checks
-in Bloon. Review the summary for details that should stay local. Posting
-a comment or changing the external status requires separate authorization.
-Completing the Bloon task does neither.
+in Bloon. Review the summary for details that should stay local. Completing
+the Bloon task leaves the external issue unchanged.
+
+### When each subtask has its own pull request
+
+If the team needs to review or coordinate separate changes, share the
+breakdown too. Choose the smallest update that answers their question.
+
+**Use a checklist in the issue description** when one person owns the
+outcome and reviewers need to find each PR. Keep the original description
+and add a section like this to `TEAM-123`.
+
+```markdown
+**Pull requests published**
+
+- [x] Empty downloads keep their headers — [PR 41](https://example.test/repo/pull/41)
+- [ ] Scheduled exports keep their headers
+```
+
+With operator approval, link the second PR and check its box when it opens.
+Here a check means the PR is available for review. If the team's checklist
+tracks merged work, add the link when the PR opens and wait for the merge
+to check the box.
+
+**Use Linear subissues** when each change needs its own owner, status or
+dependency. For the same work, the team could use these children of
+`TEAM-123` instead of a checklist.
+
+| Local source | Linear subissue | Status | Review |
+| --- | --- | --- | --- |
+| `pd-2` | `TEAM-124` Keep headers in empty downloads | Done | PR 41 (merged) |
+| `pd-3` | `TEAM-125` Keep headers in scheduled exports | In Progress | Awaiting PR |
+
+The first column is for your own reference. Link each Bloon subtask to
+its corresponding issue so the next update goes to the right place.
+Check for existing entries before adding any. Share only the outcome,
+coordination details and PR links. Leave the briefs, sample files,
+investigation comments and other attachments on the Bloon subtasks.
+
+Draft the proposed checklist or subissues for review unless the operator
+has authorized those specific tracker changes. Permission to post a
+progress comment alone does not cover editing the description or creating
+subissues.
 
 ## Ask an agent to work with the pair
 
@@ -89,6 +135,8 @@ Completing the Bloon task does neither.
   the brief and define the work. It leaves Linear unchanged.
 - **Draft an update.** “Draft a two-sentence Linear update for TEAM-123
   from the verified work on its shadow” produces text for review.
+- **Share the breakdown.** “Draft a PR checklist for TEAM-123 from its
+  Bloon subtasks” prepares a description edit for review.
 
 See [External PM integration](external-pm-integration.md#quick-start) for
 tracker setup, lookup and creation commands.

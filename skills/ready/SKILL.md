@@ -23,7 +23,7 @@ An explicit subject wins over loose conversation context. If bare `/ready` has a
 2. A lowercase Bloon ID takes the Bloon route. For an uppercase tracker-shaped token that resolves in Bloon, check the exact tracker ID read-only before choosing. If both resolve, name both and ask which was meant. If the tracker confirms absence, use the Bloon task. If the lookup fails, stop and report the failure and explicit disambiguation options.
 3. After a confirmed Bloon miss, a lowercase or registered-prefix ID is a missing Bloon task. An uppercase tracker-shaped ID with an unregistered prefix and no Bloon match takes the tracker route. Stop on confirmed tracker absence or lookup failure and report which occurred. A database or command failure is never a miss.
 
-Use only tracker reads, including through other skills. Do not create, comment, update, transition or assign a tracker issue in Ready. Working and governance notes go on the Bloon task. A tracker write explicitly requested in the current turn is a separate action outside Ready.
+Use only tracker reads, including through other skills. Do not create, comment, update, transition or assign a tracker issue in Ready. Working and governance notes go on the Bloon task. Every tracker write requires explicit operator authorization and is a separate action outside Ready.
 
 ### Finding an existing shadow
 
