@@ -24,8 +24,12 @@ only the audit child remains, resume post-execution.
 Read the selected child with `bloon show <id> --json`. Recover required research or design
 artifacts from predecessor close notes and check that they exist. Include recorded operator
 decisions where relevant. Use the verification branch from the Execute entry for any proof or
-test-first gate, and Step 3c-review for reviews. Mark each selected active unit `in_progress`
-before starting it.
+test-first gate, and Step 3c-review for reviews. Before marking a unit `in_progress`, check that its worker runtime, model,
+tools and permissions are available using local capabilities and known provider errors.
+Avoid paid probe runs. Handle any availability error first reported at launch the same way.
+
+For every seat below, apply [Claude availability fallback](../SKILL.md#claude-availability-fallback)
+if Claude is unavailable, including after dispatch.
 
 Apply the resolved `implementation` setting to every implementation dispatch including
 batches, pre-review, review or audit fixes and retries. With a `model` setting spawn the
@@ -40,9 +44,9 @@ the same inputs, scope and [specification contract](../agents/design-agent.md#sp
 The workflow only designs. It must not implement, mutate the tracker, approve its own design or
 invoke Ready, Tech Briefing or Execute. If it returns the specification as output, write it to
 `/tmp/<child-id>-design-spec.md` yourself. An explicit design setting takes precedence over the
-model policy's writer guidance. If the selected model or workflow is unavailable, pause the design
+model policy's writer guidance. If the design route remains unavailable, pause the design
 unit and anything that depends on it, report the setting and its source, and continue other
-eligible work. Never substitute the bundled seat or another model.
+eligible work. Keep the selected workflow intact.
 
 Research uses the research seat (`sonnet`) and blind audit the audit seat (`sonnet`) through its
 restricted route. Use the role files and model policy linked from the Execute entry. Confirm the

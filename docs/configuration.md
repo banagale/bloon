@@ -140,9 +140,13 @@ Design workflow paths depend on the config that set them:
 | User config | A skill name, or an absolute or `~/` document path. A relative path is refused. | `~/example/design.md` |
 
 A user config applies to every project, so a relative path there has no single
-root. The design route refuses it and reports the setting. If the selected model
-or workflow is unavailable in the runtime, the design route pauses and reports
-the setting and its source. Neither consumer falls back to the default.
+root. The design route refuses it and reports the setting. Tech Briefing pauses
+on an unavailable design selection. Execute keeps named workflows intact and
+uses a comparable OpenAI model through Codex when a Claude seat is unavailable
+and the role and data are authorized for OpenAI. Standing approval applies across runs.
+It reports the switch and preserves the role and access limits. Other unavailable
+selections pause the affected route. The switch leaves saved settings unchanged,
+so `execute-settings` still shows the configured choice.
 
 Run `bloon execute-settings --json` from the worktree to inspect the resolved
 settings and their sources.

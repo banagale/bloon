@@ -25,7 +25,8 @@ with `bloon execute-settings --json`. For design and implementation, `model`
 selects an alias for the bundled agent and `workflow` selects a skill or document.
 `review.workflow` selects the review procedure, where any reviewer model choice
 belongs. Execute uses the resolved implementation route for every dispatch,
-including fixes and retries. If that route cannot safely handle a unit, pause
+including fixes and retries. Within Execute, apply [Claude availability fallback](../../execute/SKILL.md#claude-availability-fallback)
+when a Claude seat is unavailable. If the resulting route cannot safely handle a unit, pause
 for an explicit routing decision.
 
 ## Configured design seat
@@ -33,9 +34,9 @@ for an explicit routing decision.
 Resolve design with `bloon execute-settings --json`. A `design` setting with source `project` or
 `user` takes precedence over the writer guidance above, the main-author default and the split caveat
 below. Use the selected `model` alias, even when it matches the default, or the selected `workflow`,
-even when it runs as a native subagent on a costly model. If the runtime cannot provide the
-selection, pause that design route and report the setting and its source. Never substitute another
-model or inline design.
+even when it runs as a native subagent on a costly model. If the selection is unavailable,
+only Execute may apply the Claude fallback above to a model seat. Tech Briefing and unavailable
+named workflows pause and report the setting and its source. Keep design work delegated.
 
 For `/tech-briefing` the configured seat or workflow writes the whole brief, its done_when and the
 proposed work units. For `/execute` it writes the design specification. It must not implement,

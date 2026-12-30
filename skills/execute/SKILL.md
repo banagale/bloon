@@ -56,9 +56,9 @@ A bundled template and a registered runtime role are separate. Check availabilit
 before spawning. A configured design or implementation workflow replaces that role's seat, so
 confirm the runtime can resolve the skill or document and hold it to the role's contract. If a
 bundled role is missing, use an authorized equivalent only if it can honor the same ownership and
-input restrictions. Otherwise report the missing capability and pause that route. An unavailable
-configured model or workflow has no equivalent. Report the setting and its source and pause the
-affected route.
+input restrictions. Otherwise report the missing capability and pause that route. Apply [Claude availability fallback](#claude-availability-fallback) to model
+seats. For any other unavailable model or workflow, report the setting and its source and pause
+the affected route.
 
 Follow the owning project's checkout and delivery rules. Read the code before changing it, check
 assumptions and actual failure modes, and keep the diff surgical. Record consequential discoveries
@@ -68,3 +68,23 @@ decisions. Proceed through routine steps and the blind audit automatically.
 The Bloon tree is the state of record. Use artifacts, commits and short structured returns as
 handoff. Never create a separate workflow directory or state file, resume a failed worker's
 conversation, or transfer implementation reasoning to audit.
+
+## Claude availability fallback
+
+When Claude is unavailable at preflight or during execution, switch to a comparable OpenAI
+model through Codex for roles and data already authorized for that provider. Honor standing
+approval across runs without asking again. If authorization is unclear, ask before transferring
+the work. A missing runtime, unavailable model, failed authentication,
+quota exhaustion, rate limit or provider outage qualifies. Check the actual error. A failed test,
+a refusal, a permissions boundary or an operator gate never triggers a provider switch.
+
+Choose an available tier by responsibility first. Use a strong reasoning tier for complex design,
+security, independent review and blind audit, even when the original alias was Sonnet. Otherwise
+map Opus to strong reasoning, Sonnet to standard coding and Haiku to lightweight retrieval. Preserve the role's tools, scope, evidence requirements and isolation, including
+blind audit restrictions. Respect explicit provider restrictions and data boundaries. A named
+workflow still controls its own internal routing.
+
+Report the original model and source, reason and replacement. Record the switch on the task.
+Confirm the previous worker has stopped and reconcile any partial edits before starting a fresh
+seat. Reuse that route for affected retries during the outage without changing saved settings.
+If Codex is unavailable or cannot honor the contract, pause that route and continue eligible work.
