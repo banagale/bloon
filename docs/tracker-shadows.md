@@ -4,13 +4,18 @@ A **shadow** is a Bloon task linked to an external issue. Use it to enrich
 the issue with the technical detail you need to solve the problem. Attach
 an engineering brief, sample data and verification results. Record what you
 tried, which explanations you ruled out and why you chose a particular fix.
-Break the work into local subtasks as the investigation develops.
+Decompose the work into local subtasks as the investigation develops.
 
-Someone following the Linear
-issue may need just the outcome, a blocker or a decision. Pasting a whole
-brief, raw agent output or a stream of progress notes into that issue makes
-the important update harder to find. Keep the supporting material in Bloon,
-where you or another agent can check the evidence and build on it later.
+Someone following the Linear issue may need just the outcome, a blocker
+or an important decision.
+
+Pasting a whole brief, raw agent output or a stream of progress notes into
+the issue can look like AI slop and bury the updates your colleagues and
+their agents need.
+
+Context can get lost between conversations or buried in a long thread.
+Like a standalone Bloon task, a well-kept shadow lets a fresh agent pick up
+the work midway without having to find and interpret past conversations.
 
 ## One issue and its shadow
 
@@ -20,7 +25,7 @@ column names. Here is the pair halfway through the fix.
 ### Linear issue
 
 | Field | Example |
-|---|---|
+| ----- | ------- |
 | Identifier | `TEAM-123` |
 | Title | Keep column headers in empty CSV exports |
 | Description | When a filter matches no rows, the CSV is empty and the importer rejects it. Include the selected column names in order for both downloads and scheduled exports. Keep exports with data unchanged. |
@@ -30,7 +35,7 @@ column names. Here is the pair halfway through the fix.
 ### Linked Bloon task
 
 | Field | Example |
-|---|---|
+| ----- | ------- |
 | ID | `pd-1` |
 | Title | Fix empty CSV downloads and scheduled exports |
 | Reference | `linear:TEAM-123` |
@@ -50,7 +55,7 @@ column names. Here is the pair halfway through the fix.
 **Subtasks in Bloon**
 
 | ID | Task | Status |
-|---|---|---|
+| --- | ---- | ------ |
 | `pd-2` | Write the selected columns before streaming download rows | `done` |
 | `pd-3` | Pass the saved column order to the scheduled export writer | `in_progress` |
 
