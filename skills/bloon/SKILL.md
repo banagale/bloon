@@ -1,6 +1,6 @@
 ---
 name: bloon
-description: 'Use for "show my tasks", "add a task", "mark it done" or "open that ticket". Query and change tasks, attachments, dependencies and tracker references.'
+description: 'Use for "show my tasks", "add a task", "mark it done" or "open that ticket". Query and change tasks, attachments, dependencies and tracker references. For external issues, distinguish “shadow this issue” from “find its shadow”.'
 ---
 
 # Bloon task management
@@ -20,6 +20,7 @@ Resolve bundled links from the physical directory of this skill, following any i
 | Start a session or pick up where I left off | [start](../start/SKILL.md) |
 | Switch to or load a specific task mid-session | [bloon-resume](../bloon-resume/SKILL.md) |
 | Review or clean up the backlog | [triage](../triage/SKILL.md) |
+| “Shadow TEAM-123” or “create a shadow for this external issue and prepare a technical brief” | [ready](../ready/SKILL.md), Mode B. A request to find or show an existing shadow stays here and is read-only. |
 | Ready, brief and decompose an issue | [ready](../ready/SKILL.md). A combined request hands the verified task to execute in the same turn. For builder handoffs, see [Plan with a strong model and build with a cheaper one](../../docs/workflows.md#plan-with-a-strong-model-and-build-with-a-cheaper-one). |
 | Write a technical brief only | [tech-briefing](../tech-briefing/SKILL.md) |
 | Execute a task | [execute](../execute/SKILL.md) |

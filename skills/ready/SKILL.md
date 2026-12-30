@@ -1,6 +1,6 @@
 ---
 name: ready
-description: 'Use for "prepare this task" or "brief and decompose this issue". Attach the brief, verify criteria and apply work units before an explicitly requested execution.'
+description: 'Use for "prepare this task" or "brief and decompose this issue". Attach the brief, verify criteria and apply work units before an explicitly requested execution. For external trackers, also use for “shadow this issue”.'
 ---
 
 # Ready
@@ -26,6 +26,10 @@ An explicit subject wins over loose conversation context. If bare `/ready` has a
 Use only tracker reads, including through other skills. Do not create, comment, update, transition or assign a tracker issue in Ready. Working and governance notes go on the Bloon task. A tracker write explicitly requested in the current turn is a separate action outside Ready.
 
 ### Finding an existing shadow
+
+For external issues only, “shadow TEAM-123”, “create a shadow for this issue” and “shadow this issue and prepare a /tech-briefing” select Mode B. Resolve the issue as above and follow the full preparation steps below. “Get it ready for execution” stops after preparation. Execute only on an explicit request to do the work.
+
+For “find the shadow for TEAM-123” or another lookup alone, use the read-only [Bloon lookup](../bloon/SKILL.md). Stop after reporting matches or absence. Skip this section for free-text problems and native Bloon tasks.
 
 A shadow is a Bloon task linked to the tracker issue. Run `bloon search --ref linear:TEAM-123 --global --json` before creating one. The search includes partial matches. Read each candidate with `bloon show <id> --json` and match both `refs[].type` and `refs[].value` to the exact reference. Reuse a unique exact match, even across projects. If multiple exact matches remain, name them and ask. Stop on failed lookups rather than assuming no shadow exists.
 
