@@ -4,6 +4,17 @@ All notable changes to Bloon are recorded here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-30
+
+### Changed
+
+- `/bloon` and `/execute` can close top-level tasks without another prompt once the agent verifies the criteria, required subtasks and sign-offs. The completion note records the outcome and evidence.
+- Agents ask before accepting unverified work, reducing scope or leaving unfinished work behind.
+
+### Fixed
+
+- `/execute` now leaves gate closure to the operator. The closing guide explains how to check for open children before completing a parent.
+
 ## [0.3.2] - 2026-12-30
 
 ### Changed
