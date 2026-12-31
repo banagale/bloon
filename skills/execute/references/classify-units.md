@@ -22,11 +22,10 @@ statuses before dispatch. `wave` and `ready_now` describe the ready set at apply
 ## Operator gates
 
 Prepare the summary, dry-run result or exact command the operator needs. Put the handoff on the
-gate as a comment, surface it to the user, and leave dependent work waiting. Use
-`bloon done <id> --operator` only if the operator approved closing this gate in the current
-conversation or performed the gated action themselves and you verified and recorded its result
-on the gate. Otherwise leave closure to the operator. Never use the flag to bypass an unmade
-decision. Continue any other eligible work in the active tree.
+gate as a comment, surface it to the user, and leave dependent work waiting. Give the
+operator the command `bloon done <id> --operator`. Only the operator runs
+it. Verify that the gate is closed before resuming dependent work. Continue
+other eligible work in the active tree.
 
 ## Legacy titles and shared surfaces
 

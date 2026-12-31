@@ -45,6 +45,33 @@ existing link can be reused. In a multi-task
 completion, successful items are committed and failures identify the affected
 tasks. See [JSON results and errors](#json-results-and-errors).
 
+### Closing tasks
+
+When completing authorized work, apply the same checks at every level.
+Read the current task and its evidence. Use `bloon subtasks TASK --json`
+to check children before closing a parent. Follow nested work as needed.
+Verify that required work is complete, including any required review or
+landing. An archived or cancelled child alone does not prove completion.
+
+If all accepted criteria are verified, required subtasks are complete and
+no decision or sign-off remains, close the task without another prompt.
+Record the outcome and concrete evidence with `bloon done TASK --note
+"Outcome and evidence" --json`. Verify the resulting status and note.
+
+Ask the operator about unmet or unverified criteria, unapproved scope
+reductions, outstanding sign-off or work that closure would abandon or
+defer. Record any approved exceptions accurately. Keep working on other
+authorized steps while a decision is pending.
+
+- Ordinary completion takes no confirmation flag. `--confirm` belongs to
+  plan refreshes. It is not an option for `bloon done`.
+- Open children trigger a warning in text output, but the parent still
+  closes. Neither JSON nor dry-run output provides that warning. Use
+  `--force` only to silence it after the operator explicitly approves
+  closing over the identified open children. Record their disposition.
+- Only the operator runs `bloon done TASK --operator` for a gate. Leave
+  the gate and dependent work open until the operator closes it.
+
 ## Querying
 
 ```bash

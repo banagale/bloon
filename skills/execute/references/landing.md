@@ -43,6 +43,9 @@ A local commit, a pending PR or an incomplete paired landing is insufficient whe
 integration is required. If blocked, record the workflow, affected repo and branch, which steps
 succeeded, the remaining blocker and the next action. Never close the parent on an assumption.
 
-After verified landing, use `bloon done <parent-id> --note "<criteria/audit result and landing evidence>"`.
+After verified landing, apply the [completion checks](../../../docs/commands.md#closing-tasks).
+When they pass, close the parent without another prompt, including a top-level parent.
+Use `bloon done <parent-id> --note "<criteria/audit result and landing evidence>" --json`
+and verify the saved result. Leave unresolved gates to the operator.
 Record relevant commit or PR identifiers and actual branch cleanup in the parent note or comment.
 Notify with `say` if available.
